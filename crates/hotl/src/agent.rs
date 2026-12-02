@@ -1580,7 +1580,9 @@ async fn scaffold(
     hotl_tools::sandbox::init_extras(sandbox_extras);
     let admin_rules_path =
         std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| ADMIN_RULES_PATH.into());
-    match container_sandbox_request(
+    static CONTAINER_SANDBOX_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let first_decision = CONTAINER_SANDBOX_DECIDED.set(()).is_ok();
+    let container_request = container_sandbox_request(
         secrets.get("HOTL_SANDBOX").as_deref(),
         &ContainerSandboxFacts {
             mode: rules.mode(),
@@ -1591,15 +1593,23 @@ async fn scaffold(
                 hotl_tools::net::EgressPolicy::Open
             ),
         },
-    ) {
-        ContainerSandboxRequest::Off => {}
-        ContainerSandboxRequest::On => {
-            hotl_tools::sandbox::init_container_sandbox();
-            let cgroup = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
-            warnings.extend(container_sandbox_warnings(|p| p.exists(), &cgroup));
+    );
+    if first_decision {
+        match container_request {
+            ContainerSandboxRequest::Off => {}
+            ContainerSandboxRequest::On => {
+                hotl_tools::sandbox::init_container_sandbox();
+                let cgroup = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
+                warnings.extend(container_sandbox_warnings(|p| p.exists(), &cgroup));
+            }
+            ContainerSandboxRequest::Ignored(why) => warnings.push(format!("WARNING — {why}")),
+            ContainerSandboxRequest::Refused(why) => return Err(why),
         }
-        ContainerSandboxRequest::Ignored(why) => warnings.push(format!("WARNING — {why}")),
-        ContainerSandboxRequest::Refused(why) => return Err(why),
+    } else {
+        warnings.extend(container_sandbox_after_start(
+            hotl_tools::sandbox::container_sandbox(),
+            &container_request,
+        ));
     }
     let sandbox_status = sandbox::probe();
     // [network] egress policy — installed process-wide (set-once) before any
@@ -1747,9 +1757,6 @@ async fn scaffold(
     })
 }
 
-/// Print a scaffold's collected warnings. The startup paths call this the
-/// moment `scaffold()` returns, so a terminal-bound run's output is what it
-/// always was: plain lines, before any guard takes the screen (T3-23).
 #[derive(Debug, PartialEq, Eq)]
 enum ContainerSandboxRequest {
     Off,
@@ -1773,6 +1780,13 @@ fn container_sandbox_request(
     if value != Some(hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE) {
         return Off;
     }
+    if facts.mode != hotl_tools::rules::PermissionMode::Bypass {
+        return Ignored(
+            "HOTL_SANDBOX=container-sandbox only applies with permissions.mode=bypass — \
+             ignored, the kernel sandbox stays in charge"
+                .into(),
+        );
+    }
     if facts.enforced_build {
         return Refused(
             "HOTL_SANDBOX=container-sandbox is not available in a security-enforced build".into(),
@@ -1792,14 +1806,28 @@ fn container_sandbox_request(
                 .into(),
         );
     }
-    if facts.mode != hotl_tools::rules::PermissionMode::Bypass {
-        return Ignored(
-            "HOTL_SANDBOX=container-sandbox only applies with permissions.mode=bypass — \
-             ignored, the kernel sandbox stays in charge"
-                .into(),
-        );
-    }
     On
+}
+
+fn container_sandbox_after_start(
+    active: bool,
+    request: &ContainerSandboxRequest,
+) -> Option<String> {
+    let wanted = *request == ContainerSandboxRequest::On;
+    match (active, wanted) {
+        (true, false) => Some(
+            "WARNING — container-sandbox was turned on when hotl started and stays on until it \
+             exits: no kernel sandbox is applied. Outside bypass mode every shell command asks \
+             first."
+                .into(),
+        ),
+        (false, true) => Some(
+            "WARNING — HOTL_SANDBOX=container-sandbox is decided when hotl starts — restart to \
+             turn it on. The kernel sandbox stays in charge."
+                .into(),
+        ),
+        _ => None,
+    }
 }
 
 fn container_sandbox_warnings(
@@ -1856,6 +1884,9 @@ fn headless_bash_denial(summary: &str, status: &sandbox::SandboxStatus) -> Optio
     })
 }
 
+/// Print a scaffold's collected warnings. The startup paths call this the
+/// moment `scaffold()` returns, so a terminal-bound run's output is what it
+/// always was: plain lines, before any guard takes the screen (T3-23).
 fn print_warnings(warnings: &[String]) {
     for w in warnings {
         eprintln!("hotl: {w}");
@@ -9796,6 +9827,34 @@ mod tests {
                 container_sandbox_request(on, &container_facts(mode)),
                 ContainerSandboxRequest::Ignored(_)
             ));
+        }
+    }
+
+    #[test]
+    fn container_sandbox_outside_bypass_is_ignored_even_where_it_would_be_refused() {
+        use hotl_tools::rules::PermissionMode::Ask;
+        let request = container_sandbox_request(
+            Some("container-sandbox"),
+            &ContainerSandboxFacts {
+                enforced_build: true,
+                admin_rules: true,
+                egress_open: false,
+                ..container_facts(Ask)
+            },
+        );
+        assert!(matches!(request, ContainerSandboxRequest::Ignored(_)));
+    }
+
+    #[test]
+    fn container_sandbox_is_decided_once_and_a_reload_only_warns() {
+        use ContainerSandboxRequest::{Ignored, Off, On, Refused};
+        assert!(container_sandbox_after_start(false, &Off).is_none());
+        assert!(container_sandbox_after_start(true, &On).is_none());
+        let late = container_sandbox_after_start(false, &On).expect("warns");
+        assert!(late.contains("restart"), "{late}");
+        for request in [Off, Ignored("x".into()), Refused("x".into())] {
+            let stays = container_sandbox_after_start(true, &request).expect("warns");
+            assert!(stays.contains("stays on"), "{stays}");
         }
     }
 

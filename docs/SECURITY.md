@@ -157,7 +157,9 @@ Limits:
 
 - It applies only with `permissions.mode = bypass`. In any other mode it is ignored with a warning and the kernel sandbox stays in charge.
 - It is refused in a `security-enforced` build, while an administrator's preapproved rules file is present, and together with a `[network]` egress restriction (which it could not enforce).
-- `bash` allow-rules still need the real kernel sandbox. Protected paths, hotl's own config and data directories, and the workspace boundary for the file tools are unchanged.
+- `bash` allow-rules still need the real kernel sandbox. For the **file tools**, protected paths, hotl's own config and data directories and the workspace boundary are unchanged.
+- **Shell commands have none of those limits in this state.** With no kernel sandbox under them, a command can rewrite hotl's own `config.toml`, its hooks and its session data, and read credential files. That is what "the container is the sandbox" means: everything inside the container is in reach.
+- **It is decided once, when hotl starts, and lasts until hotl exits.** Reloading config or changing the permission mode later neither turns it on nor off. If a session that started in bypass is switched to another mode, every shell command asks first, and an approved command still runs with no kernel sandbox — the ask is labeled `container-sandbox`.
 
 **A container is not a complete sandbox.** What it leaves exposed:
 
