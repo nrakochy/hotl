@@ -6,6 +6,8 @@ semver promise of their own.
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-02
+
 ### Added
 
 - `HOTL_SANDBOX=container-sandbox`, or `--sandbox container-sandbox`, tells
