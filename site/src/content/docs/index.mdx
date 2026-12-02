@@ -142,7 +142,8 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 		- precedence is always env var > config.toml > default, so CI can
 		  override anything without editing the file
-		- a malformed file is ignored with a warning, never half-applied
+		- a file that does not load stops hotl with the line and the reason,
+		  never runs on defaults
 		- a typo'd permission mode fails closed to `ask`
 		- `hotl setup` writes a commented starter, `hotl doctor` checks the lot
 

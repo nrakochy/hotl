@@ -101,7 +101,7 @@ fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
 /// registered-but-missing checkout is cloned; local-path sources are
 /// skipped with a note.
 fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load_or_refuse(config_dir);
     let mut lines = Vec::new();
     let mut matched = false;
     for (name, source) in &cfg.skills.marketplaces {
@@ -199,7 +199,7 @@ pub(crate) fn discover_for_cli(
     data_dir: &Path,
     cwd: &Path,
 ) -> (Option<hotl_tools::skills::SkillTool>, Vec<String>, usize) {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     let (marketplaces, mut warnings) = cfg.skills.marketplace_roots(config_dir);
     let (plugins, plugin_warnings) = cfg.plugins.load(config_dir, data_dir);
     warnings.extend(plugin_warnings);
@@ -251,7 +251,7 @@ pub(crate) fn discover_for_cli(
 /// config), then a warning per registered git marketplace whose managed
 /// checkout is missing.
 fn render_list(config_dir: &Path, data_dir: &Path, cwd: &Path) -> String {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load_or_refuse(config_dir);
     let (tool, warnings, _) = discover_for_cli(config_dir, data_dir, cwd);
     let mut out = String::new();
     if let Some(tool) = &tool {

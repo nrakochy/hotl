@@ -482,6 +482,7 @@ pub async fn agent_main(args: Vec<String>) -> i32 {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
+    let cfg = crate::config::Config::load_or_refuse(&config_dir());
     // Same shape as `behavior.sandbox` → `HOTL_SANDBOX` below: the flag rides
     // the env var `load_rules` already consults, rather than threading a bool
     // through every session-construction signature.
@@ -499,7 +500,7 @@ pub async fn agent_main(args: Vec<String>) -> i32 {
     let prompt = headless_prompt(parsed.prompt, parsed.goal.as_deref());
     match (parsed.schema, prompt) {
         (Some(schema), Some(prompt)) => match prompt.resolve() {
-            Ok(text) => structured_main(&text, &schema, parsed.name).await,
+            Ok(text) => structured_main(&text, &schema, parsed.name, cfg).await,
             Err(code) => code,
         },
         (None, Some(prompt)) => match prompt.resolve() {
@@ -515,6 +516,7 @@ pub async fn agent_main(args: Vec<String>) -> i32 {
                     parsed.worktree,
                     parsed.no_worktree,
                     parsed.shell_trace,
+                    cfg,
                 )
                 .await
             }
@@ -540,7 +542,12 @@ fn headless_prompt(prompt: Option<Prompt>, goal: Option<&str>) -> Option<Prompt>
 
 /// `hotl -p "…" --json-schema <file>` (T2): run one headless turn, validate the
 /// answer against the schema (with bounded retry), print the JSON or exit 1.
-async fn structured_main(prompt: &str, schema_path: &std::path::Path, name: Option<String>) -> i32 {
+async fn structured_main(
+    prompt: &str,
+    schema_path: &std::path::Path,
+    name: Option<String>,
+    cfg: crate::config::Config,
+) -> i32 {
     let schema: serde_json::Value = match std::fs::read_to_string(schema_path)
         .map_err(|e| e.to_string())
         .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
@@ -555,7 +562,6 @@ async fn structured_main(prompt: &str, schema_path: &std::path::Path, name: Opti
         }
     };
     let secrets = EnvSecrets;
-    let cfg = crate::config::Config::load(&config_dir());
     let (provider, model, key_source) = match select_provider(&cfg, &secrets) {
         Ok(triple) => triple,
         Err(msg) => {
@@ -656,6 +662,7 @@ async fn structured_main(prompt: &str, schema_path: &std::path::Path, name: Opti
 /// real engine deps into a session factory and hands the streams to the
 /// protocol loop. One connection, one process (process-per-session).
 pub async fn acp_main() -> i32 {
+    crate::config::Config::load_or_refuse(&config_dir());
     let (factory, _model, info) = match acp_factory().await {
         Ok(triple) => triple,
         Err(code) => return code,
@@ -690,7 +697,10 @@ pub(crate) async fn build_acp_strict() -> Result<
 }
 
 fn missing_key_message() -> String {
-    let cfg = crate::config::Config::load(&config_dir());
+    let cfg = match crate::config::Config::load(&config_dir()) {
+        Ok(cfg) => cfg,
+        Err(e) => return e.to_string(),
+    };
     match select_provider_typed(&cfg, &EnvSecrets) {
         Err(e) => e.into(),
         Ok(_) => crate::acp::NO_KEY_MESSAGE.to_string(),
@@ -712,7 +722,7 @@ pub(crate) async fn build_acp() -> Result<
     ),
     String,
 > {
-    let cfg = crate::config::Config::load(&config_dir());
+    let cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
     build_acp_with(cfg, &EnvSecrets).await
 }
 
@@ -750,6 +760,7 @@ pub(crate) async fn build_acp_with(
     let mut warnings = std::mem::take(&mut scaffold.warnings);
     let info = acp_server_info(&scaffold, key_available, &mut warnings);
     let factory: crate::acp::SessionFactory = Box::new(move |spec| {
+        let current_cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
         // §S3.2 (TUI/ACP handshake trigger): the provider is process-wide
         // and shared for the ACP connection's lifetime, so every
         // session/new or session/load re-arms it. `Warmable`'s own
@@ -925,7 +936,7 @@ pub(crate) async fn build_acp_with(
         // the model too (it is the history's dialect). The entry copies
         // forward so this log is self-contained.
         let configured_spec = {
-            let (p, m) = selected_model(&crate::config::Config::load(&config_dir()), &EnvSecrets);
+            let (p, m) = selected_model(&current_cfg, &EnvSecrets);
             format!("{p}/{m}")
         };
         let mut running_spec = configured_spec.clone();
@@ -933,8 +944,7 @@ pub(crate) async fn build_acp_with(
         let mut model_notices: Vec<String> = Vec::new();
         if let Some(spec) = resumed.as_ref().and_then(|r| r.model.clone()) {
             if spec != configured_spec {
-                let cfg = crate::config::Config::load(&config_dir());
-                match resolve_switch(&cfg, &EnvSecrets, &spec) {
+                match resolve_switch(&current_cfg, &EnvSecrets, &spec) {
                     Ok((switch, mut switch_warnings)) => {
                         model_notices.append(&mut switch_warnings);
                         running_spec = switch.spec.clone();
@@ -1250,6 +1260,7 @@ pub async fn serve_main(
     worktree: Option<crate::tui::WorktreeArg>,
     resume: Option<String>,
 ) -> i32 {
+    crate::config::Config::load_or_refuse(&config_dir());
     let run = hotl_platform::Ipc::liveness(&hotl_platform::IPC, &id);
     let (mut served, _lease) = match serve_start(&id, name, worktree, resume.as_deref(), run).await
     {
@@ -1325,7 +1336,7 @@ async fn serve_open(
         }
     }
     let secrets = EnvSecrets;
-    let cfg = crate::config::Config::load(&config_dir());
+    let cfg = crate::config::Config::load(&config_dir()).map_err(|e| (2, e.to_string()))?;
     let (provider, model, key_source) = select_provider(&cfg, &secrets).map_err(|msg| (1, msg))?;
     // Read before `cfg` moves into the scaffold: a parked ask nobody answers
     // must not hold a detached session open forever (0059 T5).
@@ -1462,6 +1473,7 @@ async fn serve_resumed(
         handle: open.handle,
         prompt: None,
         ask_expiry: crate::config::Config::load(&config_dir())
+            .map_err(|e| (2, e.to_string()))?
             .behavior
             .ask_expiry(),
         client_write_timeout: crate::session_server::CLIENT_WRITE_TIMEOUT,
@@ -2403,7 +2415,7 @@ fn fallback_chain(
 /// `config.toml` and the environment at call time, like `reload_hook`.
 pub(crate) fn model_resolver() -> crate::acp::ModelResolver {
     Arc::new(|raw: &str| {
-        let cfg = crate::config::Config::load(&config_dir());
+        let cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
         resolve_switch(&cfg, &EnvSecrets, raw)
     })
 }
@@ -2430,6 +2442,7 @@ async fn run_session(
     worktree: Option<crate::tui::WorktreeArg>,
     no_worktree: bool,
     shell_trace: Option<PathBuf>,
+    cfg: crate::config::Config,
 ) -> i32 {
     // The worktree's cheap refusals (0065) before a provider is even selected.
     if let Some(arg) = &worktree {
@@ -2463,7 +2476,6 @@ async fn run_session(
         }
     }
     let secrets = EnvSecrets;
-    let cfg = crate::config::Config::load(&config_dir());
     let (provider, model, key_source) = match select_provider(&cfg, &secrets) {
         Ok(triple) => triple,
         Err(msg) => {
@@ -8217,7 +8229,7 @@ mod tests {
     fn config_from_toml(toml: &str) -> crate::config::Config {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
-        crate::config::Config::load(dir.path())
+        crate::config::Config::load(dir.path()).unwrap()
     }
 
     /// 0073 D5: on by default; `[provider] cache_warming = false` turns the

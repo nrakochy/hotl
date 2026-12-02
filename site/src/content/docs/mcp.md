@@ -23,7 +23,7 @@ args = ["--stdio"]                  # optional launch args
 description = "project documentation search"
 ```
 
-Add one `[[mcp]]` block per server. A malformed file is ignored **whole** (fail-closed) with a warning — no servers load until it parses.
+Add one `[[mcp]]` block per server. A `config.toml` that does not load stops hotl before it starts, with the line and the reason — fix it and run again.
 
 Two optional keys shape the server's process: `env = [["KEY", "value"], …]` overlays the inherited environment in order (a later duplicate wins), and `cwd = "/some/dir"` sets its working directory. Both are part of the trust fingerprint — a configured env can reach code execution through variables like `NODE_OPTIONS`, so changing either re-raises the approval screen exactly like changing `args`.
 

@@ -60,7 +60,7 @@ fn usage() -> i32 {
 /// servers with trust state, then load reports and a warning per
 /// registered git plugin whose managed checkout is missing.
 fn render_list(config_dir: &Path, data_dir: &Path) -> String {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load_or_refuse(config_dir);
     let (entries, warnings) = cfg.plugins.load(config_dir, data_dir);
     let store = TrustStore::load(config_dir);
     let workspace = hotl_tools::workspace_root();
@@ -181,7 +181,7 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
 /// registered-but-missing checkout is cloned; local-path sources are
 /// skipped with a note.
 fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load_or_refuse(config_dir);
     let mut lines = Vec::new();
     let mut matched = false;
     for (handle, source) in &cfg.plugins.sources {
@@ -366,7 +366,7 @@ mod tests {
         );
         // A dotted handle must round-trip as ONE key, not a nested table —
         // and the loader must see it again.
-        let cfg = crate::config::Config::load(dir.path());
+        let cfg = crate::config::Config::load(dir.path()).unwrap();
         assert!(cfg.plugins.sources.contains_key("acme.tools"), "{text}");
         let (entries, _) = cfg.plugins.load(dir.path(), dir.path());
         assert_eq!(entries.len(), 1, "{text}");

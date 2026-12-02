@@ -14,7 +14,7 @@ pub fn gc_main(args: &[String]) -> i32 {
     let flag_days = flag_value(args, "--days").and_then(|v| v.parse::<u64>().ok());
     let flag_keep = flag_value(args, "--keep").and_then(|v| v.parse::<usize>().ok());
 
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
     let policy = RetentionPolicy {
         max_age: flag_days
             .or(cfg.retention.max_age_days)
@@ -146,7 +146,9 @@ fn sweep_dead_sockets(dry_run: bool) -> usize {
 /// Automatic prune on startup when a policy is configured (best-effort, quiet).
 /// Called off the hot path; a configured policy means the owner opted in.
 pub fn auto_gc(config_dir: &std::path::Path) {
-    let cfg = crate::config::Config::load(config_dir);
+    let Ok(cfg) = crate::config::Config::load(config_dir) else {
+        return;
+    };
     let policy = RetentionPolicy {
         max_age: cfg
             .retention

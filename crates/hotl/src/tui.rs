@@ -41,7 +41,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         Ok(a) => a,
         Err(code) => return code,
     };
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
     // Prompt-history tail, loaded (and startup-compacted) before the screen is
     // taken; the store is handed to the loop to append each submitted prompt.
     // Startup-only on purpose — `/reload` does not re-read `[history]`.
@@ -52,7 +52,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     let first_run_hint = crate::setup::first_run_hint(&crate::agent::config_dir());
     // The same read `/reload` repeats. Warnings print as plain lines here,
     // before the alternate screen owns stdout; on reload they become notices.
-    let settings = client_settings();
+    let settings = client_settings(&cfg);
     for w in &settings.warnings {
         eprintln!("hotl: {w}");
     }
@@ -401,8 +401,7 @@ struct ClientSettings {
     warnings: Vec<String>,
 }
 
-fn client_settings() -> ClientSettings {
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+fn client_settings(cfg: &crate::config::Config) -> ClientSettings {
     // Same [settings.theme] table (and warning behavior) as `hotl watch`.
     let (watch_cfg, theme_warn) = watch_types::HotlConfig::load_with_warning();
     let (density, density_warn) = watch_cfg.settings.density();
@@ -799,7 +798,10 @@ async fn run_loop(
                 // at once — the theme flips while the rebuild is still in
                 // flight.
                 Cmd::ReloadSettings => {
-                    let s = client_settings();
+                    let Ok(cfg) = crate::config::Config::load(&crate::agent::config_dir()) else {
+                        continue;
+                    };
+                    let s = client_settings(&cfg);
                     palette = s.palette;
                     theme = s.theme;
                     state.theme_name = crate::theme_switch::active_name(&theme);

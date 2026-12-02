@@ -117,7 +117,7 @@ fn all_servers(config_dir: &Path, data_dir: &Path) -> Vec<ServerConfig> {
 /// `list` prints — a roster that silently lost its servers is the thing an
 /// owner most needs told.
 fn all_servers_reporting(config_dir: &Path, data_dir: &Path) -> (Vec<ServerConfig>, Vec<String>) {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load_or_refuse(config_dir);
     let (plugins, _) = cfg.plugins.load(config_dir, data_dir);
     crate::config::all_mcp_servers_reporting(&cfg, &plugins)
 }

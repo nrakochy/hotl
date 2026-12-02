@@ -583,7 +583,7 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
 /// `SessionConcurrency` takes for its own zero-limit case.
 fn resolve_blocking_threads() -> Option<usize> {
     let secrets = hotl_platform::EnvSecrets;
-    let cfg = crate::config::Config::load(&agent::config_dir());
+    let cfg = crate::config::Config::load(&agent::config_dir()).unwrap_or_default();
     let (_worker_threads, blocking_threads) = agent::layer_c_resolved(&secrets, &cfg.concurrency);
     blocking_threads.map(|n| n.max(1))
 }

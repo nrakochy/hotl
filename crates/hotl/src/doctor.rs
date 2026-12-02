@@ -74,8 +74,9 @@ pub fn doctor_main() -> i32 {
     let gateway = gateway_check(&rt);
     // Loaded once, here: every load re-runs the lint, and the containment floor
     // must be computed from the same rule set the sandbox section describes.
-    let (rules, rule_warnings) =
-        crate::agent::load_rules_reporting(&crate::config::Config::load(&config_dir));
+    let (rules, rule_warnings) = crate::agent::load_rules_reporting(
+        &crate::config::Config::load(&config_dir).unwrap_or_default(),
+    );
     let mut checks = vec![provider_check()];
     checks.extend(sandbox_check(&config_dir, &rules));
     checks.extend(egress_checks(&config_dir));
@@ -151,7 +152,7 @@ fn probe_line(base: &str, result: Result<u16, String>, auth: AuthMode) -> String
 }
 
 fn provider_check() -> Check {
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load(&crate::agent::config_dir()).unwrap_or_default();
     let auth = crate::agent::auth_mode(&cfg, &EnvSecrets).unwrap_or(AuthMode::ApiKey);
     match crate::agent::select_provider(&cfg, &EnvSecrets) {
         Ok((_, model, source)) => ok(format!(
@@ -163,7 +164,7 @@ fn provider_check() -> Check {
 }
 
 fn key_helper_check(rt: &tokio::runtime::Runtime) -> Check {
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load(&crate::agent::config_dir()).unwrap_or_default();
     let helper = EnvSecrets
         .get("HOTL_API_KEY_HELPER")
         .or_else(|| cfg.provider.api_key_helper.clone());
@@ -193,7 +194,7 @@ fn key_helper_check(rt: &tokio::runtime::Runtime) -> Check {
 }
 
 fn gateway_check(rt: &tokio::runtime::Runtime) -> Check {
-    let cfg = crate::config::Config::load(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load(&crate::agent::config_dir()).unwrap_or_default();
     // Provider-aware: whichever provider is active, probe the endpoint it
     // will actually use. `None` means a direct connection to the vendor.
     let Some(base) = crate::agent::active_endpoint(&cfg, &EnvSecrets) else {
@@ -298,7 +299,7 @@ fn unprojectable_block(containment: &hotl_tools::rules::Containment) -> String {
 /// the same order agent startup uses — so the verdict certifies the widened
 /// floor, and each refused/dubious entry gets its own warn line.
 fn sandbox_check(config_dir: &Path, rules: &hotl_tools::rules::Rules) -> Vec<Check> {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     // `rules` came from the same `load_rules` agent startup uses, admin tier
     // included: `doctor` computing its own weaker rule set would have it
     // confidently describing a containment floor nobody has (plan 0025
@@ -393,7 +394,7 @@ fn sandbox_check(config_dir: &Path, rules: &hotl_tools::rules::Rules) -> Vec<Che
 /// Reads the config rather than `egress_state()`: resolving the state starts
 /// the filtering proxy, and `doctor` reports posture, it does not open sockets.
 fn egress_checks(config_dir: &Path) -> Vec<Check> {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     let (policy, warning) = cfg.network.egress_policy();
     let mut checks: Vec<Check> = Vec::new();
     if let Some(warning) = warning {
@@ -457,7 +458,7 @@ fn config_check(config_dir: &Path) -> Check {
 }
 
 fn permissions_check(config_dir: &Path) -> Check {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     let resolved = cfg.permissions.resolve(
         std::env::var("HOTL_PERMISSIONS").ok().as_deref(),
         std::env::var("HOTL_PLAN").ok().as_deref(),
@@ -494,7 +495,7 @@ fn permissions_check(config_dir: &Path) -> Check {
 /// match and `lint_containment` adds the ones the kernel cannot reach; a lint
 /// line nobody prints is a rule that fails silently, which is the shape of T1-7.
 fn rules_check(config_dir: &Path, rule_warnings: Vec<String>) -> Vec<Check> {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     let mut checks = match cfg.rules_toml() {
         None => vec![ok("allow rules: none (every gated tool call asks)".into())],
         Some(t) => match hotl_tools::rules::Rules::from_toml(&t) {
@@ -524,7 +525,9 @@ fn rules_check(config_dir: &Path, rule_warnings: Vec<String>) -> Vec<Check> {
 /// `TrustStore::load`, which drops them, so a corrupt file would otherwise show
 /// up only as an unexplained wave of re-prompts.
 fn mcp_check(config_dir: &Path) -> Vec<Check> {
-    let servers = crate::config::Config::load(config_dir).mcp_servers();
+    let servers = crate::config::Config::load(config_dir)
+        .unwrap_or_default()
+        .mcp_servers();
     let (store, warnings) = hotl_mcp::trust::TrustStore::load_reporting(config_dir);
     let mut checks: Vec<Check> = warnings
         .into_iter()
@@ -662,7 +665,7 @@ fn sessions_check(sessions_dir: &Path) -> Check {
 
 /// The dial, the per-user file and the project file for this cwd (0069).
 fn memory_check(config_dir: &Path, cwd: &Path) -> Check {
-    let cfg = crate::config::Config::load(config_dir);
+    let cfg = crate::config::Config::load(config_dir).unwrap_or_default();
     let mode = match cfg.memory.mode() {
         Ok(m) => m,
         Err(w) => return warn(format!("memory: {w}")),

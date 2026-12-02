@@ -12,7 +12,7 @@
 //! legacy standalone file (`permissions.toml`, `mcp.toml`, `hooks.toml`) is
 //! read as a fallback so no one's setup breaks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hotl_provider::effort::EFFORT_LEVELS;
 use hotl_provider::{Effort, EffortSchedule};
@@ -1349,25 +1349,54 @@ fn risky_root(p: &Path) -> Option<&'static str> {
         .copied()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} could not be loaded, so hotl did not start.\n{}\nFix the file and run again. `hotl doctor` checks it without starting a session.",
+            self.path.display(),
+            self.message.trim_end()
+        )
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
 impl Config {
-    /// Load `config.toml`; a malformed file warns and yields defaults
-    /// (fail-closed: a typo never silently changes a setting).
-    pub fn load(config_dir: &Path) -> Self {
+    pub fn load(config_dir: &Path) -> Result<Self, ConfigError> {
         let path = config_dir.join("config.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        match text.parse::<toml::Value>() {
-            Ok(raw) => {
-                // Parse the typed settings from the same source string (no
-                // deep clone of the raw document just to deserialize it).
-                let mut cfg: Config = toml::from_str(&text).unwrap_or_default();
-                cfg.raw = Some(raw);
-                cfg
-            }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => {
-                eprintln!("hotl: config.toml ignored (parse error): {e}");
-                Self::default()
+                return Err(ConfigError {
+                    path,
+                    message: format!("cannot read the file: {e}"),
+                })
+            }
+        };
+        let fail = |e: toml::de::Error| ConfigError {
+            path: path.clone(),
+            message: e.to_string(),
+        };
+        let raw = text.parse::<toml::Value>().map_err(fail)?;
+        let mut cfg: Config = toml::from_str(&text).map_err(fail)?;
+        cfg.raw = Some(raw);
+        Ok(cfg)
+    }
+
+    pub fn load_or_refuse(config_dir: &Path) -> Self {
+        match Self::load(config_dir) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("hotl: {e}");
+                std::process::exit(2);
             }
         }
     }
@@ -1542,7 +1571,7 @@ mod tests {
     fn cfg_with(toml: &str) -> Config {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
-        Config::load(dir.path())
+        Config::load(dir.path()).unwrap()
     }
 
     #[test]
@@ -2546,7 +2575,7 @@ path_prefix = "/Volumes/secrets"
             ),
         )
         .unwrap();
-        let cfg = Config::load(&config_dir);
+        let cfg = Config::load(&config_dir).unwrap();
         let data_dir = scratch.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         // Both call sites build their rules the same way; the point of the test
@@ -2985,7 +3014,7 @@ path_prefix = "/Volumes/secrets"
         )
         .unwrap();
 
-        let cfg = Config::load(&config_dir);
+        let cfg = Config::load(&config_dir).unwrap();
         let (entries, warnings) = cfg.plugins.load(&config_dir, &data_dir);
         let names: Vec<(&str, &str)> = entries
             .iter()
@@ -3052,7 +3081,7 @@ path_prefix = "/Volumes/secrets"
             format!("[plugins.sources]\nacme = {}\n", toml_path(&root)),
         )
         .unwrap();
-        let cfg = Config::load(&config_dir);
+        let cfg = Config::load(&config_dir).unwrap();
         let (entries, warnings) = cfg.plugins.load(&config_dir, &data_dir);
         assert!(warnings.is_empty(), "{warnings:?}");
         let (servers, mcp_warnings) = all_mcp_servers_reporting(&cfg, &entries);
@@ -3086,7 +3115,7 @@ path_prefix = "/Volumes/secrets"
         )
         .unwrap();
 
-        let cfg = Config::load(&config_dir);
+        let cfg = Config::load(&config_dir).unwrap();
         let (entries, _) = cfg.plugins.load(&config_dir, &data_dir);
         let servers = all_mcp_servers(&cfg, &entries);
         let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
@@ -3128,9 +3157,58 @@ path_prefix = "/Volumes/secrets"
         }
     }
 
+    fn load_text(toml: &str) -> Result<Config, ConfigError> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+        Config::load(dir.path())
+    }
+
+    #[test]
+    fn a_wrong_typed_value_is_an_error_not_defaults() {
+        let err = load_text("[permissions]\nmode = \"ask\"\n[behavior]\nmax_turns = \"5\"\n")
+            .expect_err("a string where a number belongs is an error");
+        assert!(err.message.contains("max_turns"), "{}", err.message);
+        assert!(err.message.contains("line 4"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_syntax_error_is_an_error_not_defaults() {
+        let err = load_text("[provider]\nmodel = \"claude\n").expect_err("an unclosed string");
+        assert!(err.message.contains("line 2"), "{}", err.message);
+    }
+
+    #[test]
+    fn an_unreadable_path_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("config.toml")).unwrap();
+        let err = Config::load(dir.path()).expect_err("a directory is not a file");
+        assert!(
+            err.message.contains("cannot read the file"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn a_missing_file_loads_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load(dir.path()).expect("no file is defaults");
+        assert!(cfg.permissions.mode.is_none());
+    }
+
+    #[test]
+    fn the_error_text_names_the_file_and_says_nothing_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[behavior]\nmax_turns = \"5\"\n").unwrap();
+        let text = Config::load(dir.path()).unwrap_err().to_string();
+        assert!(text.starts_with(&path.display().to_string()), "{text}");
+        assert!(text.contains("did not start"), "{text}");
+    }
+
     #[test]
     fn empty_or_absent_config_is_defaults_and_none_sections() {
-        let cfg = Config::load(std::path::Path::new("/no/such/dir"));
+        let cfg = Config::load(std::path::Path::new("/no/such/dir")).unwrap();
         assert!(cfg.provider.model.is_none());
         assert!(
             cfg.rules_toml().is_none() && cfg.mcp_toml().is_none() && cfg.hooks_toml().is_none()

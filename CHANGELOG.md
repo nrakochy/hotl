@@ -8,6 +8,11 @@ semver promise of their own.
 
 ### Fixed
 
+- A `config.toml` that cannot be read, has a syntax error, or has a value of
+  the wrong type now stops hotl before it starts, with the file, the line and
+  the reason, and exit code 2. Before this, hotl ran on its defaults, so a
+  typo could silently drop a setting such as `mode = "ask"`. `hotl doctor`
+  and `hotl setup` still run while the file is broken.
 - Models on an OpenAI-compatible endpoint that send their thinking as text
   (DeepSeek, GLM, Kimi, Qwen and similar) no longer lose it between tool
   calls. hotl now shows that thinking as it streams, keeps it in the session

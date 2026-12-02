@@ -1,0 +1,104 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const WRONG_TYPED: &str = "[permissions]\nmode = \"ask\"\n[behavior]\nmax_turns = \"5\"\n";
+const REFUSAL: &str = "could not be loaded";
+
+struct Home {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Home {
+    fn with_config(text: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        for sub in ["home", "xdg-config/hotl", "xdg-data", "xdg-runtime", "work"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        std::fs::write(root.join("xdg-config/hotl/config.toml"), text).unwrap();
+        Home { _dir: dir, root }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.root.join("xdg-data")
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hotl"));
+        cmd.args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.join("home"))
+            .env("XDG_CONFIG_HOME", self.root.join("xdg-config"))
+            .env("XDG_DATA_HOME", self.data())
+            .env("XDG_RUNTIME_DIR", self.root.join("xdg-runtime"))
+            .current_dir(self.root.join("work"))
+            .stdin(Stdio::null());
+        cmd.output().expect("hotl runs")
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn headless_refuses_a_config_with_a_wrong_typed_value() {
+    let home = Home::with_config(WRONG_TYPED);
+    let out = home.run(&["-p", "hi"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(REFUSAL), "{stderr}");
+    assert!(stderr.contains("max_turns"), "{stderr}");
+    assert_eq!(stderr.matches(REFUSAL).count(), 1, "{stderr}");
+    let sessions = files_under(&home.data().join("hotl/sessions"));
+    assert!(sessions.is_empty(), "{sessions:?}");
+}
+
+#[test]
+fn bg_refuses_a_broken_config_before_starting_a_server() {
+    let home = Home::with_config(WRONG_TYPED);
+    let out = home.run(&["bg", "hi"]);
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(!stdout.contains("started background session"), "{stdout}");
+    assert!(stderr.contains(REFUSAL), "{stderr}");
+}
+
+#[test]
+fn gc_refuses_a_broken_config() {
+    let home = Home::with_config(WRONG_TYPED);
+    let out = home.run(&["gc"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(REFUSAL), "{stderr}");
+}
+
+#[test]
+fn setup_and_doctor_still_run_with_a_broken_config() {
+    let home = Home::with_config(WRONG_TYPED);
+    for args in [&["setup"][..], &["doctor"][..]] {
+        let out = home.run(args);
+        let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(out.status.code().is_some(), "{args:?}: {all}");
+        assert!(!all.contains(REFUSAL), "{args:?}: {all}");
+    }
+}

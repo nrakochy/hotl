@@ -95,7 +95,7 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `config.toml ignored (parse error)` | Malformed `config.toml`. | Fix the TOML; a bad file is ignored wholesale (fail-closed), so no servers load until it parses. |
+| `… config.toml could not be loaded, so hotl did not start.` | `config.toml` has a syntax error, a value of the wrong type (`max_turns = "5"` where a number belongs), or cannot be read. hotl exits with code 2 rather than run on defaults. | Fix the line the message names and run again. `hotl doctor` and `hotl setup` still run while the file is broken. |
 | First `mcp` use shows a `PROTECTED PATH`-style screen with a hash | First use of that server (or its binary changed). | Expected — approving runs that binary and lets its output into context. Verify the path/hash, then approve. |
 | MCP call returns `… timed out after 30s` | The server didn't respond. | Check the server runs standalone; hotl won't hang on it. |
 
