@@ -3,7 +3,7 @@
 //! The hard stop lives elsewhere: `turn::detect_doom_loop` ends a turn when a
 //! block of calls repeats three times with identical results. These are the
 //! softer signals it deliberately does not catch — a failure repeated twice, a
-//! two-call cycle whose results keep changing, one file edited over and over —
+//! two-call cycle whose results keep changing, edits to one file that keep failing —
 //! and each fires **once per turn per signature**, so a model that ignores the
 //! nudge is not nagged into a second problem.
 //!
@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// Identical failures in a row before the streak is named. Two: the first
 /// retry is legitimate, the second is a pattern.
 const ERROR_STREAK: usize = 2;
-/// Edits to one file in a turn before the churn is named.
-const FILE_CHURN: u32 = 4;
+/// Failed edits to one file in a turn before the churn is named.
+const FAILED_EDITS: u32 = 3;
 /// Calls the cycle detector looks back over — one A-B-A-B period.
 const CYCLE_WINDOW: usize = 4;
 
@@ -61,7 +61,7 @@ fn hash_of<T: std::hash::Hash>(v: T) -> u64 {
 }
 
 /// Per-turn detector state: what has already been said, the trailing call
-/// window, and the turn's per-file edit counts.
+/// window, and the turn's per-file failed-edit counts.
 #[derive(Debug, Default)]
 pub(crate) struct Detectors {
     seen: HashSet<(Kind, u64)>,
@@ -75,16 +75,16 @@ impl Detectors {
     pub(crate) fn observe(&mut self, calls: &[Call]) -> Vec<String> {
         let mut out = Vec::new();
         for call in calls {
-            if let Some(file) = &call.target {
+            if let Some(file) = call.target.as_ref().filter(|_| call.is_error) {
                 let n = {
                     let slot = self.churn.entry(file.clone()).or_insert(0);
                     *slot += 1;
                     *slot
                 };
-                if n >= FILE_CHURN && self.fires(Kind::Churn, hash_of(file)) {
+                if n >= FAILED_EDITS && self.fires(Kind::Churn, hash_of(file)) {
                     out.push(format!(
-                        "You have edited {file} {n} times this turn. Reconsider the \
-                         approach before the next edit."
+                        "{n} edits to {file} have failed this turn. Read the file \
+                         again before the next edit."
                     ));
                 }
             }
@@ -241,23 +241,48 @@ mod tests {
         assert!(out.is_empty(), "identical results are a hard stop: {out:?}");
     }
 
+    fn failed_edit(file: &str, n: u64) -> Call {
+        Call {
+            is_error: true,
+            ..edit(file, n)
+        }
+    }
+
     #[test]
-    fn file_churn_fires_at_four_edits() {
+    fn successful_edits_to_one_file_never_fire() {
         let mut d = Detectors::default();
-        for n in 0..3 {
+        for n in 0..12 {
             assert!(d.observe(&[edit("a.rs", n)]).is_empty(), "edit {n}");
         }
-        let out = d.observe(&[edit("a.rs", 3)]);
-        assert_eq!(out.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn three_failed_edits_to_one_file_fire_once() {
+        let mut d = Detectors::default();
+        assert!(d.observe(&[failed_edit("a.rs", 0)]).is_empty());
+        assert!(d.observe(&[edit("a.rs", 1)]).is_empty());
+        assert!(d.observe(&[failed_edit("a.rs", 2)]).is_empty());
+        let out = d.observe(&[failed_edit("a.rs", 3)]);
         assert_eq!(
-            out[0],
-            "You have edited a.rs 4 times this turn. Reconsider the approach before the next edit."
+            out,
+            ["3 edits to a.rs have failed this turn. Read the file again before the next edit."]
         );
-        // A fifth edit says nothing more; a different file counts separately.
-        assert!(d.observe(&[edit("a.rs", 4)]).is_empty());
-        for n in 0..3 {
-            assert!(d.observe(&[edit("b.rs", n)]).is_empty());
+        assert!(d.observe(&[failed_edit("a.rs", 4)]).is_empty());
+        for n in 0..2 {
+            assert!(d.observe(&[failed_edit("b.rs", n)]).is_empty());
         }
-        assert_eq!(d.observe(&[edit("b.rs", 3)]).len(), 1);
+        assert_eq!(d.observe(&[failed_edit("b.rs", 2)]).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_call_that_edits_no_file_is_not_churn() {
+        let mut d = Detectors::default();
+        for n in 0..4 {
+            let out = d.observe(&[call("bash", n, n, true)]);
+            assert!(
+                out.iter().all(|r| !r.contains("have failed this turn")),
+                "{out:?}"
+            );
+        }
     }
 }

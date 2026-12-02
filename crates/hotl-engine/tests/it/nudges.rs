@@ -137,13 +137,13 @@ async fn an_alternating_pair_whose_results_keep_changing_is_named() {
 }
 
 #[tokio::test]
-async fn four_edits_to_one_file_in_a_turn_are_named_once() {
+async fn many_successful_edits_to_one_file_earn_no_reminder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("churn.txt");
     std::fs::write(&file, "v0").expect("fixture");
     let path = file.to_str().expect("utf8").to_string();
     let mut scripts = Vec::new();
-    for n in 0..5 {
+    for n in 0..6 {
         scripts.push(ScriptedProvider::tool_call(
             &format!("w{n}"),
             "write",
@@ -154,15 +154,33 @@ async fn four_edits_to_one_file_in_a_turn_are_named_once() {
     let provider = Arc::new(ScriptedProvider::new(scripts));
     let mut handle = session(Arc::clone(&provider), dir.path());
     run(&mut handle).await;
-    let hits = matching(&provider, "times this turn");
-    assert_eq!(
-        hits.len(),
-        1,
-        "one churn reminder, not one per edit: {hits:?}"
-    );
-    assert!(hits[0].contains("4 times this turn"), "{hits:?}");
+    let hits = matching(&provider, "this turn");
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[tokio::test]
+async fn three_failed_edits_to_one_file_are_named_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("churn.txt");
+    std::fs::write(&file, "v0").expect("fixture");
+    let path = file.to_str().expect("utf8").to_string();
+    let mut scripts = Vec::new();
+    for n in 0..4 {
+        scripts.push(ScriptedProvider::tool_call(
+            &format!("e{n}"),
+            "edit",
+            json!({"path": path, "old_string": format!("absent {n}"), "new_string": "x"}),
+        ));
+    }
+    scripts.push(ScriptedProvider::text_reply("done"));
+    let provider = Arc::new(ScriptedProvider::new(scripts));
+    let mut handle = session(Arc::clone(&provider), dir.path());
+    run(&mut handle).await;
+    let hits = matching(&provider, "have failed this turn");
+    assert_eq!(hits.len(), 1, "one reminder, not one per edit: {hits:?}");
+    assert!(hits[0].contains("3 edits to"), "{hits:?}");
     assert!(
-        hits[0].contains("Reconsider the approach before the next edit."),
+        hits[0].contains("Read the file again before the next edit."),
         "{hits:?}"
     );
 }
@@ -188,7 +206,7 @@ async fn a_productive_turn_earns_no_nudge() {
         .filter(|r| {
             r.contains("failed the same way")
                 || r.contains("alternating between")
-                || r.contains("times this turn")
+                || r.contains("have failed this turn")
         })
         .collect();
     assert!(noise.is_empty(), "{noise:?}");
