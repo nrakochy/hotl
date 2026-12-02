@@ -1019,6 +1019,27 @@ pub(crate) fn result_snippet(updated: &str, splice_start: usize, splice_end: usi
     out
 }
 
+const NOT_FOUND_MAX_LINES: usize = 20;
+
+pub(crate) fn not_found(path: &str, content: &str, old: &str) -> String {
+    let head =
+        format!("`old_string` was not found in `{path}` (even with whitespace-tolerant matching).");
+    let Some(anchor) = crate::matcher::nearest_line(content, old) else {
+        return format!("{head} Read the file and copy the exact text.");
+    };
+    let from = anchor.saturating_sub(SNIPPET_CONTEXT_LINES);
+    let span = (old.lines().count() + 2 * SNIPPET_CONTEXT_LINES).min(NOT_FOUND_MAX_LINES);
+    let mut out = format!(
+        "{head} Line {} is the closest match; the file reads:\n",
+        anchor + 1
+    );
+    for (i, line) in content.lines().enumerate().skip(from).take(span) {
+        out.push_str(&format!("{:>6} {line}\n", i + 1));
+    }
+    out.push_str("Copy the exact text from these lines.");
+    out
+}
+
 async fn edit_with_hook(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
@@ -1041,10 +1062,7 @@ async fn edit_with_hook(
     let target = write_target(root, extras, path);
     let content = read_guarded_to_string(root, &target, path)?;
     match crate::matcher::find(&content, old) {
-        crate::matcher::Match::None => Err(ToolOutcome::err(format!(
-            "`old_string` was not found in `{path}` (even with whitespace-tolerant matching). \
-             Read the file and copy the exact text."
-        ))),
+        crate::matcher::Match::None => Err(ToolOutcome::err(not_found(path, &content, old))),
         crate::matcher::Match::Ambiguous(n) => Err(ToolOutcome::err(format!(
             "`old_string` matches {n} places in `{path}`. Add surrounding lines so it matches exactly once."
         ))),
@@ -3478,6 +3496,48 @@ mod tests {
         );
         // The external change survives intact — the edit did not clobber it.
         assert_eq!(std::fs::read_to_string(&p).unwrap(), external);
+    }
+
+    #[test]
+    fn a_missed_edit_shows_the_lines_the_file_really_has() {
+        let content = "const (\n\tOpBinaryOp // Binary operation\n\tOpSuspend  // Suspend VM\n\tOpDup      // Duplicate\n)\n\nvar x = 1\n";
+        let old = "\tOpBinaryOp // Binary operation\n\tOpSuspend  // Suspend VM\n\tOpIndexExists // gone\n)";
+        let msg = not_found("opcodes.go", content, old);
+        assert!(
+            msg.starts_with("`old_string` was not found in `opcodes.go`"),
+            "{msg}"
+        );
+        assert!(msg.contains("Line 2 is the closest match"), "{msg}");
+        assert!(msg.contains("     1 const (\n"), "{msg}");
+        assert!(msg.contains("     4 \tOpDup      // Duplicate\n"), "{msg}");
+        assert!(
+            msg.ends_with("Copy the exact text from these lines."),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_missed_edit_with_no_line_in_common_keeps_the_short_message() {
+        let msg = not_found("a.rs", "fn a() {}\n", "nothing alike");
+        assert_eq!(
+            msg,
+            "`old_string` was not found in `a.rs` (even with whitespace-tolerant matching). Read the file and copy the exact text."
+        );
+    }
+
+    #[test]
+    fn a_missed_edit_caps_the_lines_it_shows() {
+        let content: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let old: String = (50..150)
+            .map(|i| format!("line {i} changed\n"))
+            .collect::<String>()
+            + "line 60";
+        let msg = not_found("big.txt", &content, &old);
+        assert_eq!(
+            msg.lines().filter(|l| l.contains(" line ")).count(),
+            20,
+            "{msg}"
+        );
     }
 
     #[tokio::test]

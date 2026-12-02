@@ -169,6 +169,28 @@ fn indent_map(old_raw: &[&str], window: &[(&str, usize, usize)]) -> Reindent {
 }
 
 /// (line text, byte start, byte end) — end excludes the newline.
+pub fn nearest_line(content: &str, old: &str) -> Option<usize> {
+    let file: Vec<String> = content.lines().map(collapse_ws).collect();
+    let hits = |wanted: &str| -> Vec<usize> {
+        file.iter()
+            .enumerate()
+            .filter(|(_, line)| line.as_str() == wanted)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let wanted: Vec<String> = old
+        .lines()
+        .map(collapse_ws)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let found: Vec<Vec<usize>> = wanted.iter().map(|w| hits(w)).collect();
+    found
+        .iter()
+        .find(|h| h.len() == 1)
+        .or_else(|| found.iter().find(|h| !h.is_empty()))
+        .map(|h| h[0])
+}
+
 fn lines_with_spans(content: &str) -> Vec<(&str, usize, usize)> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -191,6 +213,27 @@ fn collapse_ws(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_line_prefers_a_line_that_occurs_once() {
+        let content = "}\nfn a() {\n    one();\n}\nfn b() {\n    two();\n}\n";
+        assert_eq!(nearest_line(content, "}\nfn b() {\n    three();"), Some(4));
+    }
+
+    #[test]
+    fn nearest_line_ignores_whitespace_and_blank_lines() {
+        let content = "a\n\tOpSuspend   // Suspend VM\nb\n";
+        assert_eq!(
+            nearest_line(content, "\n  OpSuspend // Suspend VM\n  OpGone\n"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn nearest_line_falls_back_to_a_repeated_line_and_to_none() {
+        assert_eq!(nearest_line("x\n}\n}\n", "}\nmissing"), Some(1));
+        assert_eq!(nearest_line("x\ny\n", "missing\n\n"), None);
+    }
 
     fn unique(content: &str, old: &str) -> (usize, usize, bool) {
         match find(content, old) {
