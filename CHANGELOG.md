@@ -6,6 +6,23 @@ semver promise of their own.
 
 ## [Unreleased]
 
+### Added
+
+- `HOTL_SANDBOX=container-sandbox`, or `--sandbox container-sandbox`, tells
+  hotl that a disposable container is the sandbox. In bypass mode, shell
+  commands then run with no kernel sandbox, so headless hotl works on hosts
+  where the sandbox cannot start (older Linux kernels, some container
+  runtimes, CI). It cannot be set from `config.toml`. It is ignored outside
+  bypass mode, and refused in a security-enforced build, when an
+  administrator's rules file is present, or together with a network
+  restriction. Do not use it on your own machine.
+
+### Changed
+
+- A headless run on a host with no kernel sandbox now says at start that
+  shell commands will be refused, and the model is told to stop retrying
+  them instead of looping.
+
 ## [0.35.0] - 2026-11-23
 
 ### Added
