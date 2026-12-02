@@ -38,6 +38,43 @@ pub enum SandboxStatus {
     Unavailable(String),
     /// Explicitly disabled via HOTL_SANDBOX=off.
     Disabled,
+    ContainerSandbox,
+}
+
+pub const CONTAINER_SANDBOX_VALUE: &str = "container-sandbox";
+
+static CONTAINER_SANDBOX: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+pub fn init_container_sandbox() {
+    let _ = CONTAINER_SANDBOX.set(());
+}
+
+pub fn container_sandbox() -> bool {
+    CONTAINER_SANDBOX.get().is_some()
+}
+
+const CONTAINER_MARKER_FILES: &[&str] = &["/.dockerenv", "/run/.containerenv"];
+const CONTAINER_CGROUP_WORDS: &[&str] = &["docker", "kubepods", "containerd", "lxc", "podman"];
+const CONTAINER_DAEMON_SOCKETS: &[&str] = &[
+    "/var/run/docker.sock",
+    "/run/docker.sock",
+    "/run/podman/podman.sock",
+    "/run/containerd/containerd.sock",
+    "/run/crio/crio.sock",
+];
+
+pub fn container_signs(exists: impl Fn(&std::path::Path) -> bool, cgroup: &str) -> bool {
+    CONTAINER_MARKER_FILES
+        .iter()
+        .any(|p| exists(std::path::Path::new(p)))
+        || CONTAINER_CGROUP_WORDS.iter().any(|w| cgroup.contains(w))
+}
+
+pub fn container_daemon_socket(exists: impl Fn(&std::path::Path) -> bool) -> Option<&'static str> {
+    CONTAINER_DAEMON_SOCKETS
+        .iter()
+        .copied()
+        .find(|p| exists(std::path::Path::new(p)))
 }
 
 /// Whether the container/orchestrator daemon socket class is reachable from a
@@ -91,6 +128,7 @@ impl SandboxStatus {
             }
             SandboxStatus::Unavailable(_) => "UNSANDBOXED".to_string(),
             SandboxStatus::Disabled => "UNSANDBOXED(by HOTL_SANDBOX=off)".to_string(),
+            SandboxStatus::ContainerSandbox => CONTAINER_SANDBOX_VALUE.to_string(),
         }
     }
 }
@@ -339,7 +377,17 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// `doctor.rs`, `shell_hooks.rs` and `agent.rs` all call this directly.
 pub fn probe() -> SandboxStatus {
     static STATUS: std::sync::OnceLock<SandboxStatus> = std::sync::OnceLock::new();
-    STATUS.get_or_init(probe_uncached).clone()
+    status_with(container_sandbox(), || {
+        STATUS.get_or_init(probe_uncached).clone()
+    })
+}
+
+fn status_with(container: bool, probed: impl FnOnce() -> SandboxStatus) -> SandboxStatus {
+    if container {
+        SandboxStatus::ContainerSandbox
+    } else {
+        probed()
+    }
 }
 
 fn probe_uncached() -> SandboxStatus {
@@ -1504,6 +1552,39 @@ mod env_tests {
             }
             None => assert_eq!(value, format!("http://127.0.0.1:{port}")),
         }
+    }
+
+    #[test]
+    fn container_sandbox_spawns_the_plain_shell_and_says_so() {
+        let cmd = build_command("true", &SandboxStatus::ContainerSandbox, &EgressState::Open);
+        let shell = crate::shell::resolve_shell()
+            .map(|s| s.path.clone())
+            .unwrap_or_else(|_| PathBuf::from("sh"));
+        assert_eq!(cmd.as_std().get_program(), shell.as_os_str());
+        assert_eq!(SandboxStatus::ContainerSandbox.label(), "container-sandbox");
+    }
+
+    #[test]
+    fn container_sandbox_outranks_a_probe_that_already_ran() {
+        let enforced = || SandboxStatus::Enforced("landlock");
+        assert_eq!(status_with(true, enforced), SandboxStatus::ContainerSandbox);
+        assert_eq!(status_with(false, enforced), enforced());
+    }
+
+    #[test]
+    fn container_signs_come_from_marker_files_or_the_cgroup() {
+        let none = |_: &std::path::Path| false;
+        assert!(!container_signs(none, "0::/init.scope\n"));
+        assert!(container_signs(none, "0::/docker/abc\n"));
+        assert!(container_signs(
+            |p| p == std::path::Path::new("/.dockerenv"),
+            ""
+        ));
+        assert_eq!(container_daemon_socket(none), None);
+        assert_eq!(
+            container_daemon_socket(|p| p == std::path::Path::new("/run/docker.sock")),
+            Some("/run/docker.sock")
+        );
     }
 
     #[test]

@@ -214,6 +214,22 @@ At startup hotl spawns one throwaway sandboxed process that tries to write a fil
 
 It costs one process spawn per session, capped at two seconds. The probe file is uniquely named and deleted on every path, including the one where it leaks. If neither `/var/tmp` nor `$HOME` is writable, point `HOTL_SANDBOX_PROBE_DIR` at somewhere that is — outside your working directory, outside `TMPDIR`, and outside every `[sandbox].writable` entry, or it proves nothing.
 
+### Running in a container or CI (`container-sandbox`)
+
+A headless run has nobody to answer an ask. So on a host where the kernel sandbox cannot start (Linux kernels older than 6.2, some container runtimes, native Windows), a headless hotl refuses every shell command, and says so on stderr at start.
+
+If hotl is running inside a disposable container, you can tell it the container is the sandbox:
+
+```sh
+HOTL_SANDBOX=container-sandbox HOTL_PERMISSIONS=bypass hotl -p "..."
+# or
+hotl -p "..." --sandbox container-sandbox
+```
+
+In this state hotl applies no kernel sandbox of its own and shell commands can write anywhere in the container. It only works in bypass mode, it cannot be set from `config.toml`, and it cannot be combined with a `[network]` egress restriction.
+
+A container protects the machine outside it. It does not protect what you mount into it, the secrets inside it, or the network. Do not use this on your own machine. [SECURITY.md](https://github.com/nrakochy/hotl/blob/master/docs/SECURITY.md) has the full list.
+
 ### Widening the floor deliberately (`[sandbox].writable`)
 
 Some tools keep their caches outside the workspace — bazel writes `~/Library/Caches/bazel` and `~/.bazel_disk_cache`, ccache has `~/.ccache` — and the default floor refuses those writes. `[sandbox].writable` in `config.toml` re-allows the directories you name, for everything that runs under the floor: `bash`, `grep`, post-edit diagnostics, and shell hooks. Full syntax and validation rules: [configuration.md](../configuration/#sandbox-write-floor-sandbox).

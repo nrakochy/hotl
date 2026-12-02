@@ -103,6 +103,7 @@ impl PermissionMode {
 pub struct CallFacts {
     /// The kernel sandbox floor is live. Bash allow-rules need it.
     pub sandbox_enforced: bool,
+    pub container_sandbox: bool,
     /// The protected class, if any — see [`Rules::evaluate`] for the
     /// per-mode floor it selects.
     pub protected: Option<crate::ProtectedClass>,
@@ -469,7 +470,9 @@ impl Rules {
         // Lowest-precedence tier: mode=bypass is YOLO as a policy point in the
         // same pipeline, not a separate code path. Bash keeps the sandbox
         // gate; the protected carve-out already returned above.
-        if mode == PermissionMode::Bypass && (tool != "bash" || facts.sandbox_enforced) {
+        if mode == PermissionMode::Bypass
+            && (tool != "bash" || facts.sandbox_enforced || facts.container_sandbox)
+        {
             return Verdict::Auto {
                 rule: "permissions.mode=bypass".into(),
             };
@@ -1312,6 +1315,7 @@ mod tests {
     fn facts(sandbox_enforced: bool, protected: bool, read_only: bool) -> CallFacts {
         CallFacts {
             sandbox_enforced,
+            container_sandbox: false,
             protected: protected.then_some(crate::ProtectedClass::ExecuteLater),
             read_only,
             edits_files: false,
@@ -1747,6 +1751,72 @@ path_prefix = "src/"
             !denied("echo hello | tr a-z A-Z"),
             "an ordinary pipeline that hides no shell must still run"
         );
+    }
+
+    #[test]
+    fn container_sandbox_lets_bypass_run_bash_without_the_kernel_floor() {
+        let r = rules();
+        let bash = serde_json::json!({"command": "apt-get install -y jq"});
+        let contained = CallFacts {
+            container_sandbox: true,
+            ..facts(false, false, false)
+        };
+        assert!(matches!(
+            r.evaluate(PermissionMode::Bypass, false, "bash", &bash, contained),
+            Verdict::Auto { .. }
+        ));
+        assert!(matches!(
+            r.evaluate(
+                PermissionMode::Bypass,
+                false,
+                "bash",
+                &bash,
+                facts(false, false, false)
+            ),
+            Verdict::Ask
+        ));
+        assert!(matches!(
+            r.evaluate(PermissionMode::Ask, false, "bash", &bash, contained),
+            Verdict::Ask
+        ));
+        assert!(!matches!(
+            r.evaluate(PermissionMode::DontAsk, false, "bash", &bash, contained),
+            Verdict::Auto { .. }
+        ));
+    }
+
+    #[test]
+    fn container_sandbox_does_not_revive_bash_allow_rules_or_lift_the_protected_floor() {
+        let r = rules();
+        let contained = CallFacts {
+            container_sandbox: true,
+            ..facts(false, false, false)
+        };
+        assert!(matches!(
+            r.evaluate(
+                PermissionMode::Ask,
+                false,
+                "bash",
+                &serde_json::json!({"command": "cargo test"}),
+                contained
+            ),
+            Verdict::Ask
+        ));
+        let outside = CallFacts {
+            container_sandbox: true,
+            protected: Some(crate::ProtectedClass::OutsideWrite),
+            ..facts(false, false, false)
+        };
+        assert!(matches!(
+            r.evaluate(
+                PermissionMode::Bypass,
+                false,
+                "write",
+                &serde_json::json!({"path": "/etc/x"}),
+                outside
+            ),
+            Verdict::DenyFlagged { .. }
+        ));
     }
 
     #[test]
@@ -3040,6 +3110,7 @@ prefix = "git status"
                 for edits_files in [false, true] {
                     let facts = CallFacts {
                         sandbox_enforced: true,
+                        container_sandbox: false,
                         protected: Some(crate::ProtectedClass::HotlOwn),
                         read_only: false,
                         edits_files,

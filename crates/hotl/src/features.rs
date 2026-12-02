@@ -202,7 +202,7 @@ pub const FEATURES: &[Feature] = &[
         Stable,
         "HOTL_SANDBOX",
         "0.2.0",
-        "`off` disables the bash floor",
+        "`off` disables the bash floor; `container-sandbox` trusts a disposable container instead",
     ),
     env(
         "turn budget",

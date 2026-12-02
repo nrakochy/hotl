@@ -2283,6 +2283,7 @@ impl Turn {
         let tool = self.shared.registry.get(&tu.name);
         let facts = hotl_tools::rules::CallFacts {
             sandbox_enforced: self.shared.sandbox_enforced,
+            container_sandbox: hotl_tools::sandbox::container_sandbox(),
             protected: class,
             read_only: tool.as_ref().is_some_and(|t| t.read_only()),
             edits_files: tool.as_ref().is_some_and(|t| t.edits_files()),

@@ -340,6 +340,14 @@ fn sandbox_check(config_dir: &Path, rules: &hotl_tools::rules::Rules) -> Vec<Che
             "shell: none — the `bash` tool is absent from the registry. {why}"
         )),
     });
+    if std::env::var("HOTL_SANDBOX").is_ok_and(|v| v == sandbox::CONTAINER_SANDBOX_VALUE) {
+        checks.push(warn(
+            "sandbox: container-sandbox requested — in a bypass session no kernel floor is \
+             applied and the container is the only limit; the next row is what this host \
+             would otherwise enforce"
+                .into(),
+        ));
+    }
     checks.push(match sandbox::probe() {
         sandbox::SandboxStatus::Enforced(m) => ok(format!("sandbox: enforced ({m}){extra_note}")),
         sandbox::SandboxStatus::Disabled => {
@@ -348,6 +356,11 @@ fn sandbox_check(config_dir: &Path, rules: &hotl_tools::rules::Rules) -> Vec<Che
         sandbox::SandboxStatus::Unavailable(reason) => warn(format!(
             "sandbox: unavailable ({reason}) — every exec is individually gated"
         )),
+        sandbox::SandboxStatus::ContainerSandbox => warn(
+            "sandbox: container-sandbox — no kernel floor; the container is the only limit on \
+             shell commands"
+                .into(),
+        ),
     });
     // The probe tests the read carve in the same spawn; a host that cannot
     // enforce it keeps its `bash` allow-rules and says so instead (plan 0022

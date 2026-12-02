@@ -1526,6 +1526,12 @@ fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
             // Start with the plan overlay on; `/plan` toggles it after. Rides
             // the env var `load_rules` reads, same as the headless `--plan`.
             "--plan" => std::env::set_var("HOTL_PLAN", "1"),
+            "--sandbox" => match it.next() {
+                Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => {
+                    std::env::set_var("HOTL_SANDBOX", v)
+                }
+                _ => return Err("--sandbox takes one value: container-sandbox".to_string()),
+            },
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument `{flag}` (try --help)"))
             }

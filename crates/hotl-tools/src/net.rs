@@ -242,6 +242,9 @@ fn kernel_backing(status: &SandboxStatus) -> Result<(), String> {
         SandboxStatus::Enforced(m) => Err(format!("`{m}` cannot confine the network")),
         SandboxStatus::Unavailable(r) => Err(format!("no sandbox floor: {r}")),
         SandboxStatus::Disabled => Err("HOTL_SANDBOX=off".into()),
+        SandboxStatus::ContainerSandbox => {
+            Err("container-sandbox has no kernel network wall".into())
+        }
     }
 }
 

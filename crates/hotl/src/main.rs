@@ -361,6 +361,7 @@ fn help_text() -> &'static str {
          \x20                   --goal <condition> keeps the turn going until a fast evaluator judges it met\n  \
          \x20                   --shell-trace <file> attaches the zsh plugin's record of the last command (masked, untrusted)\n  \
          \x20                   --ephemeral keeps no session: the log lives in a temp dir and is removed at exit\n  \
+         \x20                   --sandbox container-sandbox: in a disposable container, with bypass, run shell commands with no kernel sandbox\n  \
          \x20                   --resume <id|name|@last> continues a session from a script (hotl resume <s> -p works too)\n  \
          hotl --goal \"<cond>\"   headless goal loop with the condition as the prompt (no -p needed)\n  \
          hotl bg [prompt]     background a session (detached socket server; attach later)\n  \

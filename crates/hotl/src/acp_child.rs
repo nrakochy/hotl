@@ -1196,6 +1196,7 @@ pub mod gate {
                     &g.input,
                     CallFacts {
                         sandbox_enforced,
+                        container_sandbox: false,
                         protected: None,
                         read_only,
                         edits_files
@@ -1211,6 +1212,7 @@ pub mod gate {
                     &g.input,
                     CallFacts {
                         sandbox_enforced,
+                        container_sandbox: false,
                         protected: Some(class),
                         read_only,
                         edits_files

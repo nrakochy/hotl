@@ -31,7 +31,7 @@ next release.
 | `HOTL_EVICT_TOKENS` | stable | 0.2.0 | spill tool results larger than this |
 | `HOTL_PERMISSIONS` | stable | 0.2.0 | `ask` | `bypass` | `dontask` |
 | `HOTL_PLAN` | stable | 0.9.0 | start in plan mode |
-| `HOTL_SANDBOX` | stable | 0.2.0 | `off` disables the bash floor |
+| `HOTL_SANDBOX` | stable | 0.2.0 | `off` disables the bash floor; `container-sandbox` trusts a disposable container instead |
 | `HOTL_MAX_TURNS` | stable | 0.5.1 | model steps per prompt |
 | `HOTL_MAX_TOOL_CALLS` | stable | 0.26.0 | tool calls per session |
 | `HOTL_MAX_COST_USD` | stable | 0.26.0 | USD per session |

@@ -39,6 +39,10 @@ pub(crate) fn default_root() -> Arc<Path> {
 }
 
 pub(crate) fn sandbox_status() -> &'static SandboxStatus {
+    static CONTAINER: SandboxStatus = SandboxStatus::ContainerSandbox;
+    if sandbox::container_sandbox() {
+        return &CONTAINER;
+    }
     static STATUS: OnceLock<SandboxStatus> = OnceLock::new();
     STATUS.get_or_init(sandbox::probe)
 }

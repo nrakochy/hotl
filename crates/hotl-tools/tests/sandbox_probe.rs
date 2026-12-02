@@ -59,5 +59,6 @@ fn probe_certifies_a_host_that_really_confines() {
             assert!(!reason.is_empty(), "an Unavailable verdict must say why");
         }
         SandboxStatus::Disabled => assert!(std::env::var("HOTL_SANDBOX").is_ok()),
+        SandboxStatus::ContainerSandbox => panic!("nothing in this test asserts a container"),
     }
 }

@@ -141,6 +141,31 @@ Two levers lift Tier B, and neither reaches Tier C. `[sandbox].readable = ["~/.s
 
 Hosts where the floor is unavailable (older Linux kernels) **degrade fail-closed**: every exec is individually human-gated with an `UNSANDBOXED` banner in the ask, and `bash` allow-rules stop applying — auto-approval of commands exists only while the sandbox is enforced. `HOTL_SANDBOX=off` is an explicit escape hatch and is labeled as such in every ask.
 
+### container-sandbox: when a disposable container is the sandbox
+
+The floor exists to keep an approved command from damaging the machine it runs on. A disposable container gives that protection from outside, so hotl has a third sandbox state next to "enforced" and "unavailable":
+
+| State | Who limits writes | `bash` under bypass |
+|---|---|---|
+| Enforced | hotl, at the kernel | runs, limited to the working directory, temp and `[sandbox].writable` |
+| container-sandbox | the container around hotl | runs, with no write limit inside the container |
+| Unavailable / `off` | nobody | asks a person; a headless run denies |
+
+It is turned on with `HOTL_SANDBOX=container-sandbox` or `--sandbox container-sandbox`, and **never from `config.toml`**, so a file the agent or a cloned repository can write cannot enable it. In this state hotl applies no kernel sandbox of its own, even where it could.
+
+Limits:
+
+- It applies only with `permissions.mode = bypass`. In any other mode it is ignored with a warning and the kernel sandbox stays in charge.
+- It is refused in a `security-enforced` build, while an administrator's preapproved rules file is present, and together with a `[network]` egress restriction (which it could not enforce).
+- `bash` allow-rules still need the real kernel sandbox. Protected paths, hotl's own config and data directories, and the workspace boundary for the file tools are unchanged.
+
+**A container is not a complete sandbox.** What it leaves exposed:
+
+- **Anything mounted into it.** A host directory, a container-daemon socket or a credentials file mounted in is as exposed as on a bare machine. hotl warns at start when it finds a daemon socket.
+- **Secrets inside it.** Environment variables and files in the home directory are readable by every command; the kernel read carve is gone in this state.
+- **The network.** A container does not limit outbound traffic.
+- **Whether it is a container at all.** You assert it. hotl looks for the usual signs and warns when it finds none, but does not refuse, because detection is unreliable in hosted sandboxes.
+
 ### Native Windows
 
 hotl **compiles, runs and is tested on native Windows**, and the file tools, the session server, the process reaper and the `bash` tool all work there. It is not yet a *confined* platform: the write floor is implemented but has never been executed, so `probe()` reports `Unavailable` and native Windows behaves exactly like an old Linux kernel — every exec individually human-gated, `UNSANDBOXED` in the ask, no allow-rule persistence. **WSL2 remains the confined Windows path.**

@@ -488,6 +488,9 @@ pub async fn agent_main(args: Vec<String>) -> i32 {
     if parsed.plan {
         std::env::set_var("HOTL_PLAN", "1");
     }
+    if let Some(value) = &parsed.sandbox {
+        std::env::set_var("HOTL_SANDBOX", value);
+    }
     let fork = parsed.fork_from.map(|from| ForkArgs {
         from,
         keep: parsed.keep,
@@ -568,6 +571,7 @@ async fn structured_main(prompt: &str, schema_path: &std::path::Path, name: Opti
         }
     };
     print_warnings(&scaffold.warnings);
+    print_warnings(&headless_sandbox_warning(&sandbox::probe()));
     let mut log = match SessionLog::create(
         &sessions_dir(),
         &scaffold.model,
@@ -1574,6 +1578,29 @@ async fn scaffold(
         warnings.push(format!("WARNING — {w}"));
     }
     hotl_tools::sandbox::init_extras(sandbox_extras);
+    let admin_rules_path =
+        std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| ADMIN_RULES_PATH.into());
+    match container_sandbox_request(
+        secrets.get("HOTL_SANDBOX").as_deref(),
+        &ContainerSandboxFacts {
+            mode: rules.mode(),
+            enforced_build: hotl_tools::rules::enforced_build(),
+            admin_rules: std::path::Path::new(&admin_rules_path).exists(),
+            egress_open: matches!(
+                cfg.network.egress_policy().0,
+                hotl_tools::net::EgressPolicy::Open
+            ),
+        },
+    ) {
+        ContainerSandboxRequest::Off => {}
+        ContainerSandboxRequest::On => {
+            hotl_tools::sandbox::init_container_sandbox();
+            let cgroup = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
+            warnings.extend(container_sandbox_warnings(|p| p.exists(), &cgroup));
+        }
+        ContainerSandboxRequest::Ignored(why) => warnings.push(format!("WARNING — {why}")),
+        ContainerSandboxRequest::Refused(why) => return Err(why),
+    }
     let sandbox_status = sandbox::probe();
     // [network] egress policy — installed process-wide (set-once) before any
     // command can run; child sessions inherit it via the global, and nothing
@@ -1723,6 +1750,112 @@ async fn scaffold(
 /// Print a scaffold's collected warnings. The startup paths call this the
 /// moment `scaffold()` returns, so a terminal-bound run's output is what it
 /// always was: plain lines, before any guard takes the screen (T3-23).
+#[derive(Debug, PartialEq, Eq)]
+enum ContainerSandboxRequest {
+    Off,
+    On,
+    Ignored(String),
+    Refused(String),
+}
+
+struct ContainerSandboxFacts {
+    mode: hotl_tools::rules::PermissionMode,
+    enforced_build: bool,
+    admin_rules: bool,
+    egress_open: bool,
+}
+
+fn container_sandbox_request(
+    value: Option<&str>,
+    facts: &ContainerSandboxFacts,
+) -> ContainerSandboxRequest {
+    use ContainerSandboxRequest::*;
+    if value != Some(hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE) {
+        return Off;
+    }
+    if facts.enforced_build {
+        return Refused(
+            "HOTL_SANDBOX=container-sandbox is not available in a security-enforced build".into(),
+        );
+    }
+    if facts.admin_rules {
+        return Refused(
+            "HOTL_SANDBOX=container-sandbox is refused while an administrator's preapproved \
+             rules file is present"
+                .into(),
+        );
+    }
+    if !facts.egress_open {
+        return Refused(
+            "HOTL_SANDBOX=container-sandbox cannot enforce a [network] egress restriction — \
+             remove one of the two"
+                .into(),
+        );
+    }
+    if facts.mode != hotl_tools::rules::PermissionMode::Bypass {
+        return Ignored(
+            "HOTL_SANDBOX=container-sandbox only applies with permissions.mode=bypass — \
+             ignored, the kernel sandbox stays in charge"
+                .into(),
+        );
+    }
+    On
+}
+
+fn container_sandbox_warnings(
+    exists: impl Fn(&std::path::Path) -> bool + Copy,
+    cgroup: &str,
+) -> Vec<String> {
+    let mut out = vec![
+        "WARNING — container-sandbox: no kernel sandbox is applied and shell commands have no \
+         write limit. Use this only inside a disposable container."
+            .to_string(),
+    ];
+    if let Some(socket) = hotl_tools::sandbox::container_daemon_socket(exists) {
+        out.push(format!(
+            "WARNING — container-sandbox: {socket} is reachable, so a command can use it to \
+             leave the container"
+        ));
+    }
+    if !hotl_tools::sandbox::container_signs(exists, cgroup) {
+        out.push(
+            "WARNING — container-sandbox: nothing here looks like a container. If this is your \
+             own machine, unset HOTL_SANDBOX."
+                .to_string(),
+        );
+    }
+    out
+}
+
+fn unsandboxed(status: &sandbox::SandboxStatus) -> bool {
+    matches!(
+        status,
+        sandbox::SandboxStatus::Unavailable(_) | sandbox::SandboxStatus::Disabled
+    )
+}
+
+fn headless_sandbox_warning(status: &sandbox::SandboxStatus) -> Vec<String> {
+    if !unsandboxed(status) {
+        return Vec::new();
+    }
+    vec![format!(
+        "WARNING — shell commands will be refused in this run: there is no kernel sandbox here \
+         ({}) and a headless run has nobody to approve them. Run where the sandbox works, or \
+         inside a disposable container set HOTL_SANDBOX=container-sandbox with \
+         permissions.mode=bypass.",
+        status.label()
+    )]
+}
+
+fn headless_bash_denial(summary: &str, status: &sandbox::SandboxStatus) -> Option<String> {
+    (summary.starts_with("bash") && unsandboxed(status)).then(|| {
+        "shell commands are unavailable in this run: there is no kernel sandbox on this host \
+         and nobody to approve them. Do not retry bash. Use the file tools, or stop and say \
+         what you need."
+            .to_string()
+    })
+}
+
 fn print_warnings(warnings: &[String]) {
     for w in warnings {
         eprintln!("hotl: {w}");
@@ -2324,6 +2457,7 @@ async fn run_session(
         }
     };
     print_warnings(&scaffold.warnings);
+    print_warnings(&headless_sandbox_warning(&sandbox::probe()));
 
     let home = if ephemeral {
         LogHome::Ephemeral
@@ -4355,7 +4489,9 @@ impl Surface {
             EngineEvent::Ask { summary, reply, .. } => {
                 // Headless asks default-deny; the record goes to stderr.
                 eprintln!("hotl: denied (headless): {summary}");
-                let _ = reply.send(hotl_engine::AskReply::Deny { message: None });
+                let _ = reply.send(hotl_engine::AskReply::Deny {
+                    message: headless_bash_denial(&summary, &sandbox::probe()),
+                });
             }
             EngineEvent::EgressAsk { host, reply } => {
                 // Same posture as `Ask`, stated explicitly rather than left to
@@ -4666,6 +4802,7 @@ struct Args {
     worktree: Option<crate::tui::WorktreeArg>,
     /// `--no-worktree`: resume in the main checkout.
     no_worktree: bool,
+    sandbox: Option<String>,
 }
 
 fn parse_args(args: Vec<String>) -> Result<Args, i32> {
@@ -4683,6 +4820,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
     let mut resume: Option<String> = None;
     let mut worktree: Option<crate::tui::WorktreeArg> = None;
     let mut no_worktree = false;
+    let mut sandbox: Option<String> = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -4714,6 +4852,13 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
             // `[permissions] mode` resolves to, headless or interactive.
             "--plan" => plan = true,
             "--ephemeral" => ephemeral = true,
+            "--sandbox" => match iter.next() {
+                Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => sandbox = Some(v),
+                _ => {
+                    eprintln!("hotl: --sandbox takes one value: container-sandbox");
+                    return Err(2);
+                }
+            },
             "-r" | "--resume" => match iter.next() {
                 Some(v) if !v.starts_with('-') => resume = Some(v),
                 _ => {
@@ -4831,6 +4976,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
         resume,
         worktree,
         no_worktree,
+        sandbox,
     })
 }
 
@@ -7313,6 +7459,7 @@ mod tests {
 
         let facts = |read_only: bool| hotl_tools::rules::CallFacts {
             sandbox_enforced: true,
+            container_sandbox: false,
             protected: None,
             read_only,
             edits_files: !read_only,
@@ -7995,7 +8142,7 @@ mod tests {
         );
         // Refused file contributes nothing; the bypass default still applies.
         assert!(matches!(
-            rules.evaluate(rules.mode(), false, "bash", &serde_json::json!({"command": "git status"}), hotl_tools::rules::CallFacts { sandbox_enforced: true, protected: None, read_only: false, edits_files: false }),
+            rules.evaluate(rules.mode(), false, "bash", &serde_json::json!({"command": "git status"}), hotl_tools::rules::CallFacts { sandbox_enforced: true, container_sandbox: false, protected: None, read_only: false, edits_files: false }),
             hotl_tools::rules::Verdict::Auto { rule } if rule == "permissions.mode=bypass"
         ));
         // Absent file: no warning, auto default.
@@ -9619,6 +9766,109 @@ mod tests {
             err.contains("OPENAI_API_KEY"),
             "a cross-dialect switch needs the key: {err}"
         );
+    }
+
+    fn container_facts(mode: hotl_tools::rules::PermissionMode) -> ContainerSandboxFacts {
+        ContainerSandboxFacts {
+            mode,
+            enforced_build: false,
+            admin_rules: false,
+            egress_open: true,
+        }
+    }
+
+    #[test]
+    fn container_sandbox_turns_on_only_for_its_own_value_under_bypass() {
+        use hotl_tools::rules::PermissionMode::{Ask, Bypass, DontAsk};
+        let on = Some("container-sandbox");
+        assert_eq!(
+            container_sandbox_request(on, &container_facts(Bypass)),
+            ContainerSandboxRequest::On
+        );
+        for other in [None, Some("off"), Some("container"), Some("best-effort")] {
+            assert_eq!(
+                container_sandbox_request(other, &container_facts(Bypass)),
+                ContainerSandboxRequest::Off
+            );
+        }
+        for mode in [Ask, DontAsk] {
+            assert!(matches!(
+                container_sandbox_request(on, &container_facts(mode)),
+                ContainerSandboxRequest::Ignored(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn container_sandbox_is_refused_where_it_cannot_be_honest() {
+        use hotl_tools::rules::PermissionMode::Bypass;
+        let on = Some("container-sandbox");
+        let refused = |facts: ContainerSandboxFacts| {
+            matches!(
+                container_sandbox_request(on, &facts),
+                ContainerSandboxRequest::Refused(_)
+            )
+        };
+        assert!(refused(ContainerSandboxFacts {
+            enforced_build: true,
+            ..container_facts(Bypass)
+        }));
+        assert!(refused(ContainerSandboxFacts {
+            admin_rules: true,
+            ..container_facts(Bypass)
+        }));
+        assert!(refused(ContainerSandboxFacts {
+            egress_open: false,
+            ..container_facts(Bypass)
+        }));
+    }
+
+    #[test]
+    fn container_sandbox_warns_about_a_daemon_socket_and_a_host_that_is_no_container() {
+        let none = |_: &std::path::Path| false;
+        let inside = container_sandbox_warnings(none, "0::/docker/abc");
+        assert_eq!(inside.len(), 1, "{inside:?}");
+        let bare = container_sandbox_warnings(none, "0::/init.scope");
+        assert!(bare
+            .iter()
+            .any(|w| w.contains("nothing here looks like a container")));
+        let socket = container_sandbox_warnings(
+            |p| p == std::path::Path::new("/var/run/docker.sock"),
+            "0::/docker/abc",
+        );
+        assert!(socket.iter().any(|w| w.contains("/var/run/docker.sock")));
+    }
+
+    #[test]
+    fn a_headless_run_without_a_kernel_sandbox_says_bash_is_unavailable() {
+        let off = sandbox::SandboxStatus::Disabled;
+        let missing = sandbox::SandboxStatus::Unavailable("old kernel".into());
+        for status in [&off, &missing] {
+            let warning = headless_sandbox_warning(status).join(" ");
+            assert!(warning.contains("container-sandbox"), "{warning}");
+            let denial = headless_bash_denial("bash [UNSANDBOXED]: ls", status).expect("explains");
+            assert!(denial.contains("Do not retry bash"), "{denial}");
+            assert!(headless_bash_denial("write: /etc/x", status).is_none());
+        }
+        for status in [
+            sandbox::SandboxStatus::Enforced("landlock"),
+            sandbox::SandboxStatus::ContainerSandbox,
+        ] {
+            assert!(headless_sandbox_warning(&status).is_empty());
+            assert!(headless_bash_denial("bash: ls", &status).is_none());
+        }
+    }
+
+    #[test]
+    fn the_sandbox_flag_takes_only_container_sandbox() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = parse_args(args(&["-p", "hi", "--sandbox", "container-sandbox"])).unwrap();
+        assert_eq!(parsed.sandbox.as_deref(), Some("container-sandbox"));
+        assert_eq!(
+            parse_args(args(&["-p", "hi", "--sandbox", "off"])).unwrap_err(),
+            2
+        );
+        assert_eq!(parse_args(args(&["-p", "hi", "--sandbox"])).unwrap_err(), 2);
     }
 
     #[test]
