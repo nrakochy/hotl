@@ -6,6 +6,26 @@ semver promise of their own.
 
 ## [Unreleased]
 
+### Fixed
+
+- Models on an OpenAI-compatible endpoint that send their thinking as text
+  (DeepSeek, GLM, Kimi, Qwen and similar) no longer lose it between tool
+  calls. hotl now shows that thinking as it streams, keeps it in the session
+  log, and sends it back to the model for the rest of the current turn. Before
+  this, such a model had to work its plan out again on every call, which made
+  long tasks slow, expensive and prone to going in circles.
+- After a session reaches the main screen, a palette picked in the first-run
+  picker is saved before the picker closes on screen.
+
+### Changed
+
+- The reminder about repeated edits to one file now counts failed edits only,
+  and fires at three. It no longer fires on a run of successful edits, which
+  is ordinary work in a long headless turn.
+- When `edit` cannot find `old_string`, the error now shows the numbered lines
+  of the file around the closest matching line, so the model can copy the
+  real text without another read.
+
 ## [0.36.0] - 2026-12-02
 
 ### Added
