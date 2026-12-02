@@ -2409,21 +2409,39 @@ mod tests {
         assert_eq!(strip_ansi("plain"), "plain");
     }
 
-    /// 0061 T12: the rate limit is per call, so a burst is one frame — and
-    /// that frame still carries every byte the burst produced.
     #[test]
-    #[cfg(unix)]
-    fn a_bash_burst_within_250ms_yields_one_progress_frame_with_full_counts() {
-        let (outcome, frames) = run_with_progress(json!({"command": "printf 'a\\nb\\nc\\n'"}));
-        assert!(!outcome.is_error, "{}", outcome.content);
-        assert_eq!(frames.len(), 1, "{frames:?}");
+    fn a_burst_split_across_reads_is_one_frame_now_and_one_at_the_end() {
+        let mut tailer = Tailer::default();
+        tailer.feed(b"a\n");
+        assert!(tailer.due().is_some());
+        tailer.feed(b"b\n");
+        assert!(tailer.due().is_none());
+        tailer.feed(b"c\n");
+        assert!(tailer.due().is_none());
         assert_eq!(
-            frames[0],
-            crate::Progress {
+            tailer.flush(),
+            Some(crate::Progress {
                 tail: "c".into(),
                 lines: 3,
                 bytes: 6
-            }
+            })
+        );
+        assert!(tailer.flush().is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bash_burst_within_250ms_ends_on_a_frame_with_full_counts() {
+        let (outcome, frames) = run_with_progress(json!({"command": "printf 'a\\nb\\nc\\n'"}));
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert!((1..=2).contains(&frames.len()), "{frames:?}");
+        assert_eq!(
+            frames.last(),
+            Some(&crate::Progress {
+                tail: "c".into(),
+                lines: 3,
+                bytes: 6
+            })
         );
     }
 
