@@ -434,6 +434,12 @@ impl Rules {
                     ExecuteLater | OutsideRead | PrivateNet => Verdict::AutoFlagged {
                         rule: format!("bypass: {} allowed with notice", class.label()),
                     },
+                    OutsideWrite if facts.container_sandbox => Verdict::AutoFlagged {
+                        rule: format!(
+                            "bypass: {} allowed with notice (container-sandbox)",
+                            class.label()
+                        ),
+                    },
                     OutsideWrite | HotlOwn | Metadata => Verdict::DenyFlagged {
                         rule: format!("bypass: {} refused", class.label()),
                     },
@@ -1802,20 +1808,58 @@ path_prefix = "src/"
             ),
             Verdict::Ask
         ));
-        let outside = CallFacts {
-            container_sandbox: true,
+        for class in [
+            crate::ProtectedClass::HotlOwn,
+            crate::ProtectedClass::Metadata,
+        ] {
+            let protected = CallFacts {
+                container_sandbox: true,
+                protected: Some(class),
+                ..facts(false, false, false)
+            };
+            assert!(matches!(
+                r.evaluate(
+                    PermissionMode::Bypass,
+                    false,
+                    "write",
+                    &serde_json::json!({"path": "/etc/x"}),
+                    protected
+                ),
+                Verdict::DenyFlagged { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn container_sandbox_lets_bypass_write_outside_the_working_directory_with_a_notice() {
+        let r = rules();
+        let input = serde_json::json!({"path": "/etc/nginx.conf"});
+        let outside = |container_sandbox| CallFacts {
+            container_sandbox,
             protected: Some(crate::ProtectedClass::OutsideWrite),
-            ..facts(false, false, false)
+            ..editing(false)
         };
+        assert!(matches!(
+            r.evaluate(PermissionMode::Bypass, false, "write", &input, outside(true)),
+            Verdict::AutoFlagged { rule } if rule.contains("container-sandbox")
+        ));
         assert!(matches!(
             r.evaluate(
                 PermissionMode::Bypass,
                 false,
                 "write",
-                &serde_json::json!({"path": "/etc/x"}),
-                outside
+                &input,
+                outside(false)
             ),
             Verdict::DenyFlagged { .. }
+        ));
+        assert!(matches!(
+            r.evaluate(PermissionMode::Bypass, true, "write", &input, outside(true)),
+            Verdict::Ask
+        ));
+        assert!(matches!(
+            r.evaluate(PermissionMode::Ask, false, "write", &input, outside(true)),
+            Verdict::Ask
         ));
     }
 

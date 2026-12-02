@@ -226,7 +226,7 @@ HOTL_SANDBOX=container-sandbox HOTL_PERMISSIONS=bypass hotl -p "..."
 hotl -p "..." --sandbox container-sandbox
 ```
 
-In this state hotl applies no kernel sandbox of its own and shell commands can write anywhere in the container. That includes hotl's own config and session files. The choice is made when hotl starts and lasts until it exits; reloading config does not change it. It only works in bypass mode, it cannot be set from `config.toml`, and it cannot be combined with a `[network]` egress restriction.
+In this state hotl applies no kernel sandbox of its own and shell commands can write anywhere in the container. The `write` and `edit` tools may also reach outside the working folder, with a notice; hotl's own config and data folders stay refused for them. That includes hotl's own config and session files. The choice is made when hotl starts and lasts until it exits; reloading config does not change it. It only works in bypass mode, it cannot be set from `config.toml`, and it cannot be combined with a `[network]` egress restriction.
 
 A container protects the machine outside it. It does not protect what you mount into it, the secrets inside it, or the network. Do not use this on your own machine. [SECURITY.md](https://github.com/nrakochy/hotl/blob/master/docs/SECURITY.md) has the full list.
 

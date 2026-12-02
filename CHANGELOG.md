@@ -15,7 +15,9 @@ semver promise of their own.
   runtimes, CI). It cannot be set from `config.toml`. It is ignored outside
   bypass mode, and refused in a security-enforced build, when an
   administrator's rules file is present, or together with a network
-  restriction. Do not use it on your own machine.
+  restriction. In this state the `write` and `edit` tools may also change
+  files outside the working folder, with a notice. Do not use it on your own
+  machine.
 
 ### Changed
 
