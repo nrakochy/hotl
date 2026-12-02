@@ -641,6 +641,22 @@ fn defers_draw(msg: &Msg) -> bool {
             Some("text_delta" | "thinking_delta" | "child_tool" | "child_text" | "tool_progress" | "tool_input_progress")))
 }
 
+fn take_theme_cmds(queue: &mut VecDeque<Cmd>) -> Vec<(String, bool)> {
+    let mut taken = Vec::new();
+    queue.retain(|cmd| match cmd {
+        Cmd::PreviewTheme(name) => {
+            taken.push((name.clone(), false));
+            false
+        }
+        Cmd::SetTheme(name) => {
+            taken.push((name.clone(), true));
+            false
+        }
+        _ => true,
+    });
+    taken
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     guard: &mut TerminalGuard,
@@ -687,11 +703,16 @@ async fn run_loop(
         std::env::var("STY").ok().as_deref(),
     );
     let mut program_status = hotl_tui::program_status::Dedup::default();
-    loop {
+    'frame: loop {
         // 0061 T28: paint before the queue drains, not after. `SendPrompt`
         // goes through `outbound`, which reads and base64-encodes every
         // dropped image — seconds for a 4MB PNG — and until now the echo of
         // what you typed waited behind all of it.
+        for (name, save) in take_theme_cmds(&mut queue) {
+            palette =
+                crate::theme_switch::apply(&mut state, &theme, config_path.as_deref(), &name, save);
+            needs_draw = true;
+        }
         if needs_draw {
             guard
                 .terminal
@@ -795,25 +816,9 @@ async fn run_loop(
                     ));
                     needs_draw = true;
                 }
-                Cmd::PreviewTheme(name) => {
-                    palette = crate::theme_switch::apply(
-                        &mut state,
-                        &theme,
-                        config_path.as_deref(),
-                        &name,
-                        false,
-                    );
-                    needs_draw = true;
-                }
-                Cmd::SetTheme(name) => {
-                    palette = crate::theme_switch::apply(
-                        &mut state,
-                        &theme,
-                        config_path.as_deref(),
-                        &name,
-                        true,
-                    );
-                    needs_draw = true;
+                cmd @ (Cmd::PreviewTheme(_) | Cmd::SetTheme(_)) => {
+                    queue.push_front(cmd);
+                    continue 'frame;
                 }
                 Cmd::Resume(arg) => {
                     match resume_target(&arg, &mut listed) {
@@ -2028,6 +2033,22 @@ mod tests {
             ),
             "{cmds:?}"
         );
+    }
+
+    #[test]
+    fn theme_commands_leave_the_queue_in_order_and_the_rest_stay() {
+        let mut queue: std::collections::VecDeque<hotl_tui::app::Cmd> = [
+            hotl_tui::app::Cmd::PreviewTheme("nord".into()),
+            hotl_tui::app::Cmd::AppendHistory("kept".into()),
+            hotl_tui::app::Cmd::SetTheme("gruvbox".into()),
+        ]
+        .into();
+        assert_eq!(
+            super::take_theme_cmds(&mut queue),
+            vec![("nord".to_string(), false), ("gruvbox".to_string(), true)]
+        );
+        assert_eq!(queue, [hotl_tui::app::Cmd::AppendHistory("kept".into())]);
+        assert!(super::take_theme_cmds(&mut queue).is_empty());
     }
 
     #[test]
