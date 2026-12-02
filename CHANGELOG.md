@@ -13,6 +13,9 @@ semver promise of their own.
   the reason, and exit code 2. Before this, hotl ran on its defaults, so a
   typo could silently drop a setting such as `mode = "ask"`. `hotl doctor`
   and `hotl setup` still run while the file is broken.
+- `hotl doctor` now reads `config.toml` instead of only checking that it
+  exists. A file that does not load shows as `FAIL config: ... not loaded`
+  with the reason, and doctor exits with code 1.
 - Models on an OpenAI-compatible endpoint that send their thinking as text
   (DeepSeek, GLM, Kimi, Qwen and similar) no longer lose it between tool
   calls. hotl now shows that thinking as it streams, keeps it in the session
