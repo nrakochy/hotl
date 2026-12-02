@@ -1465,12 +1465,14 @@ mod tests {
             blocks: vec![
                 json!({"type": "thinking", "thinking": "secret chain", "signature": "sig=="}),
                 json!({"type": "redacted_thinking", "data": "d"}),
+                json!({"type": "reasoning_text", "text": "plain chain", "field": "reasoning"}),
                 json!({"type": "text", "text": "ok"}),
             ],
             model: None,
         }]);
         let body = body_for(&req, false);
         assert!(!body.to_string().contains("secret chain"));
+        assert!(!body.to_string().contains("plain chain"));
         let input = body["input"].as_array().unwrap();
         assert_eq!(input.len(), 1);
         assert_eq!(input[0]["type"], "message");

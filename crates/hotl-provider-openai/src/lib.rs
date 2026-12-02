@@ -88,6 +88,7 @@ pub struct OpenAiCompatProvider {
     cache_breakpoints: Option<bool>,
     /// Latched by the 0046 probe: the endpoint 400'd on a cache field once.
     breakpoints_rejected: Arc<AtomicBool>,
+    reasoning_rejected: Arc<AtomicBool>,
 }
 
 impl OpenAiCompatProvider {
@@ -102,6 +103,7 @@ impl OpenAiCompatProvider {
             armed: Arc::new(AtomicU64::new(0)),
             cache_breakpoints: None,
             breakpoints_rejected: Arc::new(AtomicBool::new(false)),
+            reasoning_rejected: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -157,7 +159,7 @@ impl OpenAiCompatProvider {
     /// mid-loop after either probe.
     #[cfg(test)]
     fn build_body(req: &SamplingRequest) -> Value {
-        Self::body_for(req, false, false)
+        Self::body_with(req, false, false, true)
     }
 
     /// `legacy` sends the pre-2024 `max_tokens` spelling. Older
@@ -165,7 +167,12 @@ impl OpenAiCompatProvider {
     /// `max_completion_tokens` with a 400, and this crate advertises them.
     /// `explicit` is the 0046 GPT-5.6 cache mode; the caller decides it
     /// (model gate, policy, probe latch), the renderer only obeys.
+    #[cfg(test)]
     fn body_for(req: &SamplingRequest, legacy: bool, explicit: bool) -> Value {
+        Self::body_with(req, legacy, explicit, true)
+    }
+
+    fn body_with(req: &SamplingRequest, legacy: bool, explicit: bool, reasoning: bool) -> Value {
         // Derived once per request from static catalog data. The compat
         // family is uncatalogued, so this fails open (images always sent) —
         // a non-vision server answers with its own 400, surfaced honestly.
@@ -176,13 +183,20 @@ impl OpenAiCompatProvider {
         if !req.system.is_empty() {
             messages.push(json!({"role": "system", "content": req.system.as_ref()}));
         }
-        for item in req.items.iter() {
-            convert_item(item, &mut messages, send_images, explicit);
+        let turn_start = current_turn_start(&req.items);
+        for (i, item) in req.items.iter().enumerate() {
+            convert_item(
+                item,
+                &mut messages,
+                send_images,
+                explicit,
+                reasoning && i >= turn_start,
+            );
         }
         // Tail and MOIM ride after the last marker: under GPT-5.6's rules a
         // marker on either would rewrite the whole prefix every sample (0046).
         for item in req.ephemeral_tail.iter() {
-            convert_item(item, &mut messages, send_images, false);
+            convert_item(item, &mut messages, send_images, false, reasoning);
         }
         if let Some(tc) = &req.turn_context {
             messages.push(json!({"role": "user", "content": tc}));
@@ -261,6 +275,24 @@ fn rejects_max_completion_tokens(err: &ProviderError) -> bool {
     )
 }
 
+fn sends_reasoning(body: &Value) -> bool {
+    body["messages"].as_array().is_some_and(|messages| {
+        messages
+            .iter()
+            .any(|m| REASONING_FIELDS.into_iter().any(|f| m.get(f).is_some()))
+    })
+}
+
+fn rejects_reasoning(err: &ProviderError) -> bool {
+    matches!(
+        err,
+        ProviderError::Http { status, message, .. }
+            if (*status == 400 || *status == 422)
+                && message.contains("reasoning")
+                && !message.contains("reasoning_effort")
+    )
+}
+
 /// A 400 whose structured message names `reasoning_effort` and
 /// `/v1/responses`: OpenAI's reasoning models refusing effort next to
 /// function tools on this endpoint. Like [`rejects_max_completion_tokens`],
@@ -308,7 +340,46 @@ fn tool_json(t: &ToolDef) -> Value {
 /// `mark`: put a GPT-5.6 explicit breakpoint on this item's last content
 /// part. Only the durable loop ever passes `true`, so a marker on ephemeral
 /// content is unrepresentable here, as on Anthropic.
-fn convert_item(item: &Item, out: &mut Vec<Value>, send_images: bool, mark: bool) {
+const REASONING_BLOCK: &str = "reasoning_text";
+const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
+const THINKING_INDEX: usize = hotl_provider::MAX_BLOCK_INDEX + 2;
+
+fn current_turn_start(items: &[Arc<Item>]) -> usize {
+    items
+        .iter()
+        .rposition(|item| {
+            matches!(
+                item.as_ref(),
+                Item::User {
+                    synthetic: None,
+                    ..
+                }
+            )
+        })
+        .map_or(0, |i| i + 1)
+}
+
+fn kept_reasoning(blocks: &[Value]) -> Option<(&'static str, String)> {
+    let mut field = None;
+    let mut text = String::new();
+    for b in blocks {
+        if b.get("type").and_then(Value::as_str) != Some(REASONING_BLOCK) {
+            continue;
+        }
+        let named = b.get("field").and_then(Value::as_str);
+        field = field.or_else(|| REASONING_FIELDS.into_iter().find(|f| Some(*f) == named));
+        text.push_str(b.get("text").and_then(Value::as_str).unwrap_or(""));
+    }
+    (!text.is_empty()).then(|| (field.unwrap_or(REASONING_FIELDS[0]), text))
+}
+
+fn convert_item(
+    item: &Item,
+    out: &mut Vec<Value>,
+    send_images: bool,
+    mark: bool,
+    keep_reasoning: bool,
+) {
     match item {
         Item::System { .. } | Item::Unknown => {}
         // INVARIANT: an unmarked imageless user item stays `"content": <plain
@@ -350,6 +421,11 @@ fn convert_item(item: &Item, out: &mut Vec<Value>, send_images: bool, mark: bool
         Item::Assistant { blocks, .. } => {
             // Named canonicalization stage: provider-bound reasoning from a
             // foreign dialect never crosses (hotl_provider::transform).
+            let reasoning = if keep_reasoning {
+                kept_reasoning(blocks)
+            } else {
+                None
+            };
             let blocks = hotl_provider::transform::strip_foreign_reasoning(blocks);
             let text = hotl_types::assistant_text(&blocks);
             let tool_calls: Vec<Value> = hotl_types::assistant_tool_uses(&blocks)
@@ -375,6 +451,9 @@ fn convert_item(item: &Item, out: &mut Vec<Value>, send_images: bool, mark: bool
             };
             if !tool_calls.is_empty() {
                 msg["tool_calls"] = json!(tool_calls);
+            }
+            if let Some((field, reasoning)) = reasoning {
+                msg[field] = Value::String(reasoning);
             }
             out.push(msg);
         }
@@ -428,6 +507,20 @@ struct Assembler {
     finish: Option<StopReason>,
     usage: TokenUsage,
     got_final: bool,
+    reasoning: String,
+    reasoning_field: Option<&'static str>,
+    reasoning_open: bool,
+}
+
+impl Assembler {
+    fn close_reasoning(&mut self, out: &mut Vec<StreamEvent>) {
+        if self.reasoning_open {
+            self.reasoning_open = false;
+            out.push(StreamEvent::BlockEnd {
+                index: THINKING_INDEX,
+            });
+        }
+    }
 }
 
 impl SseAssembler for Assembler {
@@ -461,8 +554,28 @@ impl SseAssembler for Assembler {
             return Ok(out);
         };
         if let Some(delta) = choice.get("delta") {
+            let thought = REASONING_FIELDS.into_iter().find_map(|field| {
+                let text = delta.get(field).and_then(Value::as_str)?;
+                (!text.is_empty()).then_some((field, text))
+            });
+            if let Some((field, text)) = thought {
+                self.reasoning_field.get_or_insert(field);
+                if !self.reasoning_open {
+                    self.reasoning_open = true;
+                    out.push(StreamEvent::BlockStart {
+                        index: THINKING_INDEX,
+                        kind: "thinking".into(),
+                    });
+                }
+                self.reasoning.push_str(text);
+                out.push(StreamEvent::ThinkingDelta {
+                    index: THINKING_INDEX,
+                    text: text.to_string(),
+                });
+            }
             if let Some(text) = delta.get("content").and_then(Value::as_str) {
                 if !text.is_empty() {
+                    self.close_reasoning(&mut out);
                     if !self.text_started {
                         self.text_started = true;
                         out.push(StreamEvent::BlockStart {
@@ -478,6 +591,9 @@ impl SseAssembler for Assembler {
                 }
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                if !calls.is_empty() {
+                    self.close_reasoning(&mut out);
+                }
                 for call in calls {
                     let raw = call.get("index").and_then(Value::as_u64).unwrap_or(0);
                     let idx = usize::try_from(raw).unwrap_or(usize::MAX);
@@ -522,6 +638,7 @@ impl SseAssembler for Assembler {
             // `finish_reason` is the point at which the block set is final —
             // emitted in the same order `finish()` assembles them. Enforced by
             // `every_block_start_has_a_matching_block_end`.
+            self.close_reasoning(&mut out);
             if !self.got_final {
                 if self.text_started {
                     out.push(StreamEvent::BlockEnd { index: 0 });
@@ -542,6 +659,13 @@ impl SseAssembler for Assembler {
             ));
         }
         let mut blocks = Vec::new();
+        if !self.reasoning.is_empty() {
+            blocks.push(json!({
+                "type": REASONING_BLOCK,
+                "text": self.reasoning,
+                "field": self.reasoning_field.unwrap_or(REASONING_FIELDS[0]),
+            }));
+        }
         if !self.text.is_empty() {
             blocks.push(json!({"type": "text", "text": self.text}));
         }
@@ -711,7 +835,9 @@ impl Provider for OpenAiCompatProvider {
         let stream_idle_timeout = self.stream_idle_timeout;
         let mut legacy = self.legacy_max_tokens;
         let explicit = self.wants_explicit(&req);
-        let mut body = Self::body_for(&req, legacy, explicit);
+        let reasoning_rejected = Arc::clone(&self.reasoning_rejected);
+        let mut reasoning = !reasoning_rejected.load(Ordering::Relaxed);
+        let mut body = Self::body_with(&req, legacy, explicit, reasoning);
         let rejected = Arc::clone(&self.breakpoints_rejected);
 
         Box::pin(async_stream::stream! {
@@ -794,7 +920,12 @@ impl Provider for OpenAiCompatProvider {
                     Attempt::Fail(e) if !legacy && rejects_max_completion_tokens(&e) => {
                         // A capability probe, not a failure: no retry slot.
                         legacy = true;
-                        body = Self::body_for(&req, true, explicit && !rejected.load(Ordering::Relaxed));
+                        body = Self::body_with(
+                            &req,
+                            true,
+                            explicit && !rejected.load(Ordering::Relaxed),
+                            reasoning,
+                        );
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -816,13 +947,34 @@ impl Provider for OpenAiCompatProvider {
                         // A capability probe, not a failure: no retry slot,
                         // latched per provider.
                         rejected.store(true, Ordering::Relaxed);
-                        body = Self::body_for(&req, legacy, false);
+                        body = Self::body_with(&req, legacy, false, reasoning);
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
                             reason: "endpoint rejects prompt-cache breakpoints — retrying \
                                      without; caching falls back to implicit".into(),
                             // A probe or an auth refresh, not a backoff.
+                            delay_ms: 0,
+                            status: None,
+                            request_id: None,
+                        });
+                    }
+                    Attempt::Fail(e)
+                        if reasoning && sends_reasoning(&body) && rejects_reasoning(&e) =>
+                    {
+                        reasoning = false;
+                        reasoning_rejected.store(true, Ordering::Relaxed);
+                        body = Self::body_with(
+                            &req,
+                            legacy,
+                            explicit && !rejected.load(Ordering::Relaxed),
+                            false,
+                        );
+                        yield Ok(StreamEvent::Retrying {
+                            attempt,
+                            max: hotl_provider::retry::MAX_ATTEMPTS,
+                            reason: "endpoint rejects returned reasoning text — retrying \
+                                     without it".into(),
                             delay_ms: 0,
                             status: None,
                             request_id: None,
@@ -2079,6 +2231,209 @@ mod tests {
     /// INVARIANT: an imageless user item keeps the plain-string content form,
     /// byte-identical to the pre-image wire — some OpenAI-compat servers
     /// reject array content.
+    fn thought(text: &str, field: &str) -> Value {
+        json!({"type": "reasoning_text", "text": text, "field": field})
+    }
+
+    fn assistant(blocks: Vec<Value>) -> Item {
+        Item::Assistant {
+            blocks,
+            model: None,
+        }
+    }
+
+    fn req_with(items: Vec<Item>) -> SamplingRequest {
+        SamplingRequest {
+            items: hotl_provider::arc_items(items),
+            ..sampling_req()
+        }
+    }
+
+    #[test]
+    fn streamed_reasoning_becomes_a_block_and_thinking_events() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"content":"","reasoning":"plan ","reasoning_details":[{"type":"reasoning.text","text":"plan "}]}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"A"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"ok"}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ];
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for c in chunks {
+            events.extend(a.handle(c).unwrap());
+        }
+        let shape: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::BlockStart { index, kind } => Some(format!("start {kind} {index}")),
+                StreamEvent::ThinkingDelta { index, text } => Some(format!("think {index} {text}")),
+                StreamEvent::BlockEnd { index } => Some(format!("end {index}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                format!("start thinking {THINKING_INDEX}"),
+                format!("think {THINKING_INDEX} plan "),
+                format!("think {THINKING_INDEX} A"),
+                format!("end {THINKING_INDEX}"),
+                "start text 0".to_string(),
+                "start tool_use 1".to_string(),
+                "end 0".to_string(),
+                "end 1".to_string(),
+            ]
+        );
+        let StreamEvent::Completed { blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        assert_eq!(blocks[0], thought("plan A", "reasoning"));
+        assert_eq!(blocks[1]["text"], "ok");
+        assert_eq!(blocks[2]["type"], "tool_use");
+    }
+
+    #[test]
+    fn reasoning_content_is_read_and_a_reasoning_only_stream_closes_its_block() {
+        let mut a = Assembler::default();
+        let mut events = a
+            .handle(r#"{"choices":[{"delta":{"reasoning_content":"hm"}}]}"#)
+            .unwrap();
+        events.extend(
+            a.handle(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+                .unwrap(),
+        );
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::BlockEnd { index }) if *index == THINKING_INDEX
+        ));
+        let StreamEvent::Completed { blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        assert_eq!(blocks, vec![thought("hm", "reasoning_content")]);
+    }
+
+    #[test]
+    fn a_stream_without_reasoning_stores_no_reasoning_block() {
+        let mut a = Assembler::default();
+        a.handle(r#"{"choices":[{"delta":{"content":"hi"}}]}"#)
+            .unwrap();
+        a.handle(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            .unwrap();
+        let StreamEvent::Completed { blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        assert_eq!(blocks, vec![json!({"type": "text", "text": "hi"})]);
+    }
+
+    #[test]
+    fn reasoning_goes_back_under_its_wire_name_for_the_current_turn_only() {
+        let req = req_with(vec![
+            user("first task"),
+            assistant(vec![
+                thought("old thinking", "reasoning"),
+                json!({"type": "text", "text": "done one"}),
+            ]),
+            user("second task"),
+            assistant(vec![
+                thought("pick ", "reasoning"),
+                thought("OpDup", "reasoning"),
+                json!({"type": "tool_use", "id": "t1", "name": "read", "input": {}}),
+            ]),
+            results(&["t1"]),
+            Item::User {
+                text: "<system-reminder>note</system-reminder>".into(),
+                synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
+                images: Vec::new(),
+            },
+            assistant(vec![
+                thought("keep OpDup", "reasoning_content"),
+                json!({"type": "text", "text": "editing"}),
+            ]),
+        ]);
+        let body = OpenAiCompatProvider::build_body(&req);
+        let assistants: Vec<&Value> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .collect();
+        assert_eq!(assistants.len(), 3);
+        assert!(
+            assistants[0].get("reasoning").is_none(),
+            "{}",
+            assistants[0]
+        );
+        assert_eq!(assistants[1]["reasoning"], "pick OpDup");
+        assert!(assistants[1]["content"].is_null());
+        assert_eq!(assistants[1]["tool_calls"][0]["id"], "t1");
+        assert_eq!(assistants[2]["reasoning_content"], "keep OpDup");
+        assert_eq!(assistants[2]["content"], "editing");
+        let text = body.to_string();
+        assert!(!text.contains("old thinking"), "{text}");
+        assert!(!text.contains("reasoning_text"), "{text}");
+    }
+
+    #[test]
+    fn an_unknown_wire_name_falls_back_and_a_session_with_no_user_item_keeps_reasoning() {
+        let req = req_with(vec![assistant(vec![
+            thought("x", "content"),
+            json!({"type": "text", "text": "y"}),
+        ])]);
+        let body = OpenAiCompatProvider::build_body(&req);
+        let msg = &body["messages"][0];
+        assert_eq!(msg["reasoning_content"], "x");
+        assert_eq!(msg["content"], "y");
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_rejects_returned_reasoning_is_retried_without_it_and_remembered() {
+        const REJECT_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 96\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Unrecognized field: messages[1].reasoning\",\"type\":\"invalid_request_error\"}}";
+        assert_eq!(REJECT_400.split("\r\n\r\n").nth(1).unwrap().len(), 96);
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double_bodies(vec![REJECT_400, SSE_OK, SSE_OK], seen.clone()).await;
+        let p = OpenAiCompatProvider::new(base, Arc::new(hotl_provider::key::StaticKey(None)));
+        let req = || {
+            req_with(vec![
+                user("task"),
+                assistant(vec![
+                    thought("my plan", "reasoning"),
+                    json!({"type": "tool_use", "id": "t1", "name": "read", "input": {}}),
+                ]),
+                results(&["t1"]),
+            ])
+        };
+        let events: Vec<_> = p.stream(req()).collect::<Vec<_>>().await;
+        let oks: Vec<_> = events.into_iter().map(|e| e.expect("no error")).collect();
+        assert!(
+            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: None, .. }
+                if reason.contains("returned reasoning text")),
+            "{oks:?}"
+        );
+        assert!(matches!(oks[1], StreamEvent::Started { .. }), "{oks:?}");
+        let events: Vec<_> = p.stream(req()).collect::<Vec<_>>().await;
+        assert!(
+            matches!(events[0], Ok(StreamEvent::Started { .. })),
+            "{events:?}"
+        );
+        let bodies = seen.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies[0].contains("my plan"), "{}", bodies[0]);
+        assert!(!bodies[1].contains("my plan"), "{}", bodies[1]);
+        assert!(!bodies[2].contains("my plan"), "{}", bodies[2]);
+    }
+
+    #[test]
+    fn a_reasoning_effort_error_is_not_read_as_rejecting_returned_reasoning() {
+        let effort = ProviderError::Http {
+            status: 400,
+            message: "Function tools with reasoning_effort are not supported".into(),
+            retry_after: None,
+            request_id: None,
+        };
+        assert!(!rejects_reasoning(&effort));
+    }
+
     #[test]
     fn an_imageless_user_item_stays_a_plain_string() {
         let body = OpenAiCompatProvider::build_body(&sampling_req());
@@ -2103,6 +2458,7 @@ mod tests {
             &mut out,
             false,
             false,
+            true,
         );
         let content = out[0]["content"].as_str().unwrap();
         assert!(content.starts_with("see [Image #1]\n\n[note: 1 attached image(s)"));

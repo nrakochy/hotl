@@ -762,7 +762,10 @@ fn ttl_marker(ttl: CacheTtl) -> Value {
 /// This is also what a `/model` switch across dialects relies on (0067): the
 /// log is never stripped; the other dialect's blocks drop here, at render.
 pub(crate) fn is_foreign_reasoning(b: &Value) -> bool {
-    b.get("type").and_then(Value::as_str) == Some("reasoning")
+    matches!(
+        b.get("type").and_then(Value::as_str),
+        Some("reasoning" | "reasoning_text")
+    )
 }
 
 /// Render `items` as Anthropic messages, placing a cache breakpoint on every
@@ -2519,6 +2522,7 @@ mod tests {
             items: hotl_provider::arc_items(vec![Item::Assistant {
                 blocks: vec![
                     serde_json::json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAA=="}),
+                    serde_json::json!({"type": "reasoning_text", "text": "plain chain", "field": "reasoning"}),
                     thinking.clone(),
                     serde_json::json!({"type": "text", "text": "ok"}),
                 ],
@@ -2531,6 +2535,7 @@ mod tests {
             !body.to_string().contains("encrypted_content"),
             "a foreign reasoning item must not reach the Anthropic wire"
         );
+        assert!(!body.to_string().contains("plain chain"), "{body}");
         let content = body["messages"][0]["content"].as_array().unwrap();
         assert_eq!(content.len(), 2);
         assert_eq!(

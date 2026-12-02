@@ -130,7 +130,7 @@ fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
                             text: serde_json::to_string_pretty(b).unwrap_or_default(),
                         }),
                         // Thinking is the model's scratch space, not the transcript.
-                        Some("thinking") | Some("redacted_thinking") => {}
+                        Some("thinking") | Some("redacted_thinking") | Some("reasoning_text") => {}
                         _ => body.push(Block::Fenced {
                             lang: "json",
                             title: None,
