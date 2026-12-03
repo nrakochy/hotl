@@ -2328,6 +2328,9 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         "compacting" => state.compacting = true,
         "compacted" => {
             state.compacting = false;
+            if state.phase == Phase::Idle {
+                state.interrupt_sent = false;
+            }
             let degraded = v.get("degraded").and_then(Value::as_bool).unwrap_or(false);
             let mut line = if degraded {
                 "history folded — degraded".to_string()
@@ -2378,7 +2381,15 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // A human fold with nothing to fold (0066): say so, never silently.
         "fold_skipped" => {
             state.compacting = false;
-            notice(state, format!("nothing to fold — {}", text_of("reason")));
+            let reason = text_of("reason");
+            if reason == "compaction stopped" {
+                if state.phase == Phase::Idle {
+                    state.interrupt_sent = false;
+                }
+                notice(state, reason);
+            } else {
+                notice(state, format!("nothing to fold — {reason}"));
+            }
         }
         "model_switch_skipped" => {
             notice(state, format!("model not switched: {}", text_of("reason")));
@@ -2931,7 +2942,7 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             state.band_cursor = None;
             return Vec::new();
         }
-        if (state.phase != Phase::Idle || state.shell_running.is_some())
+        if (state.phase != Phase::Idle || state.shell_running.is_some() || state.compacting)
             && state.completion.is_none()
         {
             return interrupt_or_detach(state);
@@ -10183,6 +10194,30 @@ mod tests {
         );
         assert!(!s.compacting);
         assert_eq!(last_notice(&s), "nothing to fold — nothing left to compact");
+    }
+
+    #[test]
+    fn esc_while_an_idle_fold_runs_stops_it() {
+        let mut s = State::new(false, "m".into());
+        s.compacting = true;
+        let cmds = press(&mut s, KeyCode::Esc);
+        assert!(cmds.contains(&Cmd::Cancel), "{cmds:?}");
+        upd(
+            &mut s,
+            json!({"type":"fold_skipped","reason":"compaction stopped"}),
+        );
+        assert!(!s.compacting);
+        assert_eq!(last_notice(&s), "compaction stopped");
+        assert!(!s.interrupt_sent, "the next Esc is a fresh one");
+    }
+
+    #[test]
+    fn an_idle_fold_that_finished_before_the_esc_landed_leaves_the_next_esc_fresh() {
+        let mut s = State::new(false, "m".into());
+        s.compacting = true;
+        press(&mut s, KeyCode::Esc);
+        upd(&mut s, json!({"type":"compacted","degraded":false}));
+        assert!(!s.interrupt_sent);
     }
 
     #[test]
