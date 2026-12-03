@@ -1399,7 +1399,7 @@ impl Turn {
                 // at the last boundary, so `build_request` never runs for
                 // this sample — but the fold's head start still has to.
                 let estimate = self.estimate_tokens(&snapshot);
-                let image_bytes = hotl_context::tokens::image_b64_bytes(&snapshot.durable);
+                let image_bytes = snapshot.durable_image_bytes;
                 self.maybe_speculate_digest(&snapshot, estimate, image_bytes);
                 adopted
             }
@@ -2543,7 +2543,7 @@ impl Turn {
     ) -> Result<SamplingRequest, SampleEnd> {
         let window = self.active.profile.context_window.max(1);
         let estimate = self.estimate_tokens(snapshot);
-        let image_bytes = hotl_context::tokens::image_b64_bytes(&snapshot.durable);
+        let image_bytes = snapshot.durable_image_bytes;
         // The ladder, cheapest first: clearing costs no model call and no
         // history, so it is checked ahead of both the fold and the digest —
         // including on the pass where the fold would also have fired.
@@ -2645,11 +2645,8 @@ impl Turn {
         if self.cost_preflight(estimate).is_some() {
             return None;
         }
-        if must_compact(
-            estimate,
-            window,
-            hotl_context::tokens::image_b64_bytes(&snapshot.durable),
-        ) || self.clear_candidates(snapshot, estimate, window).is_some()
+        if must_compact(estimate, window, snapshot.durable_image_bytes)
+            || self.clear_candidates(snapshot, estimate, window).is_some()
         {
             return None;
         }
@@ -3263,6 +3260,8 @@ impl Turn {
                         )
                     })
                     .sum::<u64>(),
+            durable_image_bytes: last.durable_image_bytes
+                + hotl_context::tokens::image_b64_bytes(&self.projected_tail),
             tail: Arc::clone(&last.tail),
         })
     }

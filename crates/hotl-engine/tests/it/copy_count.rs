@@ -311,3 +311,34 @@ fn the_requests_around_a_large_tool_result_are_unchanged() {
         assert_eq!(serde_json::to_string(&*request.tools).unwrap(), roster);
     }
 }
+
+#[test]
+#[ignore]
+fn the_image_scan_each_sample_used_to_pay() {
+    for len in [2_000usize, 20_000] {
+        let items: Vec<Arc<hotl_types::Item>> = (0..len)
+            .map(|n| {
+                Arc::new(hotl_types::Item::User {
+                    text: format!("message {n}"),
+                    synthetic: None,
+                    images: if n % 50 == 0 {
+                        vec![UserImage {
+                            media_type: "image/png".into(),
+                            data: Arc::from("QUJD"),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                })
+            })
+            .collect();
+        let rounds = 2_000u32;
+        let started = std::time::Instant::now();
+        let mut total = 0usize;
+        for _ in 0..rounds {
+            total += hotl_context::tokens::image_b64_bytes(std::hint::black_box(&items));
+        }
+        let per_scan = started.elapsed() / rounds;
+        eprintln!("{len} items: {per_scan:?} per scan, two scans per sample ({total})");
+    }
+}

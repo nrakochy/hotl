@@ -143,6 +143,7 @@ pub struct ProjectionHead {
     /// O(1) instead of a per-char walk of the session. If a model-keyed
     /// profile ever lands, this sum must be keyed to it.
     estimated: u64,
+    image_bytes: usize,
     /// Id of the newest entry applied — the **durable leaf** (§Ordering
     /// authority), and what an optimistic dispatch's `expected_leaf` is
     /// compared against. `None` before anything is applied.
@@ -192,6 +193,7 @@ impl ProjectionHead {
         Snapshot {
             durable: Arc::clone(&self.items),
             durable_estimate: self.estimated,
+            durable_image_bytes: self.image_bytes,
             tail: tail_for(&self.todos),
         }
     }
@@ -252,6 +254,7 @@ pub struct Snapshot {
     /// `tokens::estimate_items(&durable)` by construction (the projection
     /// maintains it at its two mutation sites; property-tested).
     pub durable_estimate: u64,
+    pub durable_image_bytes: usize,
     /// Ephemeral per-sample suffix (todo reminder today), regenerated per
     /// read, never committed, rendered after every cache marker.
     pub tail: Arc<Vec<Arc<Item>>>,
@@ -278,6 +281,7 @@ pub(crate) fn head_channel() -> (
         items: Arc::new(Vec::new()),
         todos: Arc::new(Vec::new()),
         estimated: 0,
+        image_bytes: 0,
         leaf: None,
         epoch: 0,
     }))
@@ -292,6 +296,7 @@ struct Head {
     items: Arc<Vec<Arc<Item>>>,
     /// See [`ProjectionHead::estimated`] — maintained here, published there.
     estimated: u64,
+    image_bytes: usize,
     todos: Arc<Vec<Todo>>,
     decisions: Arc<Vec<hotl_types::Decision>>,
     leaf: Option<String>,
@@ -323,10 +328,12 @@ impl Head {
     ) -> Self {
         let items: Vec<Arc<Item>> = items.into_iter().map(Arc::new).collect();
         let estimated = tokens::estimate_items_with(&items, &profile);
+        let image_bytes = tokens::image_b64_bytes(&items);
         let mut head = Self {
             tx,
             items: Arc::new(items),
             estimated,
+            image_bytes,
             todos: Arc::new(todos),
             decisions: Arc::new(decisions),
             leaf: None,
@@ -366,6 +373,7 @@ impl Head {
         Snapshot {
             durable: Arc::clone(&self.items),
             durable_estimate: self.estimated,
+            durable_image_bytes: self.image_bytes,
             tail: tail_for(&self.todos),
         }
     }
@@ -377,6 +385,7 @@ impl Head {
     fn apply(&mut self, item: impl Into<Arc<Item>>) {
         let item = item.into();
         self.estimated += tokens::estimate_item_with(&item, &self.profile);
+        self.image_bytes += tokens::image_b64_bytes(std::slice::from_ref(&item));
         Arc::make_mut(&mut self.items).push(item);
     }
 
@@ -437,6 +446,7 @@ impl Head {
     fn repoint(&mut self, items: Vec<Arc<Item>>) {
         // O(folded list), rare, and correct by construction.
         self.estimated = tokens::estimate_items_with(&items, &self.profile);
+        self.image_bytes = tokens::image_b64_bytes(&items);
         self.items = Arc::new(items);
         self.publish();
     }
@@ -449,6 +459,7 @@ impl Head {
             todos: Arc::clone(&self.todos),
             decisions: Arc::clone(&self.decisions),
             estimated: self.estimated,
+            image_bytes: self.image_bytes,
             leaf: self.leaf.clone(),
             epoch: self.epoch,
         }));
@@ -4475,10 +4486,13 @@ async fn start_turn(
                     let mut durable: Vec<Arc<Item>> = (**head.items()).clone();
                     let durable_estimate =
                         head.estimated + tokens::estimate_item_with(&item, &head.profile);
+                    let durable_image_bytes =
+                        head.image_bytes + tokens::image_b64_bytes(std::slice::from_ref(&item));
                     durable.push(item);
                     let predicted = Snapshot {
                         durable: Arc::new(durable),
                         durable_estimate,
+                        durable_image_bytes,
                         tail: tail_for(head.todos()),
                     };
                     spawn_turn(
@@ -4794,10 +4808,65 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn the_image_total_matches_a_full_scan_after_a_fold() {
+        let (tx, rx) = super::head_channel();
+        let image = |data: &str| hotl_types::UserImage {
+            media_type: "image/png".into(),
+            data: data.into(),
+        };
+        let mut head = Head::new(
+            tx,
+            vec![Item::User {
+                text: "seed".into(),
+                synthetic: None,
+                images: vec![image("c2VlZA==")],
+            }],
+            Vec::new(),
+            Vec::new(),
+            hotl_context::TokenProfile::CONSERVATIVE,
+        );
+        let check = |head: &Head, step: &str| {
+            let full = hotl_context::tokens::image_b64_bytes(head.items());
+            assert_eq!(head.image_bytes, full, "after {step}");
+            assert_eq!(head.snapshot().durable_image_bytes, full, "after {step}");
+        };
+        check(&head, "seed");
+        for round in 0..12 {
+            let images = (0..round % 3)
+                .map(|n| image(&"QUJD".repeat(round + n + 1)))
+                .collect();
+            head.apply(Item::User {
+                text: format!("round {round}"),
+                synthetic: None,
+                images,
+            });
+            check(&head, &format!("apply #{round}"));
+            if round == 4 || round == 9 {
+                let mut folded: Vec<Arc<Item>> = vec![head.items()[0].clone()];
+                folded.push(Arc::new(Item::User {
+                    text: format!("digest of round {round}"),
+                    synthetic: Some(SyntheticReason::CompactionSummary),
+                    images: Vec::new(),
+                }));
+                folded.extend(head.items().iter().skip(round).cloned());
+                head.repoint(folded);
+                check(&head, &format!("repoint #{round}"));
+                let published = rx.borrow().snapshot();
+                assert_eq!(
+                    published.durable_image_bytes,
+                    hotl_context::tokens::image_b64_bytes(&published.durable),
+                    "published after repoint #{round}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn appending_to_the_head_shares_existing_image_payloads() {
         let (tx, _rx) = tokio::sync::watch::channel(Arc::new(ProjectionHead {
             decisions: Arc::new(Vec::new()),
             estimated: 0,
+            image_bytes: 0,
             items: Arc::new(Vec::new()),
             todos: Arc::new(Vec::new()),
             leaf: None,
