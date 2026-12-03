@@ -195,7 +195,7 @@
                 # hotl-testkit
                 "plan_plus_ask_prompts_for_bash"
                 "plan_plus_bypass_still_runs_bash"
-                "tests::negative_max_turns_never_caps"
+                "turn_endings::negative_max_turns_never_caps"
               ]
             )
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (

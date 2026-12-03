@@ -3,6 +3,7 @@
 //! the model that produced it — dispatch and selection kept apart.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use hotl_engine::{
     spawn_session, EngineConfig, EngineEvent, ModelProfile, ModelSwitch, Outcome, SessionHandle,
@@ -804,7 +805,7 @@ async fn a_switch_to_a_model_with_no_price_is_announced_once_under_a_cap() {
     ] {
         assert_eq!(s.handle.set_model(switch(spec, None)).await, Ok(true));
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::ModelChanged { .. } => break,
                 EngineEvent::UnpricedModel { model } => unpriced.push(model),
                 _ => {}
