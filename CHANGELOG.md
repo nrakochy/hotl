@@ -259,6 +259,13 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- A mistyped command is no longer looked up as a session id. `hotl docter`
+  says ``did you mean `hotl doctor`?``, `hotl "fix the bug"` says it looks
+  like a prompt and shows `hotl -p`, another lower-case word is an unknown
+  command, and an id that matches nothing says
+  ``no session id starts with `<id>` ``. All exit 2. A prefix that fits
+  several sessions lists up to ten with name and age, for `hotl <prefix>`
+  and `-r` alike.
 - With no API key, the console no longer takes the screen and then fails.
   It checks first, prints `no API key for <provider>/<model>.` with lines
   to copy for Anthropic, OpenAI and a local server, adds the first-run hint

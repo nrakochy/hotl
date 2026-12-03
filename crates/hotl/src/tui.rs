@@ -2331,21 +2331,45 @@ fn push_notice(state: &mut State, text: String) {
 }
 
 fn by_prefix(prefix: &str) -> Result<String, i32> {
-    let sessions = newest_first();
-    let matches: Vec<_> = sessions
-        .iter()
-        .filter(|s| s.id.starts_with(prefix))
-        .collect();
+    positional_session(prefix, &newest_first()).map_err(|e| {
+        eprintln!("hotl: {e}");
+        2
+    })
+}
+
+fn positional_session(
+    word: &str,
+    sessions: &[hotl_store::SessionSummary],
+) -> Result<String, String> {
+    let matches: Vec<_> = sessions.iter().filter(|s| s.id.starts_with(word)).collect();
     match matches.len() {
-        1 => Ok(matches[0].id.clone()),
-        0 => {
-            eprintln!("hotl: no session matches `{prefix}`");
-            Err(2)
-        }
-        n => {
-            eprintln!("hotl: `{prefix}` is ambiguous ({n} sessions)");
-            Err(2)
-        }
+        1 => return Ok(matches[0].id.clone()),
+        0 => {}
+        _ => return Err(crate::agent::ambiguous_sessions(word, &matches)),
+    }
+    if word.contains(char::is_whitespace) {
+        let first: String = word.chars().take(60).collect();
+        return Err(format!(
+            "\"{first}\" looks like a prompt, not a session id.\n  \
+             one-shot:    hotl -p \"{first}\"\n  \
+             interactive: run hotl, then type it"
+        ));
+    }
+    if word
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        return Err(format!(
+            "no session id starts with `{word}` (hotl sessions lists them)"
+        ));
+    }
+    match crate::nearest_subcommand(word) {
+        Some(cmd) => Err(format!(
+            "unknown command `{word}` — did you mean `hotl {cmd}`? (hotl --help lists commands)"
+        )),
+        None => Err(format!(
+            "unknown command `{word}` (hotl --help lists commands; hotl sessions lists sessions)"
+        )),
     }
 }
 
@@ -2487,7 +2511,7 @@ fn picker_row(
     row
 }
 
-fn age(t: SystemTime) -> String {
+pub(crate) fn age(t: SystemTime) -> String {
     let secs = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
     match secs {
         0..=59 => format!("{secs}s ago"),
@@ -3953,6 +3977,117 @@ mod tests {
             session_arg("zzz", &listed, &s),
             Err("no session matches `zzz`".to_string())
         );
+    }
+
+    #[test]
+    fn a_near_miss_of_a_command_suggests_it() {
+        use super::positional_session;
+        let s = sessions(&["01JAAA"]);
+        assert_eq!(
+            positional_session("docter", &s),
+            Err(
+                "unknown command `docter` — did you mean `hotl doctor`? (hotl --help lists commands)"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            positional_session("attahc", &s),
+            Err(
+                "unknown command `attahc` — did you mean `hotl attach`? (hotl --help lists commands)"
+                    .to_string()
+            )
+        );
+        assert!(!positional_session("serv", &s)
+            .unwrap_err()
+            .contains("hotl serve"));
+        assert!(!positional_session("__session", &s)
+            .unwrap_err()
+            .contains("did you mean"));
+    }
+
+    #[test]
+    fn a_quoted_prompt_is_explained_not_looked_up() {
+        use super::positional_session;
+        let s = sessions(&["01JAAA"]);
+        assert_eq!(
+            positional_session("fix the login bug", &s),
+            Err(
+                "\"fix the login bug\" looks like a prompt, not a session id.\n  \
+                 one-shot:    hotl -p \"fix the login bug\"\n  \
+                 interactive: run hotl, then type it"
+                    .to_string()
+            )
+        );
+        let long = "x".repeat(50) + " " + &"y".repeat(50);
+        let first: String = long.chars().take(60).collect();
+        let err = positional_session(&long, &s).unwrap_err();
+        assert!(err.starts_with(&format!("\"{first}\" looks like a prompt")));
+        assert!(err.contains(&format!("hotl -p \"{first}\"\n")));
+    }
+
+    #[test]
+    fn an_unknown_lowercase_word_is_an_unknown_command() {
+        use super::positional_session;
+        let s = sessions(&["01JAAA"]);
+        assert_eq!(
+            positional_session("login", &s),
+            Err(
+                "unknown command `login` (hotl --help lists commands; hotl sessions lists sessions)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn an_id_shaped_miss_says_no_session_id_starts_with_it() {
+        use super::positional_session;
+        let s = sessions(&["01JAAA"]);
+        assert_eq!(
+            positional_session("01ZZ", &s),
+            Err("no session id starts with `01ZZ` (hotl sessions lists them)".to_string())
+        );
+        assert_eq!(
+            positional_session("GC", &s),
+            Err("no session id starts with `GC` (hotl sessions lists them)".to_string())
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_prefix_lists_the_matches() {
+        use super::positional_session;
+        let ids: Vec<String> = (0..12).map(|i| format!("01JA{i:02}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut s = sessions(&refs);
+        s[0].name = Some("auth-explore".into());
+        s[1].title = Some("fix the build".into());
+        let err = positional_session("01J", &s).unwrap_err();
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines[0], "`01J` matches 12 sessions:");
+        assert_eq!(lines[1], "  01JA00  auth-explore  0s ago");
+        assert_eq!(lines[2], "  01JA01  fix the build (auto)  0s ago");
+        assert_eq!(lines[3], "  01JA02  0s ago");
+        assert_eq!(lines[10], "  01JA09  0s ago");
+        assert_eq!(lines[11], "  … and 2 more");
+        assert_eq!(lines[12], "type more of the id, or use the name");
+        assert_eq!(lines.len(), 13);
+        assert_eq!(
+            crate::agent::resolve_session_ref("01J", &s).unwrap_err(),
+            err,
+            "the -r path lists them the same way"
+        );
+        let few = sessions(&["01JA00", "01JA01"]);
+        assert_eq!(
+            positional_session("01J", &few).unwrap_err(),
+            "`01J` matches 2 sessions:\n  01JA00  0s ago\n  01JA01  0s ago\ntype more of the id, or use the name"
+        );
+    }
+
+    #[test]
+    fn a_real_id_prefix_still_resumes() {
+        use super::positional_session;
+        let s = sessions(&["01JAAA", "01JBBB"]);
+        assert_eq!(positional_session("01JB", &s), Ok("01JBBB".to_string()));
+        assert_eq!(positional_session("01JAAA", &s), Ok("01JAAA".to_string()));
     }
 
     #[test]

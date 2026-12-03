@@ -56,6 +56,20 @@ hotl <id-prefix>        # same, positionally (id prefix only)
 hotl resume [arg]       # the subcommand spelling of -r
 ```
 
+Session ids are upper-case letters and digits, so `hotl <word>` reads the
+word as an id prefix only when no stored id fits it otherwise:
+
+- Text with a space is taken for a prompt. hotl exits with code 2 and shows
+  `hotl -p "<text>"` for a one-shot run, or says to run `hotl` and type it.
+- A lower-case word is an unknown command. When it is one or two typing
+  mistakes away from a command, hotl names it: ``did you mean `hotl doctor`?``
+- An id-shaped word that no id starts with gives
+  ``no session id starts with `<word>` ``.
+
+All of these exit with code 2. When a prefix fits more than one session,
+here and with `-r`, hotl lists up to ten of them with their name and age and
+asks you to type more of the id or use the name.
+
 A resumed session that was interrupted mid-turn finishes that turn on load.
 To reopen a stored session as a background session instead, run
 `hotl bg --resume <session-id>` (see [Background sessions](../backgrounding/)).

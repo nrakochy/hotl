@@ -281,7 +281,7 @@ pub(crate) fn resolve_session_ref(
     match by_id.len() {
         1 => return Ok(by_id[0].id.clone()),
         0 => {}
-        n => return Err(format!("`{arg}` is ambiguous ({n} sessions)")),
+        _ => return Err(ambiguous_sessions(arg, &by_id)),
     }
     let by_name: Vec<_> = sessions
         .iter()
@@ -298,6 +298,23 @@ pub(crate) fn resolve_session_ref(
             ))
         }
     }
+}
+
+pub(crate) fn ambiguous_sessions(arg: &str, matches: &[&hotl_store::SessionSummary]) -> String {
+    const SHOWN: usize = 10;
+    let mut out = format!("`{arg}` matches {} sessions:", matches.len());
+    for s in matches.iter().take(SHOWN) {
+        out.push_str(&format!("\n  {}", s.id));
+        if let Some(label) = crate::tui::picker_label(s.name.clone(), s.title.clone()) {
+            out.push_str(&format!("  {label}"));
+        }
+        out.push_str(&format!("  {}", crate::tui::age(s.modified)));
+    }
+    if matches.len() > SHOWN {
+        out.push_str(&format!("\n  … and {} more", matches.len() - SHOWN));
+    }
+    out.push_str("\ntype more of the id, or use the name");
+    out
 }
 
 /// Turn the headless fork flags into a lineage to seed from, resolving the

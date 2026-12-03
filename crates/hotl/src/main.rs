@@ -169,7 +169,6 @@ add-zsh-hook preexec hotl-preexec
 /// `print_help` stays a hand-set literal; the tests tie the two together and
 /// tie both to the completion scripts, so a new verb cannot land in one place
 /// only. `__sessions` is the completions' session source, hidden from help.
-#[allow(dead_code)] // read by the drift tests
 const SUBCOMMANDS: [(&str, &str); 24] = [
     ("watch", "tmux agent dashboard"),
     ("fleet", "reserved (orchestrate)"),
@@ -202,6 +201,38 @@ const SUBCOMMANDS: [(&str, &str); 24] = [
     ("version", "print the version"),
     ("__sessions", "id<TAB>name lines for completion (internal)"),
 ];
+
+pub(crate) fn nearest_subcommand(word: &str) -> Option<&'static str> {
+    let word = word.to_lowercase();
+    let reach = 2.min(word.chars().count().saturating_sub(1));
+    SUBCOMMANDS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| *name != "serve" && *name != "__sessions")
+        .map(|name| (edit_distance(&word, name), name))
+        .filter(|(d, _)| *d <= reach)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, name)| name)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let here = row[j + 1];
+            row[j + 1] = if ca == *cb {
+                prev
+            } else {
+                1 + prev.min(here).min(row[j])
+            };
+            prev = here;
+        }
+    }
+    row[b.len()]
+}
 
 const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
     ("watch", "usage: hotl watch\n  the tmux agent dashboard."),
