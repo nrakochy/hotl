@@ -279,6 +279,9 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- The warning that a non-loopback `http://` base URL sends your key or your
+  prompts unencrypted now prints once per run. The console printed it twice,
+  once for the key check before the screen and once more while starting.
 - The docs' `hotl doctor` sample, the `-p` exit codes, the `--json` frame
   types and outcome kinds, and the engine defaults are now written from the
   code and checked by a test, as are the commands, flags and console

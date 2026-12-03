@@ -6022,22 +6022,41 @@ fn subscription_needs_base_url() -> String {
 /// travel unencrypted. One predicate, two messages — loopback http is the
 /// normal local-endpoint case and is never warned on.
 fn warn_cleartext(base: &str, auth: AuthMode, credential_present: bool) -> Vec<String> {
+    cleartext_warning_once(base, auth, credential_present)
+        .map(str::to_string)
+        .into_iter()
+        .collect()
+}
+
+fn cleartext_warning_once(
+    base: &str,
+    auth: AuthMode,
+    credential_present: bool,
+) -> Option<&'static str> {
     if !cleartext_nonloopback(base) {
-        return Vec::new();
+        return None;
     }
-    match auth {
-        AuthMode::Subscription => vec![
+    let text = match auth {
+        AuthMode::Subscription => {
             "WARNING — [provider] base_url is a non-loopback http:// URL; prompts and session \
              content will cross the network unencrypted. Use https:// or an SSH tunnel."
-                .to_string(),
-        ],
-        AuthMode::ApiKey if credential_present => vec![
+        }
+        AuthMode::ApiKey if credential_present => {
             "WARNING — [provider] base_url is a non-loopback http:// URL and an API key is set; \
              the key will cross the network unencrypted. Use https:// or an SSH tunnel."
-                .to_string(),
-        ],
-        AuthMode::ApiKey => Vec::new(),
+        }
+        AuthMode::ApiKey => return None,
+    };
+    static SHOWN: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut shown = SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (base.to_string(), text);
+    if shown.contains(&key) {
+        return None;
     }
+    shown.push(key);
+    Some(text)
 }
 
 fn resolve_anthropic(
@@ -9866,6 +9885,32 @@ mod tests {
 
         std::fs::write(cwd.path().join("a.txt"), "yy").unwrap();
         assert_eq!(plan_exit_code(&check), 3, "a dirty tree exits 3");
+    }
+
+    #[test]
+    fn a_cleartext_warning_shows_once_for_the_same_endpoint() {
+        let base = "http://10.77.0.1:8080/v1";
+        assert!(cleartext_warning_once(base, AuthMode::ApiKey, true).is_some());
+        assert_eq!(cleartext_warning_once(base, AuthMode::ApiKey, true), None);
+        assert!(cleartext_warning_once(base, AuthMode::Subscription, false).is_some());
+        assert_eq!(cleartext_warning_once(base, AuthMode::ApiKey, false), None);
+        assert_eq!(
+            cleartext_warning_once("http://127.0.0.1:9/v1", AuthMode::ApiKey, true),
+            None
+        );
+    }
+
+    #[test]
+    fn the_consoles_key_check_and_its_start_warn_about_cleartext_once() {
+        let base = "http://10.77.0.2:8080/v1";
+        let cfg: crate::config::Config = toml::from_str(&format!(
+            "[provider]\nmodel = \"openai/m\"\nbase_url = \"{base}\"\n"
+        ))
+        .unwrap();
+        let secrets = MapSecrets::from([("OPENAI_API_KEY", "sk-test")]);
+        assert_eq!(missing_key(&cfg, &secrets), None);
+        assert!(select_provider_typed(&cfg, &secrets).is_ok());
+        assert_eq!(cleartext_warning_once(base, AuthMode::ApiKey, true), None);
     }
 
     fn plan_check_repo() -> Option<tempfile::TempDir> {
