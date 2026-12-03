@@ -43,7 +43,9 @@ semver promise of their own.
 - The reminder "the last two calls failed the same way" now needs the same
   error twice. Before this, the same call failing twice with two different
   errors, for example a missing file and then a permission error, was
-  called the same failure.
+  called the same failure. Numbers and temporary folder paths are ignored
+  when comparing, so a test run that fails the same way twice with
+  different timings still counts as the same failure.
 - Two sessions saving the plan file for the same project at once no longer
   share one scratch file, and the JSON and Markdown copies no longer share
   one either. Before this, both wrote to `current.tmp`, so one could rename

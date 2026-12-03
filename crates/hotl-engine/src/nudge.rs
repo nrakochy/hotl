@@ -37,6 +37,7 @@ pub(crate) struct Call {
     /// Identity of what came back — what separates a cycle that is making
     /// progress from one that is not.
     pub result_hash: u64,
+    pub failure_hash: u64,
     pub is_error: bool,
     /// The file an edit touched: the churn key. `None` for every other tool.
     pub target: Option<String>,
@@ -51,6 +52,81 @@ impl Call {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&(&self.tool, self.args_hash), &mut h);
         std::hash::Hasher::finish(&h)
+    }
+}
+
+pub(crate) fn failure_hash(content: &str) -> u64 {
+    hash_of(normalise_failure(content))
+}
+
+const TEMP_PREFIXES: &[&str] = &[
+    "/tmp/",
+    "/var/tmp/",
+    "/var/folders/",
+    "/private/tmp/",
+    "/private/var/folders/",
+];
+
+fn is_temp_path(word: &str) -> bool {
+    TEMP_PREFIXES.iter().any(|p| word.starts_with(p))
+        || word.contains("/.tmp")
+        || word
+            .to_ascii_lowercase()
+            .contains("\\appdata\\local\\temp\\")
+}
+
+fn ends_word(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\'' | '"' | '`' | ':' | ';' | ',' | '(' | ')' | '<' | '>' | '[' | ']'
+        )
+}
+
+fn normalise_failure(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(c) = rest.chars().next() {
+        if ends_word(c) {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let end = rest.find(ends_word).unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        if is_temp_path(word) {
+            out.push_str("<tmp>");
+        } else {
+            push_without_numbers(&mut out, word);
+        }
+        rest = tail;
+    }
+    out
+}
+
+fn push_without_numbers(out: &mut String, word: &str) {
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+            continue;
+        }
+        out.push('#');
+        while let Some(&next) = chars.peek() {
+            if next.is_ascii_digit() {
+                chars.next();
+            } else if next == '.' {
+                let mut ahead = chars.clone();
+                ahead.next();
+                if ahead.peek().is_some_and(char::is_ascii_digit) {
+                    chars.next();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
     }
 }
 
@@ -110,10 +186,10 @@ impl Detectors {
             return None;
         }
         let tail: Vec<&Call> = self.window.iter().skip(n - ERROR_STREAK).collect();
-        let (signature, result) = (tail[0].signature(), tail[0].result_hash);
+        let (signature, failure) = (tail[0].signature(), tail[0].failure_hash);
         if !tail
             .iter()
-            .all(|c| c.is_error && c.signature() == signature && c.result_hash == result)
+            .all(|c| c.is_error && c.signature() == signature && c.failure_hash == failure)
         {
             return None;
         }
@@ -166,6 +242,7 @@ mod tests {
             tool: tool.into(),
             args_hash: args,
             result_hash: result,
+            failure_hash: result,
             is_error,
             target: None,
             error_line: format!("{tool} exploded"),
@@ -224,6 +301,30 @@ mod tests {
         let out = d.observe(&[first, second]);
         assert!(out.is_empty(), "{out:?}");
         assert!(d.seen.is_empty());
+    }
+
+    #[test]
+    fn two_failures_that_differ_only_in_a_duration_are_the_same() {
+        let a = "Command exited with status 1.\ntest result: FAILED. 1 failed; finished in 0.03s\n[exit 1]";
+        let b = "Command exited with status 1.\ntest result: FAILED. 1 failed; finished in 12.71s\n[exit 1]";
+        assert_eq!(failure_hash(a), failure_hash(b));
+    }
+
+    #[test]
+    fn two_failures_that_differ_only_in_a_temp_path_are_the_same() {
+        let a = "Command exited with status 2.\nerror: cannot open /tmp/.tmpAbCdEf/out.txt: denied\n[exit 2]";
+        let b = "Command exited with status 2.\nerror: cannot open /tmp/.tmpQrStUv/out.txt: denied\n[exit 2]";
+        assert_eq!(failure_hash(a), failure_hash(b));
+        let c = "error: cannot open /var/folders/1c/bt9r10vn6x/T/.tmpR4CbjH/out.txt: denied";
+        let d = "error: cannot open /var/folders/1c/bt9r10vn6x/T/.tmpZz9Yx1/out.txt: denied";
+        assert_eq!(failure_hash(c), failure_hash(d));
+    }
+
+    #[test]
+    fn two_failures_with_different_messages_are_still_different() {
+        let a = "Command exited with status 1.\nerror: no such file or directory\n[exit 1]";
+        let b = "Command exited with status 1.\nerror: permission denied\n[exit 1]";
+        assert_ne!(failure_hash(a), failure_hash(b));
     }
 
     #[test]

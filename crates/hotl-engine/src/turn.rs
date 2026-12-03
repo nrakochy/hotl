@@ -3892,6 +3892,7 @@ fn nudge_ledger(
             tool: tu.name.clone(),
             args_hash: content_hash(&tu.input.to_string()),
             result_hash: content_hash(&r.content),
+            failure_hash: crate::nudge::failure_hash(&r.content),
             is_error: r.is_error,
             target: registry
                 .get(&tu.name)
