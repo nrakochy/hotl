@@ -20,20 +20,17 @@
 //! - responses map back to canonical blocks (tool_calls → `tool_use` blocks),
 //!   so a session can cross dialects mid-conversation in either direction.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
-use futures_util::StreamExt;
-use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
+use hotl_provider::key::KeySource;
 use hotl_provider::{
     ArmGuard, Effort, EffortLadder, Provider, ProviderError, SamplingRequest, SseAssembler,
     StreamEvent, ToolDef,
 };
-use hotl_provider_http::{
-    classify_response, classify_send, http_client, spawn_arm, Attempt, ClientOptions,
-};
+use hotl_provider_http::{Dialect, HttpTransport, KeyUse};
 use hotl_types::{Item, StopReason, TokenUsage};
 use serde_json::{json, Value};
 
@@ -49,67 +46,141 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const TOOL_ERROR_PREFIX: &str = "[tool_error] ";
 
 pub struct OpenAiCompatProvider {
-    client: reqwest::Client,
-    base_url: String,
-    key_source: Arc<dyn KeySource>,
-    headers_timeout: std::time::Duration,
-    stream_idle_timeout: std::time::Duration,
+    transport: HttpTransport,
+    dialect: Arc<ChatDialect>,
+}
+
+#[derive(Clone)]
+struct ChatDialect {
+    url: String,
     legacy_max_tokens: bool,
-    /// §S3.2 idempotency: `0` when idle, else the generation token of the
-    /// in-flight warm request — see the twin field in
-    /// `hotl-provider-anthropic` for the full rationale.
-    armed: Arc<AtomicU64>,
-    /// `None` = decide by model name (`openai_cache::breakpoints_supported`).
     cache_breakpoints: Option<bool>,
-    /// Latched by the 0046 probe: the endpoint 400'd on a cache field once.
     breakpoints_rejected: Arc<AtomicBool>,
     reasoning_rejected: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy)]
+struct ChatCaps {
+    legacy: bool,
+    explicit: bool,
+    reasoning: bool,
+}
+
+impl ChatDialect {
+    fn wants_explicit(&self, req: &SamplingRequest) -> bool {
+        req.cache.marks_breakpoints()
+            && !self.breakpoints_rejected.load(Ordering::Relaxed)
+            && self
+                .cache_breakpoints
+                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+    }
+}
+
+impl Dialect for ChatDialect {
+    type Assembler = Assembler;
+    type Caps = ChatCaps;
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    fn key_use(&self) -> KeyUse {
+        KeyUse::Optional
+    }
+
+    fn key_hint(&self) -> &'static str {
+        "OPENAI_API_KEY or [provider] api_key_helper"
+    }
+
+    fn authorize(&self, rb: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+        match key {
+            Some(key) => rb.bearer_auth(key),
+            None => rb,
+        }
+    }
+
+    fn caps(&self, req: &SamplingRequest) -> ChatCaps {
+        ChatCaps {
+            legacy: self.legacy_max_tokens,
+            explicit: self.wants_explicit(req),
+            reasoning: !self.reasoning_rejected.load(Ordering::Relaxed),
+        }
+    }
+
+    fn render(&self, req: &SamplingRequest, caps: &ChatCaps) -> Bytes {
+        to_bytes(&OpenAiCompatProvider::body_with(
+            req,
+            caps.legacy,
+            caps.explicit,
+            caps.reasoning,
+        ))
+    }
+
+    fn on_reject(
+        &self,
+        err: &ProviderError,
+        req: &SamplingRequest,
+        caps: &mut ChatCaps,
+    ) -> Option<String> {
+        if !caps.legacy && rejects_max_completion_tokens(err) {
+            caps.legacy = true;
+            return Some(
+                "endpoint predates max_completion_tokens — retrying with max_tokens".into(),
+            );
+        }
+        if caps.explicit && hotl_provider::openai_cache::rejects_breakpoints(err) {
+            caps.explicit = false;
+            self.breakpoints_rejected.store(true, Ordering::Relaxed);
+            return Some(
+                "endpoint rejects prompt-cache breakpoints — retrying without; caching falls back to implicit"
+                    .into(),
+            );
+        }
+        if caps.reasoning && sends_reasoning(req) && rejects_reasoning(err) {
+            caps.reasoning = false;
+            self.reasoning_rejected.store(true, Ordering::Relaxed);
+            return Some("endpoint rejects returned reasoning text — retrying without it".into());
+        }
+        None
+    }
+
+    fn decorate(&self, err: ProviderError) -> ProviderError {
+        with_responses_hint(err)
+    }
+
+    fn assembler(&self, _request_id: Option<&str>) -> Assembler {
+        Assembler::default()
+    }
 }
 
 impl OpenAiCompatProvider {
     pub fn new(base_url: String, key_source: Arc<dyn KeySource>) -> Self {
         Self {
-            client: http_client(&ClientOptions::default()),
-            base_url,
-            key_source,
-            headers_timeout: hotl_provider::timeouts::HEADERS,
-            stream_idle_timeout: hotl_provider::timeouts::STREAM_IDLE,
-            legacy_max_tokens: false,
-            armed: Arc::new(AtomicU64::new(0)),
-            cache_breakpoints: None,
-            breakpoints_rejected: Arc::new(AtomicBool::new(false)),
-            reasoning_rejected: Arc::new(AtomicBool::new(false)),
+            transport: HttpTransport::new(key_source),
+            dialect: Arc::new(ChatDialect {
+                url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+                legacy_max_tokens: false,
+                cache_breakpoints: None,
+                breakpoints_rejected: Arc::new(AtomicBool::new(false)),
+                reasoning_rejected: Arc::new(AtomicBool::new(false)),
+            }),
         }
     }
 
-    /// The chat-completions endpoint for this provider's base URL. Shared by
-    /// `stream()` and the §S3.2 warm request so the two can never disagree
-    /// about where the connection pool's origin is.
-    fn completions_url(&self) -> String {
-        format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
-    }
-
-    /// Override the defaults (a slow local endpoint, or a test that wants a
-    /// short bound). `connect` rebuilds the client.
     pub fn with_timeouts(
         mut self,
         connect: std::time::Duration,
         headers: std::time::Duration,
         stream_idle: std::time::Duration,
     ) -> Self {
-        self.client = http_client(&ClientOptions {
-            connect,
-            ..ClientOptions::default()
-        });
-        self.headers_timeout = headers;
-        self.stream_idle_timeout = stream_idle;
+        self.transport = self.transport.with_timeouts(connect, headers, stream_idle);
         self
     }
 
     /// Send `max_tokens` instead of `max_completion_tokens` from the first
     /// request, for an endpoint already known to be old.
     pub fn legacy_max_tokens(mut self) -> Self {
-        self.legacy_max_tokens = true;
+        Arc::make_mut(&mut self.dialect).legacy_max_tokens = true;
         self
     }
 
@@ -117,7 +188,7 @@ impl OpenAiCompatProvider {
     /// model-name gate (a gateway alias that hides the version, or an
     /// endpoint known to reject `prompt_cache_options`).
     pub fn cache_breakpoints(mut self, on: bool) -> Self {
-        self.cache_breakpoints = Some(on);
+        Arc::make_mut(&mut self.dialect).cache_breakpoints = Some(on);
         self
     }
 
@@ -125,11 +196,7 @@ impl OpenAiCompatProvider {
     /// markers, the probe has not latched, and the override or the name gate
     /// says the model takes them.
     pub fn wants_explicit(&self, req: &SamplingRequest) -> bool {
-        req.cache.marks_breakpoints()
-            && !self.breakpoints_rejected.load(Ordering::Relaxed)
-            && self
-                .cache_breakpoints
-                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+        self.dialect.wants_explicit(req)
     }
 
     /// The default spelling, no cache fields. `stream()` calls
@@ -253,12 +320,12 @@ fn rejects_max_completion_tokens(err: &ProviderError) -> bool {
     )
 }
 
-fn sends_reasoning(body: &Value) -> bool {
-    body["messages"].as_array().is_some_and(|messages| {
-        messages
-            .iter()
-            .any(|m| REASONING_FIELDS.into_iter().any(|f| m.get(f).is_some()))
-    })
+fn sends_reasoning(req: &SamplingRequest) -> bool {
+    let start = current_turn_start(&req.items);
+    req.items[start..]
+        .iter()
+        .chain(req.ephemeral_tail.iter())
+        .any(|item| matches!(item.as_ref(), Item::Assistant { blocks, .. } if kept_reasoning(blocks).is_some()))
 }
 
 fn rejects_reasoning(err: &ProviderError) -> bool {
@@ -696,222 +763,23 @@ fn to_bytes(body: &Value) -> Bytes {
     Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
 }
 
-async fn send_attempt(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: Option<&str>,
-    body: &Bytes,
-    attempt: u32,
-) -> Attempt {
-    let mut builder = client
-        .post(url)
-        .header("content-type", "application/json")
-        .body(body.clone());
-    if let Some(key) = api_key {
-        builder = builder.bearer_auth(key);
-    }
-    match builder.send().await {
-        Ok(resp) => classify_response(resp, attempt).await,
-        Err(e) => {
-            let reason = e.to_string();
-            classify_send(ProviderError::Transport(reason.clone()), attempt, reason)
-        }
-    }
-}
-
 impl Provider for OpenAiCompatProvider {
     fn arm(&self) -> ArmGuard {
-        spawn_arm(
-            self.client.clone(),
-            self.completions_url(),
-            self.armed.clone(),
-        )
+        self.transport.arm(self.dialect.url())
     }
 
     fn stream(
         &self,
         req: SamplingRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
-        let client = self.client.clone();
-        let url = self.completions_url();
-        let source = self.key_source.clone();
-        let headers_timeout = self.headers_timeout;
-        let stream_idle_timeout = self.stream_idle_timeout;
-        let mut legacy = self.legacy_max_tokens;
-        let explicit = self.wants_explicit(&req);
-        let reasoning_rejected = Arc::clone(&self.reasoning_rejected);
-        let mut reasoning = !reasoning_rejected.load(Ordering::Relaxed);
-        let rendered = Self::body_with(&req, legacy, explicit, reasoning);
-        let mut sends = sends_reasoning(&rendered);
-        let mut body = to_bytes(&rendered);
-        let rejected = Arc::clone(&self.breakpoints_rejected);
-
-        Box::pin(async_stream::stream! {
-            // INVARIANT (T2-16): `attempt` counts network/HTTP attempts only.
-            // An auth refresh is a separate, once-per-request budget owned by
-            // `AuthRetry`, so a 401 → refresh → 429 sequence still has its
-            // full retry allowance.
-            let mut attempts_used: u32 = 0;
-            let mut auth_retry = AuthRetry::default();
-            let response = loop {
-                let attempt = attempts_used + 1;
-                let key = match source.get().await {
-                    Ok(k) => k,
-                    Err(e) => {
-                        yield Err(ProviderError::Auth(e.0));
-                        return;
-                    }
-                };
-                let sent = tokio::time::timeout(
-                    headers_timeout,
-                    send_attempt(&client, &url, key.as_deref(), &body, attempt),
-                )
-                .await;
-                let outcome = match sent {
-                    Ok(a) => a,
-                    // A timed-out attempt is retryable, not terminal.
-                    Err(_) => classify_send(
-                        ProviderError::Transport(format!(
-                            "no response headers within {}s",
-                            headers_timeout.as_secs()
-                        )),
-                        attempt,
-                        "response header timeout".into(),
-                    ),
-                };
-                match outcome {
-                    Attempt::Ok(resp) => break resp,
-                    Attempt::Retry { reason, wait, status, request_id } => {
-                        attempts_used = attempt;
-                        // The delay reported is the one about to be slept, so
-                        // a countdown on screen is the truth.
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason,
-                            delay_ms: wait.as_millis() as u64,
-                            status,
-                            request_id,
-                        });
-                        tokio::time::sleep(wait).await;
-                    }
-                    Attempt::Fail(ProviderError::Auth(msg)) => {
-                        // attempts_used deliberately unchanged.
-                        match auth_retry.on_auth_error(source.refreshable()) {
-                            AuthAction::RefreshAndRetry => match source.refresh().await {
-                                Ok(()) => {
-                                    yield Ok(StreamEvent::Retrying {
-                                        attempt,
-                                        max: hotl_provider::retry::MAX_ATTEMPTS,
-                                        reason: "auth failed — re-running api_key_helper".into(),
-                                        // A probe or an auth refresh, not a backoff.
-                                        delay_ms: 0,
-                                        status: None,
-                            request_id: None,
-                                    });
-                                }
-                                Err(ke) => {
-                                    yield Err(ProviderError::Auth(format!(
-                                        "{msg} (key refresh also failed: {ke})"
-                                    )));
-                                    return;
-                                }
-                            },
-                            AuthAction::Surface => {
-                                yield Err(ProviderError::Auth(msg));
-                                return;
-                            }
-                        }
-                    }
-                    Attempt::Fail(e) if !legacy && rejects_max_completion_tokens(&e) => {
-                        // A capability probe, not a failure: no retry slot.
-                        legacy = true;
-                        body = to_bytes(&Self::body_with(
-                            &req,
-                            true,
-                            explicit && !rejected.load(Ordering::Relaxed),
-                            reasoning,
-                        ));
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason: "endpoint predates max_completion_tokens — \
-                                     retrying with max_tokens".into(),
-                            // A probe or an auth refresh, not a backoff.
-                            delay_ms: 0,
-                            status: None,
-                            request_id: None,
-                        });
-                    }
-                    // The two probes are independent: a server may fail one,
-                    // both, or neither; each flips only its own flag.
-                    Attempt::Fail(e)
-                        if explicit
-                            && !rejected.load(Ordering::Relaxed)
-                            && hotl_provider::openai_cache::rejects_breakpoints(&e) =>
-                    {
-                        // A capability probe, not a failure: no retry slot,
-                        // latched per provider.
-                        rejected.store(true, Ordering::Relaxed);
-                        body = to_bytes(&Self::body_with(&req, legacy, false, reasoning));
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason: "endpoint rejects prompt-cache breakpoints — retrying \
-                                     without; caching falls back to implicit".into(),
-                            // A probe or an auth refresh, not a backoff.
-                            delay_ms: 0,
-                            status: None,
-                            request_id: None,
-                        });
-                    }
-                    Attempt::Fail(e)
-                        if reasoning && sends && rejects_reasoning(&e) =>
-                    {
-                        reasoning = false;
-                        reasoning_rejected.store(true, Ordering::Relaxed);
-                        sends = false;
-                        body = to_bytes(&Self::body_with(
-                            &req,
-                            legacy,
-                            explicit && !rejected.load(Ordering::Relaxed),
-                            false,
-                        ));
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason: "endpoint rejects returned reasoning text — retrying \
-                                     without it".into(),
-                            delay_ms: 0,
-                            status: None,
-                            request_id: None,
-                        });
-                    }
-                    Attempt::Fail(e) => {
-                        yield Err(with_responses_hint(e));
-                        return;
-                    }
-                }
-            };
-            yield Ok(StreamEvent::Started {
-                request_id: hotl_provider::request_id_of(|h| response.headers().get(h).and_then(|v| v.to_str().ok()).map(String::from)),
-            });
-            let inner = hotl_provider::drive_sse(
-                response.bytes_stream(),
-                Assembler::default(),
-                stream_idle_timeout,
-            );
-            futures_util::pin_mut!(inner);
-            while let Some(ev) = inner.next().await {
-                yield ev;
-            }
-        })
+        self.transport.stream(self.dialect.clone(), req)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
     use hotl_types::ToolResultItem;
 
     /// R3/T1: the Responses-API assembler was deleted (dead code, and its two
@@ -1272,10 +1140,15 @@ mod tests {
     #[tokio::test]
     async fn an_older_endpoint_falls_back_to_max_tokens() {
         let seen = Arc::new(StdMutex::new(Vec::new()));
-        let base = tcp_double_bodies(vec![UNKNOWN_PARAM_400, SSE_OK], seen.clone()).await;
+        const REFUSED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nx-request-id: req-old\r\ncontent-length: 85\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Unrecognized request argument supplied: max_completion_tokens\"}}";
+        let base = tcp_double_bodies(vec![REFUSED, SSE_OK], seen.clone()).await;
         let p = OpenAiCompatProvider::new(base, Arc::new(hotl_provider::key::StaticKey(None)));
         let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
         assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+        assert!(
+            matches!(&events[0], Ok(StreamEvent::Retrying { delay_ms: 0, status: Some(400), request_id: Some(id), .. }) if id == "req-old"),
+            "{events:?}"
+        );
         let bodies = seen.lock().unwrap().clone();
         assert_eq!(bodies.len(), 2);
         assert!(bodies[0].contains("max_completion_tokens"));
@@ -1760,9 +1633,7 @@ mod tests {
         let events: Vec<_> = p.stream(static_req()).collect::<Vec<_>>().await;
         let oks: Vec<_> = events.into_iter().map(|e| e.expect("no error")).collect();
         assert!(
-            // 0061 T15: a probe re-send sleeps nothing and has no status of
-            // its own — a countdown here would be a lie.
-            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: None, .. }
+            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: Some(400), .. }
                 if reason.contains("prompt-cache breakpoints")),
             "{oks:?}"
         );
@@ -2264,7 +2135,7 @@ mod tests {
         let events: Vec<_> = p.stream(req()).collect::<Vec<_>>().await;
         let oks: Vec<_> = events.into_iter().map(|e| e.expect("no error")).collect();
         assert!(
-            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: None, .. }
+            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: Some(400), .. }
                 if reason.contains("returned reasoning text")),
             "{oks:?}"
         );
