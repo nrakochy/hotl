@@ -423,32 +423,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Create (or truncate) `rel` beneath `root`. The parent is reached by the same
-/// no-follow descent; the leaf is created without following, so an existing
-/// symlink there fails instead of writing through to its target.
-///
-/// INVARIANT: a write never follows a symlink, at any component, including the
-/// final one. Enforced by `write_through_a_symlink_does_not_touch_the_target`
-/// and `write_creates_parents_but_never_through_a_link`.
-pub(crate) fn create_beneath(root: &Path, rel: &Path, mkparents: bool) -> Result<File, GuardError> {
-    let (dir, leaf) = split_parent(root, rel, mkparents)?;
-    // A symlink standing where the leaf should be is refused, never truncated
-    // through: on Windows FILE_OVERWRITE_IF supersedes the link before the
-    // reparse check runs, so guard the final component here as replace_beneath
-    // does. (Unix's O_NOFOLLOW already refuses, harmlessly, one layer down.)
-    match dir.child_kind(&leaf) {
-        None | Some(NodeKind::RegularFile) => {}
-        Some(NodeKind::NotFollowable { .. }) => {
-            return Err(GuardError::Escape {
-                at: rel.to_path_buf(),
-            })
-        }
-        Some(_) => return Err(GuardError::NotRegular),
-    }
-    dir.create_child_file(&leaf, Excl::Truncate)
-        .map_err(|e| at(e, rel))
-}
-
 /// Atomically replace `rel`'s contents: write a sibling temp file, sync it,
 /// rename over the target, then make the *name* durable.
 ///
@@ -459,9 +433,14 @@ pub(crate) fn create_beneath(root: &Path, rel: &Path, mkparents: bool) -> Result
 /// check an atomic replace would quietly delete the link). Enforced by
 /// `replace_is_atomic_and_durable` and
 /// `edit_inside_the_tree_still_works_and_keeps_the_mode`.
-pub(crate) fn replace_beneath(root: &Path, rel: &Path, bytes: &[u8]) -> Result<(), GuardError> {
+pub(crate) fn replace_beneath(
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    mkparents: bool,
+) -> Result<(), GuardError> {
     use std::io::Write;
-    let (dir, leaf) = split_parent(root, rel, false)?;
+    let (dir, leaf) = split_parent(root, rel, mkparents)?;
     // What is standing there now, if anything — checked before a byte is
     // staged, so a refusal leaves no debris.
     match dir.child_kind(&leaf) {
@@ -655,14 +634,14 @@ pub(crate) mod tests {
             );
             assert!(
                 matches!(
-                    create_beneath(&root, rel, false),
+                    replace_beneath(&root, rel, b"x", true),
                     Err(GuardError::BadName { .. })
                 ),
                 "create of `{name}` must be refused"
             );
             assert!(
                 matches!(
-                    replace_beneath(&root, rel, b"x"),
+                    replace_beneath(&root, rel, b"x", false),
                     Err(GuardError::BadName { .. })
                 ),
                 "replace of `{name}` must be refused"
@@ -673,7 +652,7 @@ pub(crate) mod tests {
             );
         }
         // And an ordinary name still works, so the filter is not a blanket.
-        assert!(create_beneath(&root, Path::new("notes.md"), false).is_ok());
+        assert!(replace_beneath(&root, Path::new("notes.md"), b"x", false).is_ok());
     }
 
     #[test]
@@ -856,7 +835,7 @@ pub(crate) mod tests {
     fn replace_is_atomic_and_durable() {
         let (_o, root, home) = fixture();
         let rel = std::path::Path::new("src/lib.rs");
-        replace_beneath(&root, rel, b"fn b() {}\n").unwrap();
+        replace_beneath(&root, rel, b"fn b() {}\n", false).unwrap();
         // Fully the new bytes — never a truncated prefix of them.
         assert_eq!(
             std::fs::read_to_string(root.join("src/lib.rs")).unwrap(),
@@ -872,7 +851,7 @@ pub(crate) mod tests {
         // link is still a link), and no debris is left behind.
         symlink_or_skip!(home.join("id_rsa"), root.join("notes.md"));
         assert!(matches!(
-            replace_beneath(&root, std::path::Path::new("notes.md"), b"evil"),
+            replace_beneath(&root, std::path::Path::new("notes.md"), b"evil", false),
             Err(GuardError::Escape { .. })
         ));
         assert_eq!(
@@ -884,6 +863,27 @@ pub(crate) mod tests {
             .file_type()
             .is_symlink());
         assert!(tmp_siblings(&root).is_empty(), "debris after a refusal");
+    }
+
+    #[test]
+    fn replace_with_parents_creates_missing_directories_without_following_links() {
+        let (_o, root, home) = fixture();
+        replace_beneath(&root, Path::new("new/dir/file.txt"), b"x", true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("new/dir/file.txt")).unwrap(),
+            "x"
+        );
+        assert!(matches!(
+            replace_beneath(&root, Path::new("other/file.txt"), b"x", false),
+            Err(GuardError::Io(_))
+        ));
+        assert!(!root.join("other").exists());
+        symlink_or_skip!(home, root.join("out"));
+        assert!(matches!(
+            replace_beneath(&root, Path::new("out/a/b.txt"), b"evil", true),
+            Err(GuardError::Escape { .. })
+        ));
+        assert!(!home.join("a").exists(), "created through the link");
     }
 
     #[test]

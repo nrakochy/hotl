@@ -174,6 +174,101 @@ pub(crate) enum WriteTarget {
     OutsideApproved,
 }
 
+impl WriteTarget {
+    fn before(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+        deny: &sandbox::ReadDeny,
+    ) -> crate::Before {
+        match self {
+            WriteTarget::Workspace(rel) => before_beneath(root, rel, deny),
+            WriteTarget::Extra(eroot, rel) => before_beneath(eroot, rel, deny),
+            WriteTarget::OutsideApproved => before_plain(std::path::Path::new(path), deny),
+        }
+    }
+
+    pub(crate) fn read_text(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+    ) -> Result<String, ToolOutcome> {
+        let not_read = |e: std::io::Error| {
+            ToolOutcome::err(format!(
+                "Could not read `{path}`: {e}. Read the file first to confirm the path."
+            ))
+        };
+        let guarded_read = |root: &std::path::Path, rel: &std::path::Path| {
+            use std::io::Read;
+            let mut f = fsguard::open_beneath(root, rel)
+                .map_err(|e| ToolOutcome::err(e.prompt("edit", path)))?;
+            let mut s = String::new();
+            f.read_to_string(&mut s).map_err(not_read)?;
+            Ok(s)
+        };
+        match self {
+            WriteTarget::Workspace(rel) => guarded_read(root, rel),
+            WriteTarget::Extra(eroot, rel) => guarded_read(eroot, rel),
+            WriteTarget::OutsideApproved => std::fs::read_to_string(path).map_err(not_read),
+        }
+    }
+
+    pub(crate) fn replace(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<(), ToolOutcome> {
+        self.put(root, path, bytes, "edit", false)
+    }
+
+    fn write(&self, root: &std::path::Path, path: &str, bytes: &[u8]) -> Result<(), ToolOutcome> {
+        self.put(root, path, bytes, "write", true)
+    }
+
+    fn put(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+        bytes: &[u8],
+        tool: &str,
+        mkparents: bool,
+    ) -> Result<(), ToolOutcome> {
+        let (base, rel) = match self {
+            WriteTarget::Workspace(rel) => (root, rel),
+            WriteTarget::Extra(eroot, rel) => (eroot.as_path(), rel),
+            WriteTarget::OutsideApproved => return write_in_place(path, bytes, mkparents),
+        };
+        fsguard::replace_beneath(base, rel, bytes, mkparents)
+            .map_err(|e| ToolOutcome::err(e.prompt(tool, path)))
+    }
+}
+
+fn write_in_place(path: &str, bytes: &[u8], mkparents: bool) -> Result<(), ToolOutcome> {
+    use std::io::Write;
+    if mkparents {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    ToolOutcome::err(format!(
+                        "Could not create parent directories for `{path}`: {e}."
+                    ))
+                })?;
+            }
+        }
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .map_err(|e| ToolOutcome::err(format!("Could not write `{path}`: {e}.")))
+}
+
 pub(crate) fn write_target(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
@@ -740,25 +835,8 @@ async fn write_in_with(
         return Err(ToolOutcome::err(why));
     }
     let target = write_target(root, extras, path);
-    let before = before_target(root, &target, path, deny);
-    match target {
-        WriteTarget::Workspace(rel) => guarded_write_bytes(root, &rel, path, content)?,
-        WriteTarget::Extra(eroot, rel) => guarded_write_bytes(&eroot, &rel, path, content)?,
-        WriteTarget::OutsideApproved => {
-            if let Some(parent) = std::path::Path::new(path).parent() {
-                if !parent.as_os_str().is_empty() {
-                    tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                        ToolOutcome::err(format!(
-                            "Could not create parent directories for `{path}`: {e}."
-                        ))
-                    })?;
-                }
-            }
-            tokio::fs::write(path, content)
-                .await
-                .map_err(|e| ToolOutcome::err(format!("Could not write `{path}`: {e}.")))?;
-        }
-    }
+    let before = target.before(root, path, deny);
+    target.write(root, path, content.as_bytes())?;
     Ok(
         ToolOutcome::ok(format!("Wrote {} bytes to {path}.", content.len())).with_facts(
             crate::OutcomeFacts {
@@ -785,20 +863,7 @@ fn before_write_with(
     if hotl_own_dir_reason(path).is_some() {
         return crate::Before::Unshown;
     }
-    before_target(root, &write_target(root, extras, path), path, deny)
-}
-
-fn before_target(
-    root: &std::path::Path,
-    target: &WriteTarget,
-    path: &str,
-    deny: &sandbox::ReadDeny,
-) -> crate::Before {
-    match target {
-        WriteTarget::Workspace(rel) => before_beneath(root, rel, deny),
-        WriteTarget::Extra(eroot, rel) => before_beneath(eroot, rel, deny),
-        WriteTarget::OutsideApproved => before_plain(std::path::Path::new(path), deny),
-    }
+    write_target(root, extras, path).before(root, path, deny)
 }
 
 fn before_beneath(
@@ -865,21 +930,6 @@ fn before_of(file: std::fs::File) -> crate::Before {
         Ok(text) => crate::Before::Text(text),
         Err(_) => crate::Before::Unshown,
     }
-}
-
-/// The guarded create-and-write, shared by the workspace and extra-root arms.
-fn guarded_write_bytes(
-    root: &std::path::Path,
-    rel: &std::path::Path,
-    path: &str,
-    content: &str,
-) -> Result<(), ToolOutcome> {
-    use std::io::Write;
-    let mut f = fsguard::create_beneath(root, rel, true)
-        .map_err(|e| ToolOutcome::err(e.prompt("write", path)))?;
-    f.write_all(content.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| ToolOutcome::err(format!("Could not write `{path}`: {e}.")))
 }
 
 pub struct EditTool {
@@ -1060,7 +1110,7 @@ async fn edit_with_hook(
         return Err(ToolOutcome::err(why));
     }
     let target = write_target(root, extras, path);
-    let content = read_guarded_to_string(root, &target, path)?;
+    let content = target.read_text(root, path)?;
     match crate::matcher::find(&content, old) {
         crate::matcher::Match::None => Err(ToolOutcome::err(not_found(path, &content, old))),
         crate::matcher::Match::Ambiguous(n) => Err(ToolOutcome::err(format!(
@@ -1110,7 +1160,7 @@ async fn edit_with_hook(
             // advisory lock (not portable enough to rely on, and no other
             // process in the workspace takes one) or edit-after-read staleness
             // tracking in the engine — tracked in the tech-debt tracker.
-            let now = read_guarded_to_string(root, &target, path)?;
+            let now = target.read_text(root, path)?;
             if now != content {
                 return Err(ToolOutcome::err(format!(
                     "`{path}` changed on disk between the match and the write, so the edit was \
@@ -1118,7 +1168,7 @@ async fn edit_with_hook(
                      against the current text."
                 )));
             }
-            write_guarded(root, &target, path, updated.as_bytes())?;
+            target.replace(root, path, updated.as_bytes())?;
             let note = if exact {
                 ""
             } else {
@@ -1127,54 +1177,6 @@ async fn edit_with_hook(
             let snippet = result_snippet(&updated, start, start + spliced.len());
             Ok(ToolOutcome::ok(format!("Edited {path}.{note}{snippet}")))
         }
-    }
-}
-
-/// Read a file for editing through whichever door its `WriteTarget` opened:
-/// the fd descent inside the workspace or a granted extra root, a plain open
-/// outside every boundary (which the human approved by path).
-pub(crate) fn read_guarded_to_string(
-    root: &std::path::Path,
-    target: &WriteTarget,
-    path: &str,
-) -> Result<String, ToolOutcome> {
-    let not_read = |e: std::io::Error| {
-        ToolOutcome::err(format!(
-            "Could not read `{path}`: {e}. Read the file first to confirm the path."
-        ))
-    };
-    let guarded_read = |root: &std::path::Path, rel: &std::path::Path| {
-        use std::io::Read;
-        let mut f = fsguard::open_beneath(root, rel)
-            .map_err(|e| ToolOutcome::err(e.prompt("edit", path)))?;
-        let mut s = String::new();
-        f.read_to_string(&mut s).map_err(not_read)?;
-        Ok(s)
-    };
-    match target {
-        WriteTarget::Workspace(rel) => guarded_read(root, rel),
-        WriteTarget::Extra(eroot, rel) => guarded_read(eroot, rel),
-        WriteTarget::OutsideApproved => std::fs::read_to_string(path).map_err(not_read),
-    }
-}
-
-/// The write-back half of `read_guarded_to_string`. Inside the workspace or a
-/// granted extra root this is the atomic replace (temp sibling, fsync,
-/// `renameat`, parent fsync); outside every boundary, a plain whole-file
-/// write.
-pub(crate) fn write_guarded(
-    root: &std::path::Path,
-    target: &WriteTarget,
-    path: &str,
-    bytes: &[u8],
-) -> Result<(), ToolOutcome> {
-    match target {
-        WriteTarget::Workspace(rel) => fsguard::replace_beneath(root, rel, bytes)
-            .map_err(|e| ToolOutcome::err(e.prompt("edit", path))),
-        WriteTarget::Extra(eroot, rel) => fsguard::replace_beneath(eroot, rel, bytes)
-            .map_err(|e| ToolOutcome::err(e.prompt("edit", path))),
-        WriteTarget::OutsideApproved => std::fs::write(path, bytes)
-            .map_err(|e| ToolOutcome::err(format!("Could not write `{path}`: {e}."))),
     }
 }
 
@@ -3406,6 +3408,124 @@ mod tests {
             std::fs::read_to_string(root.join("a/b/c.txt")).unwrap(),
             "x"
         );
+    }
+
+    #[cfg(unix)]
+    fn hotl_tmp_siblings(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".hotl-tmp-"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_over_an_existing_file_goes_through_a_rename() {
+        use std::os::unix::fs::MetadataExt;
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let p = root.join("src/lib.rs");
+        let before = std::fs::metadata(&p).unwrap().ino();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "src/lib.rs", "content": "fn b() {}\n"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "fn b() {}\n");
+        assert_ne!(std::fs::metadata(&p).unwrap().ino(), before);
+        let left = hotl_tmp_siblings(&root.join("src"));
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_over_an_existing_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let p = root.join("run.sh");
+        std::fs::write(&p, "#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "run.sh", "content": "#!/bin/sh\necho new\n"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_file_written_by_write_has_the_default_mode() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let probe = root.join("probe");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&probe)
+            .unwrap();
+        let expected = std::fs::metadata(&probe).unwrap().permissions().mode() & 0o7777;
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "new/fresh.txt", "content": "x"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::metadata(root.join("new/fresh.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            expected
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_write_leaves_the_old_file_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let dir = root.join("locked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("keep.txt");
+        std::fs::write(&p, "old bytes\n").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "locked/keep.txt", "content": "new bytes\n"}),
+            )
+            .await,
+        );
+        let running_as_root = unsafe { libc::geteuid() } == 0;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if running_as_root {
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "new bytes\n");
+        } else {
+            assert!(out.is_error, "{}", out.content);
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "old bytes\n");
+        }
+        let left = hotl_tmp_siblings(&dir);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[tokio::test]

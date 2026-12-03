@@ -221,7 +221,7 @@ mod enabled {
             )));
         }
         let target = builtins::write_target(root, extras, path);
-        let content = builtins::read_guarded_to_string(root, &target, path)?;
+        let content = target.read_text(root, path)?;
         let m = minify(lang, &content, cfg.keep_comments).map_err(|e| {
             ToolOutcome::err(format!(
                 "`{path}` cannot be served as a minified view ({e}), so a minified edit has \
@@ -250,7 +250,7 @@ mod enabled {
         }
         // Same re-read-and-compare-then-write sequence as the plain edit, so
         // both routes inherit one concurrency posture rather than two (D-B10).
-        let now = builtins::read_guarded_to_string(root, &target, path)?;
+        let now = target.read_text(root, path)?;
         if now != content {
             return Err(ToolOutcome::err(format!(
                 "`{path}` changed on disk between the match and the write, so the edit was not \
@@ -258,7 +258,7 @@ mod enabled {
                  current text."
             )));
         }
-        builtins::write_guarded(root, &target, path, updated.as_bytes())?;
+        target.replace(root, path, updated.as_bytes())?;
         // Same evidence as the plain edit (0032): the source-form splice, so
         // verifying an edit made through the minified view costs no re-read.
         let snippet = builtins::result_snippet(&updated, src_start, src_start + new.len());

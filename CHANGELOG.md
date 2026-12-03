@@ -173,6 +173,14 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- `write` no longer empties a file before writing it. Inside the working
+  directory or a granted writable folder, the new contents go to a temporary
+  file that then replaces the old one in one step, as `edit` already did, so
+  a crash or a full disk leaves the old file whole, and the file keeps its
+  permissions. A `write` over an existing file in a folder hotl cannot add
+  files to now fails instead of overwriting it in place. Outside those
+  folders, `write` and `edit` still write in place but now flush the file to
+  disk before they report success.
 - Long `bash` output now keeps its end. Output over 50 KB shows the first
   10 KB and the last 40 KB, cut at line breaks, with a line in between that
   says how many bytes were left out. Before this, only the first 50 KB was
