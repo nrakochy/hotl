@@ -1906,7 +1906,7 @@ mod session_tests {
         let fake = bin.path().join("fake-git");
         std::fs::write(
             &fake,
-            "#!/bin/sh\nif [ \"$3\" = \"rev-parse\" ]; then exec sleep 30; fi\nif [ \"$3 $4\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
+            "#!/bin/sh\nif [ \"$3 $4\" = \"rev-parse --verify\" ]; then exec sleep 30; fi\nif [ \"$3 $4\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
