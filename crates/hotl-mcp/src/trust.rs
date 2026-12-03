@@ -98,6 +98,22 @@ fn env_value_is_secret(name: &str) -> bool {
         .any(|s| upper.contains(s))
 }
 
+fn launcher_name<'a>(command: &'a str, args: &[String]) -> Option<&'a str> {
+    let base = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lower = base.to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext))
+        .unwrap_or(&lower);
+    let python = stem == "python"
+        || stem
+            .strip_prefix("python")
+            .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let launcher = matches!(stem, "npx" | "uvx" | "node" | "bunx" | "deno")
+        || (python && args.iter().any(|a| a == "-m"));
+    launcher.then_some(base)
+}
+
 impl Fingerprint {
     /// Reads the binary **once**. Callers must not re-derive the parts.
     pub fn of(cfg: &ServerConfig) -> Self {
@@ -294,6 +310,14 @@ impl fmt::Display for Fingerprint {
                 // the human screens the real code, not just the interpreter.
                 for (arg, h) in arg_hashes {
                     write!(f, "\n  {arg}: {h}")?;
+                }
+                if arg_hashes.is_empty() {
+                    if let Some(launcher) = launcher_name(command, args) {
+                        write!(
+                            f,
+                            "\nThis check covers {launcher} only, not the package it loads."
+                        )?;
+                    }
                 }
                 Ok(())
             }
@@ -792,6 +816,38 @@ mod tests {
             headers: Vec::new(),
             bearer_token_env: None,
         }
+    }
+
+    #[test]
+    fn the_trust_prompt_says_a_launcher_hash_does_not_cover_the_package() {
+        for (command, args, launcher) in [
+            ("npx", &["-y", "@pkg/server"][..], "npx"),
+            ("/usr/local/bin/uvx", &["mcp-server-git"][..], "uvx"),
+            ("python3", &["-m", "mcp_server"][..], "python3"),
+            ("node", &["@pkg/server"][..], "node"),
+            ("bunx", &["@pkg/server"][..], "bunx"),
+            ("deno", &["run", "jsr:@pkg/server"][..], "deno"),
+        ] {
+            let screen = Fingerprint::of(&cfg(command, args)).to_string();
+            assert!(
+                screen.contains(&format!(
+                    "This check covers {launcher} only, not the package it loads."
+                )),
+                "{command}: {screen}"
+            );
+        }
+        for (command, args) in [
+            ("/usr/local/bin/my-server", &["--stdio"][..]),
+            ("python3", &["server_main"][..]),
+        ] {
+            let screen = Fingerprint::of(&cfg(command, args)).to_string();
+            assert!(!screen.contains("This check covers"), "{command}: {screen}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("server.js");
+        std::fs::write(&script, "x").unwrap();
+        let screen = Fingerprint::of(&cfg("node", &[script.to_str().unwrap()])).to_string();
+        assert!(!screen.contains("This check covers"), "{screen}");
     }
 
     /// 0032: a configured env or cwd is part of what the human approved —

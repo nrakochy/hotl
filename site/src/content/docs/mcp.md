@@ -146,6 +146,13 @@ Approving runs this program on your machine and lets its output into the model's
 allow mcp: docs.search? [y/N]
 ```
 
+When the program is a launcher that fetches or loads a package by name
+(`npx`, `uvx`, `bunx`, `node`, `deno`, or `python -m`) and no argument is a
+local file, the prompt adds a line such as
+`This check covers npx only, not the package it loads.` The hash is of the
+launcher. The package name is in the arguments, so a different name asks
+again, but a new version published under the same name does not.
+
 Approve once and it's remembered (in `~/.config/hotl/trust.toml`). If **anything** in that fingerprint changes — the binary, the args, or the script's contents — you're asked again; a changed program is a new trust decision. This prompt can never be auto-approved by an allow-rule.
 
 hotl checks the program again before every call. It reads a file in full only when its size or modified time (and, on macOS and Linux, its change time or file number on disk) differ from the last time it read it, and it reads beside the console, so a large program such as `node` does not freeze the screen. On Windows only size and modified time are compared, so a replacement that keeps both is noticed only after hotl restarts.

@@ -1037,6 +1037,11 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- The first-use prompt for an MCP server started by a launcher (`npx`,
+  `uvx`, `bunx`, `node`, `deno`, `python -m`) now says
+  `This check covers <launcher> only, not the package it loads.` The hash it
+  shows is of the launcher, not of the package fetched by name.
+
 - `--plan` and `--sandbox container-sandbox` no longer write `HOTL_PLAN` and
   `HOTL_SANDBOX` into hotl's own environment after it has started. Writing
   the environment while other threads read it can crash the process. hotl
