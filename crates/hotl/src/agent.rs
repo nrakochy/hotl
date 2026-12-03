@@ -1194,6 +1194,7 @@ struct Scaffold {
     /// path ships them to the client as transcript notices.
     warnings: Vec<String>,
     early_git: std::sync::Mutex<Option<GitReads>>,
+    housekeeping: Option<crate::housekeeping::Dirs>,
 }
 
 struct KeyHelperRun {
@@ -1456,6 +1457,7 @@ async fn scaffold(
     config.ask_expiry = cfg.behavior.ask_expiry();
     config.max_jobs = cfg.behavior.max_jobs();
     Ok(Scaffold {
+        housekeeping: (!cfg!(test)).then(crate::housekeeping::Dirs::of_process),
         plan_files,
         plan_repo_dir: cfg.plan.repo_dir.clone(),
         provider,
@@ -2249,7 +2251,6 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     // `scaffold`; harmless to keep alive longer than needed since a
     // finished warm task's guard is a no-op on drop.
     let _wire_arm = provider.arm();
-    let retention = crate::gc::auto_policy(&cfg);
     let mut scaffold = match scaffold(
         provider,
         model,
@@ -2281,8 +2282,6 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
         }
     };
     print_warnings(&opened.session.warnings);
-    let secret_audit = spawn_secret_audit(opened.log_path.clone());
-    std::thread::spawn(move || crate::gc::auto_gc(retention));
     let crate::acp::SessionOpen {
         handle,
         lease: _lease,
@@ -2326,9 +2325,6 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     handle
         .finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
         .await;
-    if secret_audit.is_finished() {
-        finish_secret_audit(secret_audit.join().unwrap_or_default());
-    }
     code
 }
 
@@ -4932,86 +4928,6 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
         no_worktree,
         sandbox,
     })
-}
-
-/// Secrets-at-rest audit (M2): warn about earlier logs holding values that
-/// are secrets *now* — append-only logs can't be scrubbed; the remedy is
-/// rotation. Runs off-thread; the current session is masked and excluded.
-pub(crate) fn spawn_secret_audit(current_log: PathBuf) -> std::thread::JoinHandle<SecretAudit> {
-    let data = data_dir();
-    std::thread::spawn(move || {
-        secret_audit_at(
-            &data,
-            &current_log,
-            &Masker::from_env(),
-            crate::gc::now_ms(),
-        )
-    })
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct SecretAudit {
-    warnings: Vec<String>,
-    checked: Option<SecretCheckDone>,
-}
-
-#[derive(Debug)]
-pub(crate) struct SecretCheckDone {
-    data_dir: PathBuf,
-    at_ms: u64,
-    names: Vec<String>,
-}
-
-pub(crate) fn finish_secret_audit(audit: SecretAudit) {
-    print_warnings(&audit.warnings);
-    if let Some(done) = audit.checked {
-        crate::gc::record_secret_check(&done.data_dir, done.at_ms, done.names);
-    }
-}
-
-fn secret_audit_at(
-    data: &std::path::Path,
-    current_log: &std::path::Path,
-    masker: &Masker,
-    now_ms: u64,
-) -> SecretAudit {
-    let names = masker.names();
-    if names.is_empty() {
-        return SecretAudit::default();
-    }
-    let stamp = crate::gc::read_housekeeping(data);
-    let new_name = names.iter().any(|n| !stamp.secret_names.contains(n));
-    if !new_name && !crate::gc::a_day_has_passed(stamp.secrets_checked_at_ms, now_ms) {
-        return SecretAudit::default();
-    }
-    SecretAudit {
-        warnings: secret_audit_warnings(&data.join("sessions"), current_log, masker),
-        checked: Some(SecretCheckDone {
-            data_dir: data.to_path_buf(),
-            at_ms: now_ms,
-            names,
-        }),
-    }
-}
-
-fn secret_audit_warnings(
-    sessions: &std::path::Path,
-    current_log: &std::path::Path,
-    masker: &Masker,
-) -> Vec<String> {
-    let hits: Vec<_> = hotl_store::audit_secrets(sessions, masker)
-        .into_iter()
-        .filter(|p| p != current_log)
-        .collect();
-    match hits.first() {
-        None => Vec::new(),
-        Some(first) => vec![format!(
-            "WARNING — {} earlier session log(s) contain values that are now secrets (written \
-             before masking could apply). Rotate those secrets. First: {}",
-            hits.len(),
-            first.display()
-        )],
-    }
 }
 
 /// Session-start context: environment facts (0030), user memory (M2), then
@@ -10036,95 +9952,6 @@ mod tests {
                 .any(|w| w.contains("`[agents] isolation` sets `isolation: container`")),
             "{warnings:?}"
         );
-    }
-
-    #[test]
-    fn the_secret_audit_returns_its_warning_instead_of_printing() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("old.jsonl");
-        let current = dir.path().join("current.jsonl");
-        std::fs::write(&old, "{\"text\":\"sk-audit-value-123\"}\n").unwrap();
-        std::fs::write(&current, "{\"text\":\"sk-audit-value-123\"}\n").unwrap();
-        let masker = Masker::empty().with_value("AUDIT_KEY", "sk-audit-value-123");
-        let warnings = secret_audit_warnings(dir.path(), &current, &masker);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("WARNING — 1 earlier session log(s)"));
-        assert!(warnings[0].ends_with(&old.display().to_string()));
-        assert!(secret_audit_warnings(dir.path(), &old, &Masker::empty()).is_empty());
-    }
-
-    fn a_data_dir_with_one_leaked_log(age: std::time::Duration) -> tempfile::TempDir {
-        let data = tempfile::tempdir().unwrap();
-        let sessions = data.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let old = sessions.join("old.jsonl");
-        std::fs::write(&old, "{\"text\":\"sk-new-value-456\"}\n").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - age)
-            .unwrap();
-        data
-    }
-
-    #[test]
-    fn the_secrets_check_is_skipped_inside_a_day() {
-        let hour = 3_600_000;
-        let now = crate::gc::now_ms();
-        let data = a_data_dir_with_one_leaked_log(std::time::Duration::ZERO);
-        let current = data.path().join("sessions").join("current.jsonl");
-        let masker = Masker::empty().with_value("NEW_KEY", "sk-new-value-456");
-        crate::gc::record_secret_check(data.path(), now - hour, masker.names());
-
-        let audit = secret_audit_at(data.path(), &current, &masker, now);
-        assert!(audit.warnings.is_empty(), "{:?}", audit.warnings);
-        assert!(audit.checked.is_none(), "a skipped check moves no stamp");
-
-        crate::gc::record_secret_check(data.path(), now - 25 * hour, masker.names());
-        let audit = secret_audit_at(data.path(), &current, &masker, now);
-        assert_eq!(audit.warnings.len(), 1, "{:?}", audit.warnings);
-        let checked = audit.checked.expect("a check that ran is recorded");
-        assert_eq!(
-            (checked.at_ms, checked.names),
-            (now, vec!["NEW_KEY".into()])
-        );
-    }
-
-    #[test]
-    fn a_new_secret_name_forces_a_full_check() {
-        let hour = 3_600_000;
-        let now = crate::gc::now_ms();
-        let data = a_data_dir_with_one_leaked_log(std::time::Duration::from_secs(3 * 86_400));
-        let current = data.path().join("sessions").join("current.jsonl");
-        let masker = Masker::empty()
-            .with_value("OLD_KEY", "sk-old-value-123")
-            .with_value("NEW_KEY", "sk-new-value-456");
-
-        crate::gc::record_secret_check(data.path(), now - hour, masker.names());
-        let audit = secret_audit_at(data.path(), &current, &masker, now);
-        assert!(
-            audit.warnings.is_empty() && audit.checked.is_none(),
-            "the same names inside a day are not checked again: {:?}",
-            audit.warnings
-        );
-
-        crate::gc::record_secret_check(data.path(), now - hour, vec!["OLD_KEY".into()]);
-        let audit = secret_audit_at(data.path(), &current, &masker, now);
-        assert_eq!(audit.warnings.len(), 1, "{:?}", audit.warnings);
-        let checked = audit
-            .checked
-            .as_ref()
-            .expect("a check that ran is recorded");
-        assert_eq!(checked.names, vec!["NEW_KEY", "OLD_KEY"]);
-
-        finish_secret_audit(SecretAudit {
-            warnings: Vec::new(),
-            ..audit
-        });
-        let stamp = crate::gc::read_housekeeping(data.path());
-        assert_eq!(stamp.secrets_checked_at_ms, Some(now));
-        assert_eq!(stamp.secret_names, vec!["NEW_KEY", "OLD_KEY"]);
     }
 
     #[tokio::test]

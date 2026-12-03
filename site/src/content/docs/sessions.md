@@ -15,11 +15,28 @@ It is only a shortcut: deleting it loses nothing, and the next listing reads
 every log once to write it again.
 
 `audit.json` sits there too, readable only by you. The check for secrets saved
-in older logs, at start-up and in `hotl doctor`, keeps in it how far it has
+in older logs in `hotl doctor` keeps in it how far it has
 read each log and each saved tool output in `<id>.blobs/`, so it reads only
 what is new, unless your secrets changed. It holds no secret, only a salted
 fingerprint of them, and deleting it is safe: the next check reads everything
 once.
+
+The same check runs in the background once per hotl process, when its first
+session opens — in the console, `hotl acp`, `hotl serve`, `hotl bg` and `-p`
+alike. It reads only the logs and saved tool outputs that changed since its
+last check. It reads everything again when the set of environment variable
+names hotl treats as secret changes (a name with `KEY`, `TOKEN`, `SECRET`,
+`PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` in it), or when it last read
+everything more than 7 days ago. What it finds shows at the next start, among
+the start-up warnings, until a check finds nothing:
+
+    WARNING — 2 earlier session log(s) contain values that are now secrets (written before masking could apply). Rotate those secrets. First: <path>
+
+The log you are writing now is masked and never counted. This check keeps its
+notes in `~/.local/share/hotl/housekeeping.json`, readable only by you: when it
+last checked and last pruned, a hash of the secret variable names (never
+their values) and the paths of the logs it found. Deleting it is safe: the
+next start reads everything once.
 
 Two things you can do with an earlier session:
 

@@ -38,6 +38,7 @@ mod features;
 mod features_cli;
 mod gc;
 mod history;
+mod housekeeping;
 mod images;
 mod keysource;
 mod mcp_cli;

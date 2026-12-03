@@ -912,7 +912,9 @@ repo_dir = "docs/exec-plans/active"
 
 ### Retention (`[retention]`)
 
-Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup, at most once a day. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
+Bounds the growth of the session/blob stores. `hotl gc` prunes on demand. With a `[retention]` policy set, a prune also runs quietly in the background when a session opens — in the console, `hotl acp`, `hotl serve`, `hotl bg` and `-p` alike — at most once a day. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
+
+With or without a policy, every hotl process that opens a session also tidies what stopped background sessions left in `~/.local/share/hotl/run/`: the socket, token and status files of a session that is no longer running, and its `<id>.log` once the log has not changed for 7 days. Nothing that belongs to a running session is removed. When the last prune ran is kept in `~/.local/share/hotl/housekeeping.json` (see [sessions.md](../sessions/)).
 
 ### Debug log (`[debug]`)
 

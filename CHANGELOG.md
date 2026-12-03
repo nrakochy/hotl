@@ -271,6 +271,15 @@ semver promise of their own.
   turn, as a console session does, and `hotl bg -w <name>` files its plan and
   memory note under the worktree's project instead of the main checkout's.
   `--json-schema --plan` now starts the run with the plan-mode note.
+- The `[retention]` prune and the check for secrets in older session logs
+  now run for every way of opening a session — the console, `hotl acp`,
+  `hotl serve`, `hotl bg` — not only for `-p`. They run in the background,
+  once per process: the prune at most once a day, and the secrets check reads
+  only logs that changed since its last check, reading everything again weekly
+  or when the names of your secret variables change. Its warning now shows at
+  the next start, on every surface, until a check finds nothing. The log of a
+  stopped background session is now removed once it is a week old, with that
+  session's leftover socket, token and status files.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

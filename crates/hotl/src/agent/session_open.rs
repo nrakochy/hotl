@@ -172,7 +172,17 @@ pub(crate) fn open_session_in(
     if matches!(spec.home, LogHome::Ephemeral) {
         scaffold.use_sessions_dir(log.dir().to_path_buf());
     }
-    open_on_log(scaffold, spec, log, current_cfg, secrets)
+    let mut opened = open_on_log(scaffold, spec, log, current_cfg, secrets)?;
+    if let Some(dirs) = scaffold.housekeeping.clone() {
+        let started = crate::housekeeping::start(
+            dirs,
+            opened.log_path.clone(),
+            crate::gc::policy(&current_cfg.retention),
+            scaffold.masker(),
+        );
+        opened.session.warnings.extend(started);
+    }
+    Ok(opened)
 }
 
 fn open_on_log(
@@ -675,6 +685,63 @@ mod tests {
         );
         drop(opened);
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::OneHour);
+    }
+
+    #[tokio::test]
+    async fn a_console_open_starts_housekeeping() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let data = tempfile::tempdir().unwrap();
+        let store = data.path().join("sessions");
+        std::fs::create_dir_all(&store).unwrap();
+        let earlier = store.join("01EARLIER.jsonl");
+        let state = data.path().join("housekeeping.json");
+        std::fs::write(
+            &state,
+            serde_json::json!({
+                "audit_hits": [earlier],
+                "audit_first": earlier,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        scaffold.housekeeping = Some(crate::housekeeping::Dirs {
+            data: data.path().to_path_buf(),
+            sessions: store.clone(),
+            run: data.path().join("run"),
+        });
+        let base = scaffold.cwd.clone();
+        let opened = open_session_in(
+            &mut scaffold,
+            fresh_spec(LogHome::Store(&store), base, Surface::Interactive),
+            &cfg,
+            &Keys,
+        )
+        .unwrap();
+        let expected = format!(
+            "WARNING — 1 earlier session log(s) contain values that are now secrets \
+             (written before masking could apply). Rotate those secrets. First: {}",
+            earlier.display()
+        );
+        assert!(
+            opened.session.warnings.contains(&expected),
+            "{:?}",
+            opened.session.warnings
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let written: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&state).unwrap_or_default())
+                    .unwrap_or_default();
+            if written["audited_at_ms"].as_u64().unwrap_or(0) > 0 {
+                assert_eq!(written["audit_hits"], serde_json::json!([]), "{written}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "housekeeping never ran: {written}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[tokio::test]

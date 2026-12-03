@@ -941,7 +941,15 @@ mod tests {
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400))
             .unwrap();
         let masker = Masker::empty().with_value("DOCTOR_KEY", "sk-doctor-value-1");
-        crate::gc::record_secret_check(data.path(), crate::gc::now_ms(), masker.names());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        std::fs::write(
+            data.path().join("housekeeping.json"),
+            format!("{{\"audited_at_ms\":{now},\"full_audit_at_ms\":{now}}}"),
+        )
+        .unwrap();
 
         let check = audit_check(&sessions, &masker);
         assert!(matches!(check.status, Status::Warn), "{}", check.line);
