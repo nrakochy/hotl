@@ -306,16 +306,16 @@
             packageId = "hotl";
             target = cargoNix.internal.makeDefaultTarget pkgs.stdenv.hostPlatform;
           };
-          testingOn = builtins.filter (id: builtins.elem "testing" shippedFeatures.${id}) (
-            builtins.attrNames shippedFeatures
-          );
+          testingOn = builtins.filter (
+            id: builtins.any (f: builtins.elem f shippedFeatures.${id}) [ "testing" "test-seams" ]
+          ) (builtins.attrNames shippedFeatures);
         in
         {
           hotl-no-testing-feature =
             if testingOn == [ ] then
               pkgs.runCommand "hotl-no-testing-feature" { } "touch $out"
             else
-              throw "the testing feature is on in the hotl package for: ${toString testingOn}; turn it on only from [dev-dependencies] or hotl-testkit";
+              throw "a testing or test-seams feature is on in the hotl package for: ${toString testingOn}; turn it on only from [dev-dependencies] or hotl-testkit";
         }
         // builtins.mapAttrs (
           name: member:

@@ -106,8 +106,8 @@ jobs:
         run: |
           for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
             tree="$(cargo tree -p hotl -e normal,features --target "$target" --locked)"
-            if printf '%s\n' "$tree" | grep 'feature "testing"'; then
-              echo "::error::a crate's testing feature is on in the hotl build for $target; turn it on only from [dev-dependencies] or hotl-testkit"
+            if printf '%s\n' "$tree" | grep -E 'feature "(testing|test-seams)"'; then
+              echo "::error::a crate's testing or test-seams feature is on in the hotl build for $target; turn it on only from [dev-dependencies] or hotl-testkit"
               exit 1
             fi
           done
