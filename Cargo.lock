@@ -1185,7 +1185,10 @@ name = "hotl-rpc"
 version = "0.36.0"
 dependencies = [
  "hotl-types",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
