@@ -999,8 +999,15 @@ fn names_to_scrub(
     names
 }
 
-/// The one place a child's environment is shaped. Both `build_command` and
-/// `build_argv` end here, so there is no second spawn path to forget.
+pub fn scrubbed_env_names() -> Vec<String> {
+    names_to_scrub(
+        std::env::var("HOTL_SCRUB_ENV").ok().as_deref(),
+        std::env::var("HOTL_SCRUB_ENV_STRICT").is_ok_and(|v| v == "1"),
+        std::env::vars(),
+    )
+}
+
+/// The one place a child's environment is shaped.
 ///
 /// INVARIANT: no provider credential is present in any child's environment.
 /// Enforced by `provider_credentials_never_reach_the_child`.
@@ -1008,11 +1015,7 @@ fn apply_child_env(
     mut cmd: tokio::process::Command,
     egress: &EgressState,
 ) -> tokio::process::Command {
-    for name in names_to_scrub(
-        std::env::var("HOTL_SCRUB_ENV").ok().as_deref(),
-        std::env::var("HOTL_SCRUB_ENV_STRICT").is_ok_and(|v| v == "1"),
-        std::env::vars(),
-    ) {
+    for name in scrubbed_env_names() {
         cmd.env_remove(name);
     }
     apply_shell_env(&mut cmd);

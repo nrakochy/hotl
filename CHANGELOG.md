@@ -1037,6 +1037,12 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- An MCP server no longer inherits hotl's provider keys. `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY` and the other names hotl already removes from `bash` and
+  hooks are now removed from a server's environment too. An MCP server gets
+  a provider key only if its `env` table names it. Before this, every
+  server you started could read the key hotl was using.
+
 - `grep` and `glob` now leave out what a deny rule covers. `grep` drops every
   match in a file that a `[[deny]]` path rule for `grep` or `read` covers, and
   `glob` drops every file a `[[deny]]` path rule for `glob` covers without

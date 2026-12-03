@@ -193,6 +193,11 @@ impl ServerConfig {
         };
         let mut cmd = tokio::process::Command::new(command);
         cmd.args(args);
+        for name in hotl_tools::sandbox::scrubbed_env_names() {
+            if !env.iter().any(|(key, _)| *key == name) {
+                cmd.env_remove(name);
+            }
+        }
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -413,6 +418,68 @@ mod tests {
         assert_eq!(
             std.get_current_dir(),
             Some(PathBuf::from("/srv/plugin").as_path())
+        );
+    }
+
+    fn removed_names(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn provider_credentials_never_reach_an_mcp_server() {
+        let cfg = ServerConfig::stdio("s", "server-bin", &["--stdio"]);
+        let cmd = cfg.build_command().expect("a stdio server");
+        let removed = removed_names(&cmd);
+        for name in hotl_tools::sandbox::scrubbed_env_names() {
+            assert!(removed.contains(&name), "{name} not removed: {removed:?}");
+        }
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+        ] {
+            assert!(
+                removed.iter().any(|n| n == name),
+                "{name} not removed: {removed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_mcp_server_keeps_a_key_its_own_env_table_sets() {
+        let cfg = ServerConfig {
+            env: vec![("OPENAI_API_KEY".into(), "sk-server-own".into())],
+            ..ServerConfig::stdio("s", "server-bin", &["--stdio"])
+        };
+        let cmd = cfg.build_command().expect("a stdio server");
+        let removed = removed_names(&cmd);
+        assert!(
+            !removed.iter().any(|n| n == "OPENAI_API_KEY"),
+            "{removed:?}"
+        );
+        assert!(
+            removed.iter().any(|n| n == "ANTHROPIC_API_KEY"),
+            "{removed:?}"
+        );
+        let set: Vec<(String, String)> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                v.map(|v| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            set.contains(&("OPENAI_API_KEY".into(), "sk-server-own".into())),
+            "{set:?}"
         );
     }
 }
