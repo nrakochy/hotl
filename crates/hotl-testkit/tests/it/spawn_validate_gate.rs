@@ -7,11 +7,11 @@ use hotl_engine::hooks::{Hooks, PreToolDecision};
 use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
 use hotl_tools::rules::{PermissionMode, Rules};
 use hotl_tools::{Permission, Registry, Tool, ToolOutcome};
 use hotl_types::{EntryPayload, Item};
 use serde_json::{json, Value};
-use hotl_testkit::session_deps;
 use tokio_util::sync::CancellationToken;
 
 struct FakeSpawn {

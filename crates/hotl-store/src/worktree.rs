@@ -101,6 +101,7 @@ impl Git {
             &["--version"],
             None,
             self.limits.quick,
+            false,
         ) {
             Ok(out) => out.status.success(),
             Err(Failed { missing: true, .. }) => false,
@@ -146,7 +147,7 @@ fn run_git(
     stdin: Option<&[u8]>,
     limit: Duration,
 ) -> Result<Output, String> {
-    run_logged(program, dir, args, stdin, limit).map_err(|f| f.message)
+    run_logged(program, dir, args, stdin, limit, true).map_err(|f| f.message)
 }
 
 fn run_logged(
@@ -155,9 +156,10 @@ fn run_logged(
     args: &[&str],
     stdin: Option<&[u8]>,
     limit: Duration,
+    local: bool,
 ) -> Result<Output, Failed> {
     let started = debug_log::clock();
-    let result = run_bounded(program, dir, args, stdin, limit);
+    let result = run_bounded(program, dir, args, stdin, limit, local);
     debug_log::waited(
         "git",
         started,
@@ -168,6 +170,23 @@ fn run_logged(
         },
     );
     result
+}
+
+fn git_command(program: &Path, dir: &Path, local: bool) -> Command {
+    let mut cmd = Command::new(program);
+    if !local {
+        cmd.arg("-C").arg(dir);
+        return cmd;
+    }
+    let helper = hotl_platform::git::local_command(dir);
+    cmd.args(helper.get_args());
+    for (key, value) in helper.get_envs() {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
+    cmd
 }
 
 fn shown(dir: &Path, args: &[&str]) -> String {
@@ -187,10 +206,9 @@ fn run_bounded(
     args: &[&str],
     stdin: Option<&[u8]>,
     limit: Duration,
+    local: bool,
 ) -> Result<Output, Failed> {
-    let mut child = Command::new(program)
-        .arg("-C")
-        .arg(dir)
+    let mut child = git_command(program, dir, local)
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -499,9 +517,11 @@ impl Worktree {
         //    binary file fails to seed and the child silently sees the `HEAD`
         //    version. The patch moves over **stdin**; `git -C <dir> apply
         //    p.patch` would resolve `p.patch` inside `<dir>`.
-        let tracked = self
-            .git
-            .checked(&self.workspace, &["diff", "HEAD", "--binary"], limit)?;
+        let tracked = self.git.checked(
+            &self.workspace,
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"],
+            limit,
+        )?;
         if !tracked.stdout.is_empty() {
             apply_patch(&self.git, &self.path, &tracked.stdout)?;
         }
@@ -574,7 +594,15 @@ impl Worktree {
         self.git.checked(&self.path, &["add", "-A"], limit)?;
         let out = self.git.checked(
             &self.path,
-            &["diff-index", "-p", "--binary", "--cached", &self.baseline],
+            &[
+                "diff-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-p",
+                "--binary",
+                "--cached",
+                &self.baseline,
+            ],
             limit,
         )?;
         let patch = String::from_utf8(out.stdout)
@@ -1329,6 +1357,45 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_child_worktree_runs_no_repo_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let markers = tempfile::tempdir().unwrap();
+        let hooks = root.join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for name in [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
+            let hook = hooks.join(name);
+            std::fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\ntouch '{}'\n",
+                    markers.path().join(name).display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(root.join("a.txt"), "a1\nPARENT EDIT\na3\n").unwrap();
+        let wt = Worktree::create(root, "01JTESTHOOK", "01JPARENT")
+            .unwrap()
+            .unwrap();
+        assert!(wt.path().join("a.txt").exists());
+        wt.remove();
+        let ran: Vec<String> = std::fs::read_dir(markers.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(ran.is_empty(), "repo hooks ran: {ran:?}");
+    }
+
     /// The regression test for the constraint the whole design turns on: a
     /// hotl session's tree is dirty by construction, so a child checked out at
     /// `HEAD` reads pre-edit files and diffs against a base the parent
@@ -1575,11 +1642,13 @@ mod tests {
             .ok()
     }
 
+    const FAKE_GIT_HELPERS: &str = "sub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\n";
+
     #[cfg(unix)]
     fn fake_git(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake-git");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{}{body}\n", FAKE_GIT_HELPERS)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -1694,7 +1763,7 @@ mod tests {
         let fake = fake_git(
             bin.path(),
             &format!(
-                "if [ \"$3\" = \"--version\" ] && [ -e '{}' ]; then exec sleep 30; fi\nexec git \"$@\"",
+                "if [ \"$(sub1 \"$@\")\" = \"--version\" ] && [ -e '{}' ]; then exec sleep 30; fi\nexec git \"$@\"",
                 slow.display()
             ),
         );
@@ -1748,7 +1817,7 @@ mod tests {
         let bin = tempfile::tempdir().unwrap();
         let fake = fake_git(
             bin.path(),
-            "if [ \"$3 $4\" = \"worktree add\" ]; then git \"$@\"; exec sleep 30; fi\nexec git \"$@\"",
+            "if [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then git \"$@\"; exec sleep 30; fi\nexec git \"$@\"",
         );
         let git = Git::at(
             &fake,
@@ -1829,7 +1898,7 @@ mod session_tests {
         let fake = bin.path().join("fake-git");
         std::fs::write(
             &fake,
-            "#!/bin/sh\nif [ \"$3 $4\" = \"worktree add\" ]; then git \"$@\" || exit $?; exec sleep 30; fi\nexec git \"$@\"\n",
+            "#!/bin/sh\nsub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then git \"$@\" || exit $?; exec sleep 30; fi\nexec git \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1906,7 +1975,7 @@ mod session_tests {
         let fake = bin.path().join("fake-git");
         std::fs::write(
             &fake,
-            "#!/bin/sh\nif [ \"$3 $4\" = \"rev-parse --verify\" ]; then exec sleep 30; fi\nif [ \"$3 $4\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
+            "#!/bin/sh\nsub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\nif [ \"$(sub2 \"$@\")\" = \"rev-parse --verify\" ]; then exec sleep 30; fi\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2738,7 +2807,7 @@ mod owner_tests {
 
     #[allow(clippy::disallowed_methods)]
     fn dead_pid() -> u32 {
-        let mut child = Command::new("git")
+        let mut child = hotl_platform::git::command(None)
             .arg("--version")
             .stdout(Stdio::null())
             .spawn()

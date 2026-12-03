@@ -1037,6 +1037,15 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- hotl's own git calls no longer run programs the repo's own config names.
+  At start-up, for the plan-mode check, for `remote get-url` and for every
+  step of a sub-agent's worktree, hotl turns off the repo's hooks, fsmonitor,
+  pager, external diff and the filters defined in `.git/config`. A sub-agent's
+  worktree is checked out without `post-checkout`. Before this, a hook or
+  filter written into `.git/` (by a shell command, or shipped in an unpacked
+  repo) ran with no sandbox the next time hotl called git. Filters in your own
+  `~/.gitconfig`, such as Git LFS, still run.
+
 - `spawn`'s `validate_cmd` is now checked like a `bash` call before the
   child starts. A `[[deny]] bash` rule, a pre-tool hook that blocks `bash`,
   and the protected-write check now apply to it, and when `bash` would ask it

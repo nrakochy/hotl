@@ -4015,7 +4015,7 @@ pub(crate) mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\nif [ \"$3 $4\" = \"worktree add\" ]; then\n{on_add}\nfi\nexec git \"$@\"\n"
+                "#!/bin/sh\nsub1() {{ while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }}\nsub2() {{ while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${{2:-}}\"; return;; esac; done; }}\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then\n{on_add}\nfi\nexec git \"$@\"\n"
             ),
         )
         .unwrap();

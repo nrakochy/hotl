@@ -381,6 +381,11 @@ floor is process-wide, so a command can `cd ..` and write to your tree. This
 is isolation against *accidental* collision between children, not
 containment of a hostile one.
 
+**Repo hooks do not run.** hotl's own git calls do not run the repo's hooks,
+fsmonitor, pager, external diff or filters defined in `.git/config`. A
+sub-agent's worktree is checked out without `post-checkout`. Filters set in
+your own `~/.gitconfig`, such as Git LFS, still run.
+
 **Where it lives.** `<workspace>/.git/hotl-worktrees/<id>` — inside `.git/`,
 so it never shows up in `git status`, `glob`, or `grep`.
 Worktrees are removed when the child finishes; a conflicted one stays until

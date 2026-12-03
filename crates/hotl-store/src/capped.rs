@@ -12,9 +12,13 @@ pub struct Capped {
 
 impl Capped {
     pub fn start(program: impl AsRef<OsStr>, args: &[&str], cwd: &Path) -> Option<Self> {
-        let mut child = Command::new(program)
-            .args(args)
-            .current_dir(cwd)
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(cwd);
+        Self::spawn(cmd)
+    }
+
+    pub fn spawn(mut cmd: Command) -> Option<Self> {
+        let mut child = cmd
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
@@ -66,6 +70,33 @@ impl Capped {
                 }
             }
         }
+    }
+}
+
+pub struct Later {
+    done: Receiver<Result<Option<Vec<u8>>, String>>,
+}
+
+impl Later {
+    pub fn start(
+        build: impl FnOnce() -> std::io::Result<Command> + Send + 'static,
+        deadline: Instant,
+    ) -> Self {
+        let (tx, done) = sync_channel(1);
+        std::thread::spawn(move || {
+            let result = match build() {
+                Ok(cmd) => Ok(Capped::spawn(cmd).and_then(|run| run.finish(deadline))),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(result);
+        });
+        Self { done }
+    }
+
+    pub fn finish(self, deadline: Instant) -> Result<Option<Vec<u8>>, String> {
+        self.done
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(Ok(None))
     }
 }
 

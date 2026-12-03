@@ -62,6 +62,7 @@ mod agent_plugins_conformance;
 mod blocking_guard;
 mod docs_facts;
 mod fail_closed;
+mod git_helper_only;
 mod json_stream_schema;
 mod tui_e2e;
 mod watch_sees_tui_state;

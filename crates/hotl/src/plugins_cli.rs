@@ -291,7 +291,7 @@ fn remove(config_dir: &Path, data_dir: &Path, handle: &str) -> Result<String, St
 /// is missing from PATH.
 #[allow(clippy::disallowed_methods)]
 fn git(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("git")
+    let status = hotl_platform::git::command(None)
         .args(args)
         .status()
         .map_err(|e| format!("cannot run git ({e}) — is git on your PATH?"))?;

@@ -2031,12 +2031,9 @@ impl PlanCheck {
 
 #[allow(clippy::disallowed_methods)]
 fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = std::process::Command::new("git")
+    let out = hotl_platform::git::local_command(workspace)
         .arg("--no-optional-locks")
         .args(args)
-        .current_dir(workspace)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .output()
         .ok()?;
@@ -5361,6 +5358,7 @@ fn initial_items_capped(
 const ORIENTATION_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
 const EARLY_GIT_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(all(test, unix))]
 fn start_capped(
     program: &str,
     args: &[&str],
@@ -5370,6 +5368,38 @@ fn start_capped(
     hotl_store::capped::Capped::start(program, args, cwd)
 }
 
+fn start_git(
+    args: &'static [&'static str],
+    cwd: &std::path::Path,
+    deadline: std::time::Instant,
+) -> hotl_store::capped::Later {
+    crate::timing::add(crate::timing::Count::Subprocesses, 1);
+    let cwd = cwd.to_path_buf();
+    hotl_store::capped::Later::start(
+        move || {
+            let mut cmd = hotl_platform::git::local_command(&cwd);
+            cmd.args(args);
+            Ok(cmd)
+        },
+        deadline,
+    )
+}
+
+fn later_lines(run: hotl_store::capped::Later, deadline: std::time::Instant) -> Vec<String> {
+    run.finish(deadline)
+        .ok()
+        .flatten()
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
 fn capped_lines(
     run: Option<hotl_store::capped::Capped>,
     deadline: std::time::Instant,
@@ -5401,9 +5431,9 @@ fn run_capped(
 struct GitReads {
     started: std::time::Instant,
     deadline: std::time::Instant,
-    branch: Option<hotl_store::capped::Capped>,
-    status: Option<hotl_store::capped::Capped>,
-    commits: Option<hotl_store::capped::Capped>,
+    branch: hotl_store::capped::Later,
+    status: hotl_store::capped::Later,
+    commits: hotl_store::capped::Later,
 }
 
 #[derive(Debug, Default)]
@@ -5417,21 +5447,27 @@ impl GitReads {
     fn start(cwd: &std::path::Path) -> Self {
         let started = std::time::Instant::now();
         let deadline = started + ORIENTATION_CAP;
-        let git = |args: &[&str]| start_capped("git", args, cwd);
+        let git = |args: &'static [&'static str]| start_git(args, cwd, deadline);
         Self {
             started,
             deadline,
             branch: git(&["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"]),
             status: git(&["--no-optional-locks", "status", "--porcelain"]),
-            commits: git(&["--no-optional-locks", "log", "-5", "--format=%s"]),
+            commits: git(&[
+                "--no-optional-locks",
+                "log",
+                "--no-show-signature",
+                "-5",
+                "--format=%s",
+            ]),
         }
     }
 
     fn finish(self) -> GitLines {
         GitLines {
-            branch: capped_lines(self.branch, self.deadline).into_iter().next(),
-            status: capped_lines(self.status, self.deadline),
-            commits: capped_lines(self.commits, self.deadline),
+            branch: later_lines(self.branch, self.deadline).into_iter().next(),
+            status: later_lines(self.status, self.deadline),
+            commits: later_lines(self.commits, self.deadline),
         }
     }
 }
@@ -10647,14 +10683,13 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let repo = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(repo.path()).unwrap();
-        let hook = tempfile::tempdir().unwrap();
-        let hook_path = hook.path().join("slow-fsmonitor");
-        std::fs::write(&hook_path, "#!/bin/sh\nsleep 1\n").unwrap();
-        std::process::Command::new("chmod")
-            .args(["+x"])
-            .arg(&hook_path)
+        let pipe_dir = tempfile::tempdir().unwrap();
+        let pipe = pipe_dir.path().join("excludes");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
             .status()
-            .unwrap();
+            .unwrap()
+            .success());
         let git = |args: &[&str]| {
             std::process::Command::new("git")
                 .args(args)
@@ -10674,9 +10709,25 @@ mod tests {
         }
         assert!(git(&[
             "config",
-            "core.fsmonitor",
-            hook_path.to_str().unwrap()
+            "core.excludesFile",
+            pipe.to_str().unwrap()
         ]));
+        let writer_pipe = pipe.clone();
+        std::thread::spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            for _ in 0..200 {
+                if std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&writer_pipe)
+                    .is_ok()
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
         let secrets = MapSecrets::from([
             ("ANTHROPIC_API_KEY", "sk-ant-x"),
             ("HOTL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
