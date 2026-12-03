@@ -1093,9 +1093,6 @@ mod tests {
         }
     }
 
-    /// 0058 T10: a resumed run replays the calls whose *content* is
-    /// unchanged, and re-runs from the first one that differs. Replaying by
-    /// position would be a lie — different `args` mean a different question.
     #[tokio::test]
     async fn a_dropped_workflow_question_is_withdrawn() {
         let asked = Arc::new(tokio::sync::Notify::new());
@@ -1136,6 +1133,9 @@ mod tests {
             .expect("the question was withdrawn once its ask was dropped");
     }
 
+    /// 0058 T10: a resumed run replays the calls whose *content* is
+    /// unchanged, and re-runs from the first one that differs. Replaying by
+    /// position would be a lie — different `args` mean a different question.
     #[tokio::test]
     async fn journal_replays_cached_agent_results_by_content_key() {
         let calls = Arc::new(AtomicUsize::new(0));
