@@ -1,0 +1,68 @@
+name: Nightly
+
+# The scheduled runs live here, not in ci.yml, so they never add a `changes`
+# check run to master's head commit. scripts/wait-for-ci.sh takes the latest
+# run of each required job that was not skipped; a scheduled `changes` that
+# passed would hide a push run's failed `changes`, and every job it skipped
+# would then read as green.
+#
+# `audit` keeps ci.yml's job name on purpose: a new advisory found overnight
+# fails the release gate on that commit. Keep its steps the same as ci.yml's.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+    - cron: "41 4 * * 0"
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
+      - id: audit-version
+        name: Resolve current cargo-audit version
+        run: |
+          v="$(CARGO_TERM_COLOR=never cargo search cargo-audit --limit 1 2>/dev/null \
+            | sed -nE 's/^cargo-audit = "([0-9.]+)".*/\1/p')"
+          echo "v=${v:-unresolved}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: audit-cache
+        if: steps.audit-version.outputs.v != 'unresolved'
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-${{ steps.audit-version.outputs.v }}
+      - name: Install cargo-audit
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked
+      - name: Audit dependencies
+        run: cargo audit --deny warnings
+      - name: Audit dependencies (ACP conformance crate; chrono is locked by serde_with but never built)
+        run: cargo audit --deny warnings --file conformance/acp/Cargo.lock --ignore RUSTSEC-2026-0543
+
+  properties:
+    if: github.event.schedule == '41 4 * * 0'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: properties
+          save-if: false
+      - name: Property tests with many cases
+        env:
+          PROPTEST_CASES: "20000"
+        run: |
+          cargo test --workspace --locked --test 'prop_*'
+          cargo test -p hotl-tools --locked --lib prop_matcher::

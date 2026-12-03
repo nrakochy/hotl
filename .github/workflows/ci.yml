@@ -15,12 +15,9 @@ on:
     branches: [master]
     tags-ignore: ["**"] # tag pushes are handled by publish.yml
   pull_request:
-  schedule:
-    - cron: "17 6 * * *"
-    - cron: "41 4 * * 0"
 
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -38,7 +35,6 @@ jobs:
   # Workspace-wide formatting gate. Separate from the build jobs so a
   # style-only failure is legible at a glance, and cheap (no build cache).
   fmt:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -383,12 +379,6 @@ jobs:
           sha="${{ github.sha }}"
           usable() { [ -n "$1" ] && ! printf '%s' "$1" | grep -q '^0*$' && git cat-file -e "$1" 2>/dev/null; }
 
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            printf '%s\n' build-inputs=false rust=false site=false lock=true >> "$GITHUB_OUTPUT"
-            echo "schedule: only audit runs"
-            exit 0
-          fi
-
           before="${{ github.event.before }}"
           verdict=true
           if [ "${{ github.event_name }}" = "push" ] && usable "$before"; then
@@ -408,7 +398,7 @@ jobs:
             if usable "$green" && git merge-base --is-ancestor "$green" "$sha"; then
               files="$(git diff --name-only "$green" "$sha")"
               if ! printf '%s\n' "$files" | grep -qvE \
-                '^$|^site/|^docs/|^specs/|^[A-Z]+\.md$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/(docs|release|publish|nix-tag|update-flake-lock)\.yml$' \
+                '^$|^site/|^docs/|^specs/|^[A-Z]+\.md$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/(docs|release|publish|nix-tag|update-flake-lock|nightly)\.yml$' \
                 && ! printf '%s\n' "$files" | grep -q '^site/public/schema/'; then
                 rust=false
               fi
@@ -422,25 +412,6 @@ jobs:
           fi
           printf '%s\n' "rust=$rust" "site=$site" "lock=$lock" >> "$GITHUB_OUTPUT"
           echo "build-inputs=$verdict rust=$rust site=$site lock=$lock"
-
-  properties:
-    if: github.event_name == 'schedule' && github.event.schedule == '41 4 * * 0'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Install the Rust version rust-toolchain.toml names
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: properties
-          save-if: false
-      - name: Property tests with many cases
-        env:
-          PROPTEST_CASES: "20000"
-        run: |
-          cargo test --workspace --locked --test 'prop_*'
-          cargo test -p hotl-tools --locked --lib prop_matcher::
 
   # Flake evaluation + build gate. `nix flake check` builds every workspace
   # crate as its own Nix step (crate2nix, flake.nix `checks`) and runs each
@@ -486,7 +457,7 @@ jobs:
   # .github/dependabot.yml opens one grouped pull request a month to move them.
   audit:
     needs: changes
-    if: github.event_name == 'schedule' || needs.changes.outputs.lock == 'true'
+    if: needs.changes.outputs.lock == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

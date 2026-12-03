@@ -56,6 +56,9 @@ must be green (or skipped because nothing they test changed) are `fmt`, `changes
 `watch`, `harness`, `harness-variants`, `harness-windows`, `harness-macos`, `msrv`, `docs`
 and `audit`;
 `scripts/wait-for-ci.sh` holds the list. The `nix` legs are not part of the gate.
+`audit` also runs every day from `nightly.yml`, under the same job name, so an advisory
+published after the push still stops the tag. The scheduled runs live in their own file so
+they never add a second `changes` result to the commit.
 
 Local conventions on top of that:
 - **No function over ~60 lines.** Long functions get split; the codebase holds to this.
