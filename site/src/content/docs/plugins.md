@@ -53,7 +53,9 @@ hotl plugins remove <handle>
 `~/.config/hotl/plugins/<handle>`, a local path is read in place — then
 immediately loads the fresh checkout and prints what it found, load
 reports included, so a broken plugin is visible at install time rather
-than at first run. Git runs only on `add` and `update`.
+than at first run. Git runs only on `add` and `update`, and never stops to
+ask for a password: for a private HTTPS repo, use an SSH URL or a git
+credential helper.
 
 ```toml
 [plugins.sources]

@@ -217,7 +217,9 @@ team = "~/work/team-skills"                   # local, read in place
 
 Git sources are cloned by `hotl skills add acme <url>` (or `hotl skills
 update` for an entry added by hand) into `~/.config/hotl/marketplaces/<name>`
-and refreshed only by `hotl skills update` — never at startup. Skills are
+and refreshed only by `hotl skills update` — never at startup. Git never
+stops to ask for a password: for a private HTTPS repo, use an SSH URL or a
+git credential helper. Skills are
 discovered up to four directory levels below the root, so flat
 (`<skill>/SKILL.md`) and plugin-repo (`plugins/<p>/skills/<s>/SKILL.md`)
 layouts both work. A skill whose bare name is taken stays addressable as

@@ -1188,6 +1188,9 @@ semver promise of their own.
   `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff calls
   skip submodules, so a filter set in a submodule's own config does not run
   either, and a filter whose name holds `=` is turned off like any other.
+  hotl's git calls never stop to ask for a password, so `hotl plugins add` and
+  `hotl skills add` of a private HTTPS repo now fail unless a git credential
+  helper answers for it; use an SSH URL or set up a helper.
 
 - `spawn`'s `validate_cmd` is now checked like a `bash` call before the
   child starts. A `[[deny]] bash` rule, a pre-tool hook that blocks `bash`,
