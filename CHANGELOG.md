@@ -794,6 +794,14 @@ semver promise of their own.
   request uses. Before this, when the provider's answer to the warm-up came
   in two pieces, the warm-up connection was thrown away and the first
   request opened another.
+- hotl now works behind a company proxy that re-signs HTTPS. Set
+  `HOTL_CA_FILE` or `[network] ca_file` to a PEM file holding the proxy's
+  root certificate, and hotl trusts it for model provider connections on top
+  of its own list. Before this, no setting made hotl reach the provider
+  there. A certificate failure now reads
+  `could not reach <host>: the server's certificate is not trusted (<cause>) — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate`
+  and is not retried. `hotl_provider_http::ClientOptions` has a new `roots`
+  field, and the crate has new `read_ca_file` and `trust_ca_file` functions.
 
 ### Changed
 

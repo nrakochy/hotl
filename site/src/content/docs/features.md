@@ -67,4 +67,5 @@ next release.
 | `[agents.max_depth]` | experimental | 0.29.0 | how deep spawned agents may nest |
 | `[agents.max_children]` | experimental | 0.29.0 | running plus parked sub-agents |
 | `[behavior.max_jobs]` | experimental | 0.29.0 | running background jobs per session |
+| `HOTL_CA_FILE / [network.ca_file]` | experimental | 0.37.0 | extra root certificates for provider connections |
 <!-- features:end -->

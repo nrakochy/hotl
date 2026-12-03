@@ -16,6 +16,7 @@ testing = ["tokio/net", "tokio/io-util"]
 [dependencies]
 hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
 reqwest = { workspace = true }
+rustls = { workspace = true, features = ["std"] }
 tokio = { workspace = true }
 bytes = { workspace = true }
 futures-util = { workspace = true }
@@ -24,3 +25,6 @@ async-stream = { workspace = true }
 [dev-dependencies]
 hotl-types = { path = "../hotl-types", version = "0.36.0" }
 tokio = { workspace = true, features = ["net", "io-util", "macros", "rt"] }
+rustls = { workspace = true, features = ["ring"] }
+tokio-rustls = { workspace = true }
+tempfile = { workspace = true }

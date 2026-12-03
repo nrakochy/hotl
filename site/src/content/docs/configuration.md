@@ -118,6 +118,8 @@ egress = "open"            # "open" | "off" | "allowlist" (bash network egress)
 allow = ["internal.example.com"]   # hosts reachable in allowlist mode, on top
                                    # of hotl's starter list
 defaults = true            # false: use exactly `allow`, no starter list
+ca_file = "~/certs/company-root.pem"   # extra root certificates for provider
+                                       # connections (a company proxy's root)
 
 [sandbox]                  # widen the kernel write floor (see below)
 writable = ["~/Library/Caches/bazel", "~/.bazel_disk_cache"]
@@ -357,6 +359,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_SCRUB_ENV_STRICT` | — | `1` also strips every variable whose name contains `KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`PASSWD`/`CREDENTIAL`/`AUTH` with a value of 8+ characters. Stricter, but it will break `gh`, `cargo publish` and `npm publish`, which need their tokens. |
 | `HOTL_WEB_ALLOW_METADATA` | — | `1` permits `web_fetch` to reach cloud instance-metadata addresses (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`), which are otherwise refused on every redirect hop including the first. Nothing legitimate needs this. |
 | `HOTL_PROXY_AUTH` | — | `off` drops the `Proxy-Authorization` requirement on the local egress proxy, for a client that honors `HTTP_PROXY` but discards its credentials. Without it, any local process could spend your allowlist. |
+| `HOTL_CA_FILE` | `[network].ca_file` | A PEM file holding one or more root certificates hotl trusts for model provider connections, on top of its own list. For a company proxy that re-signs HTTPS. See [company root certificates](#company-root-certificates-network-ca_file). |
 | `HOTL_MAX_TURNS` | `[behavior].max_turns` | Model steps per prompt (default 100); `-1` = unlimited. A value that is not a whole number stops hotl before it starts, so a typo never leaves the cap off. So does a variable that is set but empty (`HOTL_MAX_TURNS=$STEPS` with `STEPS` unset). |
 | `HOTL_MAX_TOOL_CALLS` | `[behavior].max_tool_calls` | Tool calls one **session** may run before a batch is refused. Absent or `0` = no cap. A value that is not a whole number stops hotl before it starts, and so does a variable that is set but empty. |
 | `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap. A value that is not a plain amount (`5`, `2.50`), or is negative, stops hotl before it starts. So does a variable that is set but empty (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset); to run without a cap, leave the variable out or set it to `0`. An uncatalogued model has no price and so no cap (warned at start, on `/model`, and for each fallback model). |
@@ -487,6 +490,21 @@ objects.githubusercontent.com  raw.githubusercontent.com  gitlab.com
 It bounds accidents and drive-by fetches; it is **not** an anti-exfiltration control — `github.com` is bidirectional and a gist push leaves through it.
 
 A host outside the effective list **asks** on an interactive surface (`[y] allow for this session · [n] deny`) and returns `hotl egress: "HOST" is not in [network].allow` when denied, when nobody answers within two minutes, or when there is no human to ask — headless and sub-agents never get the prompt. The ask is skipped for hosts that were on screen in a call you approved this turn; see [permissions-and-sandbox.md](../permissions-and-sandbox/#a-blocked-host-is-a-question-not-a-dead-end).
+
+### Company root certificates (`[network] ca_file`)
+
+hotl trusts the root certificates it was built with, not your operating system's certificate store. A company proxy that re-signs HTTPS uses its own root certificate, so hotl cannot reach the model provider through it and says so: `could not reach <host>: the server's certificate is not trusted (…) — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate`.
+
+To fix it, export the proxy's root certificate as a PEM file (the text that starts `-----BEGIN CERTIFICATE-----`; your IT team or the system keychain has it) and point hotl at it:
+
+```toml
+[network]
+ca_file = "~/certs/company-root.pem"
+```
+
+or `HOTL_CA_FILE=~/certs/company-root.pem`, which wins over the config key. The file may hold several certificates. hotl reads it once, when it first picks a provider, and trusts those certificates on top of its own list for every provider connection. A file that cannot be read, or that holds no certificate, stops start-up with the reason. The setting covers the model provider only; `web_fetch`, MCP servers reached by URL and `hotl update` do not use it yet.
+
+Why not the system store: reading it costs 180–450 ms on macOS each time hotl opens a provider connection pool, measured on 2026-12-03 (about 2 ms on Linux).
 
 ### Sandbox write floor (`[sandbox]`)
 

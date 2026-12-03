@@ -458,6 +458,18 @@ pub const FEATURES: &[Feature] = &[
         "configuration/",
         "running background jobs per session",
     ),
+    Feature {
+        name: "company root certificate",
+        stage: Experimental,
+        switch: Switch::EnvOrConfig {
+            env: "HOTL_CA_FILE",
+            config: "network.ca_file",
+        },
+        since: "0.37.0",
+        doc: "configuration/#company-root-certificates-network-ca_file",
+        summary: "extra root certificates for provider connections",
+        replacement: None,
+    },
 ];
 
 /// Names that start with `HOTL_` but are not user switches: constants, the

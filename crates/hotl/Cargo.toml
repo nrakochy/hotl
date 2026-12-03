@@ -65,6 +65,7 @@ hotl-types = { path = "../hotl-types", version = "0.36.0" }
 hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
 hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
 hotl-provider-anthropic = { path = "../hotl-provider-anthropic", version = "0.36.0" }
+hotl-provider-http = { path = "../hotl-provider-http", version = "0.36.0" }
 hotl-provider-openai = { path = "../hotl-provider-openai", version = "0.36.0" }
 hotl-provider-openai-responses = { path = "../hotl-provider-openai-responses", version = "0.36.0" }
 hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = false }

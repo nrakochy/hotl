@@ -1068,6 +1068,7 @@ pub struct NetworkCfg {
     /// list containing exactly what you wrote and nothing else.
     #[serde(default)]
     pub defaults: Option<bool>,
+    pub ca_file: Option<String>,
 }
 
 impl NetworkCfg {

@@ -5957,6 +5957,7 @@ fn select_provider_typed(
     // Precedence: env HOTL_MODEL > config.toml [provider].model > default.
     let (provider_name, model) = selected_model(cfg, secrets);
     let auth = auth_mode(cfg, secrets)?;
+    trust_company_root(cfg, secrets)?;
     let (provider, source) = match provider_name.as_str() {
         "anthropic" => resolve_anthropic(cfg, secrets, auth)?,
         "openai" | "oai" => resolve_openai(cfg, secrets, auth)?,
@@ -5971,6 +5972,22 @@ fn select_provider_typed(
         }
     };
     Ok((provider, model, source))
+}
+
+fn trust_company_root(
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+) -> Result<(), String> {
+    let Some(raw) = secrets
+        .get("HOTL_CA_FILE")
+        .or_else(|| cfg.network.ca_file.clone())
+        .filter(|raw| !raw.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    hotl_provider_http::trust_ca_file(&crate::config::expand_home(raw.trim())).map_err(|e| {
+        format!("HOTL_CA_FILE or [network] ca_file: {e}. Point it at a PEM file holding your company's root certificate, or unset it.")
+    })
 }
 
 pub(crate) fn select_provider(
@@ -10495,6 +10512,29 @@ mod tests {
         let secrets = MapSecrets::from([("HOTL_MODEL", "nope/x")]);
         let err = build_acp_with(config_from_toml(""), &secrets).await.err();
         assert!(err.is_some_and(|e| e.contains("unknown provider")));
+    }
+
+    #[test]
+    fn a_ca_file_that_cannot_be_read_stops_start_up() {
+        let secrets = MapSecrets::from([
+            ("ANTHROPIC_API_KEY", "sk-test"),
+            ("HOTL_CA_FILE", "/no/such/dir/company-root.pem"),
+        ]);
+        let cfg = config_from_toml("[network]\nca_file = \"/no/such/dir/from-config.pem\"\n");
+        let err = select_provider(&cfg, &secrets).err().unwrap();
+        assert!(
+            err.starts_with("HOTL_CA_FILE or [network] ca_file: cannot read the root certificate file /no/such/dir/company-root.pem: "),
+            "{err}"
+        );
+        assert!(
+            err.ends_with(
+                ". Point it at a PEM file holding your company's root certificate, or unset it."
+            ),
+            "{err}"
+        );
+        let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-test")]);
+        let err = select_provider(&cfg, &secrets).err().unwrap();
+        assert!(err.contains("/no/such/dir/from-config.pem"), "{err}");
     }
 
     #[test]

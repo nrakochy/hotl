@@ -995,6 +995,7 @@ dependencies = [
  "hotl-platform",
  "hotl-provider",
  "hotl-provider-anthropic",
+ "hotl-provider-http",
  "hotl-provider-openai",
  "hotl-provider-openai-responses",
  "hotl-retrieval",
@@ -1148,7 +1149,10 @@ dependencies = [
  "hotl-provider",
  "hotl-types",
  "reqwest",
+ "rustls",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

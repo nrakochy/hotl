@@ -411,10 +411,68 @@ async fn send(
     match request.send().await {
         Ok(resp) => classify_response(resp, attempt).await,
         Err(e) => {
+            if let Some(cause) = untrusted_certificate(&e) {
+                return Attempt::Fail(ProviderError::Transport(certificate_not_trusted(
+                    host, &cause,
+                )));
+            }
             let (reason, err) = send_failure(e, host, connect);
             classify_send(err, attempt, reason)
         }
     }
+}
+
+fn untrusted_certificate(err: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let mut next = Some(err);
+    while let Some(mut e) = next {
+        while let Some(inner) = e
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            e = inner;
+        }
+        if let Some(tls @ rustls::Error::InvalidCertificate(_)) = e.downcast_ref::<rustls::Error>()
+        {
+            return Some(tls.to_string());
+        }
+        next = e.source();
+    }
+    None
+}
+
+fn certificate_not_trusted(host: &str, cause: &str) -> String {
+    format!(
+        "could not reach {host}: the server's certificate is not trusted ({cause}) — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate"
+    )
+}
+
+static TRUSTED_ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+
+pub fn read_ca_file(path: &std::path::Path) -> Result<Vec<reqwest::Certificate>, String> {
+    let shown = path.display();
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("cannot read the root certificate file {shown}: {e}"))?;
+    let roots = reqwest::Certificate::from_pem_bundle(&bytes).map_err(|e| {
+        format!(
+            "{shown} is not a PEM certificate file: {}",
+            network_cause(&e)
+        )
+    })?;
+    if roots.is_empty() {
+        return Err(format!(
+            "{shown} holds no certificate; it needs one or more -----BEGIN CERTIFICATE----- blocks"
+        ));
+    }
+    Ok(roots)
+}
+
+pub fn trust_ca_file(path: &std::path::Path) -> Result<(), String> {
+    if TRUSTED_ROOTS.get().is_some() {
+        return Ok(());
+    }
+    let roots = read_ca_file(path)?;
+    let _ = TRUSTED_ROOTS.set(roots);
+    Ok(())
 }
 
 async fn refresh_once(
@@ -446,6 +504,7 @@ async fn refresh_once(
 pub struct ClientOptions {
     pub connect: Duration,
     pub pool_idle: Duration,
+    pub roots: Vec<reqwest::Certificate>,
 }
 
 impl Default for ClientOptions {
@@ -453,12 +512,19 @@ impl Default for ClientOptions {
         Self {
             connect: hotl_provider::timeouts::CONNECT,
             pool_idle: Duration::from_secs(600),
+            roots: TRUSTED_ROOTS.get().cloned().unwrap_or_default(),
         }
     }
 }
 
 pub fn http_client(options: &ClientOptions) -> reqwest::Client {
-    reqwest::Client::builder()
+    options
+        .roots
+        .iter()
+        .cloned()
+        .fold(reqwest::Client::builder(), |builder, root| {
+            builder.add_root_certificate(root)
+        })
         .connect_timeout(options.connect)
         .tcp_keepalive(Duration::from_secs(30))
         .pool_idle_timeout(options.pool_idle)
@@ -920,6 +986,7 @@ mod tests {
         let client = http_client(&ClientOptions {
             connect: Duration::from_secs(1),
             pool_idle,
+            ..ClientOptions::default()
         });
         post_ok(&client, &base).await;
         tokio::time::sleep(gap).await;
@@ -1502,6 +1569,124 @@ mod transport_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    const THROW_AWAY_ROOT: &str = include_str!("../testdata/ca.pem");
+
+    async fn tls_double() -> String {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let chain = CertificateDer::pem_slice_iter(include_bytes!("../testdata/leaf.pem"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/leaf.key")).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("https://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(sock).await else {
+                        return;
+                    };
+                    let mut buf = vec![0u8; 65536];
+                    let mut req: Vec<u8> = Vec::new();
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tls.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_certificate_says_how_to_trust_it() {
+        let base = tls_double().await;
+        let host = host_of(&base);
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        match &events[..] {
+            [Err(ProviderError::Transport(message))] => {
+                assert!(
+                    message.starts_with(&format!(
+                        "could not reach {host}: the server's certificate is not trusted ("
+                    )),
+                    "{message}"
+                );
+                assert!(message.contains("UnknownIssuer"), "{message}");
+                assert!(
+                    message.ends_with(") — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate"),
+                    "{message}"
+                );
+            }
+            other => panic!("a certificate failure ends at once, without a retry: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_root_from_the_ca_file_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("company-root.pem");
+        std::fs::write(&path, THROW_AWAY_ROOT).unwrap();
+        let roots = read_ca_file(&path).unwrap();
+        assert_eq!(roots.len(), 1);
+        let base = tls_double().await;
+        let client = http_client(&ClientOptions {
+            connect: Duration::from_secs(1),
+            roots,
+            ..ClientOptions::default()
+        });
+        let resp = tokio::time::timeout(LIMIT, client.get(format!("{base}/models")).send())
+            .await
+            .expect("the double answers")
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    #[test]
+    fn a_ca_file_that_is_missing_or_holds_no_certificate_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nothing-here.pem");
+        let err = read_ca_file(&missing).unwrap_err();
+        assert!(
+            err.starts_with(&format!(
+                "cannot read the root certificate file {}: ",
+                missing.display()
+            )),
+            "{err}"
+        );
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "not a certificate\n").unwrap();
+        assert_eq!(
+            read_ca_file(&empty).unwrap_err(),
+            format!(
+                "{} holds no certificate; it needs one or more -----BEGIN CERTIFICATE----- blocks",
+                empty.display()
+            )
+        );
     }
 
     #[tokio::test]

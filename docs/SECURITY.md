@@ -367,6 +367,10 @@ Retention is explicit: `hotl gc` (with `--dry-run`) and a `[retention]` policy (
 
 A single-user tool on a single-user assumption. It runs `ps` (every user's process command lines) and `tmux capture-pane` (whatever is on screen); on a shared host these can surface other users' secrets (`mysql -pPASSWORD`, `--token=…`) and scrollback. All `ps`/`tmux` calls use argv arrays — no shell interpolation, so no command injection — making this local information disclosure inherent to a process dashboard, not an execution risk. Don't run it on a host where you shouldn't see other users' process arguments.
 
+## Provider connections (TLS)
+
+Provider connections use rustls with the root certificates built into hotl (the Mozilla list), never the operating system's store. `HOTL_CA_FILE` or `[network] ca_file` adds the certificates in one PEM file on top of that list, for a company proxy that re-signs HTTPS. Adding a root is a trust decision: whoever holds its key can read and change everything hotl sends to the model provider, the API key included. The file is read once and is owner-configured only (environment or `~/.config/hotl/config.toml`, never the repository). A file that cannot be read stops start-up rather than silently running without it. A certificate the server sends that no trusted root signed ends the request at once with `the server's certificate is not trusted`; hotl never turns certificate checks off. The setting reaches provider connections only; `web_fetch`, URL MCP servers and `hotl update` still trust the built-in list alone.
+
 ## Self-update
 
 `hotl update` is the only thing that writes hotl's own binary, and only when you run it — there is no background check. It verifies the release archive's SHA-256 **in process before decompressing**, extracts only the executable (refusing absolute and `..` entry paths), runs `--version` on the result, and swaps by same-directory rename so a failure never leaves a partial binary.
