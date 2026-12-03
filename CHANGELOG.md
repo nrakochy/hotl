@@ -998,6 +998,11 @@ hotl does.
 - `hotl_provider::SSE_MAX_BUFFER` now equals `SSE_MAX_EVENT` (4 MiB), and
   `drive_sse` shows a byte-stream error as it is, without a
   `stream interrupted:` opening.
+- The Windows download is now `hotl-x86_64-pc-windows-msvc.tar.gz`, not
+  `hotl-x86_64-pc-windows-msvc.zip`, the same kind of file as the macOS and
+  Linux downloads. The PowerShell install line works as before. If you
+  download the Windows file by name, change the name; the ACP registry entry
+  already points at the `.tar.gz` file, which until now did not exist.
 
 ## [0.36.0] - 2026-12-02
 

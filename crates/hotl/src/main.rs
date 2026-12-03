@@ -766,6 +766,22 @@ mod tests {
             assert_eq!(b["archive"], want.as_str(), "{platform}");
             assert_eq!(b["args"], serde_json::json!(["acp"]), "{platform}");
         }
+        let manifest: toml::Value = toml::from_str(
+            &std::fs::read_to_string(
+                std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                    .join("../../Cargo.toml"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let dist = &manifest["workspace"]["metadata"]["dist"];
+        for key in ["unix-archive", "windows-archive"] {
+            assert_eq!(
+                dist.get(key).and_then(|v| v.as_str()),
+                Some(".tar.gz"),
+                "Cargo.toml [workspace.metadata.dist] {key} must be \".tar.gz\", the name the registry draft and `hotl update` expect"
+            );
+        }
     }
 
     #[test]
