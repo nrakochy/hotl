@@ -774,10 +774,17 @@ mod tests {
         assert!(src.contains("http2_keep_alive_while_idle"));
     }
 
+    async fn silent_target() -> (tokio::net::TcpListener, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
     #[tokio::test]
     async fn spawn_arm_drop_resets_the_armed_flag_immediately() {
+        let (_silent, url) = silent_target().await;
         let armed = Arc::new(AtomicU64::new(0));
-        let guard = spawn_arm(client(), "http://192.0.2.1/".into(), armed.clone());
+        let guard = spawn_arm(client(), url, armed.clone());
         assert_ne!(
             armed.load(Ordering::Acquire),
             0,
@@ -794,11 +801,12 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_arm_second_call_while_armed_is_a_noop() {
+        let (_silent, url) = silent_target().await;
         let armed = Arc::new(AtomicU64::new(0));
         let client = client();
-        let g1 = spawn_arm(client.clone(), "http://192.0.2.1/".into(), armed.clone());
+        let g1 = spawn_arm(client.clone(), url.clone(), armed.clone());
         let before = armed.load(Ordering::Acquire);
-        let g2 = spawn_arm(client, "http://192.0.2.1/".into(), armed.clone());
+        let g2 = spawn_arm(client, url, armed.clone());
         drop(g2);
         assert_eq!(
             armed.load(Ordering::Acquire),
@@ -837,8 +845,9 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_arm_against_a_black_holed_target_is_bounded_by_the_arm_timeout() {
+        let (_silent, url) = silent_target().await;
         let armed = Arc::new(AtomicU64::new(0));
-        let guard = spawn_arm(client(), "http://192.0.2.1/".into(), armed.clone());
+        let guard = spawn_arm(client(), url, armed.clone());
         wait_until_idle(
             &armed,
             Duration::from_millis(20),
@@ -862,7 +871,8 @@ mod tests {
             "g1's task must finish on its own before we proceed",
         )
         .await;
-        let g2 = spawn_arm(client, "http://192.0.2.1/".into(), armed.clone());
+        let (_silent, url) = silent_target().await;
+        let g2 = spawn_arm(client, url, armed.clone());
         assert_ne!(armed.load(Ordering::Acquire), 0, "g2 must be in flight");
         drop(g1);
         assert_ne!(
