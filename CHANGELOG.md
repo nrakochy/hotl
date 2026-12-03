@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- An MCP tool result with no text no longer reaches the model as an empty
+  result. Each image, audio clip, resource link or embedded resource now
+  shows as one line in its place, such as
+  `[image, image/png, 48 KiB, not shown]`, and a result that carries only
+  `structuredContent` is passed on as that JSON.
 - An MCP server that hands out its tool list in pages now has every page
   read. Before this, hotl kept only the first page, so the model never saw
   the rest of the server's tools. hotl reads at most 50 pages; past that the

@@ -154,6 +154,8 @@ Two things this command deliberately cannot do:
 
 Everything a server returns is **sanitized** before the model sees it: terminal escape codes stripped, size capped at 50 KB, and wrapped in an untrusted-content envelope labeled with the server and tool. A poisoned tool description or result can't smuggle instructions to the model or forge its way out of the envelope. Servers run **outside** the bash sandbox (they're programs you installed, not model-directed commands) — which is exactly why the first-use approval shows you the binary and its hash.
 
+hotl passes on only the text of a result. Each image, audio clip, resource link or embedded resource in it becomes one line in its place, such as `[image, image/png, 48 KiB, not shown]` or `[resource link: file:///src/main.rs]`, so the model knows it was there. A result with no text at all but with structured data (`structuredContent`) is passed on as that JSON.
+
 ## Limits (current)
 
 - Transports: stdio and Streamable HTTP. SSE-only servers are not supported. OAuth login (a server that wants a browser sign-in) is not yet shipped — phase 2 of plan 0063; a bearer token from the environment covers GitHub, Context7, gateway `/mcp` endpoints and the Figma desktop app today.

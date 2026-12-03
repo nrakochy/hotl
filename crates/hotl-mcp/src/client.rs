@@ -335,19 +335,64 @@ impl Client {
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let text = result
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-                    .map(|b| str_field(b, "text"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        Ok((text, is_error))
+        Ok((result_text(&result), is_error))
+    }
+}
+
+fn result_text(result: &Value) -> String {
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| blocks.iter().map(block_line).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default();
+    match result.get("structuredContent") {
+        Some(structured) if text.is_empty() && !structured.is_null() => structured.to_string(),
+        _ => text,
+    }
+}
+
+fn block_line(block: &Value) -> String {
+    let field = |name: &str| str_field(block, name);
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => field("text"),
+        Some(kind @ ("image" | "audio")) => format!(
+            "[{kind}, {}, {}, not shown]",
+            field("mimeType"),
+            size_words(base64_bytes(&field("data")))
+        ),
+        Some("resource_link") => format!("[resource link: {}]", field("uri")),
+        Some("resource") => format!(
+            "[embedded resource: {}, not shown]",
+            block
+                .pointer("/resource/uri")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ),
+        Some(kind) => format!("[{kind} block, not shown]"),
+        None => "[unknown block, not shown]".to_string(),
+    }
+}
+
+fn base64_bytes(data: &str) -> u64 {
+    let chars = data.bytes().filter(|b| !b.is_ascii_whitespace()).count() as u64;
+    let padding = data
+        .trim_end()
+        .bytes()
+        .rev()
+        .take_while(|&b| b == b'=')
+        .count() as u64;
+    (chars / 4 * 3 + (chars % 4).saturating_sub(1)).saturating_sub(padding)
+}
+
+fn size_words(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes < KIB {
+        format!("{bytes} bytes")
+    } else if bytes < MIB {
+        format!("{} KiB", (bytes + KIB / 2) / KIB)
+    } else {
+        format!("{} MiB", (bytes + MIB / 2) / MIB)
     }
 }
 
@@ -692,5 +737,74 @@ mod tests {
         assert_eq!(listing.tools.len(), 50);
         assert!(listing.cut_off);
         assert_eq!(calls_to(&seen, "tools/list").len(), 50);
+    }
+
+    async fn call(client: &Client) -> String {
+        tokio::time::timeout(Duration::from_secs(5), client.call_tool("t", json!({})))
+            .await
+            .expect("the call is answered")
+            .expect("ok")
+            .0
+    }
+
+    #[tokio::test]
+    async fn an_image_only_result_names_the_image() {
+        let image = "A".repeat(65536);
+        let audio = "A".repeat(2 * 1024 * 1024 / 3 * 4 + 4);
+        let (client, _) = fake_server(move |msg| match method(msg) {
+            Some("tools/call") => Some(json!({"content":[
+                {"type":"image","mimeType":"image/png","data":image},
+                {"type":"text","text":"between"},
+                {"type":"audio","mimeType":"audio/wav","data":audio},
+                {"type":"resource_link","uri":"file:///a.rs","name":"a.rs"},
+                {"type":"resource","resource":{"uri":"file:///b.rs","text":"fn b() {}"}},
+                {"type":"hologram"}
+            ]})),
+            _ => None,
+        });
+        assert_eq!(
+            call(&client).await,
+            "[image, image/png, 48 KiB, not shown]\n\
+             between\n\
+             [audio, audio/wav, 2 MiB, not shown]\n\
+             [resource link: file:///a.rs]\n\
+             [embedded resource: file:///b.rs, not shown]\n\
+             [hologram block, not shown]"
+        );
+    }
+
+    #[tokio::test]
+    async fn structured_content_is_used_when_there_is_no_text() {
+        let (client, _) = fake_server(|msg| match method(msg) {
+            Some("tools/call") => Some(json!({
+                "content": [],
+                "structuredContent": {"temperature": 22.5, "ok": true}
+            })),
+            _ => None,
+        });
+        assert_eq!(call(&client).await, r#"{"ok":true,"temperature":22.5}"#);
+    }
+
+    #[tokio::test]
+    async fn text_blocks_join_with_newlines() {
+        let (client, _) = fake_server(|msg| match method(msg) {
+            Some("tools/call") => Some(json!({
+                "content": [{"type":"text","text":"one"},{"type":"text","text":"two"}],
+                "structuredContent": {"ignored": true}
+            })),
+            _ => None,
+        });
+        assert_eq!(call(&client).await, "one\ntwo");
+    }
+
+    #[test]
+    fn a_base64_size_counts_padding_and_line_breaks() {
+        assert_eq!(base64_bytes("AAAAAA=="), 4);
+        assert_eq!(base64_bytes("AAAAAA"), 4);
+        assert_eq!(base64_bytes("AAAA\nAAA="), 5);
+        assert_eq!(base64_bytes(""), 0);
+        assert_eq!(size_words(500), "500 bytes");
+        assert_eq!(size_words(49152), "48 KiB");
+        assert_eq!(size_words(2 * 1024 * 1024), "2 MiB");
     }
 }
