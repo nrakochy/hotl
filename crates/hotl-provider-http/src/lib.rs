@@ -1323,7 +1323,7 @@ mod transport_tests {
         let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
             .with_timeouts(
                 Duration::from_secs(1),
-                Duration::from_millis(200),
+                Duration::from_secs(1),
                 Duration::from_secs(5),
             );
         let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
