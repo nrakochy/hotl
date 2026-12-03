@@ -48,6 +48,7 @@ Local conventions on top of that:
 - **Rust practices** — idiomatic and warning-clean; no `unsafe` without a written justification.
 - **Terminal-level claims go in `crates/hotl/tests/tmux_smoke.rs`.** Wait-for-substring is the assertion; a full-frame golden is evidence only for a frame at rest (the strip's resting wave). Moving parts are masked by `hotl_testkit::tmux::normalize_rows`.
 - **Tests are golden and deterministic.** The engine is tested by driving the real actor/turn/persistence stack with a scripted provider (`hotl-testkit`) and asserting on the normalized log. Add a scenario there for behavior changes.
+- **Where test equipment lives.** Equipment that needs only a crate's public surface lives in `hotl-testkit`. Equipment that needs a crate's insides lives in that crate behind a feature named `testing`, off by default and turned on only from `[dev-dependencies]` and from `hotl-testkit`. Nothing test-only is reachable in a default build: the `harness` job fails if `cargo tree -p hotl -e normal,features` shows a `testing` feature, and `nix flake check` fails (the `hotl-no-testing-feature` check) if the Nix build of `hotl` turns one on.
 
 ## Comments that assert a guarantee
 
