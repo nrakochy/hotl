@@ -555,6 +555,13 @@ semver promise of their own.
   line breaks are left out: a `;` the view made up in JavaScript or
   TypeScript is written when `new_string` has it, so `;(f)()` copied from the
   view does not join onto the line above.
+- A minified edit is now refused when the file would read differently from
+  the view after it. In JavaScript or TypeScript, the view shows a `;` where
+  the file has only a line break; replacing `bar()` after it with
+  `(baz||bar)()` wrote `foo\n(baz||bar)()`, which runs as one call
+  `foo(baz||bar)()`. In Python, an edit that dropped a line's view indent
+  reported success while the line kept its place in the file. Both are now
+  refused with nothing written.
 - A minified edit no longer deletes a comment the view did not show. With
   `keep_comments = false`, an edit whose match ran across a hidden comment
   replaced the comment along with the code, without a word. Now such an edit

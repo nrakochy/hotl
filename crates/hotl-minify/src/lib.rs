@@ -16,7 +16,7 @@ mod lang;
 mod tokens;
 
 pub use lang::{language_for_path, Lang};
-pub use tokens::{extract, literal_ranges, parses_clean, Extraction, Token, TokenKind};
+pub use tokens::{extract, literal_ranges, parses_clean, same_shape, Extraction, Token, TokenKind};
 
 /// A minified view plus the map back to the source it came from.
 #[derive(Debug)]

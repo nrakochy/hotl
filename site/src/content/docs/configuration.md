@@ -622,11 +622,13 @@ out of what is written, and the file keeps its own. A `;` the view made up in
 JavaScript or TypeScript is not spacing: when `new_string` has it, it is
 written, so a line that starts with `(` or `[` does not join onto the line
 above. Matching is exact and must
-be unique in the view. Five refusals to expect: a file over the 1 MB limit, a
+be unique in the view. Six refusals to expect: a file over the 1 MB limit, a
 `new_string` with a line break in a Python file, a `new_string` that would change a Python line's
 indentation, an edit whose match spans a comment the view hid (with
-`keep_comments = false`), and any edit that would leave the file no longer
-parsing, checked before anything is written. Write `new_string` in normal
+`keep_comments = false`), any edit that would leave the file no longer
+parsing, and any edit whose result would read differently in the file than in
+the view, such as text after a `;` the view made up that the file only has as a
+line break. All are checked before anything is written. Write `new_string` in normal
 formatting: it is written to the file exactly as given, and no formatter runs.
 
 **Build footprint.** The tree-sitter grammars compile C. They sit behind a

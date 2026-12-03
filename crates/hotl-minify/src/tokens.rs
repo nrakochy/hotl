@@ -61,6 +61,14 @@ pub fn parses_clean(lang: Lang, source: &str) -> bool {
     parse(lang, source).is_some_and(|t| !t.root_node().has_error())
 }
 
+pub fn same_shape(lang: Lang, a: &str, b: &str) -> bool {
+    let clean = |text: &str| parse(lang, text).filter(|t| !t.root_node().has_error());
+    match (clean(a), clean(b)) {
+        (Some(ta), Some(tb)) => named_shape(lang, &ta) == named_shape(lang, &tb),
+        _ => false,
+    }
+}
+
 pub fn literal_ranges(lang: Lang, source: &str) -> Vec<(usize, usize)> {
     let Some(tree) = parse(lang, source) else {
         return Vec::new();
@@ -317,6 +325,27 @@ mod tests {
     fn parses_clean_agrees_with_leaf_extraction_about_what_is_broken() {
         assert!(parses_clean(Lang::Rust, "fn f() {}\n"));
         assert!(!parses_clean(Lang::Rust, "fn broken( {"));
+    }
+
+    #[test]
+    fn same_shape_tells_two_statements_from_one_and_ignores_spacing_and_comments() {
+        assert!(same_shape(
+            Lang::JavaScript,
+            "const x=foo;bar()",
+            "const x = foo\nbar()\n"
+        ));
+        assert!(same_shape(
+            Lang::Rust,
+            "fn f(){1}",
+            "fn f() {\n    // one\n    1\n}\n"
+        ));
+        assert!(!same_shape(
+            Lang::JavaScript,
+            "const x=foo;(baz||bar)()",
+            "const x = foo\n(baz||bar)()\n"
+        ));
+        assert!(!same_shape(Lang::Python, "if a:\nx=1", "if a:\n    x=1\n"));
+        assert!(!same_shape(Lang::Rust, "fn f( {", "fn f( {"));
     }
 
     #[test]

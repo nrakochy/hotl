@@ -270,6 +270,7 @@ mod enabled {
                  plain edit (omit `minified`)."
             )));
         }
+        let given = new;
         let new = drop_invented_edges(&m, start, end, old, new);
         if lang == Lang::Python
             && new.starts_with([' ', '\t'])
@@ -295,6 +296,15 @@ mod enabled {
             return Err(ToolOutcome::err(format!(
                 "this edit would leave `{path}` no longer parsing, so nothing was written. \
                  Re-check `old_string`/`new_string` against a fresh minified read."
+            )));
+        }
+        let view_after = format!("{}{given}{}", &m.text[..start], &m.text[end..]);
+        if !hotl_minify::same_shape(lang, &view_after, &updated) {
+            return Err(ToolOutcome::err(format!(
+                "this edit would change the code differently in `{path}` than in the minified \
+                 view, because the view shows a `;` or indentation the file does not have at \
+                 that spot. Nothing was written. Include the text before and after the change \
+                 in `old_string` and `new_string`, or use a plain edit (omit `minified`)."
             )));
         }
         // Same re-read-and-compare-then-write sequence as the plain edit, so
@@ -916,6 +926,48 @@ mod enabled {
             assert_eq!(
                 std::fs::read_to_string(root.join("src/k.py")).unwrap(),
                 K_PY
+            );
+        }
+
+        #[tokio::test]
+        async fn replacing_text_after_a_made_up_semicolon_that_would_join_two_statements_is_refused(
+        ) {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "const x = foo\nbar()\n";
+            write(&root, "src/a.js", src);
+            let err = edit_one(&root, "src/a.js", "bar()", "(baz||bar)()")
+                .await
+                .unwrap_err();
+            assert!(
+                err.content.contains("would change the code differently"),
+                "{}",
+                err.content
+            );
+            assert_eq!(std::fs::read_to_string(root.join("src/a.js")).unwrap(), src);
+        }
+
+        #[tokio::test]
+        async fn a_python_edit_that_drops_the_view_indent_is_refused_and_the_file_is_untouched() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/k.py", K_PY);
+            let err = edit_one(&root, "src/k.py", "  x=1", "x=1")
+                .await
+                .unwrap_err();
+            assert!(err.content.contains("indentation"), "{}", err.content);
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/k.py")).unwrap(),
+                K_PY
+            );
+        }
+
+        #[tokio::test]
+        async fn a_python_line_start_edit_with_no_leading_space_lands() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/k.py", K_PY);
+            edit_one(&root, "src/k.py", "y=2", "y=3").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/k.py")).unwrap(),
+                K_PY.replace("    y = 2\n", "    y=3\n")
             );
         }
 
