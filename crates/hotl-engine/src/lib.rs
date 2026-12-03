@@ -1354,6 +1354,17 @@ pub enum SessionCmd {
         question: String,
         result: Result<(String, TokenUsage), String>,
     },
+    FoldReady {
+        id: u64,
+        summary: (Option<String>, TokenUsage),
+    },
+    GoalVerdict {
+        id: u64,
+        verdict: (
+            Option<(hotl_context::goal::GoalVerdict, String)>,
+            TokenUsage,
+        ),
+    },
     /// Set the session's effective permission mode (durable: appended to the
     /// log as `ModeSet`; takes effect immediately — no `Rules` reallocation).
     SetMode(PermissionMode),

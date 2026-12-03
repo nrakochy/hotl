@@ -1318,7 +1318,7 @@ impl SharedDeps {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     mut deps: SessionDeps,
-    mut cmd_rx: mpsc::Receiver<SessionCmd>,
+    cmd_rx: mpsc::Receiver<SessionCmd>,
     cmd_tx: mpsc::WeakSender<SessionCmd>,
     events: mpsc::Sender<EngineEvent>,
     current_turn: Arc<Mutex<crate::TurnSlot>>,
@@ -1454,20 +1454,46 @@ pub(crate) async fn run(
         armed: shared.config.auto_title,
         renamed: false,
     };
+    let mut inbox = Inbox::new(cmd_rx, cmd_tx.clone());
 
     loop {
+        let held = match inbox.held.pop_front() {
+            Some(Held::Model(switch)) => {
+                pending_model = Some(switch);
+                if !running && !awaiting_tool_results(head.items()) {
+                    land_parked_switch(
+                        &shared,
+                        &mut log,
+                        &mut head,
+                        &mut pipeline,
+                        &mut pending_model,
+                        &events,
+                    )
+                    .await;
+                }
+                continue;
+            }
+            Some(Held::Cmd(cmd)) => Some(cmd),
+            None => None,
+        };
         // The oldest pending ack is held out of the FIFO for the duration of
         // the select, so the ack future borrows a local rather than the
         // pipeline every command handler also needs. It goes straight back
         // when a command wins the race — before any handler runs, so a
         // handler's own drain still sees a whole FIFO.
-        let mut front = pipeline.fifo.pop_front();
+        let mut front = match held {
+            Some(_) => None,
+            None => pipeline.fifo.pop_front(),
+        };
         // Acks are polled first: the projection is what every command reads,
         // and the FIFO is bounded, so this can never starve the mailbox.
-        let woke = tokio::select! {
-            biased;
-            acked = next_ack(&mut front) => Woke::Ack(acked),
-            cmd = cmd_rx.recv() => Woke::Cmd(cmd),
+        let woke = match held {
+            Some(cmd) => Woke::Cmd(Some(cmd)),
+            None => tokio::select! {
+                biased;
+                acked = next_ack(&mut front) => Woke::Ack(acked),
+                cmd = inbox.rx.recv() => Woke::Cmd(cmd),
+            },
         };
         let cmd = match woke {
             Woke::Ack(acked) => {
@@ -1516,6 +1542,9 @@ pub(crate) async fn run(
                     None => break,
                 }
             }
+        };
+        let Some(cmd) = answer_read(&shared, &head, cmd) else {
+            continue;
         };
         match cmd {
             SessionCmd::Prompt {
@@ -1698,14 +1727,14 @@ pub(crate) async fn run(
                 // and the duplicate is its own (D5).
                 held_steers.retain(|s| s.key.as_deref() != Some(key.as_str()));
             }
-            SessionCmd::Children { reply } => {
-                let _ = reply.send(shared.children.list());
-            }
+            SessionCmd::Children { .. }
+            | SessionCmd::Jobs { .. }
+            | SessionCmd::MemoryEntries { .. }
+            | SessionCmd::ContextBreakdown { .. }
+            | SessionCmd::FoldReady { .. }
+            | SessionCmd::GoalVerdict { .. } => {}
             SessionCmd::StopChild { id, reply } => {
                 let _ = reply.send(shared.children.stop(&id));
-            }
-            SessionCmd::Jobs { reply } => {
-                let _ = reply.send(shared.jobs.jobs.list());
             }
             SessionCmd::StopJob { id, reply } => {
                 let _ = reply.send(shared.jobs.jobs.stop(&id));
@@ -1751,6 +1780,7 @@ pub(crate) async fn run(
                         &events,
                         &mut carry_usage,
                         &current_turn,
+                        &mut inbox,
                     )
                     .await;
                 }
@@ -2032,34 +2062,6 @@ pub(crate) async fn run(
                     }
                 }
             }
-            SessionCmd::MemoryEntries { reply } => {
-                // Read and return, like `ContextBreakdown`.
-                let report = shared.config.memory_files.as_ref().map(|f| {
-                    let path = f.dir.join(hotl_context::memory::MEMORY_FILE);
-                    crate::MemoryReport {
-                        mode: f.mode,
-                        bytes: std::fs::metadata(&path).map_or(0, |m| m.len() as usize),
-                        cap: hotl_context::memory::MEMORY_BUDGET_BYTES,
-                        entries: hotl_context::memory::entries(&f.dir),
-                        path,
-                    }
-                });
-                let _ = reply.send(report);
-            }
-            SessionCmd::ContextBreakdown { reply } => {
-                // The one arm that reads and returns. No append, no publish,
-                // no `.await` — that is what makes `/context` safe mid-turn.
-                let snap = head.snapshot();
-                let active = shared.active();
-                let _ = reply.send(hotl_context::breakdown::breakdown(
-                    &shared.system,
-                    tool_tokens(&shared.registry, &active.profile.token_profile),
-                    &snap.durable,
-                    &snap.tail,
-                    active.profile.context_window,
-                    &active.profile.token_profile,
-                ));
-            }
             SessionCmd::Propose { entries, reply } => {
                 let committed = commit(&shared, &mut log, &mut head, &mut pipeline, entries).await;
                 let _ = reply.send(committed);
@@ -2157,6 +2159,7 @@ pub(crate) async fn run(
                         cmd_tx: &cmd_tx,
                         events: &events,
                         current_turn: &current_turn,
+                        inbox: &mut inbox,
                     },
                     end,
                     usage,
@@ -2230,6 +2233,7 @@ struct TurnFinishedCtx<'a> {
     cmd_tx: &'a mpsc::WeakSender<SessionCmd>,
     events: &'a mpsc::Sender<EngineEvent>,
     current_turn: &'a Arc<Mutex<crate::TurnSlot>>,
+    inbox: &'a mut Inbox,
 }
 
 /// Whether a switch may be applied (0067): `Ok(false)` = it is already the
@@ -2332,6 +2336,121 @@ struct FoldRequest {
     focus: Option<String>,
 }
 
+enum Held {
+    Cmd(SessionCmd),
+    Model(crate::ModelSwitch),
+}
+
+struct Inbox {
+    rx: mpsc::Receiver<SessionCmd>,
+    tx: mpsc::WeakSender<SessionCmd>,
+    held: VecDeque<Held>,
+    minted: u64,
+}
+
+impl Inbox {
+    fn new(rx: mpsc::Receiver<SessionCmd>, tx: mpsc::WeakSender<SessionCmd>) -> Self {
+        Self {
+            rx,
+            tx,
+            held: VecDeque::new(),
+            minted: 0,
+        }
+    }
+
+    fn mint(&mut self) -> u64 {
+        self.minted += 1;
+        self.minted
+    }
+
+    async fn wait_for(
+        &mut self,
+        shared: &SharedDeps,
+        head: &Head,
+        cancel: &CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+        mine: impl Fn(&SessionCmd) -> bool,
+    ) -> Option<SessionCmd> {
+        let got = loop {
+            let cmd = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break None,
+                cmd = self.rx.recv() => cmd,
+            };
+            let Some(cmd) = cmd else {
+                break None;
+            };
+            if mine(&cmd) {
+                break Some(cmd);
+            }
+            let Some(cmd) = answer_read(shared, head, cmd) else {
+                continue;
+            };
+            match cmd {
+                SessionCmd::SetModel { switch, reply } => {
+                    match admit_model_switch(shared, head, &switch) {
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
+                        Ok(false) => {
+                            let _ = reply.send(Ok(true));
+                        }
+                        Ok(true) => {
+                            self.held.push_back(Held::Model(switch));
+                            let _ = reply.send(Ok(false));
+                        }
+                    }
+                }
+                cmd => self.held.push_back(Held::Cmd(cmd)),
+            }
+        };
+        task.abort();
+        got
+    }
+}
+
+fn answer_read(shared: &SharedDeps, head: &Head, cmd: SessionCmd) -> Option<SessionCmd> {
+    match cmd {
+        SessionCmd::Children { reply } => {
+            let _ = reply.send(shared.children.list());
+        }
+        SessionCmd::Jobs { reply } => {
+            let _ = reply.send(shared.jobs.jobs.list());
+        }
+        SessionCmd::MemoryEntries { reply } => {
+            // Read and return, like `ContextBreakdown`.
+            let report = shared.config.memory_files.as_ref().map(|f| {
+                let path = f.dir.join(hotl_context::memory::MEMORY_FILE);
+                crate::MemoryReport {
+                    mode: f.mode,
+                    bytes: std::fs::metadata(&path).map_or(0, |m| m.len() as usize),
+                    cap: hotl_context::memory::MEMORY_BUDGET_BYTES,
+                    entries: hotl_context::memory::entries(&f.dir),
+                    path,
+                }
+            });
+            let _ = reply.send(report);
+        }
+        SessionCmd::ContextBreakdown { reply } => {
+            // The one arm that reads and returns. No append, no publish,
+            // no `.await` — that is what makes `/context` safe mid-turn.
+            let snap = head.snapshot();
+            let active = shared.active();
+            let _ = reply.send(hotl_context::breakdown::breakdown(
+                &shared.system,
+                tool_tokens(&shared.registry, &active.profile.token_profile),
+                &snap.durable,
+                &snap.tail,
+                active.profile.context_window,
+                &active.profile.token_profile,
+            ));
+        }
+        SessionCmd::FoldReady { .. } | SessionCmd::GoalVerdict { .. } => {}
+        cmd => return Some(cmd),
+    }
+    None
+}
+
 /// What a fold produced (0066): whether the floor digest was used, what the
 /// summarize cost, and the projection's estimate after the re-point.
 pub(crate) struct Folded {
@@ -2354,9 +2473,13 @@ async fn fold_now(
     events: &mpsc::Sender<EngineEvent>,
     carry_usage: &mut TokenUsage,
     current_turn: &Arc<Mutex<crate::TurnSlot>>,
+    inbox: &mut Inbox,
 ) {
     let cancel = install_turn_token(current_turn);
-    let folded = compact(shared, log, head, pipeline, None, events, focus, &cancel).await;
+    let folded = compact(
+        shared, log, head, pipeline, None, events, focus, &cancel, inbox,
+    )
+    .await;
     install_idle_token(current_turn);
     match folded {
         Ok(folded) => {
@@ -2687,6 +2810,7 @@ async fn on_turn_finished(
                 &mut unrecoverable,
                 &mut folded,
                 ctx.pending_fold,
+                ctx.inbox,
             )
             .await
         }
@@ -2855,23 +2979,43 @@ async fn on_turn_finished(
                         .events
                         .send(EngineEvent::GoalEvaluating { turn: turns })
                         .await;
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
+                    let id = ctx.inbox.mint();
+                    let task = {
+                        let shared = Arc::clone(ctx.shared);
+                        let events = ctx.events.clone();
+                        let evidence = evidence.clone();
+                        let tx = ctx.inbox.tx.clone();
+                        tokio::spawn(async move {
+                            let verdict = tokio::time::timeout(
+                                GOAL_EVAL_TIMEOUT,
+                                evaluate_goal(
+                                    &shared,
+                                    &snapshot[..],
+                                    &condition,
+                                    progress,
+                                    &evidence,
+                                    &events,
+                                ),
+                            )
+                            .await
+                            .unwrap_or_default();
+                            if let Some(tx) = tx.upgrade() {
+                                let _ = tx.send(SessionCmd::GoalVerdict { id, verdict }).await;
+                            }
+                        })
+                    };
+                    let ready = ctx
+                        .inbox
+                        .wait_for(ctx.shared, ctx.head, &cancel, task, |cmd| {
+                            matches!(cmd, SessionCmd::GoalVerdict { id: got, .. } if *got == id)
+                        })
+                        .await;
+                    match ready {
+                        Some(SessionCmd::GoalVerdict { verdict, .. }) => verdict,
+                        _ => {
                             stopped = true;
                             (None, TokenUsage::default())
                         }
-                        v = tokio::time::timeout(
-                            GOAL_EVAL_TIMEOUT,
-                            evaluate_goal(
-                                ctx.shared,
-                                &snapshot[..],
-                                &condition,
-                                progress,
-                                &evidence,
-                                ctx.events,
-                            ),
-                        ) => v.unwrap_or_default(),
                     }
                 };
                 // The post-filter (0056 T4): a `met` the harness's own
@@ -3061,6 +3205,7 @@ async fn on_turn_finished(
             ctx.steers_held,
             ctx.pending_fold,
             ctx.carry_usage,
+            ctx.inbox,
         )
         .await;
     }
@@ -3090,6 +3235,7 @@ async fn try_compact(
     // A human fold that was waiting for this boundary (0066): one fold, not
     // two. A focused one drops the speculative digest, which never saw it.
     pending_fold: &mut Option<FoldRequest>,
+    inbox: &mut Inbox,
 ) -> Option<Outcome> {
     let focus = pending_fold.take().and_then(|r| r.focus);
     let spec_usage = spec.as_ref().map(|s| s.usage).unwrap_or_default();
@@ -3128,6 +3274,7 @@ async fn try_compact(
             events,
             focus.as_deref(),
             &cancel,
+            inbox,
         )
         .await
     };
@@ -3228,6 +3375,7 @@ async fn end_turn(
     steers_held: bool,
     pending_fold: &mut Option<FoldRequest>,
     carry_usage: &mut TokenUsage,
+    inbox: &mut Inbox,
 ) -> bool {
     annotate(shared, log, head, pipeline, &outcome).await;
     // Notification: the turn completed — fire-and-forget, computed before
@@ -3267,6 +3415,7 @@ async fn end_turn(
             events,
             carry_usage,
             current_turn,
+            inbox,
         )
         .await;
     }
@@ -3919,12 +4068,10 @@ async fn annotate(
 /// digest via the fast model, floor to a placeholder if summarize fails, and
 /// re-point the projection with an appended `compaction` entry — the log
 /// keeps everything. A digest the turn speculatively precomputed folds
-/// instantly; otherwise the summarize runs inline in the actor (no turn is
-/// in flight, and admission blocking during that call is the serialization
-/// working as designed).
+/// instantly.
 #[allow(clippy::too_many_arguments)]
 async fn compact(
-    shared: &SharedDeps,
+    shared: &Arc<SharedDeps>,
     log: &mut SessionLog,
     head: &mut Head,
     pipeline: &mut Pipeline,
@@ -3932,6 +4079,7 @@ async fn compact(
     events: &mpsc::Sender<EngineEvent>,
     focus: Option<&str>,
     cancel: &CancellationToken,
+    inbox: &mut Inbox,
 ) -> Result<Folded, FoldError> {
     // Drain-before-BUILD-and-mint (commit-protocol.md §conflict table, the
     // Abort arm's steps 3→5). Both halves are load-bearing and fail
@@ -4009,25 +4157,56 @@ async fn compact(
         })
         .await;
     let snapshot = Arc::clone(head.items());
-    let folded = &snapshot[plan.prefix_end..plan.kept_from];
     let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
     if cancel.is_cancelled() {
         return Err(FoldError::Stopped(TokenUsage::default()));
     }
-    let billed = std::sync::Mutex::new(TokenUsage::default());
+    let billed = Arc::new(std::sync::Mutex::new(TokenUsage::default()));
     let spent = || {
         *billed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    // Timeout or two failed attempts: the floor digest keeps the session moving
-    // rather than ending the turn on housekeeping.
-    let Some((summary, _)) = cancel
-        .run_until_cancelled(summarize_bounded(
-            summarize(shared, folded, Some(events), focus, &billed),
-            COMPACT_SUMMARIZE_TIMEOUT,
-        ))
-        .await
+    let id = inbox.mint();
+    let task = {
+        let shared = Arc::clone(shared);
+        let billed = Arc::clone(&billed);
+        let events = events.clone();
+        let focus = focus.map(str::to_owned);
+        let tx = inbox.tx.clone();
+        let span = plan.prefix_end..plan.kept_from;
+        tokio::spawn(async move {
+            // Timeout or two failed attempts: the floor digest keeps the session moving
+            // rather than ending the turn on housekeeping.
+            let summary = summarize_bounded(
+                summarize(
+                    &shared,
+                    &snapshot[span],
+                    Some(&events),
+                    focus.as_deref(),
+                    &billed,
+                ),
+                COMPACT_SUMMARIZE_TIMEOUT,
+            )
+            .await;
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(SessionCmd::FoldReady { id, summary }).await;
+            }
+        })
+    };
+    let ready = inbox
+        .wait_for(
+            shared,
+            head,
+            cancel,
+            task,
+            |cmd| matches!(cmd, SessionCmd::FoldReady { id: got, .. } if *got == id),
+        )
+        .await;
+    let Some(SessionCmd::FoldReady {
+        summary: (summary, _),
+        ..
+    }) = ready
     else {
         return Err(FoldError::Stopped(spent()));
     };
@@ -5847,6 +6026,7 @@ pub(crate) mod tests {
             usage: hotl_types::TokenUsage::default(),
         };
         let (events, _rx) = tokio::sync::mpsc::channel(8);
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(8);
         let folded = compact(
             &shared,
             &mut log,
@@ -5856,6 +6036,7 @@ pub(crate) mod tests {
             &events,
             None,
             &tokio_util::sync::CancellationToken::new(),
+            &mut super::Inbox::new(cmd_rx, cmd_tx.downgrade()),
         )
         .await
         .expect("the fold must see the drained projection");
@@ -6077,5 +6258,304 @@ pub(crate) mod tests {
             1,
             "and the disk, chained after the header"
         );
+    }
+
+    type HeldStream = futures_util::stream::BoxStream<
+        'static,
+        Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>,
+    >;
+
+    struct Holding {
+        main: Arc<hotl_provider::ScriptedProvider>,
+        held: Arc<hotl_provider::ScriptedProvider>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl hotl_provider::Provider for Holding {
+        fn stream(&self, req: hotl_provider::SamplingRequest) -> HeldStream {
+            use futures_util::StreamExt;
+            let housekeeping = &*req.system == hotl_context::compaction::SUMMARIZE_SYSTEM
+                || &*req.system == hotl_context::goal::GOAL_EVAL_SYSTEM;
+            if !housekeeping {
+                return self.main.stream(req);
+            }
+            let gate = Arc::clone(&self.gate);
+            let inner = self.held.stream(req);
+            futures_util::stream::once(async move {
+                if let Ok(permit) = gate.acquire_owned().await {
+                    permit.forget();
+                }
+            })
+            .filter_map(|()| futures_util::future::ready(None))
+            .chain(inner)
+            .boxed()
+        }
+    }
+
+    struct HeldSession {
+        handle: crate::SessionHandle,
+        log_path: std::path::PathBuf,
+        main: Arc<hotl_provider::ScriptedProvider>,
+        gate: Arc<tokio::sync::Semaphore>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn digest(text: &str) -> Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>> {
+        hotl_provider::ScriptedProvider::text_reply(text)
+    }
+
+    fn seeded_history() -> Vec<Item> {
+        let call = |id: &str| Item::Assistant {
+            blocks: vec![
+                json!({"type": "tool_use", "id": id, "name": "bash", "input": {"command": "ls"}}),
+            ],
+            model: None,
+        };
+        let result = |id: &str, content: String| Item::ToolResults {
+            results: vec![ToolResultItem {
+                tool_use_id: id.into(),
+                content,
+                is_error: false,
+            }],
+        };
+        vec![
+            user("first"),
+            call("t1"),
+            result("t1", "kept".into()),
+            call("t2"),
+            result("t2", "y".repeat(2_600)),
+            Item::Assistant {
+                blocks: vec![json!({"type": "text", "text": "listed"})],
+                model: None,
+            },
+            user("second"),
+            Item::Assistant {
+                blocks: vec![json!({"type": "text", "text": "noted"})],
+                model: None,
+            },
+        ]
+    }
+
+    fn held_session(
+        initial_items: Vec<Item>,
+        main: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+        held: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+    ) -> HeldSession {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = crate::EngineConfig {
+            model: "test-model".into(),
+            context_window: 1_600,
+            keep_results_turns: 0,
+            max_turns: 10,
+            ..Default::default()
+        };
+        let log = SessionLog::create(
+            dir.path(),
+            &config.model,
+            None,
+            hotl_store::Masker::empty(),
+            0,
+        )
+        .expect("log");
+        let log_path = log.path().to_path_buf();
+        let main = Arc::new(hotl_provider::ScriptedProvider::new(main));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let provider = Holding {
+            main: Arc::clone(&main),
+            held: Arc::new(hotl_provider::ScriptedProvider::new(held)),
+            gate: Arc::clone(&gate),
+        };
+        let mut deps = test_deps(dir.path(), log);
+        deps.provider = Arc::new(provider);
+        deps.initial_items = initial_items;
+        deps.config = config;
+        HeldSession {
+            handle: crate::spawn_session(deps),
+            log_path,
+            main,
+            gate,
+            _dir: dir,
+        }
+    }
+
+    async fn wait_for(
+        s: &mut HeldSession,
+        want: impl Fn(&crate::EngineEvent) -> bool,
+    ) -> Vec<crate::EngineEvent> {
+        let mut seen = Vec::new();
+        loop {
+            let ev =
+                tokio::time::timeout(std::time::Duration::from_secs(30), s.handle.events.recv())
+                    .await
+                    .expect("event timeout")
+                    .expect("event channel closed");
+            let done = want(&ev);
+            seen.push(ev);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    fn compactions(log_path: &std::path::Path) -> usize {
+        std::fs::read_to_string(log_path)
+            .expect("read log")
+            .lines()
+            .filter_map(|l| serde_json::from_str::<hotl_types::Entry>(l).ok())
+            .filter(|e| matches!(e.payload, EntryPayload::Compaction { .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_read_command_is_answered_while_a_fold_is_summarizing() {
+        let mut s = held_session(seeded_history(), vec![], vec![digest("GOAL: folded")]);
+        assert_eq!(
+            s.handle.fold(None).await,
+            Some(crate::FoldAdmission::Started)
+        );
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::Compacting { .. })
+        })
+        .await;
+        let breakdown = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor answers while the summary is held");
+        assert!(breakdown.is_some());
+        let jobs = tokio::time::timeout(std::time::Duration::from_secs(1), s.handle.jobs()).await;
+        assert!(jobs.is_ok());
+        assert_eq!(compactions(&s.log_path), 0);
+        s.gate.add_permits(1);
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::Compacted { .. })
+        })
+        .await;
+        assert_eq!(compactions(&s.log_path), 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_command_is_answered_while_the_goal_is_being_checked() {
+        let mut s = held_session(
+            Vec::new(),
+            vec![hotl_provider::ScriptedProvider::text_reply("working")],
+            vec![hotl_provider::ScriptedProvider::text_reply(
+                "VERDICT: met\nREASON: the work is done",
+            )],
+        );
+        s.handle.set_goal(Some("the work is done".into())).await;
+        s.handle.prompt("go".into()).await;
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::GoalEvaluating { .. })
+        })
+        .await;
+        let breakdown = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor answers while the goal check is held");
+        assert!(breakdown.is_some());
+        let children =
+            tokio::time::timeout(std::time::Duration::from_secs(1), s.handle.children()).await;
+        assert!(children.is_ok());
+        s.gate.add_permits(1);
+        let seen = wait_for(&mut s, |e| matches!(e, crate::EngineEvent::TurnDone { .. })).await;
+        assert!(seen.iter().any(|e| matches!(
+            e,
+            crate::EngineEvent::GoalVerdict {
+                verdict: crate::GoalVerdictKind::Met,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_during_a_fold_runs_after_it_and_in_order() {
+        let mut s = held_session(
+            seeded_history(),
+            vec![
+                hotl_provider::ScriptedProvider::text_reply("one"),
+                hotl_provider::ScriptedProvider::text_reply("two"),
+            ],
+            vec![digest("GOAL: folded")],
+        );
+        assert_eq!(
+            s.handle.fold(None).await,
+            Some(crate::FoldAdmission::Started)
+        );
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::Compacting { .. })
+        })
+        .await;
+        s.handle.prompt("alpha".into()).await;
+        s.handle.prompt("beta".into()).await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor answers while the summary is held");
+        assert!(
+            s.main.requests().is_empty(),
+            "no prompt runs before the fold"
+        );
+        s.gate.add_permits(1);
+        let mut seen = wait_for(&mut s, |e| matches!(e, crate::EngineEvent::TurnDone { .. })).await;
+        seen.extend(wait_for(&mut s, |e| matches!(e, crate::EngineEvent::TurnDone { .. })).await);
+        let compacted = seen
+            .iter()
+            .position(|e| matches!(e, crate::EngineEvent::Compacted { .. }))
+            .expect("the fold finished");
+        let started = seen
+            .iter()
+            .position(|e| matches!(e, crate::EngineEvent::TurnStarted { .. }))
+            .expect("a turn started");
+        assert!(
+            compacted < started,
+            "the fold lands before the first prompt runs"
+        );
+        let last_user = |req: &hotl_provider::SamplingRequest| {
+            req.items.iter().rev().find_map(|i| match &**i {
+                Item::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        };
+        let requests = s.main.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(last_user(&requests[0]).as_deref(), Some("alpha"));
+        assert_eq!(last_user(&requests[1]).as_deref(), Some("beta"));
+        assert!(requests[0]
+            .items
+            .iter()
+            .any(|i| matches!(&**i, Item::User { text, .. } if text.contains("GOAL: folded"))));
+    }
+
+    #[tokio::test]
+    async fn esc_during_a_fold_writes_no_compaction_entry() {
+        let mut s = held_session(seeded_history(), vec![], vec![digest("GOAL: folded")]);
+        assert_eq!(
+            s.handle.fold(None).await,
+            Some(crate::FoldAdmission::Started)
+        );
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::Compacting { .. })
+        })
+        .await;
+        s.handle.interrupt();
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::FoldSkipped { .. })
+        })
+        .await;
+        s.gate.add_permits(1);
+        let breakdown = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor answers after the cancel");
+        assert!(breakdown.is_some());
+        assert_eq!(compactions(&s.log_path), 0);
     }
 }

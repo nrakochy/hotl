@@ -133,6 +133,12 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- The session keeps answering while history is being folded or a `/goal`
+  is being checked. `/context`, the job list, the sub-agent list and the
+  memory report answer at once, from the state before the fold. A prompt
+  or a steer sent meanwhile runs after the fold, in the order sent, and a
+  `/model` switch waits for the turn to end as it does during a turn.
+  `Esc` still stops the fold before anything is written.
 - `hotl watch` no longer freezes while it looks at tmux. The look runs
   beside the dashboard, only one runs at a time, and a key is handled
   within a tenth of a second even when tmux is slow to answer.
