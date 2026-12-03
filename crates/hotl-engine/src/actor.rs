@@ -2380,20 +2380,21 @@ impl Inbox {
         shared: &SharedDeps,
         head: &Head,
         cancel: &CancellationToken,
-        task: tokio::task::JoinHandle<()>,
+        mut task: tokio::task::JoinHandle<()>,
         mine: impl Fn(&SessionCmd) -> bool,
-    ) -> Option<SessionCmd> {
+    ) -> Waited {
         let got = loop {
             let cmd = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => break None,
+                _ = cancel.cancelled() => break Waited::Stopped,
                 cmd = self.rx.recv() => cmd,
+                _ = &mut task => break Waited::Lost,
             };
             let Some(cmd) = cmd else {
-                break None;
+                break Waited::Stopped;
             };
             if mine(&cmd) {
-                break Some(cmd);
+                break Waited::Mine(cmd);
             }
             let Some(cmd) = answer_read(shared, head, cmd) else {
                 continue;
@@ -2419,6 +2420,12 @@ impl Inbox {
         task.abort();
         got
     }
+}
+
+enum Waited {
+    Mine(SessionCmd),
+    Stopped,
+    Lost,
 }
 
 fn answer_read(shared: &SharedDeps, head: &Head, cmd: SessionCmd) -> Option<SessionCmd> {
@@ -3030,7 +3037,8 @@ async fn on_turn_finished(
                         })
                         .await;
                     match ready {
-                        Some(SessionCmd::GoalVerdict { verdict, .. }) => verdict,
+                        Waited::Mine(SessionCmd::GoalVerdict { verdict, .. }) => verdict,
+                        Waited::Lost => (None, TokenUsage::default()),
                         _ => {
                             stopped = true;
                             (None, TokenUsage::default())
@@ -4221,12 +4229,13 @@ async fn compact(
             |cmd| matches!(cmd, SessionCmd::FoldReady { id: got, .. } if *got == id),
         )
         .await;
-    let Some(SessionCmd::FoldReady {
-        summary: (summary, _),
-        ..
-    }) = ready
-    else {
-        return Err(FoldError::Stopped(spent()));
+    let summary = match ready {
+        Waited::Mine(SessionCmd::FoldReady {
+            summary: (summary, _),
+            ..
+        }) => summary,
+        Waited::Lost => None,
+        _ => return Err(FoldError::Stopped(spent())),
     };
     let fold_usage = spent();
     // `text` is the digest body the `PostCompact` hook reads; the floor
@@ -6325,6 +6334,7 @@ pub(crate) mod tests {
         main: Arc<hotl_provider::ScriptedProvider>,
         held: Arc<hotl_provider::ScriptedProvider>,
         gate: Arc<tokio::sync::Semaphore>,
+        panics: bool,
     }
 
     impl hotl_provider::Provider for Holding {
@@ -6334,6 +6344,10 @@ pub(crate) mod tests {
                 || &*req.system == hotl_context::goal::GOAL_EVAL_SYSTEM;
             if !housekeeping {
                 return self.main.stream(req);
+            }
+            if self.panics {
+                return futures_util::stream::once(async { panic!("housekeeping task panicked") })
+                    .boxed();
             }
             let gate = Arc::clone(&self.gate);
             let inner = self.held.stream(req);
@@ -6397,6 +6411,15 @@ pub(crate) mod tests {
         main: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
         held: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
     ) -> HeldSession {
+        session_with_housekeeping(initial_items, main, held, false)
+    }
+
+    fn session_with_housekeeping(
+        initial_items: Vec<Item>,
+        main: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+        held: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+        panics: bool,
+    ) -> HeldSession {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = crate::EngineConfig {
             model: "test-model".into(),
@@ -6420,6 +6443,7 @@ pub(crate) mod tests {
             main: Arc::clone(&main),
             held: Arc::new(hotl_provider::ScriptedProvider::new(held)),
             gate: Arc::clone(&gate),
+            panics,
         };
         let mut deps = test_deps(dir.path(), log);
         deps.provider = Arc::new(provider);
@@ -6460,6 +6484,40 @@ pub(crate) mod tests {
             .filter_map(|l| serde_json::from_str::<hotl_types::Entry>(l).ok())
             .filter(|e| matches!(e.payload, EntryPayload::Compaction { .. }))
             .count()
+    }
+
+    #[tokio::test]
+    async fn a_fold_whose_summary_task_panics_lands_the_floor_digest() {
+        let mut s = session_with_housekeeping(seeded_history(), vec![], vec![], true);
+        assert_eq!(
+            s.handle.fold(None).await,
+            Some(crate::FoldAdmission::Started)
+        );
+        wait_for(&mut s, |e| {
+            matches!(e, crate::EngineEvent::Compacted { .. })
+        })
+        .await;
+        assert_eq!(compactions(&s.log_path), 1);
+    }
+
+    #[tokio::test]
+    async fn a_goal_check_whose_task_panics_still_ends_the_turn() {
+        let mut s = session_with_housekeeping(
+            Vec::new(),
+            vec![hotl_provider::ScriptedProvider::text_reply("working")],
+            vec![],
+            true,
+        );
+        s.handle.set_goal(Some("the work is done".into())).await;
+        s.handle.prompt("go".into()).await;
+        wait_for(&mut s, |e| matches!(e, crate::EngineEvent::TurnDone { .. })).await;
+        let breakdown = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor is free again");
+        assert!(breakdown.is_some());
     }
 
     #[tokio::test]
