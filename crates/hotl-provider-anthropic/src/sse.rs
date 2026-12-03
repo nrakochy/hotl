@@ -228,6 +228,9 @@ impl Assembler {
     }
 
     fn seal(&mut self) {
+        if self.done.is_some() {
+            return;
+        }
         self.done = Some(StreamEvent::Completed {
             stop: self.stop.unwrap_or(StopReason::EndTurn),
             usage: self.usage,
@@ -273,6 +276,28 @@ mod tests {
             }
             other => panic!("expected a cut-off reply, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_second_message_stop_keeps_the_blocks() {
+        let mut a = Assembler::default();
+        a.handle(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        )
+        .unwrap();
+        a.handle(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#,
+        )
+        .unwrap();
+        a.handle(r#"{"type":"content_block_stop","index":0}"#)
+            .unwrap();
+        a.handle(r#"{"type":"message_stop"}"#).unwrap();
+        a.handle(r#"{"type":"message_stop"}"#).unwrap();
+        let StreamEvent::Completed { blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal event")
+        };
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["text"], "hi");
     }
 
     #[test]
