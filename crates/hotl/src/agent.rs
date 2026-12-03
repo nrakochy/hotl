@@ -17,6 +17,10 @@ use hotl_provider_anthropic::{AnthropicProvider, DEFAULT_MODEL};
 use hotl_store::{Masker, SessionLog};
 use hotl_tools::{rules::Rules, sandbox, Registry};
 
+use crate::exit_codes::{
+    exit_code, EXIT_BRAKE, EXIT_CAP, EXIT_OUTPUT_CLOSED, EXIT_PLAN_CHANGED, EXIT_TERMINATED,
+};
+
 mod session_open;
 
 // The `-p --json` stream's schema version and every frame's shape live
@@ -2105,7 +2109,7 @@ fn plan_exit_code(check: &PlanCheck) -> i32 {
         Some(changed) if changed.is_empty() => 0,
         Some(changed) => {
             eprintln!("hotl: plan mode changed files: {}", changed.join(", "));
-            3
+            EXIT_PLAN_CHANGED
         }
         None => {
             eprintln!("hotl: not a git repository — cannot verify that plan mode changed no files");
@@ -4336,8 +4340,6 @@ impl Stops {
     }
 }
 
-const EXIT_OUTPUT_CLOSED: i32 = 141;
-const EXIT_TERMINATED: i32 = 143;
 const FORCE_QUIT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 const WIND_DOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -4359,13 +4361,6 @@ fn denial_spiral_message(
 
 const FIRST_DENIAL_HINT: &str = "hotl: nobody is here to approve — add an [[allow]] rule for this \
      call in config.toml, or set HOTL_PERMISSIONS=bypass for this run";
-
-/// Exit 4: a cap you set stopped the run (`max_turns`, `max_tool_calls`,
-/// `max_cost_usd`).
-const EXIT_CAP: i32 = 4;
-/// Exit 5: a brake the harness pulled (doom loop, tool-failure budget,
-/// denial spiral, a stalled goal).
-const EXIT_BRAKE: i32 = 5;
 
 /// A `--goal` run's exit after a clean turn: the verdict's class wins over
 /// the turn's `0`, so a cron loop never reads "done" for a goal the
@@ -5754,20 +5749,6 @@ fn layer_c_warning(worker_threads: Option<usize>) -> Option<String> {
          is wired (bounds main.rs's blocking-task pool)."
             .to_string()
     })
-}
-
-/// The shell's twin of `turn_done.outcome.kind`: 0 done, 1 failed or
-/// refused, 4 a cap you set, 5 a brake the harness pulled, 130 interrupted.
-fn exit_code(outcome: &Outcome) -> i32 {
-    match outcome {
-        Outcome::Done { .. } => 0,
-        Outcome::Cancelled => 130,
-        Outcome::TurnLimit | Outcome::Budget { .. } => EXIT_CAP,
-        Outcome::DoomLoop { .. }
-        | Outcome::ToolFailureBudget { .. }
-        | Outcome::DenialSpiral { .. } => EXIT_BRAKE,
-        Outcome::Error { .. } | Outcome::Refused => 1,
-    }
 }
 
 /// The headless SIGINT ladder: `None` = interrupt the turn and keep

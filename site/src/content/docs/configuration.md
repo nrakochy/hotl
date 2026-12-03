@@ -1129,30 +1129,76 @@ and the field stays on. Other dialects keep the retry loop as it was. With
 `--plan`, the run starts with the same plan-mode note a `-p --plan` run gets.
 
 `--json` emits one JSON object per line — a machine contract, not a log. Every
-frame carries `"schema_version"` and a `"type"`: `text_delta`,
-`thinking_delta` (with its `text`), `tool_start`, `tool_done`, `tool_denied`,
-`tool_auto_allowed`, `child_tool` (a sub-agent's tool activity, with the
-spawn call's `parent_id`, a `phase` of `start`/`done`, and `ok` on done
-frames only), `retrying`, `fallback_model`, `prompt_queued`,
-`compacted` (now also with `focus`, `usage` and `estimate`), `fold_skipped`,
-`model_changed` (with `model`, `previous`, `context_tokens` and
-`context_window` — the cache cost of the switch),
-`model_switch_skipped` (with `reason` — a switch that waited for the turn
-to end and was then refused),
-`notice` (with `message` — something hotl wants you to know that is not
-tied to a tool call or to the end of a turn, also printed on stderr),
-`todos_changed`, `ask_denied`, `question_no_human`, `cache_warm` (a cache
-keep-alive ping's `usage`, with `cost_usd` when the model has a price), and a
-terminal
-`turn_done` carrying token usage and a tagged outcome:
+frame carries `"schema_version"` and a `"type"`. The types, in the order the
+schema lists them:
+
+<!-- gen:json-frame-types:begin -->
+| `type` | What it says |
+|---|---|
+| `text_delta` | Streamed answer text. |
+| `thinking_delta` | Streamed reasoning text. |
+| `tool_start` | A tool call started; `id` is the provider's `tool_use` id. |
+| `tool_done` | A tool call finished; `lines`/`bytes` count the result the model got. |
+| `goal_evaluating` | The goal evaluator is judging the turn just finished. |
+| `tool_queued` | A call waits for a concurrency permit behind `ahead` others. |
+| `compacting` | A fold of `items` history items is starting. |
+| `tool_progress` | Liveness of a running tool: the tail of its output so far. |
+| `tool_input_progress` | The model is writing tool-call input: `calls` calls, `bytes` so far. |
+| `tool_denied` | A call was denied before it ran. |
+| `tool_auto_allowed` | A call ran without an ask because an allow rule matched. |
+| `tool_flagged` | A protected-class call ran or was refused under bypass, with a notice. |
+| `child_tool` | A sub-agent's tool activity; `ok` only on the done phase. |
+| `child_text` | A sub-agent's own words. |
+| `delegation` | One turn's delegation summary. |
+| `cache_warm` | A cache keep-alive ping was billed. |
+| `retrying` | A request is being retried after `delay_ms`. |
+| `fallback_model` | The turn moved to a fallback model. |
+| `prompt_queued` | A prompt was queued behind the running turn. |
+| `budget_notice` | Session spend crossed `pct` of `max_cost_usd`. |
+| `compacted` | A fold finished. |
+| `fold_skipped` | A requested fold had nothing to fold. |
+| `model_changed` | The session's model changed; `context_tokens` is the cold-cache rebuild. |
+| `model_switch_skipped` | A `/model` switch waiting for the turn to end was not made; the session keeps its model. |
+| `notice` | Something the user should know that is not tied to a tool call or a turn's end. |
+| `cleared` | The context ladder cleared `count` old tool results. |
+| `todos_changed` | The todo list changed. |
+| `plan_presented` | The model presented a plan. |
+| `goal_changed` | The goal was set (or cleared: `null`). |
+| `memory_changed` | A memory note was written. |
+| `job_started` | A background job started. |
+| `job_done` | A background job ended. |
+| `session_titled` | The session got a generated title (omitted when none was usable). |
+| `aside_result` | A `/btw` side question was answered. |
+| `aside_failed` | A `/btw` side question failed. |
+| `goal_verdict` | The goal evaluator's verdict; `usage` is the goal loop's spend. |
+| `ledger_report` | The loop ledger's per-turn profile. |
+| `turn_done` | The turn ended (`-p --json` only; ACP carries it as the prompt result). |
+| `ask_denied` | Headless has no human: an ask was denied. |
+| `question_no_human` | Headless has no human: a question went unanswered. |
+<!-- gen:json-frame-types:end -->
+
+`hotl schema json-stream` prints the full contract. The last frame is
+`turn_done`, carrying token usage and a tagged outcome:
 
 ```json
 {"type":"turn_done","outcome":{"kind":"done","text":"…"},"usage":{…},"schema_version":2}
 ```
 
-`outcome.kind` is one of `done`, `cancelled`, `turn_limit`, `refused`,
-`doom_loop` (with `pattern`), `tool_failure_budget` (with `tool`), or `error`
-(with `message`).
+`outcome.kind` is one of:
+
+<!-- gen:outcome-kinds:begin -->
+| `outcome.kind` | Other fields |
+|---|---|
+| `done` | `text` |
+| `cancelled` | — |
+| `turn_limit` | — |
+| `refused` | — |
+| `doom_loop` | `pattern` |
+| `tool_failure_budget` | `tool` |
+| `denial_spiral` | `consecutive`, `message`, `total` |
+| `budget` | `budget`, `cap`, `message`, `used` |
+| `error` | `message` |
+<!-- gen:outcome-kinds:end -->
 
 **Schema version 2 is a breaking change.** In v1 `outcome` was a Rust `Debug`
 string (`"Done { text: \"…\" }"`), which no parser could read reliably.
@@ -1164,17 +1210,29 @@ The shell's twin of `turn_done.outcome.kind`: a script can tell "a cap I set
 stopped it" from "the harness pulled a brake" from "it broke" without parsing
 anything.
 
+<!-- gen:exit-codes:begin -->
 | Code | Meaning | `outcome.kind` |
 |---|---|---|
-| `0` | Done. A `--goal` run: the verdict was `met`, or there was no goal. | `done` |
-| `1` | Failed, or the model refused; a `doctor` FAIL; a `--goal` run whose last verdict was `impossible` or `errored`. | `error`, `refused` |
-| `2` | Bad usage, a reserved subcommand (`fleet`), or the console with no TTY. | — |
-| `3` | A `--plan` run changed files (files that were already changed before it started do not count). | — |
-| `4` | Stopped by a **cap you set**: `max_turns`, `max_tool_calls`, `max_cost_usd`. | `turn_limit`, `budget` |
-| `5` | Stopped by a **brake the harness pulled**: doom loop, tool-failure budget, denial spiral; a `--goal` run whose last verdict was `stalled`. | `doom_loop`, `tool_failure_budget`, `denial_spiral` |
-| `130` | Interrupted (`Ctrl-C` / cancelled). | `cancelled` |
-| `141` | stdout closed before the run ended (`… \| head -1`). The turn was stopped. | — |
-| `143` | Stopped by `SIGTERM` or `SIGHUP`. | — |
+| `0` | Done. | `done` |
+| `1` | Failed or refused. | `refused`, `error` |
+| `2` | Usage. | — |
+| `3` | Plan mode changed files. | — |
+| `4` | Stopped by a cap. | `turn_limit`, `budget` |
+| `5` | Stopped by a safety brake. | `doom_loop`, `tool_failure_budget`, `denial_spiral` |
+| `130` | Interrupted. | `cancelled` |
+| `141` | Output closed. | — |
+| `143` | Terminated. | — |
+<!-- gen:exit-codes:end -->
+
+`4` is a cap you set: `max_turns`, `max_tool_calls` or `max_cost_usd`. `5` is a
+brake hotl pulled: a doom loop, the tool-failure budget or a denial spiral.
+`130` is `Ctrl-C` or a cancel. A `--goal` run exits by its last verdict: `0` when it was `met` (or there was
+no goal), `1` when it was `impossible` or `errored`, `5` when it was `stalled`.
+`1` also means a `doctor` row read FAIL. `2` is also a reserved subcommand
+(`fleet`) or the console with no terminal. `3` counts only files the `--plan`
+run changed, not files that were already changed before it started. `141`
+means stdout closed before the run ended (`… | head -1`), and the turn was
+stopped. `143` is `SIGTERM` or `SIGHUP`.
 
 The stderr sentence for a cap or a brake names its exit code, so a cron log
 explains its own status.
@@ -1186,6 +1244,16 @@ explains its own status.
 | `~/.local/share/hotl/sessions/<ulid>.jsonl` | Append-only session logs. Permanent by design. Secret-named env values are masked at write time; the log is otherwise sensitive — treat it as such. An `--ephemeral` run writes nothing here. |
 | `~/.local/share/hotl/palette-asked` | An empty marker. Its presence means the first-run palette screen has already been shown; delete it only if you want to be asked again (and have no `[settings.theme]` table). |
 
-**Engine defaults (not user-configurable via env yet):** max 25 turns per prompt, 32000 max output tokens, adaptive thinking on, static prompt caching on, a tool that fails 5 times consecutively stops the turn.
+**Engine defaults.** `HOTL_MAX_TURNS` (or `[behavior].max_turns`) changes the steps, and `HOTL_MAX_TOKENS` (or `[provider].max_tokens`) the output tokens.
+
+<!-- gen:engine-defaults:begin -->
+| Setting | Default |
+|---|---|
+| Model steps per prompt | 100 |
+| Output tokens per reply | 64000 |
+| Tool failures in a row before the turn stops | 5 |
+| Adaptive thinking | on |
+| Static prompt caching | on |
+<!-- gen:engine-defaults:end -->
 
 **See also:** [mcp.md](../mcp/) for connecting MCP tool servers, [hooks.md](../hooks/) for diagnostics and hooks, and [uninstall.md](../uninstall/) for removal.

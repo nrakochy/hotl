@@ -22,9 +22,18 @@ mod acp_map;
 #[path = "../../src/acp_types.rs"]
 #[allow(dead_code)]
 mod acp_types;
+#[path = "../../src/cli_tables.rs"]
+#[allow(dead_code)]
+mod cli_tables;
 #[path = "../../src/diffgen.rs"]
 #[allow(dead_code)]
 mod diffgen;
+#[path = "../../src/doctor_rows.rs"]
+#[allow(dead_code)]
+mod doctor_rows;
+#[path = "../../src/exit_codes.rs"]
+#[allow(dead_code)]
+mod exit_codes;
 #[path = "../../src/features.rs"]
 #[allow(dead_code)]
 mod features;
@@ -51,6 +60,7 @@ mod acp_protocol;
 mod acp_subagent;
 mod agent_plugins_conformance;
 mod blocking_guard;
+mod docs_facts;
 mod fail_closed;
 mod json_stream_schema;
 mod tui_e2e;

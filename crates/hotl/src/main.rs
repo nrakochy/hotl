@@ -28,12 +28,15 @@ mod arg_audit;
 mod attach;
 mod bg;
 mod children_tools;
+mod cli_tables;
 mod clipboard;
 mod config;
 mod config_show;
 mod debug_log;
 mod diffgen;
 mod doctor;
+mod doctor_rows;
+mod exit_codes;
 mod export;
 mod features;
 mod features_cli;
@@ -68,6 +71,10 @@ mod watch;
 mod wire;
 mod workflow;
 mod workflows_cli;
+
+#[cfg(test)]
+use cli_tables::FLAGS;
+use cli_tables::SUBCOMMANDS;
 
 /// The zsh `:` prefix: a line starting with `: ` becomes
 /// an agent prompt; everything else runs as normal shell.
@@ -166,130 +173,6 @@ autoload -Uz add-zsh-hook
 add-zsh-hook precmd  hotl-precmd
 add-zsh-hook preexec hotl-preexec
 "#;
-
-/// Every word the dispatch `match` below knows, with a one-line description.
-/// `print_help` stays a hand-set literal; the tests tie the two together and
-/// tie both to the completion scripts, so a new verb cannot land in one place
-/// only. `__sessions` is the completions' session source, hidden from help.
-const SUBCOMMANDS: [(&str, &str); 26] = [
-    ("watch", "tmux agent dashboard"),
-    ("fleet", "reserved (orchestrate)"),
-    (
-        "doctor",
-        "check provider keys, sandbox, config, session store",
-    ),
-    (
-        "config",
-        "show the settings in force and where each came from",
-    ),
-    ("resume", "resume a session (same as -r)"),
-    ("acp", "serve the ACP protocol over stdio"),
-    ("bg", "background a session"),
-    ("attach", "connect to a backgrounded session"),
-    (
-        "approve",
-        "answer what a backgrounded session is waiting on",
-    ),
-    ("serve", "the backgrounded session's server (internal)"),
-    ("setup", "write default config"),
-    ("sessions", "list saved sessions, or delete one with rm"),
-    ("gc", "prune old sessions and blobs"),
-    ("mcp", "list MCP servers and trust state"),
-    ("plugins", "list Agent Plugins"),
-    ("skills", "list skills and marketplaces"),
-    ("workflows", "list saved workflows"),
-    ("update", "install the latest release"),
-    ("init", "print shell integration (zsh, bash, fish)"),
-    ("export", "print a session transcript"),
-    ("stats", "sessions, turns, tokens and cost"),
-    ("schema", "print a published wire schema (json-stream, acp)"),
-    ("features", "list feature switches and their stages"),
-    ("help", "show help"),
-    ("version", "print the version"),
-    ("__sessions", "id<TAB>name lines for completion (internal)"),
-];
-
-#[cfg(test)]
-const FLAGS: &[(&str, &str, bool)] = &[
-    ("console", "-r", false),
-    ("console", "--resume", false),
-    ("console", "--search", true),
-    ("console", "--fork-from", true),
-    ("console", "--keep", true),
-    ("console", "--keep-turns", true),
-    ("console", "-n", true),
-    ("console", "--name", true),
-    ("console", "-w", false),
-    ("console", "--worktree", false),
-    ("console", "--no-worktree", false),
-    ("console", "--plan", false),
-    ("console", "--sandbox", true),
-    ("-p", "-p", false),
-    ("-p", "--print", false),
-    ("-p", "--json", false),
-    ("-p", "--json-schema", true),
-    ("-p", "--goal", true),
-    ("-p", "--shell-trace", true),
-    ("-p", "--ephemeral", false),
-    ("-p", "--plan", false),
-    ("-p", "--sandbox", true),
-    ("-p", "-r", true),
-    ("-p", "--resume", true),
-    ("-p", "--fork-from", true),
-    ("-p", "--keep", true),
-    ("-p", "--keep-turns", true),
-    ("-p", "-n", true),
-    ("-p", "--name", true),
-    ("-p", "-w", false),
-    ("-p", "--worktree", false),
-    ("-p", "--no-worktree", false),
-    ("doctor", "--args", false),
-    ("doctor", "--days", true),
-    ("config", "--json", false),
-    ("bg", "-n", true),
-    ("bg", "--name", true),
-    ("bg", "-w", false),
-    ("bg", "--worktree", false),
-    ("bg", "--resume", true),
-    ("attach", "--json", false),
-    ("approve", "--ask", true),
-    ("approve", "--egress", true),
-    ("approve", "--question", true),
-    ("serve", "--id", true),
-    ("serve", "--prompt", true),
-    ("serve", "--name", true),
-    ("serve", "--worktree", true),
-    ("serve", "--resume", true),
-    ("setup", "--force", false),
-    ("setup", "-f", false),
-    ("sessions", "--json", false),
-    ("sessions", "--here", false),
-    ("sessions", "-n", true),
-    ("sessions", "--all", false),
-    ("sessions", "--yes", false),
-    ("sessions", "--dry-run", false),
-    ("sessions", "--with-descendants", false),
-    ("gc", "--dry-run", false),
-    ("gc", "-n", false),
-    ("gc", "--days", true),
-    ("gc", "--keep", true),
-    ("gc", "--yes", false),
-    ("gc", "-y", false),
-    ("update", "--check", false),
-    ("update", "--version", true),
-    ("update", "--yes", false),
-    ("update", "-y", false),
-    ("export", "--md", false),
-    ("export", "--html", false),
-    ("stats", "--days", true),
-    ("stats", "--json", false),
-    ("features", "--md", false),
-    ("workflows", "--mermaid", false),
-    ("mcp", "--url", true),
-    ("mcp", "--bearer-env", true),
-    ("mcp", "--header", true),
-    ("mcp", "--all", false),
-];
 
 pub(crate) fn nearest_subcommand(word: &str) -> Option<&'static str> {
     let word = word.to_lowercase();
@@ -1490,6 +1373,12 @@ mod tests {
     #[test]
     fn help_lists_the_exit_codes() {
         let help = super::help_text();
+        for (code, meaning) in crate::exit_codes::EXIT_CODES {
+            assert!(
+                help.contains(&format!("{code} {meaning}")),
+                "help lacks exit code `{code} {meaning}`"
+            );
+        }
         for phrase in [
             "EXIT CODES (hotl -p): 0 done · 1 failed or refused · 2 usage",
             "3 plan mode changed files",

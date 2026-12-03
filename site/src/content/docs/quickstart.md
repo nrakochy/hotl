@@ -1,6 +1,6 @@
 ---
 title: 'Quickstart — your first hotl session'
-description: Install hotl, point it at a model, and complete one approved agent task — then roll back to its checkpoint. Every command paired with the output you should see.
+description: Install hotl, point it at a model, and complete one approved agent task. Every command is paired with the output you should see.
 ---
 
 From nothing installed to a completed agent task. Every command is copy-runnable and paired with the output you should see; the why behind things lives in [permissions-and-sandbox.md](../permissions-and-sandbox/) and [configuration.md](../configuration/).
@@ -75,16 +75,37 @@ hotl doctor
 
 Expected — the provider line reads `ok`, and the sandbox line names a mechanism:
 
+<!-- gen:doctor-rows:begin -->
 ```
-hotl 0.2.0 — doctor
-  ok    provider: llama3.1 selected (keys present)
+hotl 0.36.0 — doctor
+  ok    provider: claude-opus-4-8 selected (auth: static env key)
+  ok    sandbox: containment · reads denied to shell commands
+        ~/.config/hotl    built-in, not liftable
+        ~/.local/share/hotl    built-in, not liftable
+        ~/.ssh    hotl default (lift: [sandbox].readable)
+        ~/.aws    hotl default (lift: [sandbox].readable)
+        ~/.config/gcloud    hotl default (lift: [sandbox].readable)
+        ~/.azure    hotl default (lift: [sandbox].readable)
+        ~/.npmrc    hotl default (lift: [sandbox].readable)
+        ~/.pypirc    hotl default (lift: [sandbox].readable)
+        ~/.netrc    hotl default (lift: [sandbox].readable)
+        ~/.dockercfg    hotl default (lift: [sandbox].readable)
   ok    sandbox: enforced (seatbelt)
-  ok    config: none at /Users/you/.config/hotl/config.toml (defaults; run `hotl setup`)
+  ok    shell: sh (found via path)
+  ok    egress: open — unrestricted; the human gate is the exfiltration boundary
+  ok    config: none at ~/.config/hotl/config.toml (defaults; run `hotl setup`)
+  ok    permissions: ask (protected paths always ask)
   ok    allow rules: none (ask mode: every gated tool call asks)
-  ok    sessions: /Users/you/.local/share/hotl/sessions (writable)
-  ok    memory: none (create /Users/you/.config/hotl/memory/MEMORY.md to enable)
+  ok    sessions: ~/.local/share/hotl/sessions (writable)
+  ok    mcp: no servers configured
+  ok    skills: none discovered
+  ok    memory: read-only · no user file (~/.config/hotl/memory/MEMORY.md) · no project file yet (~/.local/share/hotl/memory/7993b88e45fbe55d/MEMORY.md)
   ok    secrets audit: no current secret values found in stored logs
+  ok    key helper: not configured (static env keys)
+  ok    gateway: no custom base_url (direct provider)
+  ok    features: no experimental or deprecated switches set (48 registered; `hotl features` lists them)
 ```
+<!-- gen:doctor-rows:end -->
 
 If the provider line says `FAIL`, your `HOTL_MODEL`/key env vars aren't set — redo step 2 in this same shell. Do not continue past a `FAIL` provider line.
 
@@ -108,19 +129,13 @@ Then run `hotl doctor`. A key helper command or a signed-in gateway also works: 
 hotl
 ```
 
-You'll see a banner and a `❯` prompt. The first time, with no config file yet, hotl also offers a color palette (`Enter` picks one) and shows a notice that there is no config and `hotl setup` writes one, then `type a request, or / for commands`. Without the `HOTL_PERMISSIONS=ask` from step 2, a notice between those two says the mode is `bypass` and that `/mode ask` turns prompts on. Ask for something small and concrete — a typo fix, a comment, a rename:
+The first time, hotl asks you to pick a colour palette; press enter to keep the default. Then you see an input box at the bottom of the screen. With no config file yet, hotl also shows a notice that there is no config and `hotl setup` writes one, then `type a request, or / for commands`. Without the `HOTL_PERMISSIONS=ask` from step 2, a notice between those two says the mode is `bypass` and that `/mode ask` turns prompts on. Ask for something small and concrete — a typo fix, a comment, a rename:
 
 ```
 fix the typo in README.md
 ```
 
-The agent reads freely, then asks before it edits — you'll see a line like:
-
-```
-allow edit README.md? [y/N]
-```
-
-Type `y` and enter. It applies the edit and reports what it changed. Confirm with `git diff`.
+The agent reads freely, then asks before it edits: a box titled "waiting on you" appears, showing edit README.md, the change, and y allow · n deny. Press y; no enter is needed. It applies the edit and reports what it changed. Confirm with `git diff`.
 
 ## You've now seen the whole loop
 

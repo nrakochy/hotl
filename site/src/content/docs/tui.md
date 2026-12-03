@@ -12,7 +12,7 @@ hotl                  # new session
 hotl <id-prefix>      # continue a specific earlier session
 hotl --resume         # pick from recent sessions (numbered list, newest first)
 hotl resume [id]      # same thing, spelled as a subcommand
-hotl --fork-from [id] # NEW session seeded with that one's history (--keep-turns N for a prefix)
+hotl --fork-from <id> # NEW session seeded with that one's history (--keep-turns N for a prefix)
 ```
 
 In the `--resume` list, type a row's number and press enter. A number that is

@@ -12,6 +12,7 @@ use hotl_store::Masker;
 use hotl_tools::sandbox;
 
 use crate::agent::AuthMode;
+use crate::doctor_rows::{label_of, ROW_LABELS};
 
 #[derive(Debug, PartialEq)]
 enum Status {
@@ -155,10 +156,26 @@ fn color_checks(env: &hotl_theme::ColorEnv) -> Vec<Check> {
     rows
 }
 
+fn in_row_order(checks: &[Check]) -> Vec<&Check> {
+    let mut place = 0;
+    let mut keyed: Vec<(usize, &Check)> = checks
+        .iter()
+        .map(|check| {
+            let label = label_of(&check.line);
+            if let Some(i) = ROW_LABELS.iter().position(|l| *l == label) {
+                place = i;
+            }
+            (place, check)
+        })
+        .collect();
+    keyed.sort_by_key(|(place, _)| *place);
+    keyed.into_iter().map(|(_, check)| check).collect()
+}
+
 fn render(checks: &[Check]) -> (String, bool) {
     let mut out = String::new();
     let mut failed = false;
-    for check in checks {
+    for check in in_row_order(checks) {
         let tag = match check.status {
             Status::Ok => "ok  ",
             Status::Warn => "warn",
@@ -340,7 +357,7 @@ fn containment_section(
     deny: &hotl_tools::sandbox::ReadDeny,
     containment: &hotl_tools::rules::Containment,
 ) -> String {
-    let mut out = String::from("containment · reads denied to shell commands");
+    let mut out = String::from("sandbox: containment · reads denied to shell commands");
     let mut row = |path: &std::path::Path, why: &str| {
         out.push_str(&format!("\n        {}    {why}", path.display()));
     };
@@ -960,6 +977,70 @@ mod tests {
             "{}",
             check.line
         );
+    }
+
+    #[test]
+    fn the_printer_puts_rows_in_row_label_order_and_keeps_unlisted_rows_with_the_row_before() {
+        let checks = vec![
+            ok("provider: m selected (auth: api key)".into()),
+            ok("sandbox: containment".into()),
+            ok("shell: /bin/bash (found via PATH)".into()),
+            ok("sandbox: enforced (seatbelt)".into()),
+            ok("egress: open".into()),
+            ok("config: none".into()),
+            warn("config.toml: unknown key a.b — ignored".into()),
+            ok("config file: only you can read it".into()),
+            ok("permissions: bypass".into()),
+            ok("allow rules: none (bypass: nothing asks)".into()),
+            warn("rules: never matches".into()),
+            ok("sessions: /s (writable)".into()),
+            ok("mcp: no servers configured".into()),
+            ok("skills: none discovered".into()),
+            ok("memory: off".into()),
+            ok("secrets audit: none".into()),
+            ok("key helper: not configured".into()),
+            ok("gateway: no custom base_url".into()),
+            ok("features: no experimental or deprecated switches set".into()),
+            ok("colour: 256 colours (TERM names a 256-colour terminal)".into()),
+        ];
+        let (out, failed) = render(&checks);
+        assert!(!failed);
+        let labels: Vec<&str> = out
+            .lines()
+            .map(|l| label_of(l.trim_start()[6..].trim_start()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "provider",
+                "sandbox",
+                "sandbox",
+                "shell",
+                "egress",
+                "config",
+                "config.toml",
+                "config file",
+                "permissions",
+                "allow rules",
+                "rules",
+                "sessions",
+                "mcp",
+                "skills",
+                "memory",
+                "secrets audit",
+                "key helper",
+                "gateway",
+                "features",
+                "colour",
+            ]
+        );
+        let mut seen: Vec<&str> = labels
+            .iter()
+            .copied()
+            .filter(|l| ROW_LABELS.contains(l))
+            .collect();
+        seen.dedup();
+        assert_eq!(seen, ROW_LABELS);
     }
 
     #[test]

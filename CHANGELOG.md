@@ -279,6 +279,15 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- The docs' `hotl doctor` sample, the `-p` exit codes, the `--json` frame
+  types and outcome kinds, and the engine defaults are now written from the
+  code and checked by a test, as are the commands, flags and console
+  commands the pages name. The quickstart no longer promises a rollback, a
+  banner or a `[y/N]` line, and the engine defaults read 100 steps and
+  64000 output tokens, as the code has.
+- `hotl doctor` prints its rows in a fixed order: the `shell` row now comes
+  after every `sandbox` row, and the list of paths shell commands cannot
+  read starts with `sandbox:`.
 - `hotl skills add`, `hotl plugins add` and their `update` pass a git source
   to `git clone` after `--`, so a source that starts with `-` is read as a
   repository and never as a git option.
