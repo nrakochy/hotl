@@ -392,6 +392,8 @@ pub fn parse(text: &str) -> Condition {
     }
 }
 
+const CALLS: [&str; 3] = ["tests_green", "file_exists", "output_matches"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     LParen,
@@ -408,7 +410,7 @@ fn lex(text: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
-    let mut depth = 0usize;
+    let mut opened_by_call: Vec<bool> = Vec::new();
     let flush = |cur: &mut String, out: &mut Vec<Tok>| {
         let t = cur.trim();
         if !t.is_empty() {
@@ -423,7 +425,7 @@ fn lex(text: &str) -> Vec<Tok> {
                 cur.push(c);
             }
             (Some(_), c) => cur.push(c),
-            (None, c @ ('\'' | '"')) if depth > 0 => {
+            (None, c @ ('\'' | '"')) if opened_by_call.contains(&true) => {
                 quote = Some(c);
                 cur.push(c);
             }
@@ -433,19 +435,25 @@ fn lex(text: &str) -> Vec<Tok> {
             }
             // A paren inside a leaf's own argument list belongs to the atom.
             (None, '(') if !cur.trim().is_empty() => {
-                depth += 1;
+                let word = cur
+                    .trim_end()
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                opened_by_call.push(CALLS.contains(&word.as_str()));
                 cur.push('(');
             }
             (None, '(') => out.push(Tok::LParen),
-            (None, ')') if depth > 0 => {
-                depth -= 1;
+            (None, ')') if !opened_by_call.is_empty() => {
+                opened_by_call.pop();
                 cur.push(')');
             }
             (None, ')') => {
                 flush(&mut cur, &mut out);
                 out.push(Tok::RParen);
             }
-            (None, c) if c.is_whitespace() && depth == 0 => {
+            (None, c) if c.is_whitespace() && opened_by_call.is_empty() => {
                 let word = cur.trim().to_ascii_lowercase();
                 let tail = word.rsplit_once(' ').map_or(word.as_str(), |(_, w)| w);
                 match tail {
@@ -940,6 +948,17 @@ mod tests {
                     Condition::Leaf(Leaf::Prose("\"quoted and words\"".into())),
                 ]),
                 Condition::Leaf(Leaf::Prose("the user's tests pass".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_apostrophe_inside_prose_parentheses_is_a_letter() {
+        assert_eq!(
+            cond("fix the bug (it's flaky) and tests_green(\"x\")"),
+            Condition::And(vec![
+                Condition::Leaf(Leaf::Prose("fix the bug (it's flaky)".into())),
+                Condition::Leaf(Leaf::TestsGreen("x".into())),
             ])
         );
     }
