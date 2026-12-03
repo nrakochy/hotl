@@ -350,7 +350,9 @@ including uncommitted and untracked files, so the child reads what you are
 actually looking at, not the last commit. **Gitignored files are not
 copied.** That is what keeps `target/` and `node_modules/` free — but it
 also means a child cannot read your `.env`, and a child that builds pays a
-cold build.
+cold build. **A folder that is its own git repository is not copied either**
+(an untracked clone inside your project, say). The child is told which ones
+were left out, one line each ending in `nested repository not copied`.
 
 **What happens when it finishes.**
 

@@ -300,6 +300,13 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A sub-agent's worktree no longer leaves out a nested git repository
+  without saying so. A folder inside the project that is its own repository
+  is still not copied, and the sub-agent is now told, with
+  `<path>: nested repository not copied`.
+- `hotl -w` now works when started from a git worktree you made yourself;
+  the new worktree goes under the main repository's `.git/hotl-worktrees/`
+  instead of failing.
 - A session worktree's lock now has one owner. `hotl -w` or `hotl -r` on a
   worktree another running session holds is refused with `worktree <path> is
   in use by session <id> (pid <n>)` instead of taking the lock away, a lock

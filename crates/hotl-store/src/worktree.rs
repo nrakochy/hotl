@@ -28,10 +28,13 @@ use std::process::{Command, Stdio};
 /// Whether the git CLI is on PATH. Worktree isolation (and anything else
 /// that shells out to git) degrades to shared-cwd when it isn't.
 pub fn git_available() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
 }
 
 /// Where child worktrees live, relative to the workspace root.
@@ -74,8 +77,6 @@ pub struct Worktree {
     ///
     /// Non-empty means the child started from *less* than the parent's working
     /// tree, which is a degradation the caller has to be able to say out loud.
-    /// The only current source is a Windows symlink without the privilege to
-    /// create one — see `copy_preserving_symlinks`.
     skipped: Vec<String>,
     owner: String,
 }
@@ -124,7 +125,7 @@ impl Worktree {
         if !added.status.success() {
             return Err(format!(
                 "git worktree add failed: {}",
-                first_line(&added.stderr)
+                git_reason(&added.stderr)
             ));
         }
 
@@ -142,7 +143,7 @@ impl Worktree {
         )
         .ok_or("git could not be run")?;
         if !locked.status.success() {
-            let why = first_line(&locked.stderr);
+            let why = git_reason(&locked.stderr);
             wt.remove();
             return Err(format!("the new worktree could not be locked: {why}"));
         }
@@ -255,12 +256,12 @@ impl Worktree {
         let check = apply_patch_args(&self.workspace, bytes, &["--check"])
             .map_err(|e| format!("could not run git apply: {e}"))?;
         if !check.status.success() {
-            return Err(first_line(&check.stderr));
+            return Err(apply_reason(&check.stderr));
         }
         let out = apply_patch_args(&self.workspace, bytes, &[])
             .map_err(|e| format!("could not run git apply: {e}"))?;
         if !out.status.success() {
-            return Err(first_line(&out.stderr));
+            return Err(apply_reason(&out.stderr));
         }
         Ok(files)
     }
@@ -295,7 +296,10 @@ impl Worktree {
 /// Where a session worktree lives (0065): the same directory as the
 /// children's, named after its branch.
 pub fn session_path(toplevel: &Path, name: &str) -> PathBuf {
-    toplevel.join(WORKTREE_DIR).join(name)
+    match git_common_dir(toplevel) {
+        Some(common) => common.join(WORKTREE_SUBDIR).join(name),
+        None => toplevel.join(WORKTREE_DIR).join(name),
+    }
 }
 
 /// The branch `-w` with no name uses: never collides with a human's.
@@ -451,12 +455,9 @@ impl SessionWorktree {
             let reuse =
                 git(&top, &["worktree", "add", &path_s, branch]).ok_or("could not run git")?;
             if !reuse.status.success() {
-                let why = first_line(&reuse.stderr);
-                let why = if why == "git apply failed" {
-                    first_line(&fresh.stderr)
-                } else {
-                    why
-                };
+                let why = first_line(&reuse.stderr)
+                    .or_else(|| first_line(&fresh.stderr))
+                    .unwrap_or_else(|| NO_REASON.to_string());
                 return Err(format!("could not open a worktree on `{branch}`: {why}"));
             }
         }
@@ -513,7 +514,7 @@ impl SessionWorktree {
         if !out.status.success() {
             return Err(format!(
                 "could not recreate the worktree on `{branch}`: {}",
-                first_line(&out.stderr)
+                git_reason(&out.stderr)
             ));
         }
         Ok((
@@ -568,7 +569,7 @@ impl SessionWorktree {
             Held::Free => Err(format!(
                 "worktree {} could not be locked: {}",
                 self.path.display(),
-                first_line(&out.stderr)
+                git_reason(&out.stderr)
             )),
             other => Err(self.refusal(other)),
         }
@@ -758,7 +759,7 @@ fn apply_patch(dir: &Path, patch: &[u8]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(first_line(&out.stderr))
+        Err(apply_reason(&out.stderr))
     }
 }
 
@@ -783,12 +784,14 @@ fn apply_patch_args(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    child
+    let written = child
         .stdin
         .take()
         .expect("stdin was piped")
-        .write_all(patch)?;
-    child.wait_with_output()
+        .write_all(patch);
+    let out = child.wait_with_output();
+    written?;
+    out
 }
 
 /// What became of one seeded entry, when the outcome is survivable.
@@ -826,6 +829,11 @@ fn copy_preserving_symlinks(from: &Path, to: &Path) -> Option<Seeded> {
             }
             return None;
         }
+    } else if meta.is_dir() {
+        return Some(Seeded::Skipped(format!(
+            "{}: nested repository not copied",
+            from.display()
+        )));
     } else if meta.is_file() {
         std::fs::copy(from, to).ok()?;
     }
@@ -862,13 +870,22 @@ fn is_privilege_not_held(e: &std::io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(1314)
 }
 
-fn first_line(stderr: &[u8]) -> String {
+const NO_REASON: &str = "git gave no reason";
+
+fn first_line(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);
     text.lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("git apply failed")
-        .trim()
-        .to_string()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+fn git_reason(stderr: &[u8]) -> String {
+    first_line(stderr).unwrap_or_else(|| NO_REASON.to_string())
+}
+
+fn apply_reason(stderr: &[u8]) -> String {
+    first_line(stderr).unwrap_or_else(|| "git apply failed".to_string())
 }
 
 #[cfg(test)]
@@ -1436,6 +1453,130 @@ mod session_tests {
         assert!(Worktree::create(&sub, "01JSUB", "01JPARENT").is_err());
         assert!(Worktree::create(root, "01JTOP", "01JPARENT").is_ok());
     }
+
+    #[test]
+    fn an_untracked_nested_repository_is_reported_not_dropped() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let inner = root.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        git_ok(&inner, &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(inner.join("x.txt"), "x\n").unwrap();
+
+        let wt = Worktree::create(root, "01JNESTED", "01JPARENT").unwrap();
+        let skipped = wt.skipped().to_vec();
+        wt.remove();
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(
+            skipped[0].contains("inner") && skipped[0].ends_with(": nested repository not copied"),
+            "{skipped:?}"
+        );
+    }
+
+    #[test]
+    fn a_dirty_submodule_does_not_turn_isolation_off() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let upstream = tempfile::tempdir().unwrap();
+        let up = upstream.path();
+        git_ok(up, &["init", "-q", "-b", "main"]).unwrap();
+        git_ok(up, &["config", "user.email", "t@example.com"]).unwrap();
+        git_ok(up, &["config", "user.name", "t"]).unwrap();
+        std::fs::write(up.join("s.txt"), "s1\n").unwrap();
+        git_ok(up, &["add", "-A"]).unwrap();
+        git_ok(up, &["commit", "-qm", "sub"]).unwrap();
+        let up_s = up.display().to_string();
+        let added = git(
+            root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &up_s,
+                "sub",
+            ],
+        )
+        .unwrap();
+        assert!(
+            added.status.success(),
+            "{}",
+            first_line(&added.stderr).unwrap_or_default()
+        );
+        git_ok(root, &["commit", "-qm", "add sub"]).unwrap();
+        std::fs::write(root.join("sub/s.txt"), "changed\n").unwrap();
+
+        let wt = Worktree::create(root, "01JSUBMOD", "01JPARENT");
+        assert!(wt.is_ok(), "{:?}", wt.as_ref().err());
+        wt.unwrap().remove();
+    }
+
+    #[test]
+    fn a_session_worktree_opens_from_inside_a_linked_worktree() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let linked = elsewhere.path().join("linked");
+        let linked_s = linked.display().to_string();
+        git_ok(
+            root,
+            &["worktree", "add", "-q", "-b", "side", &linked_s, "HEAD"],
+        )
+        .unwrap();
+
+        let wt = SessionWorktree::open(&linked, "fix-auth").expect("opens from a linked worktree");
+        let common = dunce::canonicalize(root.join(".git/hotl-worktrees")).unwrap();
+        assert!(
+            wt.path().starts_with(&common),
+            "{} is not under {}",
+            wt.path().display(),
+            common.display()
+        );
+        assert!(wt.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_session_path_in_a_main_checkout_is_unchanged() {
+        let tmp = repo_or_skip!();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        assert_eq!(
+            session_path(&root, "fix-auth"),
+            root.join(".git/hotl-worktrees/fix-auth")
+        );
+    }
+
+    #[test]
+    fn a_failed_worktree_open_reports_gits_own_first_line() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let err = SessionWorktree::open(root, "main").unwrap_err();
+        assert!(
+            err.starts_with("could not open a worktree on `main`: "),
+            "{err}"
+        );
+        assert!(err.contains("main"), "{err}");
+        assert!(!err.contains("git apply failed"), "{err}");
+        assert!(
+            err.trim_end().len() > "could not open a worktree on `main`:".len(),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn first_line_is_none_for_empty_or_blank_stderr() {
+        assert_eq!(first_line(b""), None);
+        assert_eq!(first_line(b"\n  \n"), None);
+        assert_eq!(
+            first_line(b"\nfatal: no\nmore\n"),
+            Some("fatal: no".to_string())
+        );
+    }
+
+    #[test]
+    fn git_available_gives_the_same_answer_twice() {
+        assert_eq!(git_available(), git_available());
+    }
 }
 
 #[cfg(test)]
@@ -1594,7 +1735,7 @@ pub fn remove_session_worktree(workspace: &Path, listed: &Listed) -> Result<(), 
     let out =
         git(workspace, &["worktree", "remove", "--force", &path]).ok_or("could not run git")?;
     if !out.status.success() && listed.path.exists() {
-        return Err(first_line(&out.stderr));
+        return Err(git_reason(&out.stderr));
     }
     let _ = std::fs::remove_dir_all(&listed.path);
     let _ = git_ok(workspace, &["worktree", "prune"]);

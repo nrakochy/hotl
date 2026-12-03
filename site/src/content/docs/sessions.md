@@ -108,7 +108,9 @@ one repo stop stepping on each other. The worktree lives at
 `<repo>/.git/hotl-worktrees/<name>` — under `.git/`, so it is invisible to
 the main checkout's `git status`, `glob` and `rg`, and inside the sandbox's
 write floor without moving it. Run `hotl -w` from the repository root; from a
-subdirectory it refuses and names the root. The branch is cut from your
+subdirectory it refuses and names the root. Run from a git worktree you made
+yourself, the new worktree goes under the main repository's
+`.git/hotl-worktrees/`, since only the main repository has a `.git` folder. The branch is cut from your
 **local** `HEAD`, never a remote ref, so unpushed commits are there; an
 existing, free branch is reused.
 
