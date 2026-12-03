@@ -231,11 +231,9 @@ impl Assembler {
         self.done = Some(StreamEvent::Completed {
             stop: self.stop.unwrap_or(StopReason::EndTurn),
             usage: self.usage,
-            blocks: self
-                .blocks
-                .iter()
+            blocks: std::mem::take(&mut self.blocks)
+                .into_iter()
                 .filter(|b| !b.is_null())
-                .cloned()
                 .collect(),
         });
     }

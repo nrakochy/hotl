@@ -720,17 +720,20 @@ impl SseParser {
     /// Feed a chunk; returns the payloads of every event completed by it
     /// (`[DONE]` filtered).
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<String>, ProviderError> {
-        self.buf.extend_from_slice(chunk);
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.extend_from_slice(chunk);
         let mut out = Vec::new();
         let mut start = 0;
-        while let Some(pos) = self.buf[start..].iter().position(|&b| b == b'\n') {
-            let line = String::from_utf8_lossy(&self.buf[start..start + pos])
-                .trim_end_matches('\r')
-                .to_string();
+        while let Some(pos) = buf[start..].iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&buf[start..start + pos]);
             start += pos + 1;
-            self.line(&line, &mut out)?;
+            if let Err(e) = self.line(line.trim_end_matches('\r'), &mut out) {
+                self.buf = buf;
+                return Err(e);
+            }
         }
-        self.buf.drain(..start);
+        buf.drain(..start);
+        self.buf = buf;
         if self.buf.len() > SSE_MAX_BUFFER {
             return Err(ProviderError::Parse(format!(
                 "SSE line exceeded {SSE_MAX_BUFFER} bytes without a newline"
@@ -1810,10 +1813,17 @@ where
         let mut parser = SseParser::default();
         futures_util::pin_mut!(bytes);
         use futures_util::StreamExt;
+        let sleep = tokio::time::sleep(idle);
+        futures_util::pin_mut!(sleep);
         loop {
-            let next = match tokio::time::timeout(idle, bytes.next()).await {
-                Ok(next) => next,
-                Err(_) => {
+            sleep.as_mut().reset(tokio::time::Instant::now() + idle);
+            let next = match futures_util::future::select(bytes.next(), sleep.as_mut()).await {
+                futures_util::future::Either::Left((next, _)) => Some(next),
+                futures_util::future::Either::Right(_) => None,
+            };
+            let next = match next {
+                Some(next) => next,
+                None => {
                     yield Err(ProviderError::Transport(format!(
                         "stream stalled: no data for {}s. The connection is likely dead \
                          (a proxy dropped it without closing). hotl re-samples an \
