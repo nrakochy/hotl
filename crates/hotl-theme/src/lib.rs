@@ -6,6 +6,11 @@ use serde::Deserialize;
 
 pub mod text;
 
+mod depth;
+#[cfg(feature = "ratatui")]
+pub use depth::downgrade;
+pub use depth::{color_choice, color_depth, ColorChoice, ColorDepth, ColorEnv};
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Theme {
