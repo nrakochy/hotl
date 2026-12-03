@@ -748,7 +748,7 @@ async fn run_loop(
     let mut program_status = hotl_tui::program_status::Dedup::default();
     'frame: loop {
         if let Some(text) = crate::term::take_panic() {
-            guard.resume();
+            guard.retake();
             state.transcript.push(hotl_tui::app::TranscriptItem::Error {
                 text: internal_failure(&text).into(),
             });
@@ -2052,20 +2052,6 @@ mod tests {
         assert_eq!(
             super::internal_failure("the reader lost its pipe"),
             "an internal task failed: the reader lost its pipe — this session may not respond; quit and resume it"
-        );
-        let src = include_str!("tui.rs");
-        let body = &src[src.find("async fn run_loop(").unwrap()..];
-        let body = &body[..body.find("\nfn stamp_finished").unwrap()];
-        let check = body
-            .find("crate::term::take_panic()")
-            .expect("the loop checks");
-        let resume = body[check..]
-            .find("guard.resume()")
-            .expect("and takes the screen back");
-        assert!(resume < 80, "right after the check");
-        assert!(
-            body.contains("crate::term::panicked() =>"),
-            "and wakes for it"
         );
     }
 

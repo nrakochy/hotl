@@ -173,6 +173,11 @@ impl TerminalGuard {
         arm();
     }
 
+    pub(crate) fn retake(&mut self) {
+        let _ = disable_raw_mode();
+        self.resume();
+    }
+
     /// Undo every mode `enter` set, in `RESTORE`'s order. Best-effort:
     /// nothing is actionable if these fail on the way out.
     fn release(&mut self) {
