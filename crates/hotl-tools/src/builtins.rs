@@ -1429,6 +1429,8 @@ struct GlobHit {
 
 const GREP_MAX_OUTPUT: usize = 50 * 1024;
 
+const GREP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub struct GrepTool {
     /// See `ReadTool::root`.
     pub root: Arc<Path>,
@@ -1496,17 +1498,18 @@ async fn grep_in(root: &std::path::Path, input: &Value, cancel: CancellationToke
     let pattern = str_arg(input, "pattern")?;
     let given = input.get("path").and_then(Value::as_str).unwrap_or(".");
     let target = guarded_search_root("grep", root, given, false)?;
-    grep_search(pattern, &target, input, cancel).await
+    let rel = match target.strip_prefix(root) {
+        Ok(rel) if rel.as_os_str().is_empty() => std::path::PathBuf::from("."),
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => target.clone(),
+    };
+    grep_search(pattern, root, &rel, input, cancel).await
 }
 
-/// The ripgrep invocation itself, taking an already-resolved root (relative-
-/// and-contained at the call site above; an absolute tempdir path works just
-/// as well — it's just another argv element to `rg`). Split out for the same
-/// reason as `glob_walk`: tests drive this directly against a tempdir instead
-/// of mutating the process-global working directory.
 async fn grep_search(
     pattern: &str,
     root: &std::path::Path,
+    rel: &std::path::Path,
     input: &Value,
     cancel: CancellationToken,
 ) -> ToolResult {
@@ -1516,6 +1519,7 @@ async fn grep_search(
         "--no-heading".to_string(),
         "--color=never".to_string(),
         "--max-columns=400".to_string(),
+        "--path-separator=/".to_string(),
     ];
     if input
         .get("files_only")
@@ -1530,14 +1534,15 @@ async fn grep_search(
     }
     args.push("--".to_string());
     args.push(pattern.to_string());
-    args.push(root.to_string_lossy().to_string());
+    args.push(rel.to_string_lossy().to_string());
 
     // Reuse the sandbox command builder so content search inherits the floor,
     // but exec `rg` directly (no `sh -c`) so the pattern can never be spliced
     // into a shell string.
     let egress = crate::net::egress_state().await;
     let mut cmd = sandbox::build_argv("rg", &args, sandbox_status(), &egress);
-    cmd.stdin(std::process::Stdio::null())
+    cmd.current_dir(root)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -1551,47 +1556,119 @@ async fn grep_search(
         ))
     })?;
     adopt(&reaper, &child);
-    let wait = collect_output(child, GREP_MAX_OUTPUT + 1024);
-    tokio::pin!(wait);
-    let output = tokio::select! {
-        r = &mut wait => r.map_err(|e| ToolOutcome::err(format!("ripgrep failed: {e}.")))?,
-        _ = cancel.cancelled() => {
-            kill_tree(&reaper);
-            return Err(ToolOutcome::err("Search cancelled by the user."));
+    let captured = crate::capture::run_captured(
+        child,
+        &reaper,
+        crate::capture::CaptureLimits {
+            cap: GREP_MAX_OUTPUT,
+            stop_at_cap: true,
+            deadline: GREP_DEADLINE,
+        },
+        &cancel,
+    )
+    .await;
+    grep_outcome(pattern, &captured)
+}
+
+fn grep_outcome(pattern: &str, captured: &crate::capture::Captured) -> ToolResult {
+    use crate::capture::Stop;
+    match captured.stop {
+        Some(Stop::Cancelled) => return Err(ToolOutcome::err("Search cancelled by the user.")),
+        Some(stop) if !captured.stdout.is_empty() => {
+            let mut body = grep_lines(&captured.stdout, true);
+            body.push_str(if stop == Stop::CapReached {
+                "\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]"
+            } else {
+                "\n[stopped after 20s: results are partial — narrow `path` or add a `glob` filter]"
+            });
+            return Ok(grep_found(body));
         }
+        Some(_) => {
+            return Err(ToolOutcome::err(
+                "Search timed out after 20s with no matches yet. Narrow `path` or add a `glob` \
+                 filter.",
+            ))
+        }
+        None => {}
+    }
+    let Some(status) = captured.status else {
+        return Err(ToolOutcome::err(
+            "ripgrep failed: its exit status could not be read.",
+        ));
     };
-    let text = String::from_utf8_lossy(&output.stdout);
-    // rg exit 1 == no matches (success, a prompt); >1 == real error.
-    match output.status.code() {
-        Some(0) => {
-            let mut body = text.to_string();
-            if body.len() > GREP_MAX_OUTPUT {
-                let mut end = GREP_MAX_OUTPUT;
-                while !body.is_char_boundary(end) {
-                    end -= 1;
-                }
-                body.truncate(end);
-                body.push_str("\n[truncated at 50KB: narrow `pattern` or add a `glob` filter]");
-            }
-            // `matched` is the typed half of "no matches is a success with
-            // prose" — an `expect: {matches: …}` reads this, never the text.
-            Ok(ToolOutcome::ok(body).with_facts(crate::OutcomeFacts {
-                matched: Some(true),
-                ..Default::default()
-            }))
+    if let Some(name) = killed_by(&status) {
+        return Err(ToolOutcome::err(format!("ripgrep was killed by {name}.")));
+    }
+    let stderr = String::from_utf8_lossy(&captured.stderr);
+    let unreadable = first_lines(&stderr, 3);
+    let code = status.code();
+    if !captured.stdout.is_empty() {
+        let mut body = grep_lines(&captured.stdout, false);
+        if code == Some(2) {
+            body.push_str(&format!(
+                "\n[ripgrep could not read some paths: {unreadable}]"
+            ));
         }
-        Some(1) => Ok(ToolOutcome::ok(format!(
+        return Ok(grep_found(body));
+    }
+    match code {
+        Some(0) | Some(1) => Ok(grep_missed(format!(
             "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
-        ))
-        .with_facts(crate::OutcomeFacts {
-            matched: Some(false),
-            ..Default::default()
-        })),
+        ))),
+        Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(format!(
+            "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
+             {unreadable}."
+        ))),
         _ => Err(ToolOutcome::err(format!(
             "ripgrep error: {}. Check the pattern (it is a regex).",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr.trim()
         ))),
     }
+}
+
+fn grep_found(body: String) -> ToolOutcome {
+    ToolOutcome::ok(body).with_facts(crate::OutcomeFacts {
+        matched: Some(true),
+        ..Default::default()
+    })
+}
+
+fn grep_missed(body: String) -> ToolOutcome {
+    ToolOutcome::ok(body).with_facts(crate::OutcomeFacts {
+        matched: Some(false),
+        ..Default::default()
+    })
+}
+
+fn grep_lines(stdout: &[u8], whole_lines_only: bool) -> String {
+    let kept = match stdout.iter().rposition(|b| *b == b'\n') {
+        Some(at) if whole_lines_only => &stdout[..=at],
+        _ => stdout,
+    };
+    String::from_utf8_lossy(kept)
+        .split_inclusive('\n')
+        .map(|line| line.strip_prefix("./").unwrap_or(line))
+        .collect()
+}
+
+fn first_lines(text: &str, n: usize) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(n)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(unix)]
+fn killed_by(status: &std::process::ExitStatus) -> Option<String> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().map(signal_name)
+}
+
+#[cfg(not(unix))]
+fn killed_by(_status: &std::process::ExitStatus) -> Option<String> {
+    None
 }
 
 pub struct BashTool {
@@ -2168,46 +2245,6 @@ fn progress_tail(raw: &str) -> String {
     }
 }
 
-/// Incrementally read the child's stdout/stderr (capped at `cap` bytes each)
-/// and then wait for its exit status. Unlike `wait_with_output`, this never
-/// buffers unbounded output: past the cap the pipes are still drained (and
-/// discarded) so the child can't block on a full pipe. Shared with the
-/// diagnostics runner (H-11).
-pub(crate) async fn collect_output(
-    mut child: tokio::process::Child,
-    cap: usize,
-) -> std::io::Result<std::process::Output> {
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (stdout, stderr) = tokio::join!(drain_capped(stdout, cap), drain_capped(stderr, cap));
-    let status = child.wait().await?;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-/// Read a pipe to EOF in 8KB chunks, keeping at most `cap` bytes.
-async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, cap: usize) -> Vec<u8> {
-    use tokio::io::AsyncReadExt;
-    let mut buf = Vec::new();
-    let Some(mut reader) = reader else { return buf };
-    let mut chunk = [0u8; 8192];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if buf.len() < cap {
-                    let take = n.min(cap - buf.len());
-                    buf.extend_from_slice(&chunk[..take]);
-                }
-            }
-        }
-    }
-    buf
-}
-
 /// A sandbox write-denial reads as a bare EPERM/EACCES to the model, which
 /// then burns samples diagnosing policy it cannot see. Name the policy once.
 fn sandbox_denial_hint(text: &str, status: &SandboxStatus) -> Option<&'static str> {
@@ -2364,9 +2401,7 @@ pub(crate) fn adopt(reaper: &Reaper, child: &tokio::process::Child) {
 /// Kill the child and every descendant.
 ///
 /// INVARIANT (Unix): this is only ever called while the `Child` is still owned
-/// and un-reaped by the pending `collect_merged`/`collect_output` future (the
-/// `tokio::select!` timeout and cancel arms in `bash_impl` and `grep_search`),
-/// so the pid is either live or a zombie — reserved either way, and never
+/// and un-reaped, so the pid is either live or a zombie — reserved either way, and never
 /// reusable by another process. Killing after the child had been waited on
 /// would be a pid-reuse bug: the number could by then name someone else's
 /// process, and the negation someone else's *group*. That is why the kill
@@ -2580,6 +2615,7 @@ mod tests {
         let hit = rt.block_on(grep_search(
             "needle",
             dir.path(),
+            Path::new("."),
             &json!({}),
             CancellationToken::new(),
         ));
@@ -2590,6 +2626,7 @@ mod tests {
         let miss = rt.block_on(grep_search(
             "haystack",
             dir.path(),
+            Path::new("."),
             &json!({}),
             CancellationToken::new(),
         ));
@@ -4188,12 +4225,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.rs"), "fn needle() {}\nother\n").unwrap();
 
-        let hit =
-            done(grep_search("needle", dir.path(), &json!({}), CancellationToken::new()).await);
+        let hit = done(
+            grep_search(
+                "needle",
+                dir.path(),
+                Path::new("."),
+                &json!({}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
         let miss = done(
             grep_search(
                 "zzzzznope",
                 dir.path(),
+                Path::new("."),
                 &json!({}),
                 CancellationToken::new(),
             )
@@ -4208,6 +4254,260 @@ mod tests {
         // A no-match result is success (a prompt), not an error to retry.
         assert!(!miss.is_error, "no-match must not be an error");
         assert!(miss.content.to_lowercase().contains("no matches"));
+    }
+
+    fn captured(
+        stdout: &str,
+        stderr: &str,
+        status: Option<std::process::ExitStatus>,
+        stop: Option<crate::capture::Stop>,
+    ) -> crate::capture::Captured {
+        crate::capture::Captured {
+            status,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+            stop,
+        }
+    }
+
+    #[cfg(unix)]
+    fn exited(code: i32) -> Option<std::process::ExitStatus> {
+        use std::os::unix::process::ExitStatusExt;
+        Some(std::process::ExitStatus::from_raw(code << 8))
+    }
+
+    #[cfg(windows)]
+    fn exited(code: i32) -> Option<std::process::ExitStatus> {
+        use std::os::windows::process::ExitStatusExt;
+        Some(std::process::ExitStatus::from_raw(code as u32))
+    }
+
+    #[test]
+    fn grep_outcome_table() {
+        use crate::capture::Stop;
+        let outcome = |c: crate::capture::Captured| match grep_outcome("pat", &c) {
+            Ok(o) | Err(o) => o,
+        };
+        let lines = "src/a.rs:1:pat\nsrc/b.rs:2:pat\n";
+
+        let o = outcome(captured(lines, "", exited(0), None));
+        assert!(!o.is_error);
+        assert_eq!(o.content, lines);
+        assert_eq!(o.facts.matched, Some(true));
+
+        let o = outcome(captured(
+            lines,
+            "rg: a: Permission denied\nrg: b: Permission denied\nrg: c: x\nrg: d: y\n",
+            exited(2),
+            None,
+        ));
+        assert!(!o.is_error);
+        assert_eq!(
+            o.content,
+            format!(
+                "{lines}\n[ripgrep could not read some paths: rg: a: Permission denied; \
+                 rg: b: Permission denied; rg: c: x]"
+            )
+        );
+        assert_eq!(o.facts.matched, Some(true));
+
+        let o = outcome(captured(
+            "src/a.rs:1:pat\nsrc/b.rs:2:pa",
+            "",
+            None,
+            Some(Stop::CapReached),
+        ));
+        assert!(!o.is_error);
+        assert_eq!(
+            o.content,
+            "src/a.rs:1:pat\n\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]"
+        );
+        assert_eq!(o.facts.matched, Some(true));
+
+        let o = outcome(captured(lines, "", None, Some(Stop::Deadline)));
+        assert!(!o.is_error);
+        assert_eq!(
+            o.content,
+            format!(
+                "{lines}\n[stopped after 20s: results are partial — narrow `path` or add a \
+                 `glob` filter]"
+            )
+        );
+        assert_eq!(o.facts.matched, Some(true));
+
+        let o = outcome(captured("", "", exited(1), None));
+        assert!(!o.is_error);
+        assert_eq!(
+            o.content,
+            "No matches for `pat`. Try a looser pattern or a different `path`/`glob`."
+        );
+        assert_eq!(o.facts.matched, Some(false));
+
+        let o = outcome(captured(
+            "",
+            "rg: regex parse error:\n    (\n    ^\nerror: unclosed group\n",
+            exited(2),
+            None,
+        ));
+        assert!(o.is_error);
+        assert!(
+            o.content
+                .starts_with("ripgrep error: rg: regex parse error:"),
+            "{}",
+            o.content
+        );
+        assert!(o
+            .content
+            .ends_with("unclosed group. Check the pattern (it is a regex)."));
+
+        let o = outcome(captured(
+            "",
+            "rg: locked: Permission denied (os error 13)\n",
+            exited(2),
+            None,
+        ));
+        assert!(!o.is_error);
+        assert_eq!(
+            o.content,
+            "No matches for `pat` in the paths ripgrep could read. It could not read: \
+             rg: locked: Permission denied (os error 13)."
+        );
+        assert_eq!(o.facts.matched, Some(false));
+
+        let o = outcome(captured("", "", None, Some(Stop::Deadline)));
+        assert!(o.is_error);
+        assert_eq!(
+            o.content,
+            "Search timed out after 20s with no matches yet. Narrow `path` or add a `glob` filter."
+        );
+
+        for stdout in [lines, ""] {
+            let o = outcome(captured(stdout, "", None, Some(Stop::Cancelled)));
+            assert!(o.is_error);
+            assert_eq!(o.content, "Search cancelled by the user.");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let segv = Some(std::process::ExitStatus::from_raw(libc::SIGSEGV));
+            let o = outcome(captured(lines, "", segv, None));
+            assert!(o.is_error);
+            assert_eq!(o.content, "ripgrep was killed by SIGSEGV.");
+        }
+    }
+
+    #[tokio::test]
+    async fn grep_prints_paths_relative_to_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("top.txt"), "needle top\n").unwrap();
+        std::fs::write(dir.path().join("sub/low.txt"), "needle low\n").unwrap();
+        let all = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert!(!all.is_error, "{}", all.content);
+        let mut lines: Vec<&str> = all.content.lines().collect();
+        lines.sort();
+        assert_eq!(lines, ["sub/low.txt:1:needle low", "top.txt:1:needle top"]);
+        let sub = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle", "path": "sub"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert_eq!(sub.content, "sub/low.txt:1:needle low\n");
+        let files = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle", "files_only": true}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        for line in files.content.lines() {
+            assert!(!line.starts_with('/') && !line.starts_with("./"), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn grep_stops_at_the_output_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let body: String = (0..2000)
+            .map(|i| format!("needle number {i} with some padding to make the line longer\n"))
+            .collect();
+        for f in 0..20 {
+            std::fs::write(dir.path().join(format!("f{f}.txt")), &body).unwrap();
+        }
+        let out = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", &out.content[out.content.len() - 200..]);
+        let marker = "\n\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]";
+        assert!(
+            out.content.ends_with(marker),
+            "{}",
+            &out.content[out.content.len() - 200..]
+        );
+        let body = &out.content[..out.content.len() - marker.len()];
+        assert!(body.len() <= GREP_MAX_OUTPUT);
+        let last = body.lines().last().unwrap();
+        assert!(
+            last.ends_with("with some padding to make the line longer"),
+            "{last}"
+        );
+        assert!(last.starts_with('f'), "{last}");
+        assert_eq!(out.facts.matched, Some(true));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grep_returns_matches_when_one_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok.txt"), "needle here\n").unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("inside.txt"), "needle inside\n").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let running_as_root = unsafe { libc::geteuid() } == 0;
+        let out = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("ok.txt:1:needle here"),
+            "{}",
+            out.content
+        );
+        assert_eq!(out.facts.matched, Some(true));
+        if running_as_root {
+            assert!(out.content.contains("needle inside"), "{}", out.content);
+        } else {
+            assert!(
+                out.content.contains("could not read some paths"),
+                "{}",
+                out.content
+            );
+        }
     }
 
     #[tokio::test]

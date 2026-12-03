@@ -117,21 +117,28 @@ impl Formatters {
             Err(e) => return Outcome::Failed(e.to_string()),
         };
         crate::builtins::adopt(&reaper, &child);
-        let wait = crate::builtins::collect_output(child, MAX_CAPTURE_BYTES);
-        tokio::pin!(wait);
-        tokio::select! {
-            result = &mut wait => match result {
-                Ok(out) => {
-                    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                    text.push_str(&String::from_utf8_lossy(&out.stderr));
-                    Outcome::Ran { text, success: out.status.success() }
-                }
-                Err(e) => Outcome::Failed(e.to_string()),
+        let captured = crate::capture::run_captured(
+            child,
+            &reaper,
+            crate::capture::CaptureLimits {
+                cap: MAX_CAPTURE_BYTES,
+                stop_at_cap: false,
+                deadline: std::time::Duration::from_secs(TIMEOUT_SECS),
             },
-            _ = tokio::time::sleep(std::time::Duration::from_secs(TIMEOUT_SECS)) => {
-                crate::builtins::kill_tree(&reaper);
-                Outcome::TimedOut
-            }
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        if captured.stop.is_some() {
+            return Outcome::TimedOut;
+        }
+        let Some(status) = captured.status else {
+            return Outcome::Failed("could not read its exit status".to_string());
+        };
+        let mut text = String::from_utf8_lossy(&captured.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&captured.stderr));
+        Outcome::Ran {
+            text,
+            success: status.success(),
         }
     }
 }

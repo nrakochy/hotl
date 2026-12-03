@@ -173,6 +173,15 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- `grep` no longer throws away its matches when ripgrep cannot read one
+  folder or file. The matches come back with a note naming up to three paths
+  it could not read, and a search that found nothing says which paths it
+  could not read instead of telling the model to check its pattern. Paths
+  are now printed relative to the working directory (`src/x.rs:12:text`, the
+  same form `glob` prints) instead of starting with the full folder path. The
+  search now stops once it has 50 KB of results, ending at a whole line,
+  instead of walking the rest of the tree, and stops after 20 seconds with
+  whatever it found so far.
 - `read` now always ends. A file with no line break for 1 MB after a line
   was clipped at 8 KB (minified or binary data) shows the clipped line and a
   note saying to use `bash` (`head -c`, `cut -c`) instead of scanning the

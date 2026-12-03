@@ -211,6 +211,110 @@ pub(crate) async fn run_merged(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    CapReached,
+    Deadline,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CaptureLimits {
+    pub cap: usize,
+    pub stop_at_cap: bool,
+    pub deadline: Duration,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Captured {
+    pub status: Option<std::process::ExitStatus>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stop: Option<Stop>,
+}
+
+pub(crate) async fn run_captured(
+    mut child: tokio::process::Child,
+    reaper: &Reaper,
+    limits: CaptureLimits,
+    cancel: &CancellationToken,
+) -> Captured {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let (stop, status) = {
+        let work = async {
+            let out = read_pipe(out_pipe, &mut stdout, limits.cap, limits.stop_at_cap);
+            let err = read_pipe(err_pipe, &mut stderr, limits.cap, false);
+            tokio::pin!(out, err);
+            let cap_reached = tokio::select! {
+                hit = &mut out => {
+                    if !hit {
+                        (&mut err).await;
+                    }
+                    hit
+                }
+                _ = &mut err => (&mut out).await,
+            };
+            if cap_reached {
+                return (Some(Stop::CapReached), None);
+            }
+            (None, child.wait().await.ok())
+        };
+        tokio::select! {
+            ended = work => ended,
+            _ = tokio::time::sleep(limits.deadline) => (Some(Stop::Deadline), None),
+            _ = cancel.cancelled() => (Some(Stop::Cancelled), None),
+        }
+    };
+    if stop.is_none() {
+        return Captured {
+            status,
+            stdout,
+            stderr,
+            stop,
+        };
+    }
+    kill_tree(reaper);
+    let _ = child.start_kill();
+    let status = match tokio::time::timeout(KILLED_DRAIN_GRACE, child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        _ => None,
+    };
+    Captured {
+        status,
+        stdout,
+        stderr,
+        stop,
+    }
+}
+
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    buf: &mut Vec<u8>,
+    cap: usize,
+    stop_at_cap: bool,
+) -> bool {
+    use tokio::io::AsyncReadExt;
+    let Some(mut reader) = reader else {
+        return false;
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => {
+                let take = n.min(cap.saturating_sub(buf.len()));
+                buf.extend_from_slice(&chunk[..take]);
+                if stop_at_cap && buf.len() >= cap {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
     std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
 }
@@ -271,6 +375,77 @@ mod tests {
         let text = kept(one_line.as_bytes()).text();
         assert!(!text.contains('\u{fffd}'), "a split character");
         assert_eq!(text.matches("bytes omitted from the middle").count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_captured_stops_at_its_deadline() {
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("5")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        crate::sandbox::detach_session(&mut cmd);
+        let reaper = crate::builtins::new_reaper();
+        let child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap() as i32;
+        crate::builtins::adopt(&reaper, &child);
+        let started = std::time::Instant::now();
+        let captured = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_captured(
+                child,
+                &reaper,
+                CaptureLimits {
+                    cap: 1024,
+                    stop_at_cap: false,
+                    deadline: Duration::from_millis(200),
+                },
+                &CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("run_captured returned");
+        assert_eq!(captured.stop, Some(Stop::Deadline));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(captured.status.is_some(), "the child was reaped");
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the child is gone");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_captured_stops_at_the_cap() {
+        let mut cmd = tokio::process::Command::new("yes");
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        crate::sandbox::detach_session(&mut cmd);
+        let reaper = crate::builtins::new_reaper();
+        let child = cmd.spawn().unwrap();
+        crate::builtins::adopt(&reaper, &child);
+        let captured = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_captured(
+                child,
+                &reaper,
+                CaptureLimits {
+                    cap: 4096,
+                    stop_at_cap: true,
+                    deadline: Duration::from_secs(10),
+                },
+                &CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("run_captured returned");
+        assert_eq!(captured.stop, Some(Stop::CapReached));
+        assert_eq!(captured.stdout.len(), 4096);
     }
 
     #[test]
