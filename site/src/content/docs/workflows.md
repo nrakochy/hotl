@@ -61,7 +61,8 @@ Three ways in, all ending at the same tool:
   by name. The model calls `workflow` with `{"name": "review-changes", "args": …}`.
 - **Check it first.** `hotl workflows check <file>` validates a plan and prints
   the summary the ask will show; `hotl workflows list` and
-  `hotl workflows show <name> [--mermaid]` read what is saved.
+  `hotl workflows show <name> [--mermaid]` read what is saved. `list` prints
+  a warning on stderr for each saved file that does not load.
 
 Whichever way, the run starts with **one ask**:
 

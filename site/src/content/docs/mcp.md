@@ -27,7 +27,7 @@ Add one `[[mcp]]` block per server. A `config.toml` that does not load stops hot
 
 Two optional keys shape the server's process: `env = [["KEY", "value"], …]` overlays the inherited environment in order (a later duplicate wins), and `cwd = "/some/dir"` sets its working directory. Both are part of the trust fingerprint — a configured env can reach code execution through variables like `NODE_OPTIONS`, so changing either re-raises the approval screen exactly like changing `args`.
 
-`hotl mcp add <name> <command> [args...]` prints a correctly-shaped block for you to paste. It deliberately does not write `config.toml` itself — see [Managing servers](#managing-servers).
+`hotl mcp add <name> <command> [args...]` prints a correctly-shaped block for you to paste, and names the full path of your `config.toml` on this machine. It deliberately does not write `config.toml` itself — see [Managing servers](#managing-servers).
 
 ### Remote servers (URL)
 

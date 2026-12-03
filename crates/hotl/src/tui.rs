@@ -2084,7 +2084,7 @@ pub(crate) fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => {
                     std::env::set_var("HOTL_SANDBOX", v)
                 }
-                _ => return Err("--sandbox takes one value: container-sandbox".to_string()),
+                _ => return Err(crate::agent::SANDBOX_FLAG_ERROR.to_string()),
             },
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument `{flag}` (try --help)"))
@@ -2108,7 +2108,9 @@ pub(crate) fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
         out.no_worktree,
     )?;
     if out.search.is_some() && !out.resume_bare {
-        return Err("`--search` filters the resume picker; it needs a bare `-r`".to_string());
+        return Err(
+            "--search only works with -r and no session named: hotl -r --search <text>".to_string(),
+        );
     }
     // `-w name` names the session too, so the title and `hotl -r name` work
     // with one flag (0065, owner-confirmed). A derived worktree names nothing.
@@ -3859,15 +3861,29 @@ mod tests {
 
     #[test]
     fn search_requires_resume_and_rejects_a_positional() {
+        const SEARCH: &str =
+            "--search only works with -r and no session named: hotl -r --search <text>";
         let err = parse_tui_flags(&v(&["--search", "x"])).unwrap_err();
-        assert!(err.contains("needs a bare `-r`"), "{err}");
+        assert_eq!(err, SEARCH);
         let err = parse_tui_flags(&v(&["-r", "3", "--search", "x"])).unwrap_err();
-        assert!(err.contains("needs a bare `-r`"), "{err}");
+        assert_eq!(err, SEARCH);
         let err = parse_tui_flags(&v(&["--fork-from", "a", "--search", "x"])).unwrap_err();
-        assert!(err.contains("needs a bare `-r`"), "{err}");
+        assert_eq!(err, SEARCH);
         let a = parse_tui_flags(&v(&["-r", "--search", "pelican"])).unwrap();
         assert!(a.resume_bare);
         assert_eq!(a.search.as_deref(), Some("pelican"));
+    }
+
+    #[test]
+    fn a_wrong_sandbox_value_names_the_one_value_and_what_it_does() {
+        for args in [&["--sandbox", "off"][..], &["--sandbox"][..]] {
+            assert_eq!(
+                parse_tui_flags(&v(args)).unwrap_err(),
+                "--sandbox takes one value, container-sandbox: run shell commands with no \
+                 kernel sandbox because this machine is a disposable container (needs bypass \
+                 mode)"
+            );
+        }
     }
 
     #[test]

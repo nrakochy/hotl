@@ -23,6 +23,7 @@ use hotl_mcp::trust::{Fingerprint, TrustState, TrustStore};
 
 pub fn mcp_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::config_dir();
+    let config_file = config_dir.join("config.toml");
     let data_dir = crate::agent::data_dir();
     if let Some(code) = extra_words(args) {
         return code;
@@ -39,7 +40,7 @@ pub fn mcp_main(args: &[String]) -> i32 {
         Some("add") => match (args.get(2), args.get(3).map(String::as_str)) {
             // `add <name> --url <url> [--bearer-env VAR] [--header N=V]…`
             (Some(name), Some("--url")) => match args.get(4) {
-                Some(url) => match add_url_args(name, url, &args[5..]) {
+                Some(url) => match add_url_args(&config_file, name, url, &args[5..]) {
                     Err(e) if e.starts_with("unknown argument") || e.ends_with("needs a value") => {
                         eprintln!("hotl mcp: {e}\n{USAGE}");
                         2
@@ -48,7 +49,7 @@ pub fn mcp_main(args: &[String]) -> i32 {
                 },
                 None => usage(),
             },
-            (Some(name), Some(command)) => report(add(name, command, &args[4..])),
+            (Some(name), Some(command)) => report(add(&config_file, name, command, &args[4..])),
             _ => usage(),
         },
         Some("untrust") => match args.get(2) {
@@ -226,7 +227,7 @@ fn show(config_dir: &Path, data_dir: &Path, name: &str) -> Result<String, String
 }
 
 /// `--bearer-env VAR` and `--header NAME=VALUE` after `add <name> --url <url>`.
-fn add_url_args(name: &str, url: &str, rest: &[String]) -> Result<String, String> {
+fn add_url_args(config: &Path, name: &str, url: &str, rest: &[String]) -> Result<String, String> {
     let mut bearer_env = None;
     let mut headers = Vec::new();
     let mut i = 0;
@@ -249,13 +250,14 @@ fn add_url_args(name: &str, url: &str, rest: &[String]) -> Result<String, String
             (flag, _) => return Err(format!("unknown argument `{flag}`")),
         }
     }
-    add_url(name, url, bearer_env.as_deref(), &headers)
+    add_url(config, name, url, bearer_env.as_deref(), &headers)
 }
 
 /// Print the `[[mcp]]` block for a URL server. Validates the same way the
 /// loader will (so a literal `Authorization` is refused here, with the fix),
 /// and writes nothing.
 fn add_url(
+    config: &Path,
     name: &str,
     url: &str,
     bearer_env: Option<&str>,
@@ -307,13 +309,14 @@ fn add_url(
         None => String::new(),
     };
     Ok(format!(
-        "add this to ~/.config/hotl/config.toml\n\n{block}\n\
+        "add this to {}\n\n{block}\n\
          Fill in `description` — the model reads it to decide when to use the \
          server.{token_note}\n\n\
          hotl does not write this for you. config.toml is in the protected \
          floor, and a CLI that edited it would be a path the model's own bash \
          could take. Paste it yourself; hotl will show you the server's address \
-         the first time a turn uses it."
+         the first time a turn uses it.",
+        config.display()
     ))
 }
 
@@ -331,7 +334,7 @@ fn valid_name(name: &str) -> bool {
 
 /// Print the `[[mcp]]` block to paste. Writes nothing — see the module
 /// INVARIANT.
-fn add(name: &str, command: &str, args: &[String]) -> Result<String, String> {
+fn add(config: &Path, name: &str, command: &str, args: &[String]) -> Result<String, String> {
     if !valid_name(name) {
         return Err(format!(
             "`{name}` is not a valid server name (letters, digits, `.`/`_`/`-`, \
@@ -357,13 +360,14 @@ fn add(name: &str, command: &str, args: &[String]) -> Result<String, String> {
         .map(|l| format!("    {l}\n"))
         .collect();
     Ok(format!(
-        "add this to ~/.config/hotl/config.toml\n\n{block}\n\
+        "add this to {}\n\n{block}\n\
          Fill in `description` — the model reads it to decide when to use the \
          server.\n\n\
          hotl does not write this for you. config.toml is in the protected \
          floor, and a CLI that edited it would be a path the model's own bash \
          could take. Paste it yourself; hotl will show you the server's \
-         fingerprint the first time a turn uses it."
+         fingerprint the first time a turn uses it.",
+        config.display()
     ))
 }
 
@@ -608,6 +612,7 @@ mod tests {
     #[test]
     fn add_url_prints_a_pasteable_url_block() {
         let out = add_url_args(
+            Path::new("config.toml"),
             "gh",
             "https://api.githubcopilot.com/mcp/",
             &[
@@ -631,15 +636,28 @@ mod tests {
         assert!(!out.contains("command ="), "{out}");
         assert!(out.contains("read from `$GITHUB_MCP_TOKEN`"), "{out}");
         assert!(
-            add_url_args("gh", "http://example.com/mcp", &[]).is_err(),
+            add_url_args(
+                Path::new("config.toml"),
+                "gh",
+                "http://example.com/mcp",
+                &[]
+            )
+            .is_err(),
             "plain http"
         );
-        assert!(add_url_args("gh", "https://x.com/mcp", &["--bogus".into()]).is_err());
+        assert!(add_url_args(
+            Path::new("config.toml"),
+            "gh",
+            "https://x.com/mcp",
+            &["--bogus".into()]
+        )
+        .is_err());
     }
 
     #[test]
     fn add_url_refuses_a_literal_authorization_header() {
         let err = add_url_args(
+            Path::new("config.toml"),
             "gh",
             "https://x.com/mcp",
             &["--header".into(), "Authorization=Bearer abc".into()],
@@ -764,15 +782,38 @@ mod tests {
     }
 
     #[test]
+    fn mcp_add_prints_the_real_config_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let out = add(&config, "docs", "npx", &[]).unwrap();
+        assert!(
+            out.starts_with(&format!("add this to {}\n", config.display())),
+            "{out}"
+        );
+        let out = add_url_args(&config, "gh", "https://x.com/mcp", &[]).unwrap();
+        assert!(
+            out.starts_with(&format!("add this to {}\n", config.display())),
+            "{out}"
+        );
+        assert!(!out.contains("~/.config"), "{out}");
+    }
+
+    #[test]
     fn add_prints_a_pasteable_block() {
-        let out = add("docs", "npx", &["-y".into(), "@acme/docs-mcp".into()]).unwrap();
+        let out = add(
+            Path::new("config.toml"),
+            "docs",
+            "npx",
+            &["-y".into(), "@acme/docs-mcp".into()],
+        )
+        .unwrap();
         assert!(out.contains("[[mcp]]"), "{out}");
         assert!(out.contains("name = \"docs\""), "{out}");
         assert!(out.contains("\"@acme/docs-mcp\""), "{out}");
         assert!(out.contains("does not write this for you"), "{out}");
-        assert!(add("bad name", "x", &[]).is_err());
-        assert!(add("-leading", "x", &[]).is_err());
-        assert!(add("", "x", &[]).is_err());
+        assert!(add(Path::new("config.toml"), "bad name", "x", &[]).is_err());
+        assert!(add(Path::new("config.toml"), "-leading", "x", &[]).is_err());
+        assert!(add(Path::new("config.toml"), "", "x", &[]).is_err());
     }
 
     /// The security invariant: every handler, including the failing ones,
@@ -792,14 +833,20 @@ mod tests {
         let _ = render_list(dir.path(), dir.path());
         let _ = show(dir.path(), dir.path(), "docs");
         let _ = show(dir.path(), dir.path(), "nope");
-        let _ = add("new", "npx", &["-y".into()]);
-        let _ = add("bad name", "npx", &[]);
+        let _ = add(Path::new("config.toml"), "new", "npx", &["-y".into()]);
+        let _ = add(Path::new("config.toml"), "bad name", "npx", &[]);
         let _ = add_url_args(
+            Path::new("config.toml"),
             "gh",
             "https://x.com/mcp",
             &["--bearer-env".into(), "T".into()],
         );
-        let _ = add_url_args("gh", "http://example.com/mcp", &[]);
+        let _ = add_url_args(
+            Path::new("config.toml"),
+            "gh",
+            "http://example.com/mcp",
+            &[],
+        );
         let _ = test_with(dir.path(), dir.path(), "docs", false);
         let _ = untrust(dir.path(), "docs");
         let _ = untrust(dir.path(), "--all");
@@ -809,7 +856,7 @@ mod tests {
         // Nothing conjures a config.toml where none existed.
         let empty = tempfile::tempdir().unwrap();
         let _ = render_list(empty.path(), empty.path());
-        let _ = add("docs", "npx", &[]);
+        let _ = add(Path::new("config.toml"), "docs", "npx", &[]);
         let _ = untrust(empty.path(), "--all");
         assert!(!empty.path().join("config.toml").exists());
     }

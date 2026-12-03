@@ -11,7 +11,9 @@ pub fn workflows_main(args: &[String]) -> i32 {
     }
     match args.get(1).map(String::as_str) {
         None | Some("list") => {
-            print!("{}", render_list(&config_dir));
+            let (out, warnings) = render_list(&config_dir);
+            print!("{out}");
+            eprint!("{warnings}");
             0
         }
         Some("show") => match args.get(2) {
@@ -63,13 +65,14 @@ fn usage() -> i32 {
 }
 
 /// Name, description and summary per recipe; unloadable files listed after.
-fn render_list(config_dir: &Path) -> String {
+fn render_list(config_dir: &Path) -> (String, String) {
     let found = hotl_workflow::discover(config_dir);
     if found.is_empty() {
-        return format!(
+        let out = format!(
             "no saved workflows — add *.toml files under {}\n",
             hotl_workflow::discover::root(config_dir).display()
         );
+        return (out, String::new());
     }
     let mut out = String::new();
     let mut broken = Vec::new();
@@ -87,10 +90,8 @@ fn render_list(config_dir: &Path) -> String {
             Err(e) => broken.push(e),
         }
     }
-    for e in broken {
-        out.push_str(&format!("warning: {e}\n"));
-    }
-    out
+    let warnings = broken.iter().map(|e| format!("warning: {e}\n")).collect();
+    (out, warnings)
 }
 
 /// The recipe's TOML verbatim, or its Mermaid rendering.
@@ -202,18 +203,21 @@ mod tests {
     }
 
     #[test]
-    fn list_shows_recipes_then_warnings() {
+    fn list_shows_recipes_on_stdout_and_broken_ones_on_stderr() {
         let dir = config_with_fixture();
-        let out = render_list(dir.path());
+        let (out, warnings) = render_list(dir.path());
         assert!(
             out.starts_with("review-changes       Review the diff across dimensions"),
             "{out}"
         );
+        assert!(!out.contains("warning:"), "{out}");
         assert!(
-            out.contains("warning:") && out.contains("broken.toml"),
-            "{out}"
+            warnings.starts_with("warning:") && warnings.contains("broken.toml"),
+            "{warnings}"
         );
         let empty = tempfile::tempdir().unwrap();
-        assert!(render_list(empty.path()).starts_with("no saved workflows"));
+        let (out, warnings) = render_list(empty.path());
+        assert!(out.starts_with("no saved workflows"), "{out}");
+        assert!(warnings.is_empty(), "{warnings}");
     }
 }

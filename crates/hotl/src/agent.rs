@@ -5127,7 +5127,7 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
             "--sandbox" => match iter.next() {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => sandbox = Some(v),
                 _ => {
-                    eprintln!("{who}: --sandbox takes one value: container-sandbox");
+                    eprintln!("{who}: {SANDBOX_FLAG_ERROR}");
                     return Err(2);
                 }
             },
@@ -5651,6 +5651,10 @@ fn spend_cap(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Result<f
     }
 }
 
+pub(crate) const SANDBOX_FLAG_ERROR: &str =
+    "--sandbox takes one value, container-sandbox: run shell commands with no kernel sandbox \
+     because this machine is a disposable container (needs bypass mode)";
+
 fn price_book(cfg: &crate::config::Config) -> Result<hotl_provider::catalog::PriceBook, String> {
     const RULE: &str = "is not an amount in dollars (write 5 or 2.50), so hotl did not start: \
                         the spend cap would be off.";
@@ -5901,10 +5905,10 @@ fn select_provider_typed(
         "openai-responses" => resolve_openai_responses(cfg, secrets, auth, &model)?,
         other => {
             return Err(SelectError::Other(format!(
-                "unknown provider `{other}` in HOTL_MODEL. Supported: anthropic/<model>, \
-                 openai/<model> (openai covers any OpenAI-compatible endpoint via \
-                 HOTL_OPENAI_BASE_URL), openai-responses/<model> (the OpenAI Responses \
-                 API dialect, for reasoning models whose effort control needs it)."
+                "unknown provider `{other}` in the model setting `{other}/{model}` (from \
+                 HOTL_MODEL or [provider] model). Use anthropic/<model>, openai/<model> (any \
+                 OpenAI-compatible endpoint; HOTL_PROVIDER_BASE_URL points it at a local one) \
+                 or openai-responses/<model>."
             )));
         }
     };
@@ -10904,6 +10908,21 @@ mod tests {
         let text = format!("{events:?}");
         assert!(text.contains("no API key"), "{text}");
         assert!(listener.accept().is_err());
+    }
+
+    #[test]
+    fn the_unknown_provider_error_names_both_sources() {
+        let secrets = MapSecrets::from([("HOTL_MODEL", "nope/big-model")]);
+        let err = select_provider(&config_from_toml(""), &secrets)
+            .err()
+            .expect("an unknown provider is refused");
+        assert_eq!(
+            err,
+            "unknown provider `nope` in the model setting `nope/big-model` (from HOTL_MODEL or \
+             [provider] model). Use anthropic/<model>, openai/<model> (any OpenAI-compatible \
+             endpoint; HOTL_PROVIDER_BASE_URL points it at a local one) or \
+             openai-responses/<model>."
+        );
     }
 
     #[tokio::test]

@@ -271,6 +271,16 @@ semver promise of their own.
   ``The sub-agent did not finish: stopped — `bash` failed too many times in
   a row``, where before it printed hotl's internal names like `Cancelled`
   or `Error { message: … }`. Notification hooks get the same sentence.
+- An unknown provider in the model setting names the setting, where it can
+  come from and the providers to use: ``unknown provider `<p>` in the model
+  setting `<p>/<model>` (from HOTL_MODEL or [provider] model)``.
+- A wrong `--sandbox` value says what its one value does, and `--search`
+  without a bare `-r` shows the command to type:
+  `hotl -r --search <text>`.
+- `hotl mcp add` names the real path of `config.toml` on this machine,
+  where before it always said `~/.config/hotl/config.toml`.
+- `hotl workflows list` prints its warnings about saved files that do not
+  load on stderr, so the list on stdout is only the recipes.
 - The `hotl --resume` list asks again after a wrong entry, saying
   `type a number from 1 to <N>, or press enter to cancel`, and gives up with
   exit 2 after three. Enter on an empty line prints `hotl: no session picked`
