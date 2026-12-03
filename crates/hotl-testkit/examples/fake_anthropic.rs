@@ -17,7 +17,27 @@
 //! {"route": "child-A", "text": "the child's answer", "after_ms": 3000}
 //! {"text": "priced", "usage": {"input": 20, "output": 9, "cache_read": 300, "cache_5m": 150, "cache_1h": 300}}
 //! {"http_error": 529, "kind": "overloaded_error"}
+//! {"http_error": 429, "kind": "rate_limit_error", "retry_after": 7}
+//! {"text": "cut off", "truncate_after": 3}
+//! {"text": "broken", "error_after": 2, "error_kind": "overloaded_error"}
+//! {"text": "late", "headers_after_ms": 2000}
+//! {"tool_use": {"id": "t3", "name": "write", "input": {"path": "a.txt", "content": "…"}}, "chunk_bytes": 64, "stop_reason": "max_tokens"}
+//! {"text": "no", "stop_reason": "refusal"}
+//! {"text": "h\u00e9llo", "split_at": [120]}
+//! {"raw_bytes": [101, 118, 101, 110, 116, 58, 32, 255, 10, 10]}
+//! {"text": "with pings", "pings": true}
 //! ```
+//!
+//! Every error reply carries a `request-id` header; `retry_after` adds a
+//! `retry-after` header in seconds. `truncate_after` closes the socket after
+//! that many frames with no `message_stop`; `error_after` sends an `error`
+//! frame of `error_kind` after that many frames, then closes.
+//! `headers_after_ms` holds back the status line of any reply, an error
+//! included. `stop_reason` sets `max_tokens`, `refusal` or `pause_turn`;
+//! `max_tokens` with `chunk_bytes` sends only the first half of the tool
+//! call's JSON. `split_at` writes the stream in pieces at those byte offsets
+//! of the body. `raw_bytes` sends those bytes as the body, valid UTF-8 or
+//! not. `pings` puts a `ping` frame between events.
 //!
 //! A line with `route` is tried first against any request whose body
 //! contains it (consumed on first match); every other line joins the queue
@@ -79,18 +99,59 @@ fn message(line: &Value) -> Option<Message> {
     if let Some(ms) = line.get("pace_ms").and_then(Value::as_u64) {
         m = m.paced(Duration::from_millis(ms));
     }
+    if let Some(reason) = line.get("stop_reason").and_then(Value::as_str) {
+        m = m.stop_reason(reason);
+    }
+    if line.get("pings").and_then(Value::as_bool) == Some(true) {
+        m = m.with_pings();
+    }
     Some(m)
 }
 
+fn faulted(line: &Value, m: Message) -> Reply {
+    let n = |k: &str| line.get(k).and_then(Value::as_u64);
+    if let Some(after) = n("truncate_after") {
+        return fake::truncated(m, after as usize);
+    }
+    if let Some(after) = n("error_after") {
+        let kind = line
+            .get("error_kind")
+            .and_then(Value::as_str)
+            .unwrap_or("api_error");
+        return fake::stream_error(m, after as usize, kind);
+    }
+    if let Some(at) = line.get("split_at").and_then(Value::as_array) {
+        let at = at.iter().filter_map(Value::as_u64).map(|i| i as usize);
+        return fake::split_writes(m, at.collect());
+    }
+    m.into()
+}
+
 fn reply(line: &Value) -> Option<Reply> {
-    if let Some(status) = line.get("http_error").and_then(Value::as_u64) {
+    let r = if let Some(status) = line.get("http_error").and_then(Value::as_u64) {
         let kind = line
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("api_error");
-        return Some(fake::http_error(status as u16, kind));
-    }
-    message(line).map(Reply::from)
+        match line.get("retry_after").and_then(Value::as_u64) {
+            Some(secs) => fake::http_error_retry_after(status as u16, kind, secs),
+            None => fake::http_error(status as u16, kind),
+        }
+    } else if let Some(bytes) = line.get("raw_bytes").and_then(Value::as_array) {
+        fake::raw_bytes(
+            bytes
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|b| b as u8)
+                .collect(),
+        )
+    } else {
+        faulted(line, message(line)?)
+    };
+    Some(match line.get("headers_after_ms").and_then(Value::as_u64) {
+        Some(ms) => fake::slow_headers(Duration::from_millis(ms), r),
+        None => r,
+    })
 }
 
 #[tokio::main]
