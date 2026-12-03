@@ -178,5 +178,5 @@ hotl passes on only the text of a result. Each image, audio clip, resource link 
 
 - Transports: stdio and Streamable HTTP. SSE-only servers are not supported. OAuth login (a server that wants a browser sign-in) is not yet shipped — phase 2 of plan 0063; a bearer token from the environment covers GitHub, Context7, gateway `/mcp` endpoints and the Figma desktop app today.
 - Tools only — MCP *resources* and *prompts* aren't consumed.
-- MCP versions: hotl asks for 2025-06-18 and accepts a server that answers with 2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05. Any other answer stops the connect with "`<name>` speaks MCP <version>; hotl speaks 2025-06-18". A server that does not list `tools` among its capabilities shows no tools.
+- MCP versions: hotl asks for 2025-06-18 and accepts a server that answers with 2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05. Any other answer stops the connect with "`<name>` speaks MCP <version>; hotl speaks 2025-06-18". A server that does not list `tools` among its capabilities is not asked for its tools; listing it says "(this server did not say it has tools, so hotl did not ask it for a list)", and `hotl mcp test` says the same.
 - Sub-agents (`spawn`) get no MCP tools — MCP is top-level only.

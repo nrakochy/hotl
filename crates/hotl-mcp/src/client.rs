@@ -27,6 +27,7 @@ pub const ACCEPTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-2
 pub struct ToolListing {
     pub tools: Vec<RemoteTool>,
     pub cut_off: bool,
+    pub not_declared: bool,
 }
 
 pub struct Client {
@@ -280,6 +281,7 @@ impl Client {
         self.tools_stale.store(false, Ordering::Relaxed);
         let mut listing = ToolListing::default();
         if !self.has_tools.load(Ordering::Relaxed) {
+            listing.not_declared = true;
             return Ok(listing);
         }
         let mut cursor: Option<String> = None;
@@ -942,8 +944,9 @@ mod tests {
             .await
             .expect("the handshake ends")
             .expect("accepted");
-        let tools = client.list_tools().await.expect("ok");
-        assert!(tools.is_empty());
+        let listing = client.tool_listing().await.expect("ok");
+        assert!(listing.tools.is_empty());
+        assert!(listing.not_declared);
         assert!(calls_to(&seen, "tools/list").is_empty());
     }
 }

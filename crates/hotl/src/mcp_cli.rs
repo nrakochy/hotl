@@ -414,12 +414,22 @@ fn test_with(
     if state != TrustState::Trusted {
         confirm_spawn(name, &fp, state, interactive)?;
     }
-    let tools = probe(cfg)?;
+    let listing = probe(cfg)?;
     let verb = if cfg.is_remote() {
         "connected"
     } else {
         "started"
     };
+    if listing.not_declared {
+        return Ok(format!(
+            "`{name}` {verb} and answered, but did not say it has tools, so hotl did not ask it for a list"
+        ));
+    }
+    let tools: Vec<(String, String)> = listing
+        .tools
+        .into_iter()
+        .map(|t| (t.name, t.description))
+        .collect();
     if tools.is_empty() {
         return Ok(format!("`{name}` {verb} and answered, but lists no tools"));
     }
@@ -477,15 +487,14 @@ fn confirm_spawn(
 /// Connect, handshake, list — through the same path a turn takes
 /// (`hotl_mcp::tool::connect`: the egress check and the token for a URL
 /// server, the spawn for a program). Its own runtime, as `doctor_main` does.
-fn probe(cfg: &ServerConfig) -> Result<Vec<(String, String)>, String> {
+fn probe(cfg: &ServerConfig) -> Result<hotl_mcp::client::ToolListing, String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("could not build a runtime ({e})"))?;
     rt.block_on(async {
         let client = hotl_mcp::tool::connect(cfg, &hotl_platform::EnvSecrets).await?;
-        let tools = client.list_tools().await?;
-        Ok(tools.into_iter().map(|t| (t.name, t.description)).collect())
+        client.tool_listing().await
     })
 }
 

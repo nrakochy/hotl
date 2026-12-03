@@ -510,7 +510,8 @@ semver promise of their own.
   It accepts 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05; any other
   version stops the connect with "`<name>` speaks MCP <version>; hotl speaks
   2025-06-18". A server that does not say it has tools is no longer asked
-  for its tool list, and shows no tools.
+  for its tool list; listing it says "(this server did not say it has
+  tools, so hotl did not ask it for a list)" instead of showing no tools.
 - Pressing Esc during an MCP tool call now stops waiting at once, even when
   the server has stopped reading what hotl sends. Before this, hotl first
   waited up to 20 seconds to hand the server the cancel notice.

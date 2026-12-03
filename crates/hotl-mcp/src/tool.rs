@@ -76,7 +76,9 @@ fn listing_text(listing: &ToolListing) -> String {
             t.name, t.description, t.input_schema
         ));
     }
-    if listing.tools.is_empty() {
+    if listing.not_declared {
+        out = "(this server did not say it has tools, so hotl did not ask it for a list)".into();
+    } else if listing.tools.is_empty() {
         out = "(this server exposes no tools)".into();
     }
     if listing.cut_off {
@@ -521,6 +523,7 @@ mod tests {
         let listing = ToolListing {
             tools: vec![tool],
             cut_off: true,
+            not_declared: false,
         };
         let text = listing_text(&listing);
         assert_eq!(
@@ -533,6 +536,20 @@ mod tests {
             ..listing
         };
         assert!(!listing_text(&whole).contains("cut off"));
+    }
+
+    #[test]
+    fn a_server_that_does_not_declare_tools_is_told_apart_from_one_with_none() {
+        let none = ToolListing::default();
+        assert_eq!(listing_text(&none), "(this server exposes no tools)");
+        let undeclared = ToolListing {
+            not_declared: true,
+            ..ToolListing::default()
+        };
+        assert_eq!(
+            listing_text(&undeclared),
+            "(this server did not say it has tools, so hotl did not ask it for a list)"
+        );
     }
 
     /// A minimal in-process server: answers the handshake, echoes any
