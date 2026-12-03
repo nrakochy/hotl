@@ -40,6 +40,7 @@ fn apply(content: &str, old: &str, new: &str) -> Option<String> {
             start,
             end,
             exact: true,
+            crlf: false,
             reindent: None,
         } => Some(format!("{}{new}{}", &content[..start], &content[end..])),
         _ => None,
@@ -55,7 +56,7 @@ proptest! {
     #[test]
     fn find_never_panics(content in any_text(), old in any_text(), new in any_text()) {
         match find(&content, &old) {
-            Match::Unique { start, end, exact, reindent } => {
+            Match::Unique { start, end, exact, reindent, .. } => {
                 prop_assert!(start <= end && end <= content.len());
                 prop_assert!(content.is_char_boundary(start) && content.is_char_boundary(end));
                 if exact {
@@ -65,7 +66,10 @@ proptest! {
                     let _ = rebase_indent(&new, &r);
                 }
             }
-            Match::Ambiguous(n) => prop_assert!(n > 1),
+            Match::Ambiguous { count, lines } => {
+                prop_assert!(count > 1);
+                prop_assert!(!lines.is_empty());
+            }
             Match::None => {}
         }
         if let Some(line) = nearest_line(&content, &old) {
@@ -86,14 +90,15 @@ proptest! {
         let old = with_line_endings(&marked(&before, MARK, &after), crlf);
         let content = format!("{prefix}{old}{suffix}");
         match find(&content, &old) {
-            Match::Unique { start, end, exact, reindent } => {
+            Match::Unique { start, end, exact, crlf, reindent } => {
                 prop_assert_eq!(start, prefix.len());
                 prop_assert_eq!(end, prefix.len() + old.len());
                 prop_assert!(exact);
+                prop_assert!(!crlf);
                 prop_assert!(reindent.is_none());
             }
             Match::None => prop_assert!(false, "no match for {:?} in {:?}", old, content),
-            Match::Ambiguous(n) => prop_assert!(false, "{} matches for {:?} in {:?}", n, old, content),
+            Match::Ambiguous { count, .. } => prop_assert!(false, "{} matches for {:?} in {:?}", count, old, content),
         }
     }
 
