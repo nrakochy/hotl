@@ -1162,8 +1162,10 @@ semver promise of their own.
 
 - Linux: under `egress = "off"` or `"allowlist"`, shell commands can no
   longer send UDP. A system call filter now lets a command open only plain
-  TCP connections and unix sockets, so DNS lookups it makes itself, DNS
-  tunnels and HTTP/3 are blocked; `io_uring` is blocked too. hotl checks the
+  TCP connections, unix sockets and netlink sockets (which `ip` and name
+  lookups use to read the machine's own addresses), so DNS lookups it makes
+  itself, DNS tunnels and HTTP/3 are blocked, and so is every other kind of
+  socket, such as SMC, VSOCK or packet sockets; `io_uring` is blocked too. hotl checks the
   filter once at start; where it cannot work, the label reads
   `net:off(tcp-only)` and `hotl doctor` says why. The allowlist label now
   reads `net:allow(N,any-host-on-proxy-port)` on Linux, and start-up prints a

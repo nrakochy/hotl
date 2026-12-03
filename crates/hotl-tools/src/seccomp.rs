@@ -67,8 +67,20 @@ fn condition(arg: u8, op: SeccompCmpOp, value: u64) -> Result<SeccompCondition, 
     SeccompCondition::new(arg, SeccompCmpArgLen::Dword, op, value).map_err(|e| e.to_string())
 }
 
+const ALLOWED_FAMILIES: [i32; 4] = [
+    libc::AF_UNIX,
+    libc::AF_NETLINK,
+    libc::AF_INET,
+    libc::AF_INET6,
+];
+
 fn socket_rules() -> Result<Vec<SeccompRule>, String> {
-    let mut rules = Vec::new();
+    let mut rules = vec![rule(
+        ALLOWED_FAMILIES
+            .iter()
+            .map(|family| condition(0, SeccompCmpOp::Ne, *family as u64))
+            .collect::<Result<_, _>>()?,
+    )?];
     for domain in [libc::AF_INET, libc::AF_INET6] {
         let family = || condition(0, SeccompCmpOp::Eq, domain as u64);
         let not_stream = [(0x2, 0x2), (0x4, 0x4), (0x8, 0x8), (SOCK_TYPE_MASK, 0)];

@@ -3696,6 +3696,31 @@ mod linux_tests {
     }
 
     #[tokio::test]
+    async fn only_unix_netlink_and_internet_sockets_open_under_a_network_limit() {
+        for egress in [EgressState::Off, EgressState::Proxy(9)] {
+            for (domain, what) in [
+                (43, "AF_SMC"),
+                (libc::AF_VSOCK, "AF_VSOCK"),
+                (libc::AF_PACKET, "AF_PACKET"),
+                (21, "AF_RDS"),
+                (30, "AF_TIPC"),
+                (libc::AF_BLUETOOTH, "AF_BLUETOOTH"),
+            ] {
+                let result = spawn_after(under(&egress), move || {
+                    open_socket(domain, libc::SOCK_STREAM, 0)
+                })
+                .await;
+                refused_with(result, libc::EACCES, what);
+            }
+            let result = spawn_after(under(&egress), || {
+                open_socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE)
+            })
+            .await;
+            ran(result, "a netlink route socket");
+        }
+    }
+
+    #[tokio::test]
     async fn io_uring_setup_is_refused_under_the_filter() {
         let params = Box::new([0u8; 256]);
         let at = params.as_ptr() as usize;
