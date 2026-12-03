@@ -899,6 +899,89 @@ pub fn normalize_memory_note(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn payload_slot(payload: &EntryPayload) -> Option<usize> {
+        Some(match payload {
+            EntryPayload::Header { .. } => 0,
+            EntryPayload::Item { .. } => 1,
+            EntryPayload::Usage { .. } => 2,
+            EntryPayload::Cancelled { .. } => 3,
+            EntryPayload::Compaction { .. } => 4,
+            EntryPayload::BranchMove { .. } => 5,
+            EntryPayload::Supersede { .. } => 6,
+            EntryPayload::PendingAsk { .. } => 7,
+            EntryPayload::AskResolved { .. } => 8,
+            EntryPayload::Rename { .. } => 9,
+            EntryPayload::Title { .. } => 10,
+            EntryPayload::ModeSet { .. } => 11,
+            EntryPayload::PlanSet { .. } => 12,
+            EntryPayload::EffortSet { .. } => 13,
+            EntryPayload::ModelSet { .. } => 14,
+            EntryPayload::PendingQuestion { .. } => 15,
+            EntryPayload::QuestionResolved { .. } => 16,
+            EntryPayload::Todos { .. } => 17,
+            EntryPayload::GoalSet { .. } => 18,
+            EntryPayload::Cleared { .. } => 19,
+            EntryPayload::MemoryAppended { .. } => 20,
+            EntryPayload::WorktreeSet { .. } => 21,
+            EntryPayload::ColorSet { .. } => 22,
+            EntryPayload::CwdSet { .. } => 23,
+            EntryPayload::Unknown => return None,
+        })
+    }
+
+    fn item_slot(item: &Item) -> Option<usize> {
+        Some(match item {
+            Item::System { .. } => 0,
+            Item::User { .. } => 1,
+            Item::Assistant { .. } => 2,
+            Item::ToolResults { .. } => 3,
+            Item::Unknown => return None,
+        })
+    }
+
+    fn reason_slot(reason: SyntheticReason) -> Option<usize> {
+        Some(match reason {
+            SyntheticReason::ProjectInstructions => 0,
+            SyntheticReason::SystemReminder => 1,
+            SyntheticReason::Steer => 2,
+            SyntheticReason::CompactionSummary => 3,
+            SyntheticReason::SubagentResult => 4,
+            SyntheticReason::DoomLoopNudge => 5,
+            SyntheticReason::RetryFeedback => 6,
+            SyntheticReason::Moim => 7,
+            SyntheticReason::Memory => 8,
+            SyntheticReason::SubdirInstructions => 9,
+            SyntheticReason::Todos => 10,
+            SyntheticReason::Environment => 11,
+            SyntheticReason::GoalGuidance => 12,
+            SyntheticReason::Misprediction => 13,
+            SyntheticReason::SkillHint => 14,
+            SyntheticReason::BackgroundJob => 15,
+            SyntheticReason::ShellCommand => 16,
+            SyntheticReason::Unknown => return None,
+        })
+    }
+
+    fn status_slot(status: TodoStatus) -> Option<usize> {
+        Some(match status {
+            TodoStatus::Pending => 0,
+            TodoStatus::InProgress => 1,
+            TodoStatus::Completed => 2,
+            TodoStatus::Failed => 3,
+            TodoStatus::NeedsMoreSteps => 4,
+            TodoStatus::Unknown => return None,
+        })
+    }
+
+    fn covers_every_slot<T>(listed: &[T], count: usize, slot: impl Fn(&T) -> Option<usize>) {
+        for i in 0..count {
+            assert!(
+                listed.iter().any(|x| slot(x) == Some(i)),
+                "kind number {i} is missing from the list in every_log_word_is_listed"
+            );
+        }
+    }
+
     #[test]
     fn every_log_word_is_listed() {
         let text = |t: &str| Item::User {
@@ -998,6 +1081,15 @@ mod tests {
             EntryPayload::ColorSet { color: None },
             EntryPayload::CwdSet { path: "p".into() },
         ];
+        covers_every_slot(&payloads, 24, payload_slot);
+        let items: Vec<&Item> = payloads
+            .iter()
+            .filter_map(|p| match p {
+                EntryPayload::Item { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        covers_every_slot(&items, 4, |item| item_slot(item));
         let mut words: Vec<String> = Vec::new();
         for payload in &payloads {
             let value = serde_json::to_value(payload).unwrap();
@@ -1025,6 +1117,7 @@ mod tests {
             SyntheticReason::BackgroundJob,
             SyntheticReason::ShellCommand,
         ];
+        covers_every_slot(&reasons, 17, |r| reason_slot(*r));
         for reason in reasons {
             words.push(
                 serde_json::to_value(reason)
@@ -1041,6 +1134,7 @@ mod tests {
             TodoStatus::Failed,
             TodoStatus::NeedsMoreSteps,
         ];
+        covers_every_slot(&statuses, 5, |t| status_slot(*t));
         for status in statuses {
             words.push(
                 serde_json::to_value(status)
