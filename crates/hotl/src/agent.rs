@@ -5257,10 +5257,12 @@ fn initial_items_capped(
             notices.extend(notice);
         }
     }
-    for (instructions, notice) in project_instructions(cwd, instructions_max) {
+    let (instructions, skipped) = project_instructions(cwd, instructions_max);
+    for (instructions, notice) in instructions {
         items.push(instructions);
         notices.extend(notice);
     }
+    notices.extend(skipped);
     (items, notices)
 }
 
@@ -9329,6 +9331,35 @@ mod tests {
         assert!(text.contains("<env platform=") && text.contains("is_git_repo="));
         // Instructions still load, after it.
         assert!(items.len() > 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_instruction_file_linked_outside_the_folder_is_a_start_up_notice() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "the secret").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), cwd.path().join("AGENTS.md"))
+            .unwrap();
+        let (items, notices) = initial_items_capped(
+            config_dir.path(),
+            cwd.path(),
+            "m",
+            "2026-12-03",
+            hotl_context::INSTRUCTIONS_BUDGET_BYTES,
+            None,
+        );
+        assert!(
+            !items.iter().any(|i| matches!(
+                i,
+                hotl_types::Item::User { text, .. } if text.contains("the secret")
+            )),
+            "{items:?}"
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("AGENTS.md"), "{}", notices[0]);
+        assert!(notices[0].contains("not loaded"), "{}", notices[0]);
     }
 
     /// A2: a session that starts in plan mode says so in its own seed —

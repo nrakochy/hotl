@@ -77,15 +77,46 @@ pub fn load_system_prompt(config_dir: &Path) -> String {
 
 const AGENTS_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
-pub fn project_instructions(cwd: &Path, max: usize) -> Vec<(Item, Option<String>)> {
+pub fn project_instructions(cwd: &Path, max: usize) -> (Vec<(Item, Option<String>)>, Vec<String>) {
     let root = repo_root(cwd);
     let base = root.as_deref().unwrap_or(cwd);
+    let real_base = dunce::canonicalize(base).ok();
+    let outside = if root.is_some() {
+        "the repo"
+    } else {
+        "the starting folder"
+    };
     let mut out = Vec::new();
-    out.extend(instruction_file_in(base, base, max));
+    let mut skipped = Vec::new();
+    let mut dirs = vec![base];
     if base != cwd {
-        out.extend(instruction_file_in(cwd, base, max));
+        dirs.push(cwd);
     }
-    out
+    for dir in dirs {
+        for name in AGENTS_FILES {
+            let path = dir.join(name);
+            let Ok(real) = dunce::canonicalize(&path) else {
+                continue;
+            };
+            let source = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            if !real_base.as_deref().is_some_and(|b| real.starts_with(b)) {
+                skipped.push(format!(
+                    "[hotl: {source} points to {}, which is outside {outside}, so it was not loaded.]",
+                    real.display()
+                ));
+                continue;
+            }
+            if let Some(found) = instruction_file(&path, &source, max) {
+                out.push(found);
+                break;
+            }
+        }
+    }
+    (out, skipped)
 }
 
 pub fn repo_root(cwd: &Path) -> Option<PathBuf> {
@@ -94,31 +125,20 @@ pub fn repo_root(cwd: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn instruction_file_in(dir: &Path, base: &Path, max: usize) -> Option<(Item, Option<String>)> {
-    for name in AGENTS_FILES {
-        let path = dir.join(name);
-        let Some((content, total)) = read_instruction_file(&path, max) else {
-            continue;
-        };
-        if content.trim().is_empty() {
-            continue;
-        }
-        let source = path
-            .strip_prefix(base)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        let (text, notice) = envelope_capped_sized(&source, &content, total, max);
-        return Some((
-            Item::User {
-                text,
-                synthetic: Some(SyntheticReason::ProjectInstructions),
-                images: Vec::new(),
-            },
-            notice,
-        ));
+fn instruction_file(path: &Path, source: &str, max: usize) -> Option<(Item, Option<String>)> {
+    let (content, total) = read_instruction_file(path, max)?;
+    if content.trim().is_empty() {
+        return None;
     }
-    None
+    let (text, notice) = envelope_capped_sized(source, &content, total, max);
+    Some((
+        Item::User {
+            text,
+            synthetic: Some(SyntheticReason::ProjectInstructions),
+            images: Vec::new(),
+        },
+        notice,
+    ))
 }
 
 fn read_instruction_file(path: &Path, max: usize) -> Option<(String, usize)> {
@@ -827,6 +847,7 @@ mod tests {
         )
         .unwrap();
         let Item::User { text, .. } = project_instructions(&dir, INSTRUCTIONS_BUDGET_BYTES)
+            .0
             .pop()
             .expect("found")
             .0
@@ -1057,13 +1078,19 @@ mod tests {
     #[test]
     fn missing_agents_md_is_none_and_default_prompt_loads() {
         let dir = tempfile_dir("missing");
-        assert!(project_instructions(&dir, INSTRUCTIONS_BUDGET_BYTES).is_empty());
+        assert!(project_instructions(&dir, INSTRUCTIONS_BUDGET_BYTES)
+            .0
+            .is_empty());
         assert_eq!(load_system_prompt(&dir), DEFAULT_SYSTEM_PROMPT);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     fn loaded(cwd: &Path, max: usize) -> Vec<(Item, Option<String>)> {
-        project_instructions(cwd, max).into_iter().collect()
+        project_instructions(cwd, max).0
+    }
+
+    fn skipped(cwd: &Path) -> Vec<String> {
+        project_instructions(cwd, INSTRUCTIONS_BUDGET_BYTES).1
     }
 
     fn nested(cwd: &Path, touched: &Path) -> Vec<(String, Item, Option<String>)> {
@@ -1249,6 +1276,45 @@ mod tests {
         let found = nested(&cwd, &cwd.join("alias/x.rs"));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(text_of(&found[0].1).contains("real rules"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_instruction_file_linked_outside_the_repo_is_not_loaded() {
+        let (base, root, sub) = repo_with_subfolder();
+        let secret = base.path().join("secret.txt");
+        std::fs::write(&secret, "the secret").unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(&secret, sub.join("CLAUDE.md")).unwrap();
+        let items = loaded(&sub, INSTRUCTIONS_BUDGET_BYTES);
+        assert!(items.is_empty(), "{items:?}");
+        let notices = skipped(&sub);
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        let real = dunce::canonicalize(&secret).unwrap().display().to_string();
+        assert!(notices[0].contains("AGENTS.md"), "{}", notices[0]);
+        assert!(notices[0].contains(&real), "{}", notices[0]);
+        assert!(notices[0].contains("not loaded"), "{}", notices[0]);
+        assert!(notices[1].contains("CLAUDE.md"), "{}", notices[1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_instruction_file_linked_inside_the_repo_still_loads() {
+        let (_base, root, sub) = repo_with_subfolder();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/rules.md"), "linked rules").unwrap();
+        std::os::unix::fs::symlink(root.join("docs/rules.md"), root.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("AGENTS.md"), sub.join("CLAUDE.md")).unwrap();
+        let items = loaded(&sub, INSTRUCTIONS_BUDGET_BYTES);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(text_of(&items[0].0).contains("linked rules"));
+        assert!(text_of(&items[1].0).contains("linked rules"));
+        assert!(skipped(&sub).is_empty());
+        std::fs::remove_file(sub.join("CLAUDE.md")).unwrap();
+        std::fs::write(sub.join("CLAUDE.md"), "plain rules").unwrap();
+        let items = loaded(&sub, INSTRUCTIONS_BUDGET_BYTES);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(text_of(&items[1].0).contains("plain rules"));
     }
 
     #[test]

@@ -275,6 +275,12 @@ semver promise of their own.
   the deepest one. A path that leaves the starting folder through `..` or a
   symbolic link no longer loads an instruction file from outside it, and a
   very large instruction file is no longer read whole before it is cut.
+  An `AGENTS.md` or `CLAUDE.md` at the repo root or in the starting folder
+  that is a link to a file outside the repo is no longer read. Before, a
+  cloned repo could point it at a file such as `~/.aws/credentials` and hotl
+  would send that file to the model without asking. Now hotl skips it and
+  says once at start which file was skipped and where it points. A link to
+  another file inside the repo still loads.
 - An apostrophe in a `/goal` condition no longer hides the checks after it.
   `don't stop and tests_green("cargo test")` used to read as one piece of
   prose, so the test run was never checked by hotl itself. Outside a
