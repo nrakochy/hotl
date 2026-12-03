@@ -84,7 +84,9 @@ impl Client {
     }
 
     pub fn connect_command(cmd: tokio::process::Command) -> Result<Arc<Self>, String> {
+        let command = cmd.as_std().get_program().to_string_lossy().into_owned();
         let (child, pipes) = hotl_rpc::ChildStdio::spawn(cmd, STOP_GRACE)?;
+        hotl_types::debug_log::spawned("mcp.server", child.pid(), || command.clone());
         Ok(Self::start(pipes.stdout, pipes.stdin, Some(child)))
     }
 

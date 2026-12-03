@@ -20,8 +20,9 @@ semver promise of their own.
   environment values are never written, and secret values are masked.
   Files older than 14 days are removed when a new log opens, and
   `hotl doctor` says whether the log is on and where it goes.
-- The debug log records each request to the model and each retry, with how
-  long it took and why it was retried.
+- The debug log records each request to the model and each retry, and each
+  MCP server start, call and restart, with how long it took and why it was
+  retried or restarted.
 - `HOTL_TIMING=1` prints, on stderr when the run ends, how many milliseconds
   after start each start-up step finished, and how often `config.toml` was
   read, programs were started and the session log was synced to disk on the

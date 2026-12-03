@@ -318,6 +318,19 @@ impl McpTool {
                         ));
                     }
                     *n += 1;
+                    let n = *n;
+                    hotl_types::debug_log::record(
+                        hotl_types::debug_log::Kind::Retry,
+                        "mcp.restart",
+                        || hotl_types::debug_log::Fields {
+                            detail: Some(format!(
+                                "`{}` stopped ({}); starting it again, restart {n} of {MAX_RECONNECTS}",
+                                cfg.name,
+                                dead.last_error().unwrap_or_else(|| "no reason given".into())
+                            )),
+                            ..Default::default()
+                        },
+                    );
                 }
                 clients.insert(cfg.name.clone(), ClientSlot::default());
             }
@@ -325,7 +338,12 @@ impl McpTool {
         };
         let client = slot
             .get_or_try_init(|| async {
-                let client = (self.connector)(cfg.clone()).await?;
+                let clock = hotl_types::debug_log::clock();
+                let connected = (self.connector)(cfg.clone()).await;
+                hotl_types::debug_log::waited("mcp.connect", clock, connected.is_ok(), || {
+                    cfg.name.clone()
+                });
+                let client = connected?;
                 // The grant records the fingerprint the screen showed (H-07:
                 // shown value == recorded value, from one read). An unhashable
                 // binary refuses the grant (T2-7b), which is not fatal — the
@@ -384,7 +402,15 @@ impl McpTool {
             None => self.list(server_name, &client).await,
             Some(tool) => {
                 let arguments = input.get("arguments").cloned().unwrap_or(json!({}));
-                match client.call_tool_cancellable(tool, arguments, &cancel).await {
+                let clock = hotl_types::debug_log::clock();
+                let called = client.call_tool_cancellable(tool, arguments, &cancel).await;
+                hotl_types::debug_log::waited(
+                    "mcp.call",
+                    clock,
+                    matches!(called, Ok((_, false))),
+                    || format!("{server_name}/{tool}"),
+                );
+                match called {
                     Ok((text, is_error)) => {
                         let mut content = self.envelope(server_name, tool, &text);
                         // Our text, appended outside the envelope body: it must
@@ -404,7 +430,12 @@ impl McpTool {
     }
 
     async fn list(&self, server: &str, client: &Client) -> ToolOutcome {
-        match client.tool_listing().await {
+        let clock = hotl_types::debug_log::clock();
+        let listed = client.tool_listing().await;
+        hotl_types::debug_log::waited("mcp.call", clock, listed.is_ok(), || {
+            format!("{server}/tools/list")
+        });
+        match listed {
             Ok(listing) => {
                 ToolOutcome::ok(self.envelope(server, "tools/list", &listing_text(&listing)))
             }

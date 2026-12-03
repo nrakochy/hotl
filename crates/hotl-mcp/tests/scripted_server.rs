@@ -447,6 +447,57 @@ async fn a_crashed_server_is_reconnected_not_waited_on() {
 }
 
 #[tokio::test]
+async fn a_server_restart_is_logged_with_its_reason() {
+    use hotl_types::debug_log::{capture, captured, Kind};
+    assert!(capture());
+    let dir = tempfile::tempdir().unwrap();
+    let tool = one_shot_server_tool(dir.path());
+    let _ = tool.permission(&json!({"server": "docs", "tool": "echo"}));
+    let first = run(
+        &tool,
+        json!({"server":"docs","tool":"echo","arguments":{"msg":"a"}}),
+    )
+    .await;
+    assert!(!first.is_error, "{}", first.content);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        run(
+            &tool,
+            json!({"server":"docs","tool":"echo","arguments":{"msg":"b"}}),
+        ),
+    )
+    .await
+    .expect("must not wait out the 600s tools/call timeout");
+    assert!(second.content.contains("echo: b"), "{}", second.content);
+    let restarts = captured(Kind::Retry, "mcp.restart");
+    let detail = restarts
+        .iter()
+        .filter_map(|r| r["detail"].as_str())
+        .find(|d| {
+            d.starts_with("`docs` stopped (") && d.ends_with("); starting it again, restart 1 of 3")
+        })
+        .unwrap_or_else(|| panic!("{restarts:?}"));
+    assert!(!detail.contains("stopped ()"), "{detail}");
+    let connects = captured(Kind::Wait, "mcp.connect");
+    assert!(
+        connects
+            .iter()
+            .filter(|r| r["detail"] == "docs" && r["ok"] == true)
+            .count()
+            >= 2,
+        "{connects:?}"
+    );
+    let calls = captured(Kind::Wait, "mcp.call");
+    assert!(
+        calls
+            .iter()
+            .any(|r| r["detail"] == "docs/echo" && r["ok"] == true),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
 async fn eof_with_a_pending_request_fails_immediately_with_diagnostics() {
     // The other half of T2-13a: a request already in flight when the server dies.
     let dir = tempfile::tempdir().unwrap();
