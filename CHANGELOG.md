@@ -600,6 +600,9 @@ semver promise of their own.
 - A refusal from an OpenAI-compatible chat endpoint is now shown as the
   answer text and the turn stops as a refusal. Before this, the refusal text
   was dropped and the turn ended with an empty answer.
+- An older OpenAI-compatible server that refuses `max_completion_tokens` is
+  now asked once per session. Before this, every sample sent the new
+  spelling, got the 400 and was sent again with `max_tokens`.
 - New: `hotl_provider::bounded_index(raw, what)`, the one check every
   dialect uses to keep a block number the provider sends under
   `MAX_BLOCK_INDEX`.

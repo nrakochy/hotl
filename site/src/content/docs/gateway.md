@@ -65,7 +65,10 @@ One more gateway-specific knob: a gateway alias that hides the model version
 (`sol-fast` in front of a GPT-5.6) never passes the name gate for explicit
 prompt-cache breakpoints, so set `[provider] cache_breakpoints = true` to
 turn them on by hand; if the gateway rejects the cache fields hotl notices
-the 400 once, retries without them and stays off for the session. The same
+the 400 once, retries without them and stays off for the session. An older
+OpenAI-compatible server that refuses `max_completion_tokens` is handled the
+same way: hotl re-sends with `max_tokens` once and keeps that spelling for the
+session. The same
 rule reaches two more features: an alias hotl cannot find in its model
 catalog has no price and no capability row, so it gets no cache keep-alive
 and no `output_config.format` on `--json-schema` retries — the `max_cost_usd`

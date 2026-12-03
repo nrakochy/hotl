@@ -53,7 +53,7 @@ pub struct OpenAiCompatProvider {
 #[derive(Clone)]
 struct ChatDialect {
     url: String,
-    legacy_max_tokens: bool,
+    legacy: Arc<AtomicBool>,
     cache_breakpoints: Option<bool>,
     breakpoints_rejected: Arc<AtomicBool>,
     reasoning_rejected: Arc<AtomicBool>,
@@ -101,7 +101,7 @@ impl Dialect for ChatDialect {
 
     fn caps(&self, req: &SamplingRequest) -> ChatCaps {
         ChatCaps {
-            legacy: self.legacy_max_tokens,
+            legacy: self.legacy.load(Ordering::Relaxed),
             explicit: self.wants_explicit(req),
             reasoning: !self.reasoning_rejected.load(Ordering::Relaxed),
         }
@@ -124,6 +124,7 @@ impl Dialect for ChatDialect {
     ) -> Option<String> {
         if !caps.legacy && rejects_max_completion_tokens(err) {
             caps.legacy = true;
+            self.legacy.store(true, Ordering::Relaxed);
             return Some(
                 "endpoint predates max_completion_tokens — retrying with max_tokens".into(),
             );
@@ -159,7 +160,7 @@ impl OpenAiCompatProvider {
             transport: HttpTransport::new(key_source),
             dialect: Arc::new(ChatDialect {
                 url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
-                legacy_max_tokens: false,
+                legacy: Arc::new(AtomicBool::new(false)),
                 cache_breakpoints: None,
                 breakpoints_rejected: Arc::new(AtomicBool::new(false)),
                 reasoning_rejected: Arc::new(AtomicBool::new(false)),
@@ -179,8 +180,8 @@ impl OpenAiCompatProvider {
 
     /// Send `max_tokens` instead of `max_completion_tokens` from the first
     /// request, for an endpoint already known to be old.
-    pub fn legacy_max_tokens(mut self) -> Self {
-        Arc::make_mut(&mut self.dialect).legacy_max_tokens = true;
+    pub fn legacy_max_tokens(self) -> Self {
+        self.dialect.legacy.store(true, Ordering::Relaxed);
         self
     }
 
@@ -1448,6 +1449,23 @@ mod tests {
         assert!(bodies[0].contains("max_completion_tokens"));
         assert!(bodies[1].contains("\"max_tokens\""));
         assert!(!bodies[1].contains("max_completion_tokens"));
+    }
+
+    #[tokio::test]
+    async fn an_old_server_is_probed_once_per_process_not_once_per_sample() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double_bodies(vec![UNKNOWN_PARAM_400, SSE_OK, SSE_OK], seen.clone()).await;
+        let p = OpenAiCompatProvider::new(base, Arc::new(hotl_provider::key::StaticKey(None)));
+        for _ in 0..2 {
+            let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
+            assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+        }
+        let bodies = seen.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        assert!(bodies[0].contains("max_completion_tokens"));
+        assert!(bodies[1].contains("\"max_tokens\""));
+        assert!(bodies[2].contains("\"max_tokens\""));
+        assert!(!bodies[2].contains("max_completion_tokens"));
     }
 
     /// The one 400 whose fix is a different dialect gains the pointer to it
