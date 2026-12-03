@@ -164,6 +164,7 @@ else
     -v "$PWD":/src:ro \
     -v hotl-linux-check-target:/target \
     -v hotl-linux-check-registry:/usr/local/cargo/registry \
+    -e RUSTUP_TOOLCHAIN="$rust_version" \
     -w /src "$rust_image" \
     cargo check --workspace --locked --all-targets --target-dir /target
 fi
