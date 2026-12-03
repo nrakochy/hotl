@@ -5072,6 +5072,17 @@ fn read_as_flag(who: &str, arg: &str) -> String {
     )
 }
 
+fn unknown_argument(who: &str, other: &str) -> String {
+    if other.starts_with('-') && other.contains(' ') {
+        return read_as_flag(who, other);
+    }
+    if who == "hotl" {
+        format!("{who}: unknown argument `{other}` (try --help)")
+    } else {
+        format!("{who}: unknown argument `{other}`")
+    }
+}
+
 fn parse_args(args: Vec<String>) -> Result<Args, i32> {
     parse_args_as("hotl", args)
 }
@@ -5207,16 +5218,8 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
                     return Err(2);
                 }
             },
-            other if other.contains(' ') => {
-                eprintln!("{}", read_as_flag(who, other));
-                return Err(2);
-            }
             other => {
-                if who == "hotl" {
-                    eprintln!("{who}: unknown argument `{other}` (try --help)");
-                } else {
-                    eprintln!("{who}: unknown argument `{other}`");
-                }
+                eprintln!("{}", unknown_argument(who, other));
                 return Err(2);
             }
         }
@@ -13687,6 +13690,19 @@ mod headless_output_tests {
         let long = format!("- {}", "x".repeat(60));
         let shown: String = long.chars().take(40).collect();
         assert!(read_as_flag("hotl", &long).starts_with(&format!("hotl: \"{shown}…\" was read")));
+    }
+
+    #[test]
+    fn a_stray_word_with_a_space_is_an_unknown_argument_not_a_flag() {
+        assert_eq!(
+            unknown_argument("hotl", "second part"),
+            "hotl: unknown argument `second part` (try --help)"
+        );
+        assert!(unknown_argument("hotl", "- [ ] finish").contains("was read as a flag"));
+        assert_eq!(
+            unknown_argument("hotl", "--nope"),
+            "hotl: unknown argument `--nope` (try --help)"
+        );
     }
 
     #[test]
