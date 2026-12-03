@@ -42,8 +42,8 @@ real `hotl` at it with `ANTHROPIC_API_KEY=x HOTL_ANTHROPIC_BASE_URL=http://127.0
 and a throwaway `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`HOME`, in a detached tmux
 (`tmux -L x -f /dev/null new-session -d -x 80 -y 24 …`, then `capture-pane -p`). The
 terminal-level scenarios in `crates/hotl/tests/tmux_smoke.rs` do exactly that; they skip
-with a printed reason where tmux is absent, and `HOTL_TMUX_SMOKE=required` (the Linux CI
-leg) turns a skip into a failure, so run it that way to prove the smoke really ran.
+with a printed reason where tmux is absent, and `HOTL_TMUX_SMOKE=required` (set in the
+`harness`, `harness-variants` and `harness-macos` CI jobs) turns a skip into a failure, so run it that way to prove the smoke really ran.
 
 **The Rust version is pinned.** `rust-toolchain.toml` names the exact Rust release CI
 and rustup use. Nix ignores that file and takes rustc from `flake.lock`, so the two move

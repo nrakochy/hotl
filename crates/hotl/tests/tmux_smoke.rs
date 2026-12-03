@@ -2,8 +2,8 @@
 //! private tmux, pointed at the testkit's scripted Anthropic server. Each
 //! scenario is a script of keys and the rows it expects; a frame golden only
 //! where the strip is at rest. Skips with a reason where tmux is absent or
-//! cannot start — unless `HOTL_TMUX_SMOKE=required`, the Linux `harness` CI
-//! leg, where a skip is a failure.
+//! cannot start — unless `HOTL_TMUX_SMOKE=required`, where a skip is a
+//! failure.
 //!
 //! Serialized under both runners: nextest's `tmux` test group (one at a
 //! time, `.config/nextest.toml`) and this binary's own mutex for `cargo
