@@ -13,6 +13,7 @@ pub enum Match {
         start: usize,
         end: usize,
         exact: bool,
+        crlf: bool,
         /// How to rebase the replacement onto the file's indentation. `None`
         /// for an exact match — there is nothing to rebase.
         reindent: Option<Reindent>,
@@ -87,6 +88,7 @@ pub fn find(content: &str, old: &str) -> Match {
                 start,
                 end: start + old.len(),
                 exact: true,
+                crlf: false,
                 reindent: None, // exact: the file's own bytes, nothing to rebase
             };
         }
@@ -108,13 +110,8 @@ pub fn find(content: &str, old: &str) -> Match {
 /// the returned range covers the original (un-normalized) lines.
 fn find_lines(content: &str, old: &str, normalize: fn(&str) -> String) -> Match {
     let content_lines = lines_with_spans(content);
-    let mut old_raw: Vec<&str> = old.lines().collect();
-    let mut old_lines: Vec<String> = old_raw.iter().map(|l| normalize(l)).collect();
-    // A trailing newline in old_string is not an extra empty line to match.
-    if old.ends_with('\n') && old_lines.last().is_some_and(String::is_empty) {
-        old_lines.pop();
-        old_raw.pop();
-    }
+    let old_raw: Vec<&str> = old.lines().collect();
+    let old_lines: Vec<String> = old_raw.iter().map(|l| normalize(l)).collect();
     if old_lines.is_empty() || content_lines.len() < old_lines.len() {
         return Match::None;
     }
@@ -123,22 +120,29 @@ fn find_lines(content: &str, old: &str, normalize: fn(&str) -> String) -> Match 
         .iter()
         .map(|(text, ..)| normalize(text))
         .collect();
-    let mut found: Option<(usize, usize, Reindent)> = None;
+    let mut found: Option<(usize, usize, bool, Reindent)> = None;
     let mut count = 0usize;
     for window_start in 0..=(content_lines.len() - old_lines.len()) {
         if normalized[window_start..window_start + old_lines.len()] == old_lines[..] {
             count += 1;
             let window = &content_lines[window_start..window_start + old_lines.len()];
-            let (_, start, _) = window[0];
-            let (_, _, end) = window[window.len() - 1];
-            found = Some((start, end, indent_map(&old_raw, window)));
+            let (_, start, first_end, first_term_end) = window[0];
+            let (_, _, last_end, last_term_end) = window[window.len() - 1];
+            let end = if old.ends_with('\n') {
+                last_term_end
+            } else {
+                last_end
+            };
+            let crlf = first_term_end - first_end == 2;
+            found = Some((start, end, crlf, indent_map(&old_raw, window)));
         }
     }
     match (count, found) {
-        (1, Some((start, end, reindent))) => Match::Unique {
+        (1, Some((start, end, crlf, reindent))) => Match::Unique {
             start,
             end,
             exact: false,
+            crlf,
             reindent: Some(reindent),
         },
         (0, _) => Match::None,
@@ -150,7 +154,7 @@ fn find_lines(content: &str, old: &str, normalize: fn(&str) -> String) -> Match 
 /// record how the two spell that line's indentation. First spelling wins if a
 /// model indent maps to two different file indents inside one block — the
 /// block matched, so the disagreement is the model's, not the file's.
-fn indent_map(old_raw: &[&str], window: &[(&str, usize, usize)]) -> Reindent {
+fn indent_map(old_raw: &[&str], window: &[(&str, usize, usize, usize)]) -> Reindent {
     let mut map: Vec<(String, String)> = Vec::new();
     for (old_line, (content_line, ..)) in old_raw.iter().zip(window) {
         if old_line.trim().is_empty() || content_line.trim().is_empty() {
@@ -168,7 +172,6 @@ fn indent_map(old_raw: &[&str], window: &[(&str, usize, usize)]) -> Reindent {
     Reindent { map }
 }
 
-/// (line text, byte start, byte end) — end excludes the newline.
 pub fn nearest_line(content: &str, old: &str) -> Option<usize> {
     let file: Vec<String> = content.lines().map(collapse_ws).collect();
     let hits = |wanted: &str| -> Vec<usize> {
@@ -191,12 +194,15 @@ pub fn nearest_line(content: &str, old: &str) -> Option<usize> {
         .map(|h| h[0])
 }
 
-fn lines_with_spans(content: &str) -> Vec<(&str, usize, usize)> {
+fn lines_with_spans(content: &str) -> Vec<(&str, usize, usize, usize)> {
     let mut out = Vec::new();
     let mut offset = 0;
     for line in content.split_inclusive('\n') {
-        let text = line.trim_end_matches(['\n', '\r']);
-        out.push((text, offset, offset + text.len()));
+        let text = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        out.push((text, offset, offset + text.len(), offset + line.len()));
         offset += line.len();
     }
     out
@@ -335,6 +341,21 @@ mod tests {
         let (start, end, exact) = unique(content, "let x = 1;");
         assert!(!exact);
         assert_eq!(&content[start..end], "let x =\t1;");
+    }
+
+    #[test]
+    fn a_tolerant_match_ending_in_a_newline_covers_the_line_terminator() {
+        let content = "\ta();\n}\n";
+        let (start, end, exact) = unique(content, "    a();\n");
+        assert!(!exact);
+        assert_eq!(&content[start..end], "\ta();\n");
+    }
+
+    #[test]
+    fn a_trailing_blank_line_in_old_string_must_match_a_blank_line() {
+        let (start, end, _) = unique(" a\n\nb\n", "a\n\n");
+        assert_eq!(&" a\n\nb\n"[start..end], "a\n\n");
+        assert!(matches!(find(" a\nb\n", "a\n\n"), Match::None));
     }
 
     #[test]

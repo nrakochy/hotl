@@ -1070,15 +1070,30 @@ async fn edit_with_hook(
             start,
             end,
             exact,
+            crlf,
             reindent,
         } => {
             // A tolerant match fired *because* the model's whitespace differs
             // from the file's, so splicing `new_string` verbatim would install
             // the model's indentation over the file's.
-            let spliced = match &reindent {
+            let mut spliced = match &reindent {
                 Some(r) => crate::matcher::rebase_indent(new, r),
                 None => new.to_string(),
             };
+            if old.ends_with('\n') && end == content.len() && !content.ends_with('\n') {
+                let kept = spliced
+                    .strip_suffix("\r\n")
+                    .or_else(|| spliced.strip_suffix('\n'))
+                    .map(str::len);
+                if let Some(len) = kept {
+                    spliced.truncate(len);
+                }
+            }
+            if crlf {
+                spliced = spliced
+                    .replace("\r\n", "\n")
+                    .replace('\n', "\r\n");
+            }
             let updated = format!("{}{spliced}{}", &content[..start], &content[end..]);
             between();
             // INVARIANT: an edit either applies to exactly the bytes it matched
@@ -3569,6 +3584,60 @@ mod tests {
             "{}",
             ok.content
         );
+    }
+
+    async fn tolerant_edit(file: &str, old: &str, new: &str) -> String {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("f.rs"), file).unwrap();
+        let ok = done(
+            edit_in(
+                &root,
+                &[],
+                &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
+            )
+            .await,
+        );
+        assert!(!ok.is_error, "{}", ok.content);
+        assert!(
+            ok.content.contains("whitespace-tolerant match"),
+            "{}",
+            ok.content
+        );
+        std::fs::read_to_string(root.join("f.rs")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_with_trailing_newlines_adds_no_blank_line() {
+        assert_eq!(
+            tolerant_edit("\ta();\n}\n", "    a();\n", "    b();\n").await,
+            "\tb();\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_delete_removes_the_whole_line() {
+        assert_eq!(tolerant_edit("\ta();\n}\n", "    a();\n", "").await, "}\n");
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_at_end_of_file_keeps_the_missing_final_newline() {
+        assert_eq!(
+            tolerant_edit("x\n\ta();", "    a();\n", "    b();\n").await,
+            "x\n\tb();"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_keeps_crlf_line_endings() {
+        let out = tolerant_edit(
+            "\ta();\r\n\tb();\r\n",
+            "    a();\n    b();\n",
+            "    c();\n    d();\n",
+        )
+        .await;
+        assert_eq!(out, "\tc();\r\n\td();\r\n");
+        assert!(!out.contains("\r\r\n"));
+        assert_eq!(out.matches('\n').count(), out.matches("\r\n").count());
     }
 
     #[cfg(unix)]

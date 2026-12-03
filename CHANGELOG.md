@@ -173,6 +173,12 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- An `edit` whose text matched only after hotl allowed for different
+  indentation no longer leaves an extra blank line when the text ends in a
+  newline, and deleting a line that way now removes the whole line. A file
+  with Windows line endings (`\r\n`) keeps them on every line the edit writes,
+  and a file that did not end in a newline still does not. A blank line at
+  the end of `old_string` now has to match a blank line in the file.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
