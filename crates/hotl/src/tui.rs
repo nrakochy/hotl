@@ -1525,7 +1525,14 @@ fn run_external_editor(text: &str) -> Result<Option<String>, String> {
         .arg(format!("{editor} '{}'", path.display()))
         .status();
     let content = match status {
-        Ok(s) if s.success() => Ok(std::fs::read_to_string(&path).ok()),
+        Ok(s) if s.success() => Ok(std::fs::read_to_string(&path)
+            .inspect_err(|e| {
+                hotl_types::debug_log::ignored_error(
+                    "editor.draft",
+                    format_args!("{}: {e}", path.display()),
+                )
+            })
+            .ok()),
         // A non-zero exit is how `vi`'s `:cq` says "discard this" — an abort,
         // not a failure. Only a spawn failure means the editor never ran.
         Ok(_) => Ok(None),

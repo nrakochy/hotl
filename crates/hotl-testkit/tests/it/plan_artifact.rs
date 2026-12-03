@@ -304,3 +304,32 @@ async fn drain_turn(handle: &mut SessionHandle) {
         }
     }
 }
+
+#[tokio::test]
+async fn a_plan_artifact_that_cannot_be_written_is_in_the_debug_log() {
+    use hotl_types::debug_log::{capture, captured, Kind};
+    assert!(capture());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blocker = dir.path().join("plans-are-a-file-for-the-log-test");
+    std::fs::write(&blocker, "not a folder").expect("write");
+    let mut handle = session(
+        dir.path(),
+        Some(PlanFiles {
+            project: "proj1".into(),
+            dir: blocker.join("proj1"),
+            repo_mirror: None,
+        }),
+    );
+    handle
+        .set_plan_nodes(vec![todo("build", TodoStatus::Pending)], Vec::new())
+        .await;
+    await_todos(&mut handle).await;
+    let dropped = captured(Kind::IgnoredError, "plan.artifact");
+    assert!(
+        dropped.iter().any(|r| r["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("plans-are-a-file-for-the-log-test"))
+            && r["ok"] == false),
+        "{dropped:?}"
+    );
+}

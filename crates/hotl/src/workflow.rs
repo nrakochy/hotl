@@ -293,10 +293,15 @@ impl WorkflowTool {
             "error": outcome.result.as_ref().err().map(ToString::to_string),
             "phases": outcome.phases.iter().cloned().collect::<serde_json::Map<String, Value>>(),
         });
-        let _ = std::fs::write(
+        if let Err(e) = std::fs::write(
             &result_path,
             serde_json::to_string_pretty(&on_disk).unwrap_or_default(),
-        );
+        ) {
+            hotl_types::debug_log::ignored_error(
+                "workflow.result",
+                format_args!("{}: {e}", result_path.display()),
+            );
+        }
         let (started, _, failed, tokens, elapsed_ms, agent_notes) = {
             let s = lock(&summary);
             let (started, finished, failed) = s.counts();

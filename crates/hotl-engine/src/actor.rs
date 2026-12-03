@@ -932,9 +932,19 @@ impl SharedDeps {
             self.clock.now_ms(),
             state,
         );
-        let _ = crate::plan_state::write_artifact(&files.dir, &artifact);
+        if let Err(e) = crate::plan_state::write_artifact(&files.dir, &artifact) {
+            hotl_types::debug_log::ignored_error(
+                "plan.artifact",
+                format_args!("{}: {e}", files.dir.display()),
+            );
+        }
         if let Some(mirror) = files.repo_mirror.as_ref() {
-            let _ = crate::plan_state::mirror_markdown(mirror, &artifact);
+            if let Err(e) = crate::plan_state::mirror_markdown(mirror, &artifact) {
+                hotl_types::debug_log::ignored_error(
+                    "plan.mirror",
+                    format_args!("{}: {e}", mirror.display()),
+                );
+            }
         }
     }
 
