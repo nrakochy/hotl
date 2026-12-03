@@ -233,8 +233,6 @@ pub enum TranscriptItem {
         /// INVARIANT: `id == calls[0].id`. Per-id settle state is what makes
         /// the merged status (D4) computable out of order.
         calls: Vec<ToolCall>,
-        /// A spawn card's forwarded child calls (0039), rendered inside this
-        /// item's block.
         children: Vec<ChildCall>,
         /// The child's own words (0058 T2), tail-capped at
         /// [`CHILD_TEXT_CAP`]. Drill-in only, so outside the fingerprint

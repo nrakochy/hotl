@@ -1015,8 +1015,6 @@ async fn run_loop(
             needs_draw = true; // redraw-only: resize, mouse motion
             continue;
         };
-        // Decided before `update` consumes the msg; applied after the cmd
-        // queue drains at the top of the next iteration.
         let tick = matches!(msg, Msg::Tick);
         let defer = defers_draw(&msg);
         queue = update(&mut state, stamp_finished(msg)).into();

@@ -454,10 +454,6 @@ fn render_transcript(
     frame: &mut Frame,
     area: Rect,
 ) {
-    // Wrapping up front (rather than via `Paragraph::wrap`) is what keeps the
-    // scroll arithmetic honest: an item that overflows counts as the several
-    // rows it really occupies, so Follow still lands on the last one. A
-    // blank-line separator sits *between* items.
     let geometry = Geometry {
         width: area.width,
         density: state.density,
@@ -652,10 +648,6 @@ fn lay_out(
     let transcript = &state.transcript;
     let n = transcript.len();
     let mut from = from.min(n);
-    // Closed runs of settled cards collapse to one line each (0061 T6). This
-    // is a row-selection pass over rows already cached, so folding and
-    // unfolding costs nothing — the cached rows are identical either way,
-    // which is why `Geometry` deliberately does not carry `tools_expanded`.
     while from > 0 && foldable(&transcript[from - 1]) {
         from -= 1;
     }
@@ -863,7 +855,6 @@ pub(crate) fn fmt_elapsed(secs: u64) -> String {
     }
 }
 
-/// The rows one rollup occupies.
 fn rollup_lines(
     run: &[TranscriptItem],
     p: &Palette,

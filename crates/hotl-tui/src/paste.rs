@@ -94,8 +94,6 @@ pub fn classify(text: &str) -> PasteKind {
     if let Some((path, media_type)) = dropped_path(&normalized) {
         return PasteKind::Image { path, media_type };
     }
-    // `str::lines` ignores a trailing newline: "a\nb\n" is two lines of
-    // content, not three.
     let lines = normalized.lines().count();
     if lines >= 3 || normalized.len() > LONG_PASTE_BYTES {
         return PasteKind::Text {
