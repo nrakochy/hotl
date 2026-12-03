@@ -1588,6 +1588,20 @@ mod tests {
     }
 
     #[test]
+    fn an_in_stream_error_carries_the_request_id() {
+        let err = Assembler::with_request_id(Some("req-7"))
+            .handle(r#"{"error":{"code":429,"message":"slow down"}}"#)
+            .unwrap_err();
+        match &err {
+            ProviderError::Http { request_id, .. } => {
+                assert_eq!(request_id.as_deref(), Some("req-7"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(err.to_string().ends_with(" (request-id req-7)"), "{err}");
+    }
+
+    #[test]
     fn an_in_stream_error_object_is_an_http_error_with_its_status() {
         let cases = [
             (r#"{"error":{"code":429,"message":"slow down"}}"#, 429),
