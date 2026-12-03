@@ -1089,6 +1089,7 @@ pub(crate) async fn build_acp_with(
                 scaffold.clock.now_ms(),
                 &mut log,
                 &inherited,
+                resumed.as_ref().map_or("", |r| r.parent_id.as_str()),
                 no_worktree,
             )?,
             (None, None) => None,
@@ -2714,6 +2715,7 @@ async fn run_session(
                 scaffold.clock.now_ms(),
                 &mut log,
                 &inherited,
+                lineage.as_ref().map_or("", |l| l.parent_id.as_str()),
                 no_worktree,
             ) {
                 Ok(o) => o,
@@ -4163,6 +4165,7 @@ fn reopen_worktree(
     now_ms: u64,
     log: &mut SessionLog,
     inherited: &(String, String),
+    previous: &str,
     no_worktree: bool,
 ) -> Result<Option<OpenedWorktree>, String> {
     use hotl_store::worktree::{list_session_worktrees, Reopened, SessionWorktree};
@@ -4220,7 +4223,7 @@ fn reopen_worktree(
         (how == Reopened::RecreatedFromBranch).then_some(branch.as_str()),
     );
     Ok(Some(OpenedWorktree {
-        lease: wt.lease(&log.session_id)?,
+        lease: wt.lease_after(&log.session_id, previous)?,
         note,
     }))
 }
@@ -11990,7 +11993,7 @@ mod worktree_session_tests {
         );
         drop(first);
         let mut child = log_in(store.path());
-        let again = reopen_worktree(repo.path(), 3, &mut child, &inherited, false)
+        let again = reopen_worktree(repo.path(), 3, &mut child, &inherited, "", false)
             .unwrap()
             .expect("reopened");
         assert_eq!(again.lease.path().display().to_string(), inherited.0);
@@ -12009,6 +12012,57 @@ mod worktree_session_tests {
             "fix-auth",
             "copied forward"
         );
+    }
+
+    #[test]
+    fn reloading_a_worktree_session_in_its_own_process_takes_the_lock_over() {
+        let Some(repo) = repo() else { return };
+        let store = tempfile::tempdir().unwrap();
+        let mut log = log_in(store.path());
+        let first = open_worktree(
+            repo.path(),
+            2,
+            &mut log,
+            &WorktreeArg::Named("reload".into()),
+        )
+        .unwrap();
+        let inherited = (
+            first.lease.path().display().to_string(),
+            "reload".to_string(),
+        );
+        let mut stranger = log_in(store.path());
+        let err = reopen_worktree(
+            repo.path(),
+            3,
+            &mut stranger,
+            &inherited,
+            "01JUNRELATED",
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("is in use by session"), "{err}");
+        let mut child = log_in(store.path());
+        let again = reopen_worktree(
+            repo.path(),
+            4,
+            &mut child,
+            &inherited,
+            &log.session_id,
+            false,
+        )
+        .unwrap()
+        .expect("reopened");
+        drop(first);
+        assert_eq!(
+            list_session_worktrees(repo.path())[0]
+                .lock
+                .as_ref()
+                .unwrap()
+                .session_id,
+            child.session_id
+        );
+        drop(again);
+        assert!(list_session_worktrees(repo.path())[0].lock.is_none());
     }
 
     #[test]
@@ -12033,7 +12087,7 @@ mod worktree_session_tests {
         drop(first);
         std::fs::remove_dir_all(&inherited.0).unwrap();
         let mut child = log_in(store.path());
-        let again = reopen_worktree(repo.path(), 3, &mut child, &inherited, false)
+        let again = reopen_worktree(repo.path(), 3, &mut child, &inherited, "", false)
             .unwrap()
             .unwrap();
         assert!(
@@ -12057,11 +12111,11 @@ mod worktree_session_tests {
         git(repo.path(), &["worktree", "prune"]).unwrap();
         git(repo.path(), &["branch", "-D", "gone"]).unwrap();
         let mut child = log_in(store.path());
-        let err = reopen_worktree(repo.path(), 3, &mut child, &inherited, false).unwrap_err();
+        let err = reopen_worktree(repo.path(), 3, &mut child, &inherited, "", false).unwrap_err();
         assert!(err.contains("--no-worktree"), "{err}");
         assert!(err.contains("gone"), "{err}");
         // `--no-worktree` writes the tombstone and roots nowhere.
-        let none = reopen_worktree(repo.path(), 4, &mut child, &inherited, true).unwrap();
+        let none = reopen_worktree(repo.path(), 4, &mut child, &inherited, "", true).unwrap();
         assert!(none.is_none());
         assert_eq!(
             hotl_store::session_worktree(child.path()),
@@ -12097,13 +12151,13 @@ mod worktree_session_tests {
         )
         .unwrap();
         let mut child = log_in(store.path());
-        let err = reopen_worktree(repo.path(), 3, &mut child, &inherited, false).unwrap_err();
+        let err = reopen_worktree(repo.path(), 3, &mut child, &inherited, "", false).unwrap_err();
         assert!(err.contains("already open"), "{err}");
         assert!(err.contains(&sleeper.id().to_string()), "{err}");
         let _ = sleeper.kill();
         let _ = sleeper.wait();
         // Dead now: the stale lock is not an owner.
-        let again = reopen_worktree(repo.path(), 4, &mut child, &inherited, false).unwrap();
+        let again = reopen_worktree(repo.path(), 4, &mut child, &inherited, "", false).unwrap();
         assert!(again.is_some());
         // The same branch a second time from `-w` is refused by git itself.
         let mut other = log_in(store.path());

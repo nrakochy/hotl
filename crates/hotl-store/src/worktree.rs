@@ -417,6 +417,14 @@ impl SessionWorktree {
         })
     }
 
+    pub fn lease_after(self, session_id: &str, previous: &str) -> Result<Leased, String> {
+        self.lock_after(session_id, Some(previous))?;
+        Ok(Leased {
+            wt: self,
+            session_id: session_id.to_string(),
+        })
+    }
+
     /// `git -C <workspace> worktree add -b <branch> <path> HEAD` — the local
     /// `HEAD`, never a remote ref. A branch that already exists and is free is
     /// reused (`worktree add <path> <branch>`), which is what resume relies on.
@@ -540,12 +548,19 @@ impl SessionWorktree {
     /// `git worktree lock --reason "hotl <id> pid <pid>"`: the ownership
     /// record `hotl gc` reads.
     pub fn lock(&self, session_id: &str) -> Result<(), String> {
+        self.lock_after(session_id, None)
+    }
+
+    fn lock_after(&self, session_id: &str, previous: Option<&str>) -> Result<(), String> {
         let me = std::process::id();
         let path_s = self.path.display().to_string();
         match self.held() {
             Held::Free => {}
             Held::Hotl(lock) if self.is_mine(&lock, session_id) => return Ok(()),
-            Held::Hotl(lock) if lock.kind != LockKind::Kept && !lock_is_live(&lock) => {
+            Held::Hotl(lock)
+                if (lock.kind != LockKind::Kept && !lock_is_live(&lock))
+                    || previous.is_some_and(|p| self.is_mine(&lock, p)) =>
+            {
                 let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
             }
             other => return Err(self.refusal(other)),
@@ -2065,6 +2080,28 @@ mod owner_tests {
                 std::process::id()
             )
         );
+    }
+
+    #[test]
+    fn the_session_being_resumed_in_this_process_hands_its_lock_over() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let wt = SessionWorktree::open(root, "reload").unwrap();
+        let old = wt.clone().lease("01JA").unwrap();
+        let err = wt.clone().lease_after("01JC", "01JB").unwrap_err();
+        assert!(err.contains("in use by session 01JA"), "{err}");
+        let new = wt.clone().lease_after("01JB", "01JA").unwrap();
+        assert_eq!(
+            raw_reason(root, wt.path()),
+            Some(lock_reason("01JB", std::process::id()))
+        );
+        drop(old);
+        assert_eq!(
+            raw_reason(root, wt.path()),
+            Some(lock_reason("01JB", std::process::id()))
+        );
+        drop(new);
+        assert_eq!(raw_reason(root, wt.path()), None);
     }
 
     #[test]

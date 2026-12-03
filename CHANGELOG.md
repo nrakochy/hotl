@@ -327,8 +327,10 @@ semver promise of their own.
   worktree another running session holds is refused with `worktree <path> is
   in use by session <id> (pid <n>)` instead of taking the lock away, a lock
   whose process is gone is taken over, and a lock hotl did not write is left
-  alone with a message saying how to unlock it. Exiting no longer unlocks a
-  lock that another session took in the meantime.
+  alone with a message saying how to unlock it. `/reload`, or an editor
+  loading or forking the session it has open, hands the lock from the open
+  session to the new one. Exiting no longer unlocks a lock that another
+  session took in the meantime.
 - Sub-agent worktrees now say whose they are. A running sub-agent's worktree
   is locked with its session and is never offered by `hotl gc`; once its
   process is gone, `hotl gc` asks with `left by a sub-agent of session <id>,

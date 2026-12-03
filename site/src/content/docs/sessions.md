@@ -143,7 +143,9 @@ Rules worth knowing:
   session <id> (pid <n>)`), takes over a lock whose process is gone, and
   never touches a lock it did not write (`worktree <path> is locked by
   something other than hotl (<reason>); unlock it with git worktree
-  unlock`). Exiting unlocks only a lock that still names this session.
+  unlock`). `/reload`, or an editor loading or forking the session it has
+  open, passes the lock from that session to the new one. Exiting unlocks
+  only a lock that still names this session.
 - **Resume reopens it.** `hotl -r` on a worktree session relocks and roots
   there; a directory you deleted is recreated from its branch; a branch you
   deleted refuses, and `--no-worktree` resumes in the main checkout and
