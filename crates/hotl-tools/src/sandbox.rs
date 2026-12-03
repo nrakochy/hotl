@@ -1073,7 +1073,7 @@ const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
     "HOTL_SCRUB_ENV_STRICT",
 ];
 
-const PASSED_BY_DEFAULT: &[&str] = &["SSH_AUTH_SOCK"];
+const PASSED_BY_DEFAULT: &[&str] = &["SSH_AUTH_SOCK", "XAUTHORITY"];
 
 fn looks_secret(name: &str, value: &str) -> bool {
     value.len() >= 8 && hotl_types::sanitize::names_a_secret(name)
@@ -2128,12 +2128,13 @@ mod env_tests {
             ("SHORT_KEY", "abc"),
             ("PATH", "/usr/bin:/bin"),
             ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
+            ("XAUTHORITY", "/run/user/1000/xauth_abc"),
         ]);
         let names = names_to_scrub(&env, None, strict(None), &[]);
         for hidden in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN"] {
             assert!(names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
         }
-        for kept in ["SHORT_KEY", "PATH", "SSH_AUTH_SOCK"] {
+        for kept in ["SHORT_KEY", "PATH", "SSH_AUTH_SOCK", "XAUTHORITY"] {
             assert!(!names.iter().any(|n| n == kept), "{kept}: {names:?}");
         }
         let old_default = names_to_scrub(&env, None, strict(Some("0")), &[]);

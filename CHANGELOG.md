@@ -1535,8 +1535,8 @@ semver promise of their own.
   `cargo publish` and `npm publish` until you list the name under
   `[sandbox] pass_env = ["GITHUB_TOKEN"]`. Start-up names what was hidden,
   never the values, and `hotl doctor` lists it. Provider keys are removed
-  even when listed. `SSH_AUTH_SOCK` is kept. `HOTL_SCRUB_ENV_STRICT=0` goes
-  back to the old behaviour for one run.
+  even when listed. `SSH_AUTH_SOCK` and `XAUTHORITY` are kept.
+  `HOTL_SCRUB_ENV_STRICT=0` goes back to the old behaviour for one run.
 
 - Shell commands can no longer read more credential files: `~/.config/gh`,
   `~/.config/op`, `~/.gnupg/private-keys-v1.d`, `~/.git-credentials`,

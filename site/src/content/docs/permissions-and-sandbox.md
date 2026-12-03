@@ -283,7 +283,7 @@ The floor is real on both platforms, but they are not equivalent, and the differ
 Child processes used to inherit hotl's whole environment, so `ANTHROPIC_API_KEY` or `GITHUB_TOKEN` was one `env` away from any auto-approved `bash` call. Now two kinds of variable are removed from every child — `bash`, `grep`'s ripgrep, post-edit checks, your shell hooks and MCP servers alike:
 
 - **Provider keys** (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_ADMIN_KEY`, `OPENAI_API_KEY`, `HOTL_API_KEY_HELPER`). Always.
-- **Anything that looks secret**: a name containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`, with a value of at least 8 characters. `SSH_AUTH_SOCK` is kept, so `git push` over SSH works.
+- **Anything that looks secret**: a name containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`, with a value of at least 8 characters. `SSH_AUTH_SOCK` is kept, so `git push` over SSH works, and `XAUTHORITY` is kept, so a window program started from `bash` on Linux still opens. The test goes by name, so a variable that only holds a path can be hidden too when its name contains one of those words (`GNOME_KEYRING_CONTROL`, `CARGO_PKG_AUTHORS`); list it under `[sandbox] pass_env` if a command needs it.
 
 At start-up hotl names what it hid, once, and never the values:
 
