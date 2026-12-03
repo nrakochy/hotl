@@ -12,6 +12,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -503,13 +505,98 @@ pub fn binary_hash(command: &str) -> String {
 
 /// SHA-256 of a file's contents, or `unavailable:<err>` if it can't be read.
 fn file_hash(path: &Path) -> String {
-    let read = |path: &Path| -> std::io::Result<String> {
-        let mut file = std::fs::File::open(path)?;
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher)?;
-        Ok(format!("sha256:{:x}", hasher.finalize()))
+    static REMEMBERED: OnceLock<Remembered> = OnceLock::new();
+    remembered_hash(
+        REMEMBERED.get_or_init(Remembered::default),
+        path,
+        SETTLE,
+        read_hash,
+    )
+}
+
+const SETTLE: Duration = Duration::from_secs(2);
+
+type Remembered = Mutex<HashMap<PathBuf, (Stamp, String)>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    device: u64,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(unix)]
+            inode: meta.ino(),
+            #[cfg(unix)]
+            device: meta.dev(),
+        })
+    }
+
+    fn settled_by(&self, moment: SystemTime) -> bool {
+        #[cfg(unix)]
+        let changed_settled = u64::try_from(self.changed.0)
+            .ok()
+            .zip(u32::try_from(self.changed.1).ok())
+            .and_then(|(secs, nanos)| UNIX_EPOCH.checked_add(Duration::new(secs, nanos)))
+            .is_some_and(|changed| changed <= moment);
+        #[cfg(not(unix))]
+        let changed_settled = true;
+        changed_settled && self.modified.is_some_and(|modified| modified <= moment)
+    }
+}
+
+fn read_hash(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("sha256:{:x}", hasher.finalize()))
+}
+
+fn remembered_hash(
+    table: &Remembered,
+    path: &Path,
+    settle: Duration,
+    read: impl Fn(&Path) -> std::io::Result<String>,
+) -> String {
+    let started = SystemTime::now();
+    let before = Stamp::of(path);
+    if let Some(before) = &before {
+        let table = table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((stamp, hash)) = table.get(path) {
+            if stamp == before {
+                return hash.clone();
+            }
+        }
+    }
+    let hash = match read(path) {
+        Ok(hash) => hash,
+        Err(e) => return format!("unavailable:{e}"),
     };
-    read(path).unwrap_or_else(|e| format!("unavailable:{e}"))
+    let settled = started
+        .checked_sub(settle)
+        .is_some_and(|moment| before.as_ref().is_some_and(|b| b.settled_by(moment)));
+    if let Some(before) = before.filter(|b| settled && Stamp::of(path).as_ref() == Some(b)) {
+        table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf(), (before, hash.clone()));
+    }
+    hash
 }
 
 fn resolve(command: &str) -> PathBuf {
@@ -959,6 +1046,81 @@ mod tests {
         store.record("docs", &fp).unwrap();
         let listed: Vec<_> = store.entries().map(|(n, _)| n.to_string()).collect();
         assert_eq!(listed, vec!["docs".to_string()]);
+    }
+
+    fn counted(reads: &std::sync::atomic::AtomicUsize, path: &Path) -> std::io::Result<String> {
+        reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        read_hash(path)
+    }
+
+    #[test]
+    fn an_unchanged_file_is_hashed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("server");
+        std::fs::write(&bin, b"#!/bin/sh\necho hi").unwrap();
+        let table = Remembered::default();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let first = remembered_hash(&table, &bin, Duration::ZERO, |p| counted(&reads, p));
+        let second = remembered_hash(&table, &bin, Duration::ZERO, |p| counted(&reads, p));
+        assert!(first.starts_with("sha256:"), "{first}");
+        assert_eq!(first, second);
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_rewritten_file_is_hashed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("server");
+        std::fs::write(&bin, b"v1").unwrap();
+        let table = Remembered::default();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let first = remembered_hash(&table, &bin, Duration::ZERO, |p| counted(&reads, p));
+        std::fs::write(&bin, b"version two").unwrap();
+        let second = remembered_hash(&table, &bin, Duration::ZERO, |p| counted(&reads, p));
+        assert_ne!(first, second);
+        assert_eq!(second, read_hash(&bin).unwrap());
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_same_size_same_mtime_overwrite_is_caught_by_change_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("server");
+        let earlier = SystemTime::now() - Duration::from_secs(3600);
+        let set_mtime = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(earlier)
+                .unwrap();
+        };
+        std::fs::write(&bin, b"good").unwrap();
+        set_mtime(&bin);
+        let table = Remembered::default();
+        let first = remembered_hash(&table, &bin, Duration::ZERO, read_hash);
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&bin, b"evil").unwrap();
+        set_mtime(&bin);
+        let meta = std::fs::metadata(&bin).unwrap();
+        assert_eq!(meta.len(), 4);
+        assert_eq!(meta.modified().unwrap(), earlier);
+        let second = remembered_hash(&table, &bin, Duration::ZERO, read_hash);
+        assert_ne!(first, second, "an in-place overwrite must be hashed again");
+        assert_eq!(second, read_hash(&bin).unwrap());
+    }
+
+    #[test]
+    fn a_file_written_moments_ago_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("server");
+        std::fs::write(&bin, b"fresh").unwrap();
+        let table = Remembered::default();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        remembered_hash(&table, &bin, SETTLE, |p| counted(&reads, p));
+        remembered_hash(&table, &bin, SETTLE, |p| counted(&reads, p));
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
