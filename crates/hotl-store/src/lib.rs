@@ -2330,7 +2330,7 @@ mod tests {
 
     #[test]
     fn append_all_bytes_equal_the_same_appends_one_by_one() {
-        let masker = || Masker::empty().with_value("HOTL_APPEND_ALL_TOKEN", "tok-append-all-1234");
+        let masker = || Masker::empty().with_value("APPEND_ALL_TOKEN", "tok-append-all-1234");
         let mut payloads = seed_payloads();
         payloads.push(EntryPayload::Rename {
             name: "has tok-append-all-1234 inside".into(),
