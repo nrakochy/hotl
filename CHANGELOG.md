@@ -133,6 +133,11 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- Opening `$EDITOR` with `Ctrl-G` or `:e` no longer stops a running turn.
+  The model's reply keeps arriving while you type, and the console shows
+  all of it when the editor closes. The console also stops reading keys
+  before the editor starts, so the editor no longer loses its first key
+  presses.
 - hotl no longer stops responding while it makes, merges back or removes a
   sub-agent's or workflow agent's git worktree: that work now runs beside
   the console, and Esc cancels a `spawn` that is still waiting for its

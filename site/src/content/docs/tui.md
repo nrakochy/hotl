@@ -612,4 +612,4 @@ In headless (`-p`) or JSON mode there is no one to ask, so the question resolves
 
 ## The `$EDITOR` escape hatch
 
-`Ctrl-G` (any mode) or `:e` (normal mode) suspends the console and opens the current input in `$EDITOR` (falls back to `vi`). Save and quit to bring the text back into the input; quit without saving to leave it unchanged. (`Ctrl-E` used to do this; it is end-of-line now, as in readline.)
+`Ctrl-G` (any mode) or `:e` (normal mode) suspends the console and opens the current input in `$EDITOR` (falls back to `vi`). Save and quit to bring the text back into the input; quit without saving to leave it unchanged. A turn that is running keeps running while the editor is open, and nothing times out because of it; the console shows everything that arrived meanwhile when you come back. Every key you press goes to the editor, none to the console. (`Ctrl-E` used to do this; it is end-of-line now, as in readline.)

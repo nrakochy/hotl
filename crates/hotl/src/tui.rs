@@ -6,8 +6,8 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -72,8 +72,8 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     let first_palette =
         crate::theme_switch::first_run(config_path.as_deref(), &crate::agent::data_dir());
 
-    let suspended = Arc::new(AtomicBool::new(false));
-    let mut keys = spawn_key_reader(suspended.clone());
+    let keys_gate = Arc::new(KeyGate::default());
+    let mut keys = spawn_key_reader(keys_gate.clone());
     // Armed before the screen is taken: a signal or panic between here and
     // the guard's `Drop` must not strand the terminal in raw mode.
     crate::term::restore_on_panic();
@@ -178,7 +178,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         &mut client,
         &mut reader,
         keys,
-        &suspended,
+        &keys_gate,
         state,
         palette,
         settings.theme,
@@ -734,7 +734,7 @@ async fn run_loop(
     client: &mut Client,
     reader: &mut ServerReader,
     mut keys: mpsc::Receiver<Event>,
-    suspended: &AtomicBool,
+    keys_gate: &Arc<KeyGate>,
     mut state: State,
     mut palette: Palette,
     mut theme: hotl_theme::ThemeConfig,
@@ -859,9 +859,41 @@ async fn run_loop(
                     }
                 }
                 Cmd::OpenEditor(text) => {
-                    let content = suspended_editor(guard, suspended, &text);
-                    queue.extend(update(&mut state, Msg::EditorDone(content)));
-                    needs_draw = true;
+                    let mut screen = Console {
+                        guard,
+                        palette: &palette,
+                        cache: &mut cache,
+                    };
+                    let (cmds, closed) = edit_outside(
+                        &mut screen,
+                        keys_gate,
+                        &mut state,
+                        reader,
+                        move || run_external_editor(&text),
+                        |m| {
+                            client.note_server_msg(&m);
+                            let msg = translate(
+                                m,
+                                &mut prompt_ids,
+                                &mut steer_ids,
+                                &mut model_ids,
+                                &mut remember_ids,
+                                &mut shell_note_ids,
+                            );
+                            if matches!(msg, Some(Msg::PromptResult { .. })) {
+                                client.clear_questions();
+                            }
+                            msg
+                        },
+                    )
+                    .await?;
+                    if closed {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "the session server closed the connection",
+                        ));
+                    }
+                    queue.extend(cmds);
                 }
                 // The client-side half of `/reload`. The engine half is a wire
                 // request `exec_wire_cmd` already sent; these are the settings
@@ -1467,46 +1499,168 @@ fn abandon_shell(
     *current = None;
 }
 
-/// Crossterm events read on a plain thread (no event-stream feature needed);
-/// `suspended` parks it while `$EDITOR` owns the terminal.
-fn spawn_key_reader(suspended: Arc<AtomicBool>) -> mpsc::Receiver<Event> {
+const KEY_READER_STOP: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct KeyGate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    hold: bool,
+    held: bool,
+    gone: bool,
+}
+
+impl KeyGate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self, limit: Duration) -> bool {
+        let mut s = self.lock();
+        s.hold = true;
+        let (s, _) = self
+            .changed
+            .wait_timeout_while(s, limit, |s| !s.held && !s.gone)
+            .unwrap_or_else(PoisonError::into_inner);
+        s.held || s.gone
+    }
+
+    fn start(&self) {
+        self.lock().hold = false;
+        self.changed.notify_all();
+    }
+
+    fn wait_while_held(&self) {
+        let mut s = self.lock();
+        if !s.hold {
+            return;
+        }
+        s.held = true;
+        self.changed.notify_all();
+        let mut s = self
+            .changed
+            .wait_while(s, |s| s.hold)
+            .unwrap_or_else(PoisonError::into_inner);
+        s.held = false;
+    }
+
+    fn leave(&self) {
+        self.lock().gone = true;
+        self.changed.notify_all();
+    }
+}
+
+fn spawn_key_reader(gate: Arc<KeyGate>) -> mpsc::Receiver<Event> {
+    read_keys(gate, crossterm::event::poll, crossterm::event::read)
+}
+
+fn read_keys(
+    gate: Arc<KeyGate>,
+    mut poll: impl FnMut(Duration) -> io::Result<bool> + Send + 'static,
+    mut read: impl FnMut() -> io::Result<Event> + Send + 'static,
+) -> mpsc::Receiver<Event> {
     let (tx, rx) = mpsc::channel(64);
-    std::thread::spawn(move || loop {
-        if suspended.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        match crossterm::event::poll(Duration::from_millis(100)) {
-            Ok(true) => match crossterm::event::read() {
-                Ok(ev) => {
-                    if tx.blocking_send(ev).is_err() {
-                        return;
+    std::thread::spawn(move || {
+        loop {
+            gate.wait_while_held();
+            match poll(Duration::from_millis(100)) {
+                Ok(true) => match read() {
+                    Ok(ev) => {
+                        if tx.blocking_send(ev).is_err() {
+                            break;
+                        }
                     }
-                }
-                Err(_) => return,
-            },
-            Ok(false) => {}
-            Err(_) => return,
+                    Err(_) => break,
+                },
+                Ok(false) => {}
+                Err(_) => break,
+            }
         }
+        gate.leave();
     });
     rx
 }
 
-fn suspended_editor(
-    guard: &mut TerminalGuard,
-    suspended: &AtomicBool,
-    text: &str,
-) -> Result<Option<String>, String> {
-    suspended.store(true, Ordering::Relaxed);
-    guard.suspend();
-    let content = run_external_editor(text);
-    guard.resume();
-    suspended.store(false, Ordering::Relaxed);
-    content
+trait Screen {
+    fn suspend(&mut self);
+    fn resume(&mut self);
+    fn draw(&mut self, state: &State) -> io::Result<()>;
 }
 
-/// Blocking is fine — the TUI is suspended.
-///
+struct Console<'a> {
+    guard: &'a mut TerminalGuard,
+    palette: &'a Palette,
+    cache: &'a mut TranscriptCache,
+}
+
+impl Screen for Console<'_> {
+    fn suspend(&mut self) {
+        self.guard.suspend();
+    }
+
+    fn resume(&mut self) {
+        self.guard.resume();
+    }
+
+    fn draw(&mut self, state: &State) -> io::Result<()> {
+        let (palette, cache) = (self.palette, &mut *self.cache);
+        self.guard
+            .terminal
+            .draw(|f| view(state, palette, cache, f))
+            .map(|_| ())
+    }
+}
+
+async fn edit_outside<R: tokio::io::AsyncRead + Unpin>(
+    screen: &mut impl Screen,
+    keys: &Arc<KeyGate>,
+    state: &mut State,
+    reader: &mut FrameReader<R>,
+    editor: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    mut to_msg: impl FnMut(ServerMsg) -> Option<Msg>,
+) -> io::Result<(VecDeque<Cmd>, bool)> {
+    let gate = keys.clone();
+    let stopped = tokio::task::spawn_blocking(move || gate.stop(KEY_READER_STOP))
+        .await
+        .unwrap_or(false);
+    if !stopped {
+        hotl_types::debug_log::note("editor.keys", || {
+            format!(
+                "the key reader did not stop within {} s",
+                KEY_READER_STOP.as_secs()
+            )
+        });
+    }
+    screen.suspend();
+    let mut run = tokio::task::spawn_blocking(editor);
+    let mut queue = VecDeque::new();
+    let mut closed = false;
+    let content = loop {
+        tokio::select! {
+            out = &mut run => {
+                break out.unwrap_or_else(|e| Err(format!("the editor stopped: {e}")));
+            }
+            m = read_server_msg(reader), if !closed => match m {
+                Some(m) => {
+                    if let Some(msg) = to_msg(m) {
+                        queue.extend(update(state, stamp_finished(msg)));
+                    }
+                }
+                None => closed = true,
+            },
+        }
+    };
+    screen.resume();
+    keys.start();
+    queue.extend(update(state, Msg::EditorDone(content)));
+    screen.draw(state)?;
+    Ok((queue, closed))
+}
+
 /// `Ok(None)` is "nothing changed": the file came back identical, or the editor
 /// was aborted. `Err` is "the editor never ran", and the two used to be
 /// indistinguishable — both collapsed to `None`, so on a box with no POSIX
@@ -2231,9 +2385,12 @@ mod tests {
         resolve_mouse, resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource,
         WHEEL_ROWS,
     };
+    use super::{translate, FrameReader, Phase, ServerMsg};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use hotl_tui::app::{update, Msg, State};
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::time::Duration;
     use std::time::SystemTime;
 
     use hotl_tui::paste::{ImageAttachment, PromptPayload};
@@ -3275,5 +3432,247 @@ mod tests {
     #[test]
     fn stamping_leaves_other_messages_alone() {
         assert!(matches!(stamp_finished(Msg::Tick), Msg::Tick));
+    }
+
+    #[derive(Default)]
+    struct FakeScreen {
+        log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+        suspended: bool,
+        draws_while_suspended: usize,
+    }
+
+    impl super::Screen for FakeScreen {
+        fn suspend(&mut self) {
+            self.suspended = true;
+            self.log.lock().unwrap().push("suspend");
+        }
+
+        fn resume(&mut self) {
+            self.suspended = false;
+            self.log.lock().unwrap().push("resume");
+        }
+
+        fn draw(&mut self, _: &hotl_tui::app::State) -> std::io::Result<()> {
+            if self.suspended {
+                self.draws_while_suspended += 1;
+            }
+            self.log.lock().unwrap().push("draw");
+            Ok(())
+        }
+    }
+
+    fn scripted_turn(words: usize, prompt_id: u64) -> Vec<String> {
+        let mut lines: Vec<String> = (0..words)
+            .map(|i| {
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "_hotl/session/update",
+                    "params": {"sessionId": "s", "update": {"type": "text_delta", "text": format!("w{i} ")}},
+                })
+                .to_string()
+            })
+            .collect();
+        lines.push(
+            serde_json::json!({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
+                .to_string(),
+        );
+        lines
+    }
+
+    fn play(
+        mut engine: tokio::io::DuplexStream,
+        lines: Vec<String>,
+        all_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> tokio::task::JoinHandle<tokio::io::DuplexStream> {
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            for line in lines {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                engine.write_all(line.as_bytes()).await.unwrap();
+                engine.write_all(b"\n").await.unwrap();
+            }
+            all_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+            engine
+        })
+    }
+
+    fn assistant_text(state: &hotl_tui::app::State) -> String {
+        state
+            .transcript
+            .iter()
+            .filter_map(|i| match i {
+                hotl_tui::app::TranscriptItem::Assistant { text } => {
+                    Some(text.as_str().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn to_msg(prompt_ids: &mut VecDeque<u64>) -> impl FnMut(ServerMsg) -> Option<Msg> + '_ {
+        move |m| {
+            translate(
+                m,
+                prompt_ids,
+                &mut VecDeque::new(),
+                &mut VecDeque::new(),
+                &mut VecDeque::new(),
+                &mut VecDeque::new(),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn the_engine_keeps_streaming_while_the_editor_is_open() {
+        let (engine, near) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(near);
+        let all_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let words = 20;
+        let player = play(engine, scripted_turn(words, 7), all_sent.clone());
+        let sent_when_closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = sent_when_closed.clone();
+        let sent = all_sent.clone();
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let mut prompt_ids = VecDeque::from([7]);
+        let gate = std::sync::Arc::new(super::KeyGate::default());
+        gate.leave();
+        let (_cmds, closed) = tokio::time::timeout(
+            Duration::from_secs(10),
+            super::edit_outside(
+                &mut FakeScreen::default(),
+                &gate,
+                &mut state,
+                &mut reader,
+                move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    seen.store(
+                        sent.load(std::sync::atomic::Ordering::SeqCst),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                    Ok(None)
+                },
+                to_msg(&mut prompt_ids),
+            ),
+        )
+        .await
+        .expect("the editor wait finished")
+        .unwrap();
+        assert!(!closed);
+        assert!(
+            sent_when_closed.load(std::sync::atomic::Ordering::SeqCst),
+            "the turn's frames were still waiting when the editor closed"
+        );
+        let expected: String = (0..words).map(|i| format!("w{i} ")).collect();
+        assert_eq!(assistant_text(&state), expected);
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(prompt_ids.is_empty());
+        drop(player);
+    }
+
+    #[tokio::test]
+    async fn the_key_reader_is_stopped_before_the_editor_starts() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let in_poll = std::sync::Arc::new(AtomicBool::new(false));
+        let gate = std::sync::Arc::new(super::KeyGate::default());
+        let (p, busy) = (polls.clone(), in_poll.clone());
+        let _keys = super::read_keys(
+            gate.clone(),
+            move |wait| {
+                busy.store(true, Ordering::SeqCst);
+                p.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(wait);
+                busy.store(false, Ordering::SeqCst);
+                Ok(false)
+            },
+            || Err(std::io::Error::other("no input in this test")),
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let (_engine, near) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(near);
+        let reading_at_start = std::sync::Arc::new(AtomicBool::new(true));
+        let polled_during = std::sync::Arc::new(AtomicBool::new(true));
+        let (at_start, during) = (reading_at_start.clone(), polled_during.clone());
+        let (p, busy) = (polls.clone(), in_poll.clone());
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let mut prompt_ids = VecDeque::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            super::edit_outside(
+                &mut FakeScreen::default(),
+                &gate,
+                &mut state,
+                &mut reader,
+                move || {
+                    at_start.store(busy.load(Ordering::SeqCst), Ordering::SeqCst);
+                    let before = p.load(Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(400));
+                    during.store(p.load(Ordering::SeqCst) != before, Ordering::SeqCst);
+                    Ok(None)
+                },
+                to_msg(&mut prompt_ids),
+            ),
+        )
+        .await
+        .expect("the editor wait finished")
+        .unwrap();
+        assert!(
+            !reading_at_start.load(Ordering::SeqCst),
+            "the key reader was still waiting for a key when the editor started"
+        );
+        assert!(
+            !polled_during.load(Ordering::SeqCst),
+            "the key reader read the terminal while the editor had it"
+        );
+        let after = polls.load(Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while polls.load(Ordering::SeqCst) == after {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the key reader did not start again"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn no_frame_is_drawn_while_the_editor_owns_the_screen() {
+        let (engine, near) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(near);
+        let all_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let player = play(engine, scripted_turn(10, 3), all_sent);
+        let mut screen = FakeScreen::default();
+        let log = screen.log.clone();
+        let at_editor = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = at_editor.clone();
+        let editor_log = log.clone();
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let mut prompt_ids = VecDeque::from([3]);
+        let gate = std::sync::Arc::new(super::KeyGate::default());
+        gate.leave();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            super::edit_outside(
+                &mut screen,
+                &gate,
+                &mut state,
+                &mut reader,
+                move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    *seen.lock().unwrap() = editor_log.lock().unwrap().clone();
+                    Ok(Some("edited".into()))
+                },
+                to_msg(&mut prompt_ids),
+            ),
+        )
+        .await
+        .expect("the editor wait finished")
+        .unwrap();
+        assert_eq!(*at_editor.lock().unwrap(), ["suspend"]);
+        assert_eq!(*log.lock().unwrap(), ["suspend", "resume", "draw"]);
+        assert_eq!(screen.draws_while_suspended, 0);
+        assert!(!assistant_text(&state).is_empty());
+        assert_eq!(state.editor.text(), "edited");
+        drop(player);
     }
 }
