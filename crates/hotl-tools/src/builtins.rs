@@ -3333,6 +3333,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_of_exactly_limit_lines_with_no_final_newline_prints_no_notice() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("three.txt"), "one\ntwo\nthree").unwrap();
+        let out = read_at(&root, json!({"path": "three.txt", "limit": 3})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("three"), "{}", out.content);
+        assert!(!out.content.contains("[truncated"), "{}", out.content);
+        assert!(!out.content.contains("offset="), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn read_refuses_a_utf16_file() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "hello\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(root.join("wide.txt"), &bytes).unwrap();
+        let out = read_at(&root, json!({"path": "wide.txt"})).await;
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("is a binary file"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn read_shows_a_file_whose_only_zero_byte_is_past_the_first_8kb() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let mut bytes = "line\n".repeat(2000).into_bytes();
+        bytes.push(0);
+        bytes.extend_from_slice(b"\nend\n");
+        std::fs::write(root.join("late.txt"), &bytes).unwrap();
+        let out = read_at(&root, json!({"path": "late.txt", "limit": 3})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("line"), "{}", out.content);
+    }
+
+    #[tokio::test]
     async fn read_refuses_a_binary_file() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let mut bytes = b"PK\x03\x04header".to_vec();
@@ -3813,29 +3849,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_write_over_an_existing_file_keeps_its_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let (_o, root, _home) = fsguard::tests::fixture();
-        let p = root.join("run.sh");
-        std::fs::write(&p, "#!/bin/sh\necho old\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = done(
-            write_in(
-                &root,
-                &[],
-                &json!({"path": "run.sh", "content": "#!/bin/sh\necho new\n"}),
-            )
-            .await,
-        );
-        assert!(!out.is_error, "{}", out.content);
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
-            0o755
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn a_write_leaves_a_second_hard_link_with_the_old_bytes() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let p = root.join("notes.txt");
@@ -3876,6 +3889,29 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
             0o444
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_over_an_existing_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let p = root.join("run.sh");
+        std::fs::write(&p, "#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "run.sh", "content": "#!/bin/sh\necho new\n"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+            0o755
         );
     }
 
@@ -4119,6 +4155,36 @@ mod tests {
         assert_eq!(out, "\tc();\r\n\td();\r\n");
         assert!(!out.contains("\r\r\n"));
         assert_eq!(out.matches('\n').count(), out.matches("\r\n").count());
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_can_add_more_lines_than_it_matched() {
+        assert_eq!(
+            tolerant_edit(
+                "\ta();\n}\n",
+                "    a();\n",
+                "    a();\n    b();\n    c();\n"
+            )
+            .await,
+            "\ta();\n\tb();\n\tc();\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_whose_new_text_already_holds_crlf_is_not_doubled() {
+        let out = tolerant_edit("\ta();\r\n}\r\n", "    a();\n", "    b();\r\n").await;
+        assert_eq!(out, "\tb();\r\n}\r\n");
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_on_mixed_endings_follows_the_first_matched_line() {
+        let out = tolerant_edit(
+            "\ta();\r\n\tb();\n}\n",
+            "    a();\n    b();\n",
+            "    c();\n    d();\n",
+        )
+        .await;
+        assert_eq!(out, "\tc();\r\n\td();\r\n}\n");
     }
 
     async fn failed_edit(file: &[u8], old: &str, new: &str) -> (String, bool) {
