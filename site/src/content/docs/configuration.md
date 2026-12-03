@@ -1098,9 +1098,11 @@ loops](../sessions/#unattended-loops-cron) for the cron shape.
 **`--plan`** promises the run changes no files, and checks it. Before the
 prompt is sent, hotl notes every path `git status` lists, with its status
 letters, size and modified time. When the run ends, a path counts as changed
-if it is new to that list or any of the three differ. A file that was already
-edited or untracked before the run does not count unless the run changed it
-again, and the `hotl-plan.md` copy that `[plan] repo_dir` asks for never
+if it is new to that list or any of the three differ, and also if it was on
+the list before and is gone from it after: the run deleted an untracked file,
+or put back an edited file and so threw away its edits. A file that was
+already edited or untracked before the run does not count unless the run
+changed it again, and the `hotl-plan.md` copy that `[plan] repo_dir` asks for never
 counts. Changed files print `hotl: plan mode changed files: a, b` on stderr
 and the run exits `3`. Outside a git repository there is nothing to compare,
 so stderr says `hotl: not a git repository — cannot verify that plan mode

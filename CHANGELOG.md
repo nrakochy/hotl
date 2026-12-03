@@ -401,7 +401,8 @@ semver promise of their own.
 - `hotl -p --plan` no longer exits 3 because files were already changed or
   untracked before the run. It notes what `git status` lists before the
   prompt and blames the run only for files that are new to that list or
-  whose status, size or modified time changed. The plan copy that
+  whose status, size or modified time changed, or that the run took off
+  the list by deleting them or throwing away their edits. The plan copy that
   `[plan] repo_dir` writes never counts.
 - `hotl --resume <session> -p "…"` now runs the model the session was
   switched to with `/model`, as the console does. When this machine cannot

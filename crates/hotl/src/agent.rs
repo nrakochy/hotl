@@ -2083,25 +2083,36 @@ fn plan_tree(workspace: &std::path::Path) -> Option<PlanTree> {
 fn plan_changed_paths(check: &PlanCheck) -> Option<Vec<String>> {
     let after = plan_tree(&check.workspace)?;
     let before = check.before.as_ref().map(|t| &t.paths);
-    let mirror = check
-        .mirror
-        .as_ref()
-        .map(|m| dunce::canonicalize(m).unwrap_or_else(|_| m.clone()));
-    let is_mirror = |path: &str| {
-        mirror.as_ref().is_some_and(|m| {
-            let p = after.top.join(path);
-            dunce::canonicalize(&p).unwrap_or(p) == *m
+    let settled = |p: &std::path::Path| {
+        dunce::canonicalize(p).unwrap_or_else(|_| match (p.parent(), p.file_name()) {
+            (Some(dir), Some(name)) => dunce::canonicalize(dir)
+                .map(|d| d.join(name))
+                .unwrap_or_else(|_| p.to_path_buf()),
+            _ => p.to_path_buf(),
         })
     };
-    Some(
-        after
-            .paths
-            .iter()
-            .filter(|(path, now)| before.and_then(|b| b.get(*path)) != Some(*now))
-            .filter(|(path, _)| !is_mirror(path))
-            .map(|(path, _)| path.clone())
-            .collect(),
-    )
+    let mirror = check.mirror.as_deref().map(settled);
+    let is_mirror = |path: &str| {
+        mirror
+            .as_ref()
+            .is_some_and(|m| settled(&after.top.join(path)) == *m)
+    };
+    let changed = after
+        .paths
+        .iter()
+        .filter(|(path, now)| before.and_then(|b| b.get(*path)) != Some(*now))
+        .map(|(path, _)| path);
+    let gone = before
+        .into_iter()
+        .flat_map(|b| b.keys())
+        .filter(|path| !after.paths.contains_key(*path));
+    let mut paths: Vec<String> = changed
+        .chain(gone)
+        .filter(|path| !is_mirror(path))
+        .cloned()
+        .collect();
+    paths.sort();
+    Some(paths)
 }
 
 fn plan_exit_code(check: &PlanCheck) -> i32 {
@@ -9926,6 +9937,26 @@ mod tests {
         std::fs::write(&mirror, "- [ ] step one").unwrap();
         assert_eq!(plan_changed_paths(&check), Some(Vec::new()));
         assert_eq!(plan_exit_code(&check), 0);
+    }
+
+    #[test]
+    fn plan_check_reports_a_dirty_file_the_run_removed_or_restored() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        std::fs::write(repo.path().join("a.txt"), "the user's edit").unwrap();
+        std::fs::write(repo.path().join("notes.txt"), "untracked before").unwrap();
+        let mirror = repo.path().join("hotl-plan.md");
+        std::fs::write(&mirror, "- [ ] old plan").unwrap();
+        let check = PlanCheck::before(repo.path(), Some(mirror.clone()));
+        std::fs::write(repo.path().join("a.txt"), "x").unwrap();
+        std::fs::remove_file(repo.path().join("notes.txt")).unwrap();
+        std::fs::remove_file(&mirror).unwrap();
+        assert_eq!(
+            plan_changed_paths(&check),
+            Some(vec!["a.txt".to_string(), "notes.txt".to_string()])
+        );
+        assert_eq!(plan_exit_code(&check), 3);
     }
 
     #[test]
