@@ -8,6 +8,15 @@ semver promise of their own.
 
 ### Fixed
 
+- `Esc` during a fold can no longer leave the session log and the history in
+  memory telling two different stories. Before this, a stop that landed
+  while the fold's entry was being written could leave the entry on disk
+  while the session went on with the old history, so a resume saw a
+  different conversation from the one that ran. Now `Esc` stops a fold only
+  while the `pre_compact` hook or the summary is still running; once the
+  entry is being written, the fold finishes and then the turn stops. A
+  `/compact` you started yourself now stops on `Esc` too, with the notice
+  `compaction stopped`, where before it ran to the end.
 - A `/model` switch made while a turn is running now waits for that turn to
   end. Before this, a fold or a clear in the middle of a long turn counted as
   the end, so the rest of the turn could jump to the new model, use the wrong

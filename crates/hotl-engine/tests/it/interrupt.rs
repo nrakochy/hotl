@@ -241,3 +241,261 @@ async fn actor_exits_once_the_handle_drops() {
         .expect("actor task never exited after the handle dropped");
     assert!(closed.is_none(), "no events expected, just channel close");
 }
+
+struct GatedDigest {
+    main: Arc<ScriptedProvider>,
+    digest: Arc<ScriptedProvider>,
+    open: Arc<tokio::sync::Notify>,
+}
+
+impl Provider for GatedDigest {
+    fn stream(
+        &self,
+        req: SamplingRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        use futures_util::StreamExt;
+        if req.system.contains("compress") {
+            let open = Arc::clone(&self.open);
+            let inner = self.digest.stream(req);
+            Box::pin(
+                futures_util::stream::once(async move { open.notified().await })
+                    .filter_map(|()| std::future::ready(None))
+                    .chain(inner),
+            )
+        } else {
+            self.main.stream(req)
+        }
+    }
+}
+
+struct HungPreCompact;
+
+impl hotl_engine::hooks::Hooks for HungPreCompact {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn pre_compact<'a>(
+        &'a self,
+        _actor: &'a str,
+        _info: &'a hotl_engine::hooks::CompactInfo,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreCompactDecision> {
+        Box::pin(std::future::pending())
+    }
+}
+
+fn seed_item(text: &str) -> hotl_types::Item {
+    hotl_types::Item::User {
+        text: text.into(),
+        synthetic: None,
+        images: Vec::new(),
+    }
+}
+
+fn long_history() -> Vec<hotl_types::Item> {
+    vec![
+        seed_item("first"),
+        seed_item(&"y".repeat(2_600)),
+        hotl_types::Item::Assistant {
+            blocks: vec![json!({"type": "text", "text": "listed"})],
+            model: None,
+        },
+        seed_item("second"),
+        hotl_types::Item::Assistant {
+            blocks: vec![json!({"type": "text", "text": "noted"})],
+            model: None,
+        },
+    ]
+}
+
+struct FoldSession {
+    handle: SessionHandle,
+    log_path: std::path::PathBuf,
+    pause_acks: Arc<std::sync::atomic::AtomicBool>,
+    _dir: tempfile::TempDir,
+}
+
+fn fold_session(
+    provider: Arc<dyn Provider>,
+    hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
+) -> FoldSession {
+    let config = EngineConfig {
+        model: "test-model".into(),
+        context_window: 1_000,
+        keep_results_turns: 0,
+        max_turns: 10,
+        compaction_reset: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let initial_items = long_history();
+    for item in &initial_items {
+        log.append(&hotl_types::EntryPayload::Item { item: item.clone() }, 0)
+            .expect("seed append");
+    }
+    let log_path = log.path().to_path_buf();
+    let pause_acks = log.pause_ack_handle();
+    let handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider,
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks,
+        initial_items,
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    FoldSession {
+        handle,
+        log_path,
+        pause_acks,
+        _dir: dir,
+    }
+}
+
+async fn next_fold_event(s: &mut FoldSession) -> EngineEvent {
+    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
+        .await
+        .expect("event timeout")
+        .expect("event channel closed")
+}
+
+fn compaction_entries(log_path: &std::path::Path) -> usize {
+    std::fs::read_to_string(log_path)
+        .expect("read log")
+        .lines()
+        .filter_map(|l| serde_json::from_str::<hotl_types::Entry>(l).ok())
+        .filter(|e| matches!(e.payload, hotl_types::EntryPayload::Compaction { .. }))
+        .count()
+}
+
+fn live_items(s: &FoldSession) -> Vec<hotl_types::Item> {
+    s.handle
+        .head()
+        .borrow()
+        .snapshot()
+        .durable
+        .iter()
+        .map(|i| (**i).clone())
+        .collect()
+}
+
+fn replayed_items(s: &FoldSession) -> Vec<hotl_types::Item> {
+    hotl_store::replay(&s.log_path).expect("replay").items
+}
+
+#[tokio::test]
+async fn esc_while_the_fold_entry_is_being_written_keeps_log_and_head_in_step() {
+    let open = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(GatedDigest {
+        main: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "must never be reached",
+        )])),
+        digest: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "GOAL: keep going",
+        )])),
+        open: Arc::clone(&open),
+    });
+    let mut s = fold_session(provider, None);
+    s.handle.prompt("third".into()).await;
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::Compacting { .. }
+    ) {}
+    s.pause_acks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    open.notify_one();
+    while compaction_entries(&s.log_path) == 0 {
+        tokio::task::yield_now().await;
+    }
+    s.handle.interrupt();
+    s.pause_acks
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let outcome = loop {
+        if let EngineEvent::TurnDone { outcome, .. } = next_fold_event(&mut s).await {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(compaction_entries(&s.log_path), 1);
+    assert_eq!(replayed_items(&s), live_items(&s));
+}
+
+#[tokio::test]
+async fn esc_during_summarize_writes_no_fold_entry() {
+    let provider = Arc::new(GatedDigest {
+        main: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "must never be reached",
+        )])),
+        digest: Arc::new(ScriptedProvider::new(Vec::new())),
+        open: Arc::new(tokio::sync::Notify::new()),
+    });
+    let mut s = fold_session(provider, None);
+    s.handle.prompt("third".into()).await;
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::Compacting { .. }
+    ) {}
+    s.handle.interrupt();
+    let outcome = loop {
+        if let EngineEvent::TurnDone { outcome, .. } = next_fold_event(&mut s).await {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(compaction_entries(&s.log_path), 0);
+    assert_eq!(replayed_items(&s), live_items(&s));
+}
+
+#[tokio::test]
+async fn a_hung_pre_compact_hook_ends_on_esc() {
+    let digest = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "GOAL: keep going",
+    )]));
+    let provider = Arc::new(GatedDigest {
+        main: Arc::new(ScriptedProvider::new(Vec::new())),
+        digest: Arc::clone(&digest),
+        open: Arc::new(tokio::sync::Notify::new()),
+    });
+    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact)));
+    assert_eq!(
+        s.handle.fold(None).await,
+        Some(hotl_engine::FoldAdmission::Started)
+    );
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::Compacting { .. }
+    ) {}
+    s.handle.interrupt();
+    match next_fold_event(&mut s).await {
+        EngineEvent::FoldSkipped { reason } => assert_eq!(reason, "compaction stopped"),
+        other => panic!("expected the fold to stop, got {other:?}"),
+    }
+    assert_eq!(digest.request_count(), 0, "no summarize after the stop");
+    assert_eq!(compaction_entries(&s.log_path), 0);
+    assert_eq!(replayed_items(&s), live_items(&s));
+}

@@ -459,10 +459,27 @@ pub async fn call_pre_compact(
     hooks: &Arc<dyn Hooks>,
     actor: &str,
     info: &CompactInfo,
+    cancel: &CancellationToken,
 ) -> PreCompactDecision {
-    tokio::time::timeout(HOOK_CALL_TIMEOUT, hooks.pre_compact(actor, info))
-        .await
-        .unwrap_or_default()
+    bounded(
+        hooks.pre_compact(actor, info),
+        cancel,
+        PreCompactDecision::default(),
+    )
+    .await
+}
+
+pub async fn bounded<T>(
+    fut: impl std::future::Future<Output = T>,
+    cancel: &CancellationToken,
+    fallback: T,
+) -> T {
+    let answer = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => None,
+        answer = tokio::time::timeout(HOOK_CALL_TIMEOUT, fut) => answer.ok(),
+    };
+    answer.unwrap_or(fallback)
 }
 
 /// Await [`Hooks::post_compact`] under [`HOOK_CALL_TIMEOUT`]; a timeout is a
@@ -1032,9 +1049,61 @@ mod tests {
             focus: None,
         };
         assert_eq!(
-            call_pre_compact(&hooks, ACTOR_MAIN, &info).await,
+            call_pre_compact(&hooks, ACTOR_MAIN, &info, &CancellationToken::new()).await,
             PreCompactDecision::default()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_fold_does_not_wait_out_the_pre_compact_hook() {
+        struct Pinner;
+        impl Hooks for Pinner {
+            fn pre_tool<'a>(
+                &'a self,
+                _actor: &'a str,
+                _n: &'a str,
+                _i: &'a Value,
+            ) -> BoxFuture<'a, PreToolDecision> {
+                Box::pin(std::future::ready(PreToolDecision::Continue))
+            }
+            fn post_tool<'a>(
+                &'a self,
+                _actor: &'a str,
+                _n: &'a str,
+                _r: &'a str,
+            ) -> BoxFuture<'a, Option<String>> {
+                Box::pin(std::future::ready(None))
+            }
+            fn pre_compact<'a>(
+                &'a self,
+                _actor: &'a str,
+                _info: &'a CompactInfo,
+            ) -> BoxFuture<'a, PreCompactDecision> {
+                Box::pin(async {
+                    std::future::pending::<()>().await;
+                    PreCompactDecision {
+                        pins: vec!["t1".into()],
+                    }
+                })
+            }
+        }
+        let hooks: Arc<dyn Hooks> = Arc::new(Pinner);
+        let info = CompactInfo {
+            folded_ids: vec!["t1".into()],
+            kept_from: 3,
+            estimate_pct: 82,
+            focus: None,
+        };
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        let call = call_pre_compact(&hooks, ACTOR_MAIN, &info, &cancel);
+        let stop = async {
+            tokio::task::yield_now().await;
+            cancel.cancel();
+        };
+        let (decision, ()) = tokio::join!(call, stop);
+        assert_eq!(decision, PreCompactDecision::default());
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     /// A `PreCompact` hook pins, never vetoes, so the merge is a union — and

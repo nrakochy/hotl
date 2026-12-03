@@ -49,6 +49,8 @@ const MAX_COMPACT_STREAK: u32 = 2;
 /// INVARIANT: the actor's command loop stalls for at most this long on a fold.
 /// Enforced by `a_hung_inline_summarize_degrades_instead_of_wedging`.
 const COMPACT_SUMMARIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+const FOLD_STOPPED: &str = "compaction stopped";
 /// The goal evaluator's output is two short lines; the bound is generous.
 const GOAL_EVAL_MAX_TOKENS: u32 = 300;
 const GOAL_EVAL_ATTEMPTS: u32 = 2;
@@ -1647,6 +1649,7 @@ pub(crate) async fn run(
                         focus.as_deref(),
                         &events,
                         &mut carry_usage,
+                        &current_turn,
                     )
                     .await;
                 }
@@ -2240,6 +2243,7 @@ pub(crate) struct Folded {
 /// `carry_usage`, billed by the next `TurnDone`), `FoldSkipped` when there is
 /// nothing to fold. No streak accounting — a fold with nothing between it
 /// and the last one is the human's call.
+#[allow(clippy::too_many_arguments)]
 async fn fold_now(
     shared: &Arc<SharedDeps>,
     log: &mut SessionLog,
@@ -2248,8 +2252,10 @@ async fn fold_now(
     focus: Option<&str>,
     events: &mpsc::Sender<EngineEvent>,
     carry_usage: &mut TokenUsage,
+    current_turn: &Arc<Mutex<CancellationToken>>,
 ) {
-    match compact(shared, log, head, pipeline, None, events, focus).await {
+    let cancel = install_turn_token(current_turn);
+    match compact(shared, log, head, pipeline, None, events, focus, &cancel).await {
         Ok(folded) => {
             *carry_usage += folded.usage;
             let _ = events
@@ -2987,12 +2993,20 @@ async fn try_compact(
     let compacted = if *compact_streak > MAX_COMPACT_STREAK {
         *unrecoverable = true;
         Err("context window exhausted — compaction can no longer make room".into())
+    } else if cancel.is_cancelled() {
+        return Some(Outcome::Cancelled);
     } else {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Some(Outcome::Cancelled),
-            compacted = compact(shared, log, head, pipeline, spec, events, focus.as_deref()) => compacted,
-        }
+        compact(
+            shared,
+            log,
+            head,
+            pipeline,
+            spec,
+            events,
+            focus.as_deref(),
+            &cancel,
+        )
+        .await
     };
     match compacted {
         Ok(f) => {
@@ -3011,6 +3025,7 @@ async fn try_compact(
             respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
             None // still running: same logical turn continues
         }
+        Err(message) if message == FOLD_STOPPED => Some(Outcome::Cancelled),
         Err(message) => Some(Outcome::Error { message }),
     }
 }
@@ -3118,6 +3133,7 @@ async fn end_turn(
             req.focus.as_deref(),
             events,
             carry_usage,
+            current_turn,
         )
         .await;
     }
@@ -3714,6 +3730,7 @@ async fn annotate(
 /// instantly; otherwise the summarize runs inline in the actor (no turn is
 /// in flight, and admission blocking during that call is the serialization
 /// working as designed).
+#[allow(clippy::too_many_arguments)]
 async fn compact(
     shared: &SharedDeps,
     log: &mut SessionLog,
@@ -3722,6 +3739,7 @@ async fn compact(
     spec: Option<crate::SpecDigest>,
     events: &mpsc::Sender<EngineEvent>,
     focus: Option<&str>,
+    cancel: &CancellationToken,
 ) -> Result<Folded, String> {
     // Drain-before-BUILD-and-mint (commit-protocol.md §conflict table, the
     // Abort arm's steps 3→5). Both halves are load-bearing and fail
@@ -3747,7 +3765,10 @@ async fn compact(
                     prefix_end: spec.prefix_end,
                     kept_from: spec.kept_from,
                 };
-                let pins = pre_compact_pins(shared, head, &plan, None).await;
+                let pins = pre_compact_pins(shared, head, &plan, None, cancel).await;
+                if cancel.is_cancelled() {
+                    return Err(FOLD_STOPPED.into());
+                }
                 let digest = vec![compaction::digest_item(&spec.text)];
                 let payload = EntryPayload::Compaction {
                     digest: digest.clone(),
@@ -3798,14 +3819,21 @@ async fn compact(
         .await;
     let snapshot = Arc::clone(head.items());
     let folded = &snapshot[plan.prefix_end..plan.kept_from];
-    let pins = pre_compact_pins(shared, head, &plan, focus).await;
+    let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
+    if cancel.is_cancelled() {
+        return Err(FOLD_STOPPED.into());
+    }
     // Timeout or two failed attempts: the floor digest keeps the session moving
     // rather than ending the turn on housekeeping.
-    let (summary, fold_usage) = summarize_bounded(
-        summarize(shared, folded, Some(events), focus),
-        COMPACT_SUMMARIZE_TIMEOUT,
-    )
-    .await;
+    let Some((summary, fold_usage)) = cancel
+        .run_until_cancelled(summarize_bounded(
+            summarize(shared, folded, Some(events), focus),
+            COMPACT_SUMMARIZE_TIMEOUT,
+        ))
+        .await
+    else {
+        return Err(FOLD_STOPPED.into());
+    };
     // `text` is the digest body the `PostCompact` hook reads; the floor
     // digest has no summary to hand it, so it hands the empty string.
     let (digest, degraded, text) = match summary {
@@ -3842,6 +3870,7 @@ async fn pre_compact_pins(
     head: &Head,
     plan: &compaction::Plan,
     focus: Option<&str>,
+    cancel: &CancellationToken,
 ) -> Vec<String> {
     crate::hooks::hook_gate!(
         shared.hooks,
@@ -3866,7 +3895,9 @@ async fn pre_compact_pins(
                 .min(100)) as u8,
                 focus: focus.map(str::to_owned),
             };
-            crate::hooks::call_pre_compact(hooks, crate::hooks::ACTOR_MAIN, &info).await.pins
+            crate::hooks::call_pre_compact(hooks, crate::hooks::ACTOR_MAIN, &info, cancel)
+                .await
+                .pins
         },
         else Vec::new()
     )
@@ -4386,6 +4417,14 @@ async fn start_turn(
     true
 }
 
+fn install_turn_token(current_turn: &Arc<Mutex<CancellationToken>>) -> CancellationToken {
+    let token = CancellationToken::new();
+    *current_turn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = token.clone();
+    token
+}
+
 /// Spawn a fresh turn task against the current projection, installing a new
 /// interrupt token for it.
 fn spawn_turn(
@@ -4396,10 +4435,7 @@ fn spawn_turn(
     admission: Option<crate::Admission>,
     output_format: Option<Arc<serde_json::Value>>,
 ) {
-    let token = CancellationToken::new();
-    *current_turn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = token.clone();
+    let token = install_turn_token(current_turn);
     // Turn start is the only place the phase schedule moves the rung —
     // `respawn_turn` below is a continuation of the same turn and must not.
     shared.apply_effort_schedule();
@@ -5370,6 +5406,7 @@ pub(crate) mod tests {
             Some(spec),
             &events,
             None,
+            &tokio_util::sync::CancellationToken::new(),
         )
         .await
         .expect("the fold must see the drained projection");

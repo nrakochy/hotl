@@ -23,10 +23,14 @@ struct Router {
     main: Arc<ScriptedProvider>,
     unfocused: Arc<ScriptedProvider>,
     focused: Arc<ScriptedProvider>,
+    hang_digest: bool,
 }
 
 impl Provider for Router {
     fn stream(&self, req: SamplingRequest) -> BoxStream {
+        if req.system.contains("compress") && self.hang_digest {
+            return Box::pin(futures_util::stream::pending());
+        }
         if req.system.contains("compress") {
             let focused = req
                 .items
@@ -141,6 +145,15 @@ fn digest_reply(text: &str, input: u64, output: u64) -> Vec<Result<StreamEvent, 
 }
 
 fn session(window: u64, initial_items: Vec<Item>, main_replies: usize) -> Session {
+    session_with(window, initial_items, main_replies, false)
+}
+
+fn session_with(
+    window: u64,
+    initial_items: Vec<Item>,
+    main_replies: usize,
+    hang_digest: bool,
+) -> Session {
     let main = Arc::new(ScriptedProvider::new(
         (0..main_replies)
             .map(|n| ScriptedProvider::text_reply(&format!("reply {n}")))
@@ -164,6 +177,7 @@ fn session(window: u64, initial_items: Vec<Item>, main_replies: usize) -> Sessio
             main: Arc::clone(&main),
             unfocused: Arc::clone(&unfocused),
             focused: Arc::clone(&focused),
+            hang_digest,
         }),
         registry: Arc::new(Registry::builtin()),
         rules: Arc::new(Rules::default()),
@@ -301,6 +315,29 @@ async fn nothing_to_fold_is_reported_not_folded() {
     assert!(reason.contains("nothing"), "{reason}");
     assert_eq!(log_lines(&s.log_path), before);
     assert!(s.unfocused.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_human_compact_stops_on_esc() {
+    let mut s = session_with(1_600, seeded(), 1, true);
+    let before = log_lines(&s.log_path);
+    assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Started));
+    events_until(&mut s, |e| matches!(e, EngineEvent::Compacting { .. })).await;
+    s.handle.interrupt();
+    let ev = next_event(&mut s).await;
+    let EngineEvent::FoldSkipped { reason } = ev else {
+        panic!("{ev:?}");
+    };
+    assert_eq!(reason, "compaction stopped");
+    assert_eq!(log_lines(&s.log_path), before);
+    assert!(compaction_entries(&s.log_path).is_empty());
+    s.handle.prompt("next".into()).await;
+    let outcome = loop {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+            break outcome;
+        }
+    };
+    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
 }
 
 #[tokio::test]
