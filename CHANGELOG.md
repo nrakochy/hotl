@@ -572,7 +572,9 @@ semver promise of their own.
   minified edit of such a file is refused, asking for a plain edit. Before
   this, the whole file was read and parsed first, which could hold the session
   up for about a second on a 5 MB file. With `enable = false` or a file type
-  that has no grammar, a big file gets that note, not the size note.
+  that has no grammar, a big file gets that note, not the size note. The
+  limit holds even when a file reports the wrong size, such as a pipe, or
+  grows while it is read: no more than 1 MB is ever read for a view.
 - JavaScript and TypeScript names that start with or hold a `$` (`$0`,
   `$el`) no longer make a minified read fall back to the plain view. The view
   keeps the space in `return $0`, which it used to drop.

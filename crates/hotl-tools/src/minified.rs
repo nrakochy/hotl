@@ -120,19 +120,41 @@ mod enabled {
         if let Some(reason) = over_the_size_limit(&file) {
             return plain_with_note(root, path, input, &reason, cfg, cancel).await;
         }
-        let mut source = String::new();
-        file.read_to_string(&mut source).map_err(|e| {
+        let source = read_capped(&mut file).map_err(|e| {
             ToolOutcome::err(format!(
                 "Could not read `{path}` as text: {e}. Use a plain read, or `bash` for binary \
                  files."
             ))
         })?;
+        let Some(source) = source else {
+            return plain_with_note(root, path, input, &ran_past_the_limit()).await;
+        };
         match minified_view(path, lang, &source, cfg) {
             Ok(body) => Ok(ToolOutcome::ok(body)),
             // Every failure degrades to the plain view rather than to nothing:
             // an imperfect minifier costs savings, never access.
             Err(reason) => plain_with_note(root, path, input, &reason, cfg, cancel).await,
         }
+    }
+
+    fn read_capped(reader: impl Read) -> std::io::Result<Option<String>> {
+        let mut bytes = Vec::new();
+        reader
+            .take(MINIFY_MAX_SOURCE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MINIFY_MAX_SOURCE_BYTES {
+            return Ok(None);
+        }
+        String::from_utf8(bytes).map(Some).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
+    }
+
+    fn ran_past_the_limit() -> String {
+        format!("the file is over the {MINIFY_MAX_SOURCE_BYTES} byte limit for a minified read")
     }
 
     fn over_the_size_limit(file: &std::fs::File) -> Option<String> {
@@ -254,9 +276,13 @@ mod enabled {
                  (omit `minified`)."
             )));
         }
-        let mut content = String::new();
-        file.read_to_string(&mut content)
-            .map_err(|e| builtins::not_read(path, e))?;
+        let Some(content) = read_capped(&mut file).map_err(|e| builtins::not_read(path, e))? else {
+            return Err(ToolOutcome::err(format!(
+                "minified edits are not available for `{path}` ({}). Use a plain edit \
+                 (omit `minified`).",
+                ran_past_the_limit()
+            )));
+        };
         let m = minify(lang, &content, cfg.keep_comments).map_err(|e| {
             ToolOutcome::err(format!(
                 "`{path}` cannot be served as a minified view ({e}), so a minified edit has \
@@ -1200,6 +1226,19 @@ mod enabled {
                 &out.content[out.content.len() - 300..]
             );
             assert!(!out.content.contains("does not parse"));
+        }
+
+        #[test]
+        fn a_reader_that_runs_past_the_limit_is_cut_off_whatever_size_it_reported() {
+            let at_limit = vec![b'a'; MINIFY_MAX_SOURCE_BYTES];
+            assert_eq!(
+                read_capped(&at_limit[..]).unwrap().map(|s| s.len()),
+                Some(MINIFY_MAX_SOURCE_BYTES)
+            );
+            let endless = std::io::repeat(b'a');
+            assert_eq!(read_capped(endless).unwrap(), None);
+            let not_text = read_capped(&[0xff, 0xfe][..]).unwrap_err();
+            assert_eq!(not_text.kind(), std::io::ErrorKind::InvalidData);
         }
 
         #[tokio::test]
