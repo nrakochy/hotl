@@ -818,6 +818,9 @@ semver promise of their own.
   padding) or `off` (no number; a cut-off read still names the lines shown
   and where to continue). Any other value stops hotl before it starts. It
   exists to measure what the column costs in tokens.
+- New crate `hotl-provider-http` holds the HTTP code the three provider crates
+  had each copied: the client builder, the sorting of a failed send into retry
+  or fail, and the connection warm-up. Nothing it does changed.
 
 ## [0.36.0] - 2026-12-02
 

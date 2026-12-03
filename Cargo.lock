@@ -1130,10 +1130,20 @@ dependencies = [
  "async-stream",
  "futures-util",
  "hotl-provider",
+ "hotl-provider-http",
  "hotl-types",
  "reqwest",
  "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "hotl-provider-http"
+version = "0.36.0"
+dependencies = [
+ "hotl-provider",
+ "reqwest",
  "tokio",
 ]
 
@@ -1144,6 +1154,7 @@ dependencies = [
  "async-stream",
  "futures-util",
  "hotl-provider",
+ "hotl-provider-http",
  "hotl-types",
  "reqwest",
  "serde_json",
@@ -1157,6 +1168,7 @@ dependencies = [
  "async-stream",
  "futures-util",
  "hotl-provider",
+ "hotl-provider-http",
  "hotl-types",
  "reqwest",
  "serde_json",

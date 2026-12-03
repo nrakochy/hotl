@@ -1,0 +1,22 @@
+[package]
+name = "hotl-provider-http"
+description = "Internal component of hotl - no semver promise; pin exact or don't depend. The HTTP plumbing the provider crates share: client, retry classification, connection warm-up."
+readme = "../INTERNAL.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+testing = ["tokio/net", "tokio/io-util"]
+
+[dependencies]
+hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "macros", "rt"] }
