@@ -172,6 +172,7 @@
                 "builtins::tests::bash_captures_exit_and_timeout"
                 "builtins::tests::bash_preserves_stdout_stderr_interleaving"
                 "builtins::tests::bash_reports_the_exit_status_structurally"
+                "builtins::tests::cancel_kills_the_whole_process_group"
                 "builtins::tests::grep_finds_matches_and_reports_no_matches_cleanly"
                 "builtins::tests::timeout_kills_the_whole_process_group"
                 "diagnostics::tests::reports_failures_and_stays_silent_when_clean"

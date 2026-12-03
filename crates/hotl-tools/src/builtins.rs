@@ -5356,6 +5356,62 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cancel_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("still-alive");
+        let pid_file = dir.path().join("pid");
+        let cmd = format!(
+            "(sleep 2; touch '{m}') & echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 30",
+            m = marker.display(),
+            p = pid_file.display()
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let gone = rt.block_on(async {
+            let cancel = CancellationToken::new();
+            let tool = BashTool::default();
+            let call = tool.run(json!({"command": cmd, "timeout_ms": 20000}), cancel.clone());
+            let started = async {
+                let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    let pid = std::fs::read_to_string(&pid_file)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i32>().ok());
+                    if let Some(pid) = pid {
+                        cancel.cancel();
+                        return pid;
+                    }
+                    assert!(
+                        std::time::Instant::now() < limit,
+                        "the command never started"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            let (_, pgid) = tokio::join!(call, started);
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if unsafe { libc::kill(-pgid, 0) } != 0 {
+                    return true;
+                }
+                if std::time::Instant::now() >= limit {
+                    return false;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        rt.shutdown_background();
+        assert!(gone, "the process group outlived the cancel by 10s");
+        assert!(
+            !marker.exists(),
+            "a background child of the cancelled command ran on"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_background_process_holding_the_pipe_does_not_hold_the_call_open() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
