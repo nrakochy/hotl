@@ -124,16 +124,21 @@ impl Adapter {
         let _ = w.flush().await;
     }
 
+    async fn fail_call(&self, id: &Value, msg: String) {
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32000, "message": scrub(&msg, self.token.as_ref())},
+        });
+        self.write_line(&line.to_string()).await;
+    }
+
     /// One outgoing JSON-RPC line → one POST → zero or more lines back.
     async fn post(self: Arc<Self>, line: String) {
-        let is_initialize = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| {
-                v.get("method")
-                    .and_then(Value::as_str)
-                    .map(|m| m == "initialize")
-            })
-            .unwrap_or(false);
+        let message = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str);
+        let is_initialize = method == Some("initialize");
+        let request_id = method.and(message.get("id")).cloned();
         let mut req = self
             .http
             .post(&self.url)
@@ -199,8 +204,12 @@ impl Adapter {
             return;
         }
         if !status.is_success() {
+            let Some(id) = &request_id else {
+                return;
+            };
             let excerpt = error_excerpt(resp).await;
-            return self.die(format!("`{}` answered {status}: {excerpt}", self.name));
+            let msg = format!("`{}` answered {status}: {excerpt}", self.name);
+            return self.fail_call(id, msg).await;
         }
         let content_type = resp
             .headers()
@@ -1029,6 +1038,78 @@ mod tests {
             1,
             "hotl stopped reading the error body"
         );
+    }
+
+    #[tokio::test]
+    async fn a_503_fails_that_call_and_the_next_call_works() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_calls = Arc::clone(&calls);
+        let handler: Handler = Arc::new(move |req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("tools/call") if seen_calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    Resp::plain(503, "busy, try later")
+                }
+                Some("tools/call") => Resp::json(
+                    200,
+                    json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}),
+                ),
+                _ => Resp::accepted(),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        let err = tokio::time::timeout(Duration::from_secs(5), client.call_tool("echo", json!({})))
+            .await
+            .expect("the failed call was answered")
+            .unwrap_err();
+        assert!(
+            err.contains("`fake` answered 503") && err.contains("busy, try later"),
+            "{err}"
+        );
+        assert!(!client.is_dead());
+        let (text, _) = client.call_tool("echo", json!({})).await.unwrap();
+        assert_eq!(text, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_400_to_a_notification_is_ignored() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("tools/list") => {
+                    Resp::json(200, json!({"jsonrpc":"2.0","id":id,"result":{"tools":[]}}))
+                }
+                _ => Resp::plain(400, "no thanks"),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        settle().await;
+        assert!(!client.is_dead(), "{:?}", client.last_error());
+        client.list_tools().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_401_still_closes_the_connection() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("notifications/initialized") => Resp::accepted(),
+                _ => Resp::plain(401, "nope"),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        let err = client.list_tools().await.unwrap_err();
+        assert!(client.is_dead());
+        assert!(err.contains("refused the request (401"), "{err}");
     }
 
     #[test]

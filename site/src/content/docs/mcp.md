@@ -59,6 +59,11 @@ deprecated them). The URL must be absolute `https://`; plain `http://` is
 accepted only for `localhost` and loopback addresses, and a literal private
 or cloud-metadata address is refused at load. hotl never follows a redirect
 from an MCP server — a 3xx is an error naming where it pointed.
+An error status such as `500` or `503` fails only the call it answered, with
+`` `<name>` answered <status>: <start of the reply> ``, and the next call goes
+through as usual; an error status in reply to a notice hotl sent is ignored.
+A `401`, a `403`, a redirect, or a `404` for a session the server no longer
+knows closes the connection.
 
 **The token is a name, not a value.** `bearer_token_env` names an
 environment variable; hotl reads it when it connects and sends it as

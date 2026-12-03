@@ -411,6 +411,13 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- An error status from a remote MCP server, such as `503`, now fails only
+  the call it answered, with
+  `` `<name>` answered <status>: <start of the reply> ``, and the next call
+  works. An error status in reply to a notice hotl sent is ignored. Before
+  this any error status closed the connection, and every call after it
+  failed until hotl reconnected. `401`, `403`, redirects and a `404` for a
+  forgotten session still close the connection.
 - A remote MCP server's reply is now measured while it arrives. A reply
   that grows past 8 MiB is stopped there with the usual "too large" error,
   and only the first 4 KiB of an error reply is read. Before this hotl read
