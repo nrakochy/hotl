@@ -338,9 +338,9 @@ fn init_script(shell: &str) -> Option<String> {
 /// the completion scripts read after `-r`, `--resume`, `--fork-from`, `export`.
 fn print_sessions_for_completion() {
     let dir = agent::sessions_dir();
-    for (id, path, _) in agent::sessions_newest_first(&dir).into_iter().take(20) {
-        let name = hotl_store::session_name(&path).unwrap_or_default();
-        println!("{id}\t{name}");
+    for summary in agent::sessions_newest_first(&dir).into_iter().take(20) {
+        let name = summary.name.unwrap_or_default();
+        println!("{}\t{name}", summary.id);
     }
 }
 

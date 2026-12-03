@@ -539,6 +539,11 @@ semver promise of their own.
   the conversation is not read again on every later call under that folder,
   and the image size check no longer walks the whole conversation on every
   step. Nothing the model sees changes.
+- Listing sessions (`-r`, `/resume`, an editor's session list, shell
+  completion) no longer reads every log from the start each time. hotl keeps
+  what it has read in `sessions/catalog.json`, readable only by you, and reads
+  only what a log gained since. The first listing after an upgrade reads every
+  log once. Deleting the file is safe.
 - The `hotl` binary no longer contains the session log's test switches (fault
   injection, skipped syncs, held acks). They are in `hotl-store` only behind
   its `test-seams` feature, which nothing but tests turns on.

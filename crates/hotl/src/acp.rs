@@ -2747,20 +2747,13 @@ struct Chains<'a> {
     root_of: HashMap<&'a str, &'a str>,
 }
 
-fn chain_rows(
-    logs: &[(
-        String,
-        std::path::PathBuf,
-        std::time::SystemTime,
-        hotl_store::LogHead,
-    )],
-) -> Chains<'_> {
-    let present: std::collections::HashSet<&str> =
-        logs.iter().map(|(id, ..)| id.as_str()).collect();
+fn chain_rows(logs: &[hotl_store::SessionSummary]) -> Chains<'_> {
+    let present: std::collections::HashSet<&str> = logs.iter().map(|s| s.id.as_str()).collect();
     let mut newest: HashMap<&str, &str> = HashMap::new();
     let mut continues: HashMap<&str, &str> = HashMap::new();
     let mut roots = Vec::new();
-    for (id, .., head) in logs {
+    for head in logs {
+        let id = &head.id;
         match head.parent.as_deref() {
             Some(parent) if !head.fork && present.contains(parent) => {
                 let listable = if head.cwd.is_some() { id.as_str() } else { "" };
@@ -2806,7 +2799,7 @@ fn chain_rows(
 
 fn forked_from<'a>(
     chains: &Chains<'a>,
-    heads: &HashMap<&str, &'a hotl_store::LogHead>,
+    heads: &HashMap<&str, &'a hotl_store::SessionSummary>,
     row: &str,
 ) -> Option<&'a str> {
     let head = heads.get(chains.root_of.get(row)?)?;
@@ -2830,24 +2823,15 @@ pub(crate) fn list_sessions(
             .map_err(|_| format!("params.cursor {c:?} is not a cursor this server gave out"))?,
     };
     let want = request.cwd.as_deref().map(canonical);
-    let logs: Vec<_> = dir
-        .map(hotl_store::list_sessions)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(session_id, path, modified)| {
-            let head = hotl_store::log_head(&path)?;
-            Some((session_id, path, modified, head))
-        })
-        .collect();
+    let logs: Vec<hotl_store::SessionSummary> = dir.map(hotl_store::summaries).unwrap_or_default();
     let chains = chain_rows(&logs);
-    let heads: HashMap<&str, &hotl_store::LogHead> = logs
-        .iter()
-        .map(|(id, .., head)| (id.as_str(), head))
-        .collect();
+    let heads: HashMap<&str, &hotl_store::SessionSummary> =
+        logs.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut sessions: Vec<SessionInfo> = logs
         .iter()
-        .filter(|(session_id, ..)| chains.rows.contains(session_id.as_str()))
-        .filter_map(|(session_id, path, modified, head)| {
+        .filter(|head| chains.rows.contains(head.id.as_str()))
+        .filter_map(|head| {
+            let session_id = &head.id;
             let cwd = head.cwd.clone()?;
             if want.as_ref().is_some_and(|w| *w != cwd) {
                 return None;
@@ -2869,8 +2853,8 @@ pub(crate) fn list_sessions(
             Some(SessionInfo {
                 session_id: session_id.clone(),
                 cwd: cwd.into(),
-                title: hotl_store::session_label_from_tail(path).or_else(|| head.label.clone()),
-                updated_at: Some(crate::acp_map::rfc3339(*modified)),
+                title: head.name.clone().or_else(|| head.title.clone()),
+                updated_at: Some(crate::acp_map::rfc3339(head.modified)),
                 meta,
             })
         })

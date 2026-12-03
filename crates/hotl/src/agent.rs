@@ -252,10 +252,8 @@ fn record_fork_point(log: &mut SessionLog, keep_items: usize, now_ms: u64) -> Re
 /// both mean.
 pub(crate) fn sessions_newest_first(
     sessions_dir: &std::path::Path,
-) -> Vec<(String, PathBuf, std::time::SystemTime)> {
-    let mut sessions = hotl_store::list_sessions(sessions_dir);
-    sessions.sort_by_key(|s| std::cmp::Reverse(s.2));
-    sessions
+) -> Vec<hotl_store::SessionSummary> {
+    hotl_store::summaries(sessions_dir)
 }
 
 /// `@last` → id-prefix → exact name. The half of session resolution that has
@@ -267,34 +265,31 @@ pub(crate) fn sessions_newest_first(
 /// Ambiguity is an error; resolution never falls through past a hit.
 pub(crate) fn resolve_session_ref(
     arg: &str,
-    sessions: &[(String, PathBuf, std::time::SystemTime)],
+    sessions: &[hotl_store::SessionSummary],
 ) -> Result<String, String> {
     // `@last` is what makes a phase pipeline scriptable: each phase forks the
     // one before it without the script having to capture an id.
     if arg == "@last" {
         return match sessions.first() {
-            Some((id, ..)) => Ok(id.clone()),
+            Some(s) => Ok(s.id.clone()),
             None => Err("`@last` needs a previous session and there are none yet".to_string()),
         };
     }
-    let by_id: Vec<_> = sessions
-        .iter()
-        .filter(|(id, ..)| id.starts_with(arg))
-        .collect();
+    let by_id: Vec<_> = sessions.iter().filter(|s| s.id.starts_with(arg)).collect();
     match by_id.len() {
-        1 => return Ok(by_id[0].0.clone()),
+        1 => return Ok(by_id[0].id.clone()),
         0 => {}
         n => return Err(format!("`{arg}` is ambiguous ({n} sessions)")),
     }
     let by_name: Vec<_> = sessions
         .iter()
-        .filter(|(_, path, _)| hotl_store::session_name(path).as_deref() == Some(arg))
+        .filter(|s| s.name.as_deref() == Some(arg))
         .collect();
     match by_name.len() {
-        1 => Ok(by_name[0].0.clone()),
+        1 => Ok(by_name[0].id.clone()),
         0 => Err(format!("no session matches `{arg}`")),
         n => {
-            let ids: Vec<&str> = by_name.iter().map(|(id, ..)| id.as_str()).collect();
+            let ids: Vec<&str> = by_name.iter().map(|s| s.id.as_str()).collect();
             Err(format!(
                 "{n} sessions are named `{arg}` — use the id: {}",
                 ids.join(", ")

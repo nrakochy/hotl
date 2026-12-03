@@ -1694,10 +1694,7 @@ fn parse_tui_args(args: &[String]) -> Result<TuiArgs, i32> {
 
 /// `-r <arg>` resolution: picker list number → unique id-prefix → unique
 /// exact name. Ambiguity errors; it never falls through past a hit.
-fn resolve_session_arg(
-    arg: &str,
-    sessions: &[(String, PathBuf, SystemTime)],
-) -> Result<String, i32> {
+fn resolve_session_arg(arg: &str, sessions: &[hotl_store::SessionSummary]) -> Result<String, i32> {
     session_arg(arg, &[], sessions).map_err(|e| {
         eprintln!("hotl: {e}");
         2
@@ -1709,7 +1706,7 @@ fn resolve_session_arg(
 fn session_arg(
     arg: &str,
     listed: &[String],
-    sessions: &[(String, PathBuf, SystemTime)],
+    sessions: &[hotl_store::SessionSummary],
 ) -> Result<String, String> {
     // The picker list number is the console's own coordinate — it means
     // nothing headless, so it lives here rather than in the shared resolver.
@@ -1718,7 +1715,7 @@ fn session_arg(
             return Ok(id.clone());
         }
         if listed.is_empty() && (1..=sessions.len().min(PICKER_ROWS)).contains(&n) {
-            return Ok(sessions[n - 1].0.clone());
+            return Ok(sessions[n - 1].id.clone());
         }
     }
     crate::agent::resolve_session_ref(arg, sessions)
@@ -1784,10 +1781,10 @@ fn by_prefix(prefix: &str) -> Result<String, i32> {
     let sessions = newest_first();
     let matches: Vec<_> = sessions
         .iter()
-        .filter(|(id, ..)| id.starts_with(prefix))
+        .filter(|s| s.id.starts_with(prefix))
         .collect();
     match matches.len() {
-        1 => Ok(matches[0].0.clone()),
+        1 => Ok(matches[0].id.clone()),
         0 => {
             eprintln!("hotl: no session matches `{prefix}`");
             Err(2)
@@ -1799,24 +1796,24 @@ fn by_prefix(prefix: &str) -> Result<String, i32> {
     }
 }
 
-fn newest_first() -> Vec<(String, PathBuf, SystemTime)> {
+fn newest_first() -> Vec<hotl_store::SessionSummary> {
     crate::agent::sessions_newest_first(&crate::agent::sessions_dir())
 }
 
 /// The sessions whose log mentions `needle`, newest first, each with one
 /// excerpt — the same scan `recall` runs, so the two agree on what a hit is.
 pub(crate) fn filter_sessions(
-    sessions: Vec<(String, PathBuf, SystemTime)>,
+    sessions: Vec<hotl_store::SessionSummary>,
     needle: &str,
-) -> Vec<(String, PathBuf, SystemTime, String)> {
+) -> Vec<(hotl_store::SessionSummary, String)> {
     let needle = needle.to_lowercase();
     sessions
         .into_iter()
-        .filter_map(|(id, path, t)| {
-            let hit = hotl_retrieval::session_log::scan_log(&path, &needle, 1, None)
+        .filter_map(|summary| {
+            let hit = hotl_retrieval::session_log::scan_log(&summary.path, &needle, 1, None)
                 .ok()?
                 .pop()?;
-            Some((id, path, t, hit.2))
+            Some((summary, hit.2))
         })
         .collect()
 }
@@ -1842,53 +1839,44 @@ const PICKER_ROWS: usize = 20;
 /// The picker's rows, newest first: each session id with its numbered line
 /// (and, under a `search` filter, the excerpt that matched below it).
 fn picker_rows(
-    sessions: Vec<(String, PathBuf, SystemTime)>,
+    sessions: Vec<hotl_store::SessionSummary>,
     search: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
     if sessions.is_empty() {
         return Err("no sessions to resume".to_string());
     }
-    let sessions: Vec<(String, PathBuf, SystemTime, Option<String>)> = match search {
+    let sessions: Vec<(hotl_store::SessionSummary, Option<String>)> = match search {
         Some(needle) => {
             let found = filter_sessions(sessions, needle);
             if found.is_empty() {
                 return Err(format!("no session mentions `{needle}`"));
             }
-            found
-                .into_iter()
-                .map(|(id, p, t, e)| (id, p, t, Some(e)))
-                .collect()
+            found.into_iter().map(|(s, e)| (s, Some(e))).collect()
         }
-        None => sessions
-            .into_iter()
-            .map(|(id, p, t)| (id, p, t, None))
-            .collect(),
+        None => sessions.into_iter().map(|s| (s, None)).collect(),
     };
     Ok(sessions
         .into_iter()
         .take(PICKER_ROWS)
         .enumerate()
-        .map(|(i, (id, path, t, excerpt))| {
-            // A header-only first-line read per row — cheap enough for a
-            // listing that already stats every file.
-            let from = hotl_store::session_parent(&path)
+        .map(|(i, (summary, excerpt))| {
+            let from = summary
+                .parent
+                .as_deref()
                 .map(|p| format!("  ↳ from {}", &p[..p.len().min(8)]))
                 .unwrap_or_default();
             let mut row = picker_row(
                 i + 1,
-                &id,
-                picker_label(
-                    hotl_store::session_name(&path),
-                    hotl_store::session_title(&path),
-                ),
-                hotl_store::session_worktree(&path).map(|(_, b)| b),
-                &age(t),
+                &summary.id,
+                picker_label(summary.name, summary.title),
+                summary.worktree.map(|(_, b)| b),
+                &age(summary.modified),
                 &from,
             );
             if let Some(e) = excerpt {
                 row.push_str(&format!("\n      ↪ {}", excerpt_line(&e)));
             }
-            (id, row)
+            (summary.id, row)
         })
         .collect())
 }
@@ -2487,11 +2475,11 @@ mod tests {
     }
 
     /// Synthetic newest-first session list; only the picked id matters.
-    fn sessions(ids: &[&str]) -> Vec<(String, std::path::PathBuf, SystemTime)> {
+    fn sessions(ids: &[&str]) -> Vec<hotl_store::SessionSummary> {
         ids.iter()
             .map(|id| {
-                (
-                    id.to_string(),
+                hotl_store::SessionSummary::bare(
+                    *id,
                     std::path::PathBuf::from(format!("/nonexistent/{id}.jsonl")),
                     SystemTime::now(),
                 )
@@ -2690,8 +2678,8 @@ mod tests {
         let found =
             super::filter_sessions(crate::agent::sessions_newest_first(dir.path()), "pelican");
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, hit.session_id);
-        assert!(found[0].3.contains("Pelican"), "{}", found[0].3);
+        assert_eq!(found[0].0.id, hit.session_id);
+        assert!(found[0].1.contains("Pelican"), "{}", found[0].1);
         assert!(
             super::filter_sessions(crate::agent::sessions_newest_first(dir.path()), "heron")
                 .is_empty()
@@ -2773,7 +2761,6 @@ mod tests {
 
     #[test]
     fn name_resolution_reads_the_log() {
-        // Real logs on disk so session_name() finds the rename entry.
         let dir = tempfile::tempdir().unwrap();
         let mut named =
             hotl_store::SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 1)
@@ -2789,22 +2776,11 @@ mod tests {
         let plain =
             hotl_store::SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 3)
                 .unwrap();
-        let s = vec![
-            (
-                named.session_id.clone(),
-                named.path().to_path_buf(),
-                SystemTime::now(),
-            ),
-            (
-                plain.session_id.clone(),
-                plain.path().to_path_buf(),
-                SystemTime::now(),
-            ),
-        ];
-        assert_eq!(
-            resolve_session_arg("fix-auth", &s),
-            Ok(named.session_id.clone())
-        );
+        let named_id = named.session_id.clone();
+        drop((named, plain));
+        let mut s = crate::agent::sessions_newest_first(dir.path());
+        s.sort_by_key(|x| x.id != named_id);
+        assert_eq!(resolve_session_arg("fix-auth", &s), Ok(named_id.clone()));
     }
 
     #[test]
@@ -2864,31 +2840,21 @@ mod tests {
         let plain =
             hotl_store::SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 3)
                 .unwrap();
-        let s = vec![
-            (
-                named.session_id.clone(),
-                named.path().to_path_buf(),
-                SystemTime::now(),
-            ),
-            (
-                plain.session_id.clone(),
-                plain.path().to_path_buf(),
-                SystemTime::now(),
-            ),
-        ];
+        let (named_id, plain_id) = (named.session_id.clone(), plain.session_id.clone());
+        drop((named, plain));
+        let mut s = crate::agent::sessions_newest_first(dir.path());
+        s.sort_by_key(|x| x.id != named_id);
         let rows = picker_rows(s.clone(), None).unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0, named.session_id);
+        assert_eq!(rows[0].0, named_id);
         assert!(
             rows[0]
                 .1
-                .starts_with(&format!("  1) {}  fix-auth  ", named.session_id)),
+                .starts_with(&format!("  1) {}  fix-auth  ", named_id)),
             "{}",
             rows[0].1
         );
-        assert!(rows[1]
-            .1
-            .starts_with(&format!("  2) {}  ", plain.session_id)));
+        assert!(rows[1].1.starts_with(&format!("  2) {}  ", plain_id)));
         assert_eq!(
             picker_rows(Vec::new(), None).unwrap_err(),
             "no sessions to resume"

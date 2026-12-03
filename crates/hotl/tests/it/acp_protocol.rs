@@ -6917,6 +6917,44 @@ fn a_row_held_by_a_live_run_names_it() {
     assert!(plain.sessions.iter().all(|s| s.meta.is_none()));
 }
 
+#[cfg(unix)]
+#[test]
+fn the_second_page_of_session_list_reads_no_log() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ids = seed_sessions(dir.path(), "/work/a", 53, 1_700_000_000);
+    let first = acp::list_sessions(
+        Some(dir.path()),
+        &acp_types::ListSessionsRequest::default(),
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(first.sessions.len(), 50);
+    let logs: Vec<_> = ids
+        .iter()
+        .map(|id| dir.path().join(format!("{id}.jsonl")))
+        .collect();
+    for log in &logs {
+        std::fs::set_permissions(log, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let request = acp_types::ListSessionsRequest {
+        cursor: first.next_cursor.clone(),
+        ..Default::default()
+    };
+    let second = acp::list_sessions(Some(dir.path()), &request, false, &[]);
+    for log in &logs {
+        std::fs::set_permissions(log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let rest: Vec<String> = second
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    assert_eq!(rest, [ids[2].clone(), ids[1].clone(), ids[0].clone()]);
+}
+
 #[tokio::test]
 async fn a_synthetic_ask_is_announced_then_settled_by_its_answer() {
     for (option, status) in [("allow", "completed"), ("deny", "failed")] {

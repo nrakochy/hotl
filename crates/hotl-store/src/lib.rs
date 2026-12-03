@@ -18,6 +18,7 @@
 //! warns on a newer `format_version` instead of refusing the log, enforced by
 //! `replay_warns_when_the_log_is_from_a_newer_format`.
 
+pub mod catalog;
 pub mod project;
 pub mod retention;
 pub mod worktree;
@@ -33,7 +34,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use bytes::Bytes;
 use hotl_platform::PrivateFs as _;
-use hotl_types::{new_ulid, Entry, EntryPayload, SessionHeader, FORMAT_VERSION, LOG_WORDS};
+use hotl_types::{new_ulid, EntryPayload, SessionHeader, FORMAT_VERSION, LOG_WORDS};
 
 /// Ingestion-time sentinel masking: values of secret-named env vars are
 /// replaced with `«masked:NAME»` in every serialized entry.
@@ -1635,59 +1636,20 @@ fn seal_and_truncate(file: &mut File, good_offset: u64, seal_now: &impl Fn(Strin
 }
 
 mod replay;
+pub use catalog::{list_sessions, summaries, SessionSummary};
 pub use replay::{ancestor_ids, replay, replay_chain, session_parent, Replayed, LINEAGE_DEPTH_CAP};
 
-/// How much of a log's tail `session_name` reads before falling back to a full
-/// scan. Renames land late (and resume copies them into a child log's first
-/// entries), so this hits on the first read for every realistic session.
-const NAME_TAIL_BYTES: u64 = 256 * 1024;
-
-/// The session's display name: the last `rename` entry in its log, if any.
-/// A cheap line-scan (substring pre-filter, then parse) — listing and name
-/// resolution must not pay for a full replay.
-///
-/// INVARIANT: returns the same name a full forward scan would — the tail scan
-/// runs backward, so the last rename in any suffix containing one *is* the last
-/// rename overall, and a tail with none falls back to the full scan. Enforced by
-/// `session_name_finds_the_last_rename_in_a_large_log` and
-/// `session_name_falls_back_to_a_full_scan_when_the_tail_has_no_rename`.
 pub fn session_name(path: &Path) -> Option<String> {
-    label_in_tail(path, "\"rename\"", rename_of)
-        .or_else(|| label_by_full_scan(path, "\"rename\"", rename_of))
+    catalog::scan_one(path)?.name
 }
 
-/// The last generated title in the log, the way `session_name` finds the
-/// last name (0071 T4). The picker shows it as `(auto)` when there is no
-/// name; it is never an address.
 pub fn session_title(path: &Path) -> Option<String> {
-    label_in_tail(path, "\"title\"", title_of)
-        .or_else(|| label_by_full_scan(path, "\"title\"", title_of))
+    catalog::scan_one(path)?.title
 }
 
-/// The session's worktree as `(path, branch)`: the last `worktree_set` in its
-/// log, `None` for none or a tombstone (0065). A substring-prefiltered line
-/// scan — the entry sits in the first handful of lines at open, and the
-/// picker and `hotl gc` must never pay for a replay. Last one wins, so the
-/// whole file is read; the prefilter keeps that cheap.
 pub fn session_worktree(path: &Path) -> Option<(String, String)> {
-    let file = File::open(path).ok()?;
-    let mut found: Option<Option<(String, String)>> = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if !line.contains("\"worktree_set\"") {
-            continue;
-        }
-        if let Ok(Entry {
-            payload: EntryPayload::WorktreeSet { path, branch },
-            ..
-        }) = serde_json::from_str::<Entry>(&line)
-        {
-            found = Some(path.zip(branch));
-        }
-    }
-    found.flatten()
+    catalog::scan_one(path)?.worktree
 }
-
-const HEAD_LINES: usize = 32;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogHead {
@@ -1698,46 +1660,26 @@ pub struct LogHead {
 }
 
 pub fn log_head(path: &Path) -> Option<LogHead> {
-    let file = File::open(path).ok()?;
-    let mut head = LogHead::default();
-    let mut title = None;
-    for line in BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .take(HEAD_LINES)
-    {
-        let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
-            continue;
-        };
-        match entry.payload {
-            EntryPayload::Header { header } => head.parent = header.parent_session_id,
-            EntryPayload::BranchMove { .. } => head.fork = true,
-            EntryPayload::CwdSet { path } => head.cwd = Some(path),
-            EntryPayload::Rename { name } => head.label = Some(name),
-            EntryPayload::Title { title: t } => title = Some(t),
-            _ => {}
-        }
-    }
-    head.label = head.label.or(title);
-    Some(head)
+    let scanned = catalog::scan_one(path)?;
+    Some(LogHead {
+        parent: scanned.parent,
+        fork: scanned.fork,
+        cwd: scanned.cwd,
+        label: scanned.name.or(scanned.title),
+    })
 }
 
 pub fn session_label_from_tail(path: &Path) -> Option<String> {
-    label_in_tail(path, "\"rename\"", rename_of)
-        .or_else(|| label_in_tail(path, "\"title\"", title_of))
+    let scanned = catalog::scan_one(path)?;
+    scanned.name.or(scanned.title)
 }
 
 pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
     let mut continuations: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    for (id, path, _) in list_sessions(dir) {
-        if let Some(LogHead {
-            parent: Some(parent),
-            fork: false,
-            ..
-        }) = log_head(&path)
-        {
-            continuations.entry(parent).or_default().push(id);
+    for summary in catalog::summaries(dir) {
+        if let (Some(parent), false) = (summary.parent, summary.fork) {
+            continuations.entry(parent).or_default().push(summary.id);
         }
     }
     let mut visited = std::collections::HashSet::from([session_id.to_string()]);
@@ -1754,94 +1696,10 @@ pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
     current
 }
 
-fn rename_of(entry: Entry) -> Option<String> {
-    match entry.payload {
-        EntryPayload::Rename { name } => Some(name),
-        _ => None,
-    }
-}
-
-fn title_of(entry: Entry) -> Option<String> {
-    match entry.payload {
-        EntryPayload::Title { title } => Some(title),
-        _ => None,
-    }
-}
-
-/// Scan the last `NAME_TAIL_BYTES` backward. Reads bytes (not `read_to_string`)
-/// because the window boundary can land mid-codepoint.
-fn label_in_tail(
-    path: &Path,
-    marker: &str,
-    extract: fn(Entry) -> Option<String>,
-) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(NAME_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    // When the window is a true suffix, its first line is probably partial.
-    let body = if start > 0 {
-        text.split_once('\n').map(|(_, rest)| rest)?
-    } else {
-        text.as_ref()
-    };
-    body.lines().rev().find_map(|line| {
-        if !line.contains(marker) {
-            return None;
-        }
-        serde_json::from_str::<Entry>(line).ok().and_then(extract)
-    })
-}
-
-/// The original forward scan — the fallback when no entry is in the tail.
-fn label_by_full_scan(
-    path: &Path,
-    marker: &str,
-    extract: fn(Entry) -> Option<String>,
-) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut found = None;
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        if !line.contains(marker) {
-            continue;
-        }
-        if let Some(v) = serde_json::from_str::<Entry>(&line).ok().and_then(extract) {
-            found = Some(v);
-        }
-    }
-    found
-}
-
-/// Session files in `dir`, newest first: (session id, path, modified).
-pub fn list_sessions(dir: &Path) -> Vec<(String, PathBuf, std::time::SystemTime)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(String, PathBuf, std::time::SystemTime)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension()? != "jsonl" {
-                return None;
-            }
-            let id = path.file_stem()?.to_str()?.to_string();
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((id, path, modified))
-        })
-        .collect();
-    out.sort_by_key(|(_, _, modified)| std::cmp::Reverse(*modified));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotl_types::{Item, Todo, ToolResultItem};
+    use hotl_types::{Entry, Item, Todo, ToolResultItem};
 
     fn seeded(dir: &Path, parent: Option<&str>, fork: bool, cwd: &str, secs: u64) -> String {
         let path = {

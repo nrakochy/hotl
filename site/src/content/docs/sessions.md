@@ -7,6 +7,13 @@ Every session is an append-only log in `~/.local/share/hotl/sessions/<ulid>.json
 The conversation you see is a projection of that log, which is why hotl can
 reconstruct a session later without keeping anything in memory between runs.
 
+Beside the logs sits `catalog.json`, a note of what hotl has already read from
+each log: its name, title, folder, worktree and the session it came from. The
+session list (`-r`, `/resume`, an editor's session list, shell completion)
+reads it so it only has to look at what a log gained since the last listing.
+It is only a shortcut: deleting it loses nothing, and the next listing reads
+every log once to write it again.
+
 Two things you can do with an earlier session:
 
 - **Resume** it — continue the same conversation. The new session inherits the
