@@ -5585,16 +5585,20 @@ pub(crate) mod tests {
         head.set_todos(old.clone());
         head.publish();
         log.inject_fault(hotl_store::WriteFault::DropAckBeforeFsync);
-        let reply = commit_prepared(
-            &shared,
-            &mut log,
-            &mut head,
-            &mut pipeline,
-            crate::EntryProposal::of(vec![prepared(&shared, user("in flight"))]),
-            crate::AckMode::Pipelined,
-            crate::SampleStage::AtBoundary,
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            commit_prepared(
+                &shared,
+                &mut log,
+                &mut head,
+                &mut pipeline,
+                crate::EntryProposal::of(vec![prepared(&shared, user("in flight"))]),
+                crate::AckMode::Pipelined,
+                crate::SampleStage::AtBoundary,
+            ),
         )
-        .await;
+        .await
+        .expect("the commit never answered");
         assert!(matches!(reply, crate::ProposeReply::Ticket(_)));
         let mut published = head.tx.subscribe();
         let mut seen = Vec::new();
@@ -5862,17 +5866,21 @@ pub(crate) mod tests {
         };
         let mut held = vec![steer("one"), steer("two"), steer("three")];
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        release_steers(
-            &shared,
-            &mut log,
-            &mut head,
-            &mut Pipeline::default(),
-            &mut held,
-            &mut super::PlanNote::new(false),
-            super::Boundary::TurnEnded,
-            &tx,
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            release_steers(
+                &shared,
+                &mut log,
+                &mut head,
+                &mut Pipeline::default(),
+                &mut held,
+                &mut super::PlanNote::new(false),
+                super::Boundary::TurnEnded,
+                &tx,
+            ),
         )
-        .await;
+        .await
+        .expect("the release never finished");
         let mut notices = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             if let crate::EngineEvent::Notice { message } = ev {
@@ -5897,17 +5905,21 @@ pub(crate) mod tests {
             key: None,
         }];
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        release_steers(
-            &shared,
-            &mut log,
-            &mut head,
-            &mut Pipeline::default(),
-            &mut held,
-            &mut super::PlanNote::new(false),
-            super::Boundary::TurnEnded,
-            &tx,
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            release_steers(
+                &shared,
+                &mut log,
+                &mut head,
+                &mut Pipeline::default(),
+                &mut held,
+                &mut super::PlanNote::new(false),
+                super::Boundary::TurnEnded,
+                &tx,
+            ),
         )
-        .await;
+        .await
+        .expect("the release never finished");
         let mut notices = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             if let crate::EngineEvent::Notice { message } = ev {
