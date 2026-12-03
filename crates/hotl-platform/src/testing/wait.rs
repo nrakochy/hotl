@@ -49,9 +49,31 @@ pub fn pid_in(file: &std::path::Path) -> Option<i32> {
         .filter(|pid: &i32| *pid > 0)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn group_is_gone(pgid: i32) -> bool {
     unsafe { libc::kill(-pgid, 0) != 0 }
+}
+
+#[cfg(target_os = "linux")]
+pub fn group_is_gone(pgid: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return unsafe { libc::kill(-pgid, 0) != 0 };
+    };
+    !entries.filter_map(Result::ok).any(|entry| {
+        std::fs::read_to_string(entry.path().join("stat"))
+            .is_ok_and(|stat| live_member_of(&stat, pgid))
+    })
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn live_member_of(stat: &str, pgid: i32) -> bool {
+    let Some((_, after_name)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = after_name.split_whitespace();
+    let state = fields.next();
+    let group = fields.nth(1).and_then(|g| g.parse::<i32>().ok());
+    group == Some(pgid) && !matches!(state, Some("Z" | "X" | "x"))
 }
 
 #[cfg(test)]
@@ -95,5 +117,30 @@ mod tests {
     fn a_group_with_a_live_member_is_not_gone() {
         let me = unsafe { libc::getpgrp() };
         assert!(!group_is_gone(me));
+    }
+
+    #[test]
+    fn a_stat_line_counts_only_a_living_member_of_the_group() {
+        assert!(live_member_of("41 (sh) S 1 77 77 0 -1", 77));
+        assert!(live_member_of("41 (a (b) c) R 1 77 77 0 -1", 77));
+        assert!(!live_member_of("41 (sh) Z 1 77 77 0 -1", 77));
+        assert!(!live_member_of("41 (sh) S 1 78 78 0 -1", 77));
+        assert!(!live_member_of("garbage", 77));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_holding_only_an_unreaped_zombie_is_gone() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = child.id() as i32;
+        until_blocking("a group holding only a zombie to read as gone", || {
+            group_is_gone(pgid)
+        });
+        child.wait().unwrap();
     }
 }
