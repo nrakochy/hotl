@@ -1414,16 +1414,7 @@ async fn handle_request(
             };
             extras.context_tokens = context_tokens;
             if kind == OpenKind::Load {
-                for out in crate::acp_map::replay_updates(&history, client_caps.ext) {
-                    match out {
-                        crate::acp_map::Outgoing::Update(update) => {
-                            send_update(writer, &sid, update).await
-                        }
-                        crate::acp_map::Outgoing::Ext(update) => {
-                            notify_ext(writer, &sid, update).await
-                        }
-                    }
-                }
+                replay(writer, &sid, &history, client_caps.ext).await;
             }
             let meta = client_caps.ext.then(|| {
                 let mut m = serde_json::Map::new();
@@ -3632,6 +3623,33 @@ struct ExtParams<'a> {
     #[serde(rename = "sessionId")]
     session_id: &'a str,
     update: Value,
+}
+
+#[derive(Serialize)]
+struct ReplayParams<'a, U> {
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+    update: &'a U,
+}
+
+async fn replay(writer: &Writer, session_id: &str, history: &[hotl_types::Item], ext: bool) {
+    let ext_method = crate::acp_ext::ext("session/update");
+    for out in crate::acp_map::replay_updates(history, ext) {
+        let line = match &out {
+            crate::acp_map::Outgoing::Update(update) => hotl_rpc::encode(
+                &hotl_rpc::Notification::new("session/update", ReplayParams { session_id, update }),
+            ),
+            crate::acp_map::Outgoing::Ext(update) => hotl_rpc::encode(
+                &hotl_rpc::Notification::new(&ext_method, ReplayParams { session_id, update }),
+            ),
+        };
+        let Ok(line) = line else {
+            continue;
+        };
+        if writer.outbox.stream_if(line, writer.keep()).await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn notify_ext(writer: &Writer, session_id: &str, update: Value) {

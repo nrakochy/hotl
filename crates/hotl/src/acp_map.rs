@@ -1016,93 +1016,107 @@ fn flush_unanswered(open: &mut Vec<OpenTool>, out: &mut Vec<Outgoing>) {
     }
 }
 
-pub fn replay_updates(items: &[Item], ext: bool) -> Vec<Outgoing> {
-    let mut out = Vec::new();
+pub fn replay_updates(items: &[Item], ext: bool) -> impl Iterator<Item = Outgoing> + '_ {
+    let mut items = items.iter();
     let mut open: Vec<OpenTool> = Vec::new();
-    for item in items {
-        match item {
-            Item::User {
-                text, synthetic, ..
-            } => {
-                flush_unanswered(&mut open, &mut out);
-                if ext && *synthetic == Some(SyntheticReason::ShellCommand) {
-                    if let Some(note) = hotl_engine::parse_shell_note_text(text) {
-                        out.push(Outgoing::Ext(
-                            serde_json::to_value(crate::acp::ReplayUpdate::ShellReplay {
-                                command: note.command,
-                                output: note.output,
-                                exit_code: note.exit_code,
-                                end: note.end,
-                            })
-                            .expect("a replay update always serializes"),
-                        ));
-                    }
-                }
-                if matches!(synthetic, None | Some(SyntheticReason::Steer)) && !text.is_empty() {
-                    out.push(Outgoing::Update(SessionUpdate::UserMessageChunk(chunk(
-                        text,
-                    ))));
-                }
-            }
-            Item::Assistant { blocks, .. } => {
-                flush_unanswered(&mut open, &mut out);
-                for block in blocks {
-                    match block.get("type").and_then(Value::as_str) {
-                        Some("text") => {
-                            if let Some(t) = block.get("text").and_then(Value::as_str) {
-                                out.push(Outgoing::Update(SessionUpdate::AgentMessageChunk(
-                                    chunk(t),
-                                )));
-                            }
-                        }
-                        Some("thinking") => {
-                            if let Some(t) = block.get("thinking").and_then(Value::as_str) {
-                                out.push(Outgoing::Update(SessionUpdate::AgentThoughtChunk(
-                                    chunk(t),
-                                )));
-                            }
-                        }
-                        Some("tool_use") => open.push(OpenTool {
-                            id: block
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            name: block
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            input: block.get("input").cloned().unwrap_or(Value::Null),
-                        }),
-                        _ => {}
-                    }
-                }
-            }
-            Item::ToolResults { results } => {
-                for tool in std::mem::take(&mut open) {
-                    match results.iter().find(|r| r.tool_use_id == tool.id) {
-                        Some(r) => {
-                            let status = if r.is_error {
-                                ToolCallStatus::Failed
-                            } else {
-                                ToolCallStatus::Completed
-                            };
-                            out.push(Outgoing::Update(tool_call(tool, status, Some(&r.content))));
-                        }
-                        None => out.push(Outgoing::Update(tool_call(
-                            tool,
-                            ToolCallStatus::Failed,
-                            None,
-                        ))),
-                    }
-                }
-            }
-            Item::System { .. } | Item::Unknown => {}
+    let mut ready = std::collections::VecDeque::new();
+    let mut ended = false;
+    std::iter::from_fn(move || loop {
+        if let Some(next) = ready.pop_front() {
+            return Some(next);
         }
+        if ended {
+            return None;
+        }
+        let mut out = Vec::new();
+        match items.next() {
+            Some(item) => replay_item(item, ext, &mut open, &mut out),
+            None => {
+                ended = true;
+                flush_unanswered(&mut open, &mut out);
+            }
+        }
+        ready.extend(out);
+    })
+}
+
+fn replay_item(item: &Item, ext: bool, open: &mut Vec<OpenTool>, out: &mut Vec<Outgoing>) {
+    match item {
+        Item::User {
+            text, synthetic, ..
+        } => {
+            flush_unanswered(open, out);
+            if ext && *synthetic == Some(SyntheticReason::ShellCommand) {
+                if let Some(note) = hotl_engine::parse_shell_note_text(text) {
+                    out.push(Outgoing::Ext(
+                        serde_json::to_value(crate::acp::ReplayUpdate::ShellReplay {
+                            command: note.command,
+                            output: note.output,
+                            exit_code: note.exit_code,
+                            end: note.end,
+                        })
+                        .expect("a replay update always serializes"),
+                    ));
+                }
+            }
+            if matches!(synthetic, None | Some(SyntheticReason::Steer)) && !text.is_empty() {
+                out.push(Outgoing::Update(SessionUpdate::UserMessageChunk(chunk(
+                    text,
+                ))));
+            }
+        }
+        Item::Assistant { blocks, .. } => {
+            flush_unanswered(open, out);
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = block.get("text").and_then(Value::as_str) {
+                            out.push(Outgoing::Update(SessionUpdate::AgentMessageChunk(chunk(t))));
+                        }
+                    }
+                    Some("thinking") => {
+                        if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                            out.push(Outgoing::Update(SessionUpdate::AgentThoughtChunk(chunk(t))));
+                        }
+                    }
+                    Some("tool_use") => open.push(OpenTool {
+                        id: block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        name: block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        input: block.get("input").cloned().unwrap_or(Value::Null),
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        Item::ToolResults { results } => {
+            for tool in std::mem::take(open) {
+                match results.iter().find(|r| r.tool_use_id == tool.id) {
+                    Some(r) => {
+                        let status = if r.is_error {
+                            ToolCallStatus::Failed
+                        } else {
+                            ToolCallStatus::Completed
+                        };
+                        out.push(Outgoing::Update(tool_call(tool, status, Some(&r.content))));
+                    }
+                    None => out.push(Outgoing::Update(tool_call(
+                        tool,
+                        ToolCallStatus::Failed,
+                        None,
+                    ))),
+                }
+            }
+        }
+        Item::System { .. } | Item::Unknown => {}
     }
-    flush_unanswered(&mut open, &mut out);
-    out
 }
 
 pub fn open_extras(open: &SessionOpen, default_model: &str) -> SessionOpenExtras {
@@ -1407,7 +1421,7 @@ mod tests {
             assistant(vec![json!({"type": "text", "text": "Done."})]),
         ];
         assert_eq!(
-            wire(&replay_updates(&items, true)),
+            wire(&replay_updates(&items, true).collect::<Vec<_>>()),
             vec![
                 json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "list files"}}),
                 json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "use ls"}}),
@@ -1431,7 +1445,7 @@ mod tests {
                 json!({"type": "tool_use", "id": "t9", "name": "edit", "input": {}}),
             ]),
         ];
-        let out = wire(&replay_updates(&items, true));
+        let out = wire(&replay_updates(&items, true).collect::<Vec<_>>());
         assert_eq!(out.len(), 2);
         assert_eq!(out[1]["toolCallId"], "t9");
         assert_eq!(out[1]["status"], "failed");
@@ -1453,7 +1467,7 @@ mod tests {
                 images: Vec::new(),
             },
         ];
-        let out = wire(&replay_updates(&items, true));
+        let out = wire(&replay_updates(&items, true).collect::<Vec<_>>());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["content"]["text"], "also check tests");
     }
@@ -1479,7 +1493,7 @@ mod tests {
             shell_note("<shell-command exit=\"0\">\nmangled".into()),
             shell_note(hotl_engine::shell_note_text("ls", "a b", Some(0), None)),
         ];
-        let out = wire(&replay_updates(&items, true));
+        let out = wire(&replay_updates(&items, true).collect::<Vec<_>>());
         assert_eq!(
             out,
             vec![
@@ -1488,7 +1502,7 @@ mod tests {
                 json!({"type": "shell_replay", "command": "ls", "output": "a b", "exit_code": 0}),
             ]
         );
-        let plain = wire(&replay_updates(&items, false));
+        let plain = wire(&replay_updates(&items, false).collect::<Vec<_>>());
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0]["sessionUpdate"], "user_message_chunk");
     }
