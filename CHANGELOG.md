@@ -1181,7 +1181,11 @@ semver promise of their own.
   and `hotl doctor` shows a `container socket:` row. Leave the socket's group,
   or set `HOTL_UNIX_SOCKETS=open` to accept the risk and get the old
   behaviour back. The sockets checked now include rootless podman and Docker
-  under `$XDG_RUNTIME_DIR` and a `unix://` path in `DOCKER_HOST`. Before this,
+  under `$XDG_RUNTIME_DIR`, a `unix://` path in `DOCKER_HOST` or
+  `CONTAINER_HOST`, and the per-user sockets of Docker Desktop, Rancher
+  Desktop, colima, lima and podman machine in your home folder. A socket named
+  only in a docker context, a daemon reached over TCP or SSH, and a daemon
+  started after hotl are not detected. Before this,
   the label said `sandboxed:landlock` with no mark and `bash` kept
   auto-approving.
 

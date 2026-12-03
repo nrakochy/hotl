@@ -84,9 +84,21 @@ pub fn container_daemon_socket(exists: impl Fn(&std::path::Path) -> bool) -> Opt
         .find(|p| exists(std::path::Path::new(p)))
 }
 
+const HOME_DAEMON_SOCKETS: &[&str] = &[
+    ".docker/desktop/docker.sock",
+    ".docker/run/docker.sock",
+    ".rd/docker.sock",
+    ".colima/default/docker.sock",
+    ".config/colima/default/docker.sock",
+    ".lima/docker/sock/docker.sock",
+    ".local/share/containers/podman/machine/podman.sock",
+];
+
 pub fn daemon_socket_paths(
     xdg_runtime_dir: Option<&str>,
     docker_host: Option<&str>,
+    container_host: Option<&str>,
+    home: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = CONTAINER_DAEMON_SOCKETS.iter().map(PathBuf::from).collect();
     if let Some(dir) = xdg_runtime_dir.filter(|d| !d.is_empty()) {
@@ -94,11 +106,13 @@ pub fn daemon_socket_paths(
         out.push(dir.join("podman/podman.sock"));
         out.push(dir.join("docker.sock"));
     }
-    if let Some(path) = docker_host
-        .and_then(|h| h.strip_prefix("unix://"))
-        .filter(|p| !p.is_empty())
-    {
-        out.push(PathBuf::from(path));
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+        out.extend(HOME_DAEMON_SOCKETS.iter().map(|p| home.join(p)));
+    }
+    for host in [docker_host, container_host].into_iter().flatten() {
+        if let Some(path) = host.strip_prefix("unix://").filter(|p| !p.is_empty()) {
+            out.push(PathBuf::from(path));
+        }
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|p| seen.insert(p.clone()));
@@ -122,9 +136,16 @@ pub fn daemon_socket_exposed(can_open: impl Fn(&std::path::Path) -> bool) -> Opt
     }
     let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
     let docker_host = std::env::var("DOCKER_HOST").ok();
+    let container_host = std::env::var("CONTAINER_HOST").ok();
+    let home = hotl_platform::KNOWN_PATHS.home();
     exposed_socket(
         unix_socket_policy(),
-        &daemon_socket_paths(xdg.as_deref(), docker_host.as_deref()),
+        &daemon_socket_paths(
+            xdg.as_deref(),
+            docker_host.as_deref(),
+            container_host.as_deref(),
+            home.as_deref(),
+        ),
         can_open,
     )
 }
@@ -1923,7 +1944,12 @@ mod env_tests {
 
     #[test]
     fn the_socket_list_covers_rootless_podman_and_docker_host() {
-        let list = daemon_socket_paths(Some("/run/user/1000"), Some("unix:///srv/d/docker.sock"));
+        let list = daemon_socket_paths(
+            Some("/run/user/1000"),
+            Some("unix:///srv/d/docker.sock"),
+            None,
+            None,
+        );
         for want in [
             "/run/user/1000/podman/podman.sock",
             "/run/user/1000/docker.sock",
@@ -1935,15 +1961,42 @@ mod env_tests {
                 "{want} missing: {list:?}"
             );
         }
-        let plain = daemon_socket_paths(None, Some("tcp://127.0.0.1:2375"));
+        let plain = daemon_socket_paths(None, Some("tcp://127.0.0.1:2375"), None, None);
         assert!(plain.contains(&PathBuf::from("/var/run/docker.sock")));
         assert!(!plain.iter().any(|p| p.starts_with("/run/user")));
         assert!(!plain.iter().any(|p| p.to_string_lossy().contains("2375")));
     }
 
     #[test]
+    fn the_socket_list_covers_container_host_and_per_user_desktop_sockets() {
+        let list = daemon_socket_paths(
+            None,
+            None,
+            Some("unix:///run/user/1000/podman/podman.sock"),
+            Some(std::path::Path::new("/home/me")),
+        );
+        for want in [
+            "/run/user/1000/podman/podman.sock",
+            "/home/me/.docker/desktop/docker.sock",
+            "/home/me/.docker/run/docker.sock",
+            "/home/me/.rd/docker.sock",
+            "/home/me/.colima/default/docker.sock",
+            "/home/me/.config/colima/default/docker.sock",
+            "/home/me/.lima/docker/sock/docker.sock",
+            "/home/me/.local/share/containers/podman/machine/podman.sock",
+        ] {
+            assert!(
+                list.contains(&PathBuf::from(want)),
+                "{want} missing: {list:?}"
+            );
+        }
+        let remote = daemon_socket_paths(None, None, Some("ssh://me@host/run/podman.sock"), None);
+        assert!(!remote.iter().any(|p| p.to_string_lossy().contains("host")));
+    }
+
+    #[test]
     fn linux_label_marks_a_reachable_daemon_socket() {
-        let sockets = daemon_socket_paths(Some("/run/user/1000"), None);
+        let sockets = daemon_socket_paths(Some("/run/user/1000"), None, None, None);
         let rootless = std::path::Path::new("/run/user/1000/podman/podman.sock");
         assert_eq!(
             exposed_socket(UnixSockets::DenyDaemons, &sockets, |p| p == rootless),
@@ -1980,7 +2033,7 @@ mod env_tests {
 
     #[test]
     fn a_reachable_daemon_socket_is_not_exposed_once_the_owner_opted_in() {
-        let sockets = daemon_socket_paths(None, None);
+        let sockets = daemon_socket_paths(None, None, None, None);
         assert_eq!(exposed_socket(UnixSockets::Open, &sockets, |_| true), None);
         assert_eq!(
             label_with(
