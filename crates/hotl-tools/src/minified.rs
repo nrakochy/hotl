@@ -8,10 +8,9 @@
 //! `minify` feature being off: the flag governs the *parsing stack*, not whether
 //! the harness can read a `[minify]` section.
 
-/// The `[minify]` section. Both keys default on.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct MinifyConfig {
-    #[serde(default = "yes")]
+    #[serde(default)]
     pub enable: bool,
     /// Comments are meaning; stripping them is the lossy mode, so keeping is the
     /// default. This inverts vix's choice deliberately (D-B6).
@@ -312,6 +311,7 @@ mod enabled {
     mod tests {
         use super::*;
         use crate::fsguard;
+        use crate::minified::tests::on;
         use crate::testsupport::symlink_or_skip;
         use serde_json::json;
 
@@ -330,7 +330,7 @@ mod enabled {
             let out = read_minified_in(
                 &root,
                 &json!({"path": "src/big.rs", "minified": true}),
-                &MinifyConfig::default(),
+                &on(),
                 &CancellationToken::new(),
             )
             .await
@@ -356,7 +356,7 @@ mod enabled {
             let out = read_minified_in(
                 &root,
                 &json!({"path": "notes.md", "minified": true}),
-                &MinifyConfig::default(),
+                &on(),
                 &CancellationToken::new(),
             )
             .await
@@ -376,7 +376,7 @@ mod enabled {
             let out = read_minified_in(
                 &root,
                 &json!({"path": "src/broken.rs", "minified": true}),
-                &MinifyConfig::default(),
+                &on(),
                 &CancellationToken::new(),
             )
             .await
@@ -392,14 +392,9 @@ mod enabled {
                 let mut input = json!({"path": "src/lib.rs", "minified": true});
                 let (k, v) = extra.as_object().unwrap().iter().next().unwrap();
                 input[k] = v.clone();
-                let err = read_minified_in(
-                    &root,
-                    &input,
-                    &MinifyConfig::default(),
-                    &CancellationToken::new(),
-                )
-                .await
-                .unwrap_err();
+                let err = read_minified_in(&root, &input, &on(), &CancellationToken::new())
+                    .await
+                    .unwrap_err();
                 assert!(
                     err.content.contains("plain read"),
                     "error tells the model the way out: {}",
@@ -441,14 +436,9 @@ mod enabled {
                 "/// doc\nfn f() -> u32 {\n    // inner\n    1\n}\n",
             );
             let input = json!({"path": "src/c.rs", "minified": true});
-            let kept = read_minified_in(
-                &root,
-                &input,
-                &MinifyConfig::default(),
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+            let kept = read_minified_in(&root, &input, &on(), &CancellationToken::new())
+                .await
+                .unwrap();
             let stripped = read_minified_in(
                 &root,
                 &input,
@@ -479,7 +469,7 @@ mod enabled {
             let err = read_minified_in(
                 &root,
                 &json!({"path": "src/link.rs", "minified": true}),
-                &MinifyConfig::default(),
+                &on(),
                 &CancellationToken::new(),
             )
             .await
@@ -499,7 +489,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "a+b", "new_string": "a.wrapping_add(b)"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap();
@@ -527,7 +517,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "->u32{1}", "new_string": "->u64{1}"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -544,7 +534,7 @@ mod enabled {
                     "path": "src/lib.rs", "minified": true,
                     "old_string": "nope", "new_string": "x"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -569,7 +559,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "\n", "new_string": " "
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -599,7 +589,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "let x=1;x", "new_string": "1"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap();
@@ -652,7 +642,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "\"héllo wörld\"", "new_string": "\"日本語\""
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap();
@@ -675,7 +665,7 @@ mod enabled {
                             "path": "src/m.rs", "minified": true,
                             "old_string": old, "new_string": new
                         }),
-                        &MinifyConfig::default(),
+                        &on(),
                     )
                     .await
                     .unwrap();
@@ -701,7 +691,7 @@ mod enabled {
                     "path": "notes.md", "minified": true,
                     "old_string": "hi", "new_string": "bye"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -725,7 +715,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "{1}", "new_string": "{ 1"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -748,7 +738,7 @@ mod enabled {
                     "path": "src/m.py", "minified": true,
                     "old_string": "return a", "new_string": "x = a\n return x"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap_err();
@@ -777,7 +767,7 @@ mod enabled {
                     "path": "src/m.rs", "minified": true,
                     "old_string": "1", "new_string": "{\n        let x = 1;\n        x\n    }"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await
             .unwrap();
@@ -798,7 +788,7 @@ mod enabled {
                     "path": "src/link.rs", "minified": true,
                     "old_string": "1", "new_string": "2"
                 }),
-                &MinifyConfig::default(),
+                &on(),
             )
             .await;
             assert_eq!(
@@ -818,7 +808,7 @@ mod enabled {
             let out = read_minified_in(
                 &root,
                 &json!({"path": "src/huge.rs", "minified": true}),
-                &MinifyConfig::default(),
+                &on(),
                 &CancellationToken::new(),
             )
             .await
@@ -836,21 +826,46 @@ pub(crate) use enabled::{available, edit_minified_in, read_minified_in};
 mod tests {
     use super::*;
 
-    /// INVARIANT: the schema advertises `minified` only when the build can honor
-    /// it (Decision D1). A model that sees the arg can always use it.
-    #[test]
-    fn the_read_schema_advertises_minified_exactly_when_the_build_supports_it() {
-        use crate::Tool;
-        let schema = crate::ReadTool::default().schema();
-        let advertised = schema["properties"].get("minified").is_some();
-        assert_eq!(advertised, available());
-        assert_eq!(advertised, cfg!(feature = "minify"));
+    pub(super) fn on() -> MinifyConfig {
+        MinifyConfig {
+            enable: true,
+            keep_comments: true,
+            ..MinifyConfig::default()
+        }
     }
 
     #[test]
-    fn minify_config_defaults_to_enabled_with_comments_kept() {
+    fn the_read_schema_offers_minified_only_when_built_in_and_turned_on() {
+        use crate::Tool;
+        let off = crate::ReadTool::default().schema();
+        assert!(off["properties"].get("minified").is_none());
+        let tool = crate::ReadTool {
+            minify: on(),
+            ..Default::default()
+        };
+        let offered = tool.schema()["properties"].get("minified").is_some();
+        assert_eq!(offered, available());
+        assert_eq!(offered, cfg!(feature = "minify"));
+    }
+
+    #[test]
+    fn the_edit_schema_offers_minified_only_when_built_in_and_turned_on() {
+        use crate::Tool;
+        let off = crate::EditTool::default().schema();
+        assert!(off["properties"].get("minified").is_none());
+        let tool = crate::EditTool {
+            minify: on(),
+            ..Default::default()
+        };
+        let offered = tool.schema()["properties"].get("minified").is_some();
+        assert_eq!(offered, available());
+        assert_eq!(offered, cfg!(feature = "minify"));
+    }
+
+    #[test]
+    fn minify_config_defaults_to_off_with_comments_kept() {
         let cfg: MinifyConfig = toml::from_str("").unwrap();
-        assert!(cfg.enable && cfg.keep_comments);
+        assert!(!cfg.enable && cfg.keep_comments);
         let cfg: MinifyConfig = toml::from_str("enable = false\nkeep_comments = false").unwrap();
         assert!(!cfg.enable && !cfg.keep_comments);
     }

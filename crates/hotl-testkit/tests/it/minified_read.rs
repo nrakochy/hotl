@@ -20,6 +20,14 @@ use hotl_tools::{diagnostics::Diagnostics, MinifyConfig, Registry};
 use hotl_types::Item;
 use serde_json::json;
 
+fn on() -> MinifyConfig {
+    MinifyConfig {
+        enable: true,
+        keep_comments: true,
+        ..MinifyConfig::default()
+    }
+}
+
 fn cfg() -> EngineConfig {
     EngineConfig {
         model: "test-model".into(),
@@ -62,7 +70,7 @@ async fn served_by_read(minified: bool) -> (Harness, String) {
         Registry::builtin_with(
             hotl_tools::formatters::Formatters::default(),
             Diagnostics::default(),
-            MinifyConfig::default(),
+            on(),
         ),
     );
     h.keep_dir(dir);

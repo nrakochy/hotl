@@ -663,6 +663,18 @@ pub fn progress_sink() -> Option<ProgressSink> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_default_registry_offers_no_minified_argument() {
+        for def in Registry::builtin().defs() {
+            assert!(
+                !def.input_schema.to_string().contains("\"minified\""),
+                "{} offers minified: {}",
+                def.name,
+                def.input_schema
+            );
+        }
+    }
+
     /// Plan 0022 factored the credential paths out of `execute_later_reason`
     /// so the kernel *read*-carve and the *write* classification share one
     /// list. This is the anti-drift assertion: every entry still classifies,

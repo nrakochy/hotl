@@ -44,9 +44,8 @@ pub const DEFAULT_CONFIG: &str = "\
 
 [minify]
 # `read`/`edit` with minified:true serve a token-stream view of source code
-# (20-26% smaller with comments, 44-59% without). Rust/Go/Python/JS/TS.
-# enable = true         # false makes minified:true serve the plain view
-# keep_comments = false # strips comments: bigger saving, loses the why
+# enable = true        # offers minified:true on read and edit (off by default)
+# keep_comments = false # also hides comments from the view
 
 [behavior]
 # sandbox = true             # false disables the bash sandbox floor

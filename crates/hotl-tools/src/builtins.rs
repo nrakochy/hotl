@@ -463,7 +463,7 @@ impl Tool for ReadTool {
             "required": ["path"]
         });
         // Never advertise an arg the build cannot honor (Decision D1).
-        if crate::minified::available() {
+        if crate::minified::available() && self.minify.enable {
             schema["properties"]["minified"] = json!({
                 "type": "boolean",
                 "description": "Serve a token-stream view of source code (formatting whitespace removed, structure intact; ~10-40% smaller). Whole-file only — `offset`/`limit` do not apply. Supported: .rs, .go, .py, .js/.mjs/.cjs/.jsx, .ts/.mts/.cts, .tsx; anything else falls back to the plain view with a note. Text quoted from this view matches `edit` with minified:true, not a plain edit."
@@ -1081,7 +1081,7 @@ impl Tool for EditTool {
             "required": ["path", "old_string", "new_string"]
         });
         // Never advertise an arg the build cannot honor (Decision D1).
-        if crate::minified::available() {
+        if crate::minified::available() && self.minify.enable {
             schema["properties"]["minified"] = json!({
                 "type": "boolean",
                 "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file, which keeps all its formatting. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one."
