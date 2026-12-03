@@ -884,7 +884,8 @@ semver promise of their own.
   every build has passed and the GitHub Release exists, so a failed build no
   longer leaves a version on crates.io with no binaries. If the upload fails,
   re-run it alone from the release run, or start "Publish to crates.io" by
-  hand with the tag; it carries on from the crates already uploaded.
+  hand from the tag; it carries on from the crates already uploaded. The
+  upload waits for the owner to approve it, and only runs from a `v*` tag.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

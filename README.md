@@ -273,6 +273,12 @@ and it carries on from the crates already uploaded. `publish.yml` re-checks
 the same CI evidence before it publishes, which covers a tag cut by hand or
 from another machine.
 
+The publish job runs in the `crates-io` environment, which takes only `v*`
+tags and waits for the owner to approve it. Each release stops once at that
+job until you click approve; nothing reaches crates.io before then. A run by
+hand must be started from the tag (pick it under "Use workflow from"), not
+from a branch, or the environment turns it away.
+
 The wait requires these `ci.yml` jobs to be green on the commit:
 
     fmt  watch  harness  msrv  docs  audit

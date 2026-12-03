@@ -38,7 +38,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    environment: crates-io # gate on a protected environment for manual approval
+    environment: crates-io
     # Above HOTL_CI_WAIT_TIMEOUT's 30-minute default, so the script's own
     # message is the one the operator reads.
     timeout-minutes: 45
