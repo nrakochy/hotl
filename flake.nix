@@ -100,8 +100,9 @@
           # These twenty-five are exactly the tests that need a subprocess to
           # run *through* the floor and succeed, so they are the ones the
           # nesting kills. Everything else on darwin — 200+ tests — still
-          # runs. They are not skipped anywhere else: CI runs them on a real
-          # macOS runner, where the sandbox is not nested and they pass. Seven
+          # runs. They are not skipped anywhere else: the `harness-macos` CI
+          # job runs them on a real macOS runner, where the sandbox is not
+          # nested and they pass, and the release gate requires it. Seven
           # (the configured-writable seatbelt behaviors and bash-execution
           # pins) joined the original fourteen with the 0.7.0 `[sandbox]`
           # work, enumerated with the sandbox-exec reproduction below.

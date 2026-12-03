@@ -20,12 +20,14 @@ set -euo pipefail
 #
 # ci.yml job ids. The nix legs are deliberately absent: master-only, often
 # skipped, chronically red on darwin, and re-verified by nix-tag.yml (non-fatal).
-# harness-windows runs on every push and is the only leg that exercises the
-# platform's real syscalls, so a red Windows suite must block a release — it was
-# missing here, which is how v0.12.0 shipped with it failing.
+# harness-windows and harness-macos run on every Rust push and are the only legs
+# that exercise those systems' real syscalls, so a red Windows or macOS suite
+# must block a release. Windows was once missing here, which is how v0.12.0
+# shipped with it failing. harness-macos also runs the Seatbelt tests that the
+# nix darwin build has to skip.
 # `changes` is required because the jobs after it skip when it says nothing
 # they test changed — and they skip just the same when it fails.
-REQUIRED=(fmt changes watch harness harness-windows msrv docs audit)
+REQUIRED=(fmt changes watch harness harness-windows harness-macos msrv docs audit)
 
 timeout="${HOTL_CI_WAIT_TIMEOUT:-1800}"
 interval="${HOTL_CI_POLL_INTERVAL:-15}"
