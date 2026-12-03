@@ -284,7 +284,10 @@ semver promise of their own.
   code and checked by a test, as are the commands, flags and console
   commands the pages name. The quickstart no longer promises a rollback, a
   banner or a `[y/N]` line, and the engine defaults read 100 steps and
-  64000 output tokens, as the code has.
+  64000 output tokens, as the code has. The quickstart's `hotl doctor`
+  sample uses the OpenAI-compatible setup its step 2 shows, and the
+  headless section says a run with nobody present denies only calls that
+  would ask: in the default bypass mode nothing asks.
 - `hotl doctor` prints its rows in a fixed order: the `shell` row now comes
   after every `sandbox` row, and the list of paths shell commands cannot
   read starts with `sandbox:`.
