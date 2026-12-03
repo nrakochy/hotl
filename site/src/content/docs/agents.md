@@ -376,9 +376,17 @@ so it never shows up in `git status`, `glob`, or `grep`.
 Worktrees are removed when the child finishes; a conflicted one stays until
 you deal with it.
 
+While the child runs, its worktree is locked with the session that started
+it (`git worktree list` shows `locked hotl-child <session id> pid <n>`), so
+`hotl gc` never offers a running child's folder. A worktree kept after a
+conflict is relocked as `hotl-kept <session id>`. `hotl gc` asks before
+removing either kind once its process is gone, with the reason: `left by a
+sub-agent of session <id>, which is no longer running` or `kept after a
+merge conflict in session <id>`. The answer defaults to no.
+
 **Without git** — no `git` on `PATH`, or a workspace that is not a git
 worktree — the child runs in your working directory as usual and the
-`spawn` result says so.
+`spawn` result says so, with the reason the worktree could not be made.
 
 ## External agents over ACP (`backend: acp`)
 

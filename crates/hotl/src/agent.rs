@@ -2051,13 +2051,14 @@ impl Scaffold {
         session_id: String,
         root: Option<&std::path::Path>,
     ) -> SpawnRegistration {
-        let builder: Arc<HotlChildBuilder> = match root {
-            Some(r) => Arc::new(HotlChildBuilder {
-                cwd: r.to_path_buf(),
-                ..(*self.spawn_builder).clone()
-            }),
-            None => self.spawn_builder.clone(),
-        };
+        let builder = Arc::new(HotlChildBuilder {
+            cwd: root.map_or_else(
+                || self.spawn_builder.cwd.clone(),
+                std::path::Path::to_path_buf,
+            ),
+            parent_session: session_id.clone(),
+            ..(*self.spawn_builder).clone()
+        });
         SpawnRegistration {
             builder: builder as Arc<dyn crate::spawn::ChildBuilder>,
             nested: false,
@@ -3432,6 +3433,7 @@ struct HotlChildBuilder {
     /// The actor the parent's hooks run under (`main`, or `child:<a>` for a
     /// child's builder); a child built here runs them as the next segment.
     actor: String,
+    parent_session: String,
     /// What a child's own `spawn` registration needs; `None` (tests) means a
     /// child never gets one.
     nested: Option<NestedSpawn>,
@@ -3472,6 +3474,7 @@ impl HotlChildBuilder {
         root: &std::path::Path,
         hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
         actor: String,
+        session_id: &str,
     ) -> HotlChildBuilder {
         HotlChildBuilder {
             depth: self.depth + 1,
@@ -3479,6 +3482,7 @@ impl HotlChildBuilder {
             cwd: root.to_path_buf(),
             hooks,
             actor,
+            parent_session: session_id.to_string(),
             ..self.clone()
         }
     }
@@ -3498,7 +3502,7 @@ impl HotlChildBuilder {
             return None;
         }
         Some(SpawnRegistration {
-            builder: Arc::new(self.nested_for(scope, root, hooks, actor.to_string())),
+            builder: Arc::new(self.nested_for(scope, root, hooks, actor.to_string(), session_id)),
             nested: true,
             memory_write: false,
             prefix_stagger: nested.prefix_stagger,
@@ -3705,10 +3709,8 @@ impl HotlChildBuilder {
         // `Shadow::create` returning `None` — but the spawn tool says so in
         // the result rather than letting the child look isolated.
         let isolate = self.wants_isolation(def);
-        let worktree = isolate
-            .then(|| hotl_store::worktree::Worktree::create(&self.cwd, &hotl_types::new_ulid()))
-            .flatten();
-        let isolation_unavailable = isolate && worktree.is_none();
+        let (worktree, isolation_unavailable) =
+            self.child_worktree(isolate, &hotl_types::new_ulid());
         let root = worktree
             .as_ref()
             .map_or(self.cwd.as_path(), hotl_store::worktree::Worktree::path)
@@ -3786,6 +3788,20 @@ impl HotlChildBuilder {
 }
 
 impl HotlChildBuilder {
+    fn child_worktree(
+        &self,
+        isolate: bool,
+        id: &str,
+    ) -> (Option<hotl_store::worktree::Worktree>, Option<String>) {
+        if !isolate {
+            return (None, None);
+        }
+        match hotl_store::worktree::Worktree::create(&self.cwd, id, &self.parent_session) {
+            Ok(wt) => (Some(wt), None),
+            Err(why) => (None, Some(why)),
+        }
+    }
+
     /// What an external (`backend: acp`) child is started with (0077 D5):
     /// the child's rules and hooks as a native child gets them, the program
     /// resolved on `PATH` now so a missing one is a start failure.
@@ -3838,10 +3854,7 @@ impl HotlChildBuilder {
     ) -> Result<crate::spawn::Child, String> {
         let ulid = hotl_types::new_ulid();
         let isolate = self.wants_isolation(def);
-        let worktree = isolate
-            .then(|| hotl_store::worktree::Worktree::create(&self.cwd, &ulid))
-            .flatten();
-        let isolation_unavailable = isolate && worktree.is_none();
+        let (worktree, isolation_unavailable) = self.child_worktree(isolate, &ulid);
         let root = worktree
             .as_ref()
             .map_or(self.cwd.as_path(), hotl_store::worktree::Worktree::path)
@@ -3999,6 +4012,7 @@ fn child_builder(
         depth: 1,
         max_depth,
         actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
+        parent_session: String::new(),
         nested: Some(nested),
         provider,
         hooks,
@@ -4102,7 +4116,7 @@ fn open_worktree(
     }
     let note = worktree_note(cwd, wt.path(), &branch, None);
     Ok(OpenedWorktree {
-        lease: wt.lease(&log.session_id),
+        lease: wt.lease(&log.session_id)?,
         note,
     })
 }
@@ -4138,11 +4152,13 @@ fn reopen_worktree(
         .find(|l| l.path == path)
         .and_then(|l| l.lock)
     {
-        if lock.pid != me && hotl_platform::process::pid_alive(lock.pid) {
+        if let Some(pid) = lock
+            .pid
+            .filter(|p| *p != me && hotl_platform::process::pid_alive(*p))
+        {
             return Err(format!(
-                "session {} is already open (pid {}) in {}",
+                "session {} is already open (pid {pid}) in {}",
                 lock.session_id,
-                lock.pid,
                 path.display()
             ));
         }
@@ -4170,7 +4186,7 @@ fn reopen_worktree(
         (how == Reopened::RecreatedFromBranch).then_some(branch.as_str()),
     );
     Ok(Some(OpenedWorktree {
-        lease: wt.lease(&log.session_id),
+        lease: wt.lease(&log.session_id)?,
         note,
     }))
 }
@@ -7351,6 +7367,7 @@ mod tests {
             depth: 1,
             max_depth: 1,
             actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
+            parent_session: String::new(),
             nested: None,
         };
         (cb, store)
@@ -11412,7 +11429,7 @@ mod depth_tests {
         cb.nested = Some(nested());
         cb.max_depth = 2;
         assert!(cb.gets_spawn(&ToolScope::All), "depth 1 < 2");
-        let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into());
+        let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
         assert_eq!(grand.depth, 2);
         assert!(!grand.gets_spawn(&ToolScope::All), "depth 2 is the limit");
         assert!(grand
@@ -11431,7 +11448,7 @@ mod depth_tests {
         let (mut cb, _store) = test_child_builder();
         cb.nested = Some(nested());
         cb.max_depth = 3;
-        let mut grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into());
+        let mut grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
         let names = roster(&mut grand, &builtin("general-purpose").unwrap()).await;
         assert!(has_verbs(&names), "depth 2 < 3: {names:?}");
         for banned in [
@@ -11452,7 +11469,7 @@ mod depth_tests {
         use hotl_tools::rules::PermissionMode;
         let (mut cb, _store) = test_child_builder();
         cb.rules = Arc::new(hotl_tools::rules::Rules::default().with_mode(PermissionMode::Bypass));
-        let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into());
+        let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
         assert_eq!(
             child_rules(&grand.rules).mode(),
             PermissionMode::DontAsk,
@@ -11467,7 +11484,13 @@ mod depth_tests {
         cb.max_depth = 3;
         // The child was `explore` (read-only): its own `general-purpose`
         // grandchild cannot write either.
-        let mut grand = cb.nested_for(ToolScope::ReadOnly, &cb.cwd, None, "child:a".into());
+        let mut grand = cb.nested_for(
+            ToolScope::ReadOnly,
+            &cb.cwd,
+            None,
+            "child:a".into(),
+            "01JCHILDA",
+        );
         let names = roster(&mut grand, &builtin("general-purpose").unwrap()).await;
         assert!(names.iter().any(|n| n == "read"), "{names:?}");
         assert!(
@@ -11497,7 +11520,13 @@ mod depth_tests {
             .expect("depth 1 < 2 and scope all");
         assert!(reg.nested && reg.workflow.is_none() && !reg.memory_write);
         assert_eq!(reg.session_id, "sid");
-        let grand = cb.nested_for(ToolScope::All, worktree.path(), None, "child:a".into());
+        let grand = cb.nested_for(
+            ToolScope::All,
+            worktree.path(),
+            None,
+            "child:a".into(),
+            "01JCHILDA",
+        );
         assert_eq!(grand.cwd, worktree.path());
         assert_eq!(grand.actor, "child:a");
     }
@@ -11780,7 +11809,10 @@ mod worktree_session_tests {
         assert_eq!(std::path::Path::new(&recorded.0), opened.lease.path());
         let listed = list_session_worktrees(repo.path());
         assert_eq!(listed[0].lock.as_ref().unwrap().session_id, sid);
-        assert_eq!(listed[0].lock.as_ref().unwrap().pid, std::process::id());
+        assert_eq!(
+            listed[0].lock.as_ref().unwrap().pid,
+            Some(std::process::id())
+        );
         drop(opened);
         assert_eq!(
             list_session_worktrees(repo.path())[0].lock,

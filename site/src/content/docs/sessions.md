@@ -129,7 +129,12 @@ Rules worth knowing:
   repo, does — see [configuration.md](../configuration/#hotl-gc). While a
   session is open the worktree is locked (`git worktree list` shows
   `locked hotl <id> pid <n>`); a clean exit unlocks it, a crash leaves the
-  lock for `gc` to read.
+  lock for `gc` to read. A lock belongs to one session: hotl refuses a
+  worktree another running session holds (`worktree <path> is in use by
+  session <id> (pid <n>)`), takes over a lock whose process is gone, and
+  never touches a lock it did not write (`worktree <path> is locked by
+  something other than hotl (<reason>); unlock it with git worktree
+  unlock`). Exiting unlocks only a lock that still names this session.
 - **Resume reopens it.** `hotl -r` on a worktree session relocks and roots
   there; a directory you deleted is recreated from its branch; a branch you
   deleted refuses, and `--no-worktree` resumes in the main checkout and

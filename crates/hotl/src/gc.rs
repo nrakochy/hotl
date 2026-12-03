@@ -240,8 +240,8 @@ fn sweep_worktrees_here(sessions_dir: &std::path::Path, dry_run: bool) {
     for name in &sweep.removed {
         println!("{verb} worktree {name} (branch merged)");
     }
-    for (name, sid) in &sweep.kept_live {
-        println!("kept {name}: live (session {sid})");
+    for (name, owner) in &sweep.kept_live {
+        println!("kept {name}: live ({owner})");
     }
     for (name, reason) in &sweep.kept_declined {
         let hint = if dry_run || !tty {

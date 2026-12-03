@@ -300,6 +300,20 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A session worktree's lock now has one owner. `hotl -w` or `hotl -r` on a
+  worktree another running session holds is refused with `worktree <path> is
+  in use by session <id> (pid <n>)` instead of taking the lock away, a lock
+  whose process is gone is taken over, and a lock hotl did not write is left
+  alone with a message saying how to unlock it. Exiting no longer unlocks a
+  lock that another session took in the meantime.
+- Sub-agent worktrees now say whose they are. A running sub-agent's worktree
+  is locked with its session and is never offered by `hotl gc`; once its
+  process is gone, `hotl gc` asks with `left by a sub-agent of session <id>,
+  which is no longer running`, and a worktree kept after a merge conflict
+  asks with `kept after a merge conflict in session <id>`. A worktree with no
+  lock now says `no owner recorded`. When isolation cannot be used, the
+  sub-agent result says why.
+
 - A workflow that a `human_input` step sends back to an earlier phase no
   longer shows that phase's agents as running forever. Each visit's agents
   now get their own ids, ending `@2`, `@3` and so on. Cancelling a run that

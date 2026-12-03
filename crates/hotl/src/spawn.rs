@@ -39,7 +39,7 @@ pub struct Child {
     /// Set when isolation was asked for and could not be arranged (no git, not
     /// a git worktree, `worktree add` failed). The child still ran, sharing the
     /// parent's tree — the caller says so rather than letting it look isolated.
-    pub isolation_unavailable: bool,
+    pub isolation_unavailable: Option<String>,
     /// Where this child's `report_result` writes, when the builder wired that
     /// tool (0058 T1). `None` means the child was never given the tool, so the
     /// caller must not re-prompt it for a report it cannot make.
@@ -860,7 +860,7 @@ impl SpawnTool {
             worktree,
             FinishOpts {
                 validate_cmd: run.validate_cmd.as_deref(),
-                isolation_unavailable: run.child.isolation_unavailable,
+                isolation_unavailable: run.child.isolation_unavailable.take(),
                 model: &run.child.model,
                 attrs: "",
                 enveloped_errors: false,
@@ -1103,7 +1103,7 @@ async fn child_task(mut run: ChildRun, start: Start) {
             worktree,
             FinishOpts {
                 validate_cmd: run.validate_cmd.as_deref(),
-                isolation_unavailable: run.child.isolation_unavailable,
+                isolation_unavailable: run.child.isolation_unavailable.take(),
                 model: &run.child.model,
                 attrs: &attrs,
                 enveloped_errors: true,
@@ -1150,7 +1150,7 @@ async fn child_task(mut run: ChildRun, start: Start) {
             None,
             FinishOpts {
                 validate_cmd: None,
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 model: &run.child.model,
                 attrs: &attrs,
                 enveloped_errors: req.reply.is_none(),
@@ -1298,7 +1298,7 @@ async fn run_child(
 /// How `finish_child` renders.
 struct FinishOpts<'a> {
     validate_cmd: Option<&'a str>,
-    isolation_unavailable: bool,
+    isolation_unavailable: Option<String>,
     /// What the child sampled with — prices its bill.
     model: &'a str,
     /// Extra attributes on the `<subagent-result>` tag (the background path
@@ -1359,11 +1359,12 @@ async fn finish_child(
         },
         (other, None) => other,
     };
-    let note = opts.isolation_unavailable.then_some(
-        "Note: this agent def asked for worktree isolation, which is unavailable here \
-         (no git, or the workspace is not a git worktree). The sub-agent ran in your \
-         working directory.",
-    );
+    let note = opts.isolation_unavailable.map(|why| {
+        format!(
+            "Note: this agent def asked for worktree isolation, which is unavailable here \
+             ({why}). The sub-agent ran in your working directory."
+        )
+    });
 
     // `typed="true"` says the body is a `report_result` object, not prose.
     let env = |text: &str| match typed.is_some() {
@@ -1822,6 +1823,7 @@ pub(crate) async fn merge_back(
     match applied {
         Ok(n) => (MergeBack::Applied(n), Some(wt)),
         Err(msg) => {
+            wt.mark_kept();
             let diff = wt.diff().unwrap_or_default();
             let path = wt.path().to_path_buf();
             (MergeBack::Kept { msg, path, diff }, None)
@@ -2168,7 +2170,7 @@ pub(crate) mod tests {
             handle: Box::new(handle),
             model: "m".into(),
             worktree: None,
-            isolation_unavailable: false,
+            isolation_unavailable: None,
             report_path: None,
         }
     }
@@ -2358,7 +2360,7 @@ pub(crate) mod tests {
                     },
                 })),
                 worktree: None,
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 report_path: report.map(|d| d.join(hotl_tools::report_tool::RESPONSE_FILE)),
             })
         }
@@ -3585,10 +3587,10 @@ pub(crate) mod tests {
                 delay_ms: self.delay_ms,
                 rendezvous: self.rendezvous,
             }));
-            let worktree = self
-                .isolate_in
-                .as_ref()
-                .and_then(|ws| hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid()));
+            let worktree = self.isolate_in.as_ref().and_then(|ws| {
+                hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid(), "01JPARENT")
+                    .ok()
+            });
             let handle = spawn_session(SessionDeps {
                 concurrency: Default::default(),
                 provider,
@@ -3616,7 +3618,7 @@ pub(crate) mod tests {
                 model: "m".into(),
                 handle: Box::new(handle),
                 worktree,
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 report_path: None,
             })
         }
@@ -3690,9 +3692,11 @@ pub(crate) mod tests {
             _brief: &str,
             _report: Option<&Path>,
         ) -> Result<Child, String> {
-            let worktree =
-                hotl_store::worktree::Worktree::create(&self.workspace, &hotl_types::new_ulid())
-                    .ok_or("no worktree")?;
+            let worktree = hotl_store::worktree::Worktree::create(
+                &self.workspace,
+                &hotl_types::new_ulid(),
+                "01JPARENT",
+            )?;
             std::fs::write(worktree.path().join(&self.writes.0), &self.writes.1).unwrap();
             if let Some((name, content)) = &self.parent_writes_after_seed {
                 std::fs::write(self.workspace.join(name), content).unwrap();
@@ -3728,7 +3732,7 @@ pub(crate) mod tests {
                 model: "m".into(),
                 handle: Box::new(handle),
                 worktree: Some(worktree),
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 report_path: None,
             })
         }
@@ -4715,10 +4719,11 @@ mod acp_tests {
             report: Option<&Path>,
         ) -> Result<Child, String> {
             let worktree = match &self.workspace {
-                Some(ws) => Some(
-                    hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid())
-                        .ok_or("no worktree")?,
-                ),
+                Some(ws) => Some(hotl_store::worktree::Worktree::create(
+                    ws,
+                    &hotl_types::new_ulid(),
+                    "01JPARENT",
+                )?),
                 None => None,
             };
             if let (Some(wt), Some((name, body))) = (&worktree, &self.writes) {
@@ -4739,7 +4744,7 @@ mod acp_tests {
                 handle: Box::new(child),
                 model: "external".into(),
                 worktree,
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 report_path,
             })
         }

@@ -886,9 +886,9 @@ Run inside a git repository, `hotl gc` also sweeps the session worktrees under `
 
 | Bin | Rule | What happens |
 |---|---|---|
-| live | the lock names a pid that is running | kept: `kept fix-auth: live (session 01JC…)` |
+| live | the lock names a pid that is running | kept: `kept fix-auth: live (session 01JC…)`, or `live (a sub-agent of session 01JC…)` for a running sub-agent's worktree |
 | clean, session gone | not live, the session's log is gone, nothing uncommitted, and the branch is merged or empty | removed without an ask, branch deleted (`branch -d`) |
-| everything else | the session log still exists, or uncommitted changes, or commits not on your branch | asks `fix-auth (fix-auth): 3 commits not on master, dirty — remove? [y/N]` (default no); `--dry-run` or no terminal lists it and deletes nothing |
+| everything else | no lock (`no owner recorded`), the session log still exists, a sub-agent's worktree whose process is gone, a worktree kept after a merge conflict, uncommitted changes, or commits not on your branch | asks `fix-auth (fix-auth): 3 commits not on master, dirty — remove? [y/N]` (default no); `--dry-run` or no terminal lists it and deletes nothing |
 
 The no-ask bin needs a session's log to be gone, which is `[retention]`'s doing — without a policy, every worktree goes through the ask. An unmerged branch is never deleted. The startup prune never sweeps worktrees.
 

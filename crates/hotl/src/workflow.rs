@@ -779,11 +779,10 @@ impl ChildRunner {
         };
         let used = *lock(&used);
         let mut notes: Vec<String> = Vec::new();
-        if isolation_unavailable {
-            notes.push(
-                "asked for worktree isolation, which is unavailable here; ran in the working directory"
-                    .into(),
-            );
+        if let Some(why) = isolation_unavailable {
+            notes.push(format!(
+                "asked for worktree isolation, which is unavailable here ({why}); ran in the working directory"
+            ));
         }
         if let Some(wt) = worktree {
             match &value {
@@ -986,7 +985,10 @@ mod tests {
                 .isolate_in
                 .as_ref()
                 .filter(|_| def.isolation == hotl_tools::agents::Isolation::Worktree)
-                .and_then(|ws| hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid()));
+                .and_then(|ws| {
+                    hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid(), "01JPARENT")
+                        .ok()
+                });
             // No model edits files here: a `write <name>` brief drops the file
             // into the fresh worktree, and `conflict <name>` also edits the
             // parent's copy after seeding — the ordering that cannot apply.
@@ -1015,7 +1017,7 @@ mod tests {
                     cwd,
                 )),
                 worktree,
-                isolation_unavailable: false,
+                isolation_unavailable: None,
                 report_path: None,
             })
         }

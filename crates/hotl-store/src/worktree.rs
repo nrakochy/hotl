@@ -77,66 +77,84 @@ pub struct Worktree {
     /// The only current source is a Windows symlink without the privilege to
     /// create one — see `copy_preserving_symlinks`.
     skipped: Vec<String>,
+    owner: String,
 }
 
 impl Worktree {
     /// Creates the worktree **and seeds it with the parent's live working
     /// tree**.
-    ///
-    /// `None` when git is unavailable, `workspace` is not inside a git
-    /// worktree, `worktree add` fails, or seeding fails — in every case the
-    /// caller runs shared-cwd instead.
-    ///
-    /// INVARIANT: a worktree that could not be seeded is removed before
-    /// returning `None`. A stale-base child is worse than no isolation at all,
-    /// because its edits look authoritative and are computed against a tree
-    /// the parent abandoned. Enforced by
-    /// `create_removes_the_worktree_when_seeding_fails`.
-    pub fn create(workspace: &Path, id: &str) -> Option<Self> {
+    pub fn create(workspace: &Path, id: &str, parent_session: &str) -> Result<Self, String> {
         if !git_available() {
-            return None;
+            return Err("git is not on PATH".into());
         }
         // Not inside a git worktree ⇒ nothing to isolate against.
-        let top = toplevel(workspace)?;
+        let top = toplevel(workspace)
+            .ok_or_else(|| format!("{} is not inside a git repository", workspace.display()))?;
         // From below the toplevel the child would land outside the kernel
         // floor (the process cwd): degrade to shared-cwd (0065 T2).
-        if dunce::canonicalize(workspace).ok()? != top {
-            return None;
+        let here = dunce::canonicalize(workspace).map_err(|e| {
+            format!(
+                "the working directory {} could not be read: {e}",
+                workspace.display()
+            )
+        })?;
+        if here != top {
+            return Err(format!(
+                "hotl was started below the repository root {}",
+                top.display()
+            ));
         }
         let workspace = top;
         // Under the **common** git dir, not `<toplevel>/.git`: inside a linked
         // worktree (a 0065 session) `.git` is a file, and the common dir is
         // the main repo's — still under the floor (0065 T2).
-        let path = git_common_dir(&workspace)?.join(WORKTREE_SUBDIR).join(id);
+        let path = git_common_dir(&workspace)
+            .ok_or("the repository's .git folder could not be found")?
+            .join(WORKTREE_SUBDIR)
+            .join(id);
+        let path_s = path.display().to_string();
         // `--detach`: no branch is created, so the user's ref namespace stays
         // clean. The id is a fresh ULID per child — `worktree add` refuses an
         // existing path and reuse is never attempted.
-        git_ok(
+        let added = git(
             &workspace,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                &path.display().to_string(),
-                "HEAD",
-            ],
-        )?;
+            &["worktree", "add", "--detach", &path_s, "HEAD"],
+        )
+        .ok_or("git could not be run")?;
+        if !added.status.success() {
+            return Err(format!(
+                "git worktree add failed: {}",
+                first_line(&added.stderr)
+            ));
+        }
 
         let wt = Self {
             path,
             workspace,
             baseline: String::new(),
             skipped: Vec::new(),
+            owner: parent_session.to_string(),
         };
+        let reason = child_lock_reason(parent_session, std::process::id());
+        let locked = git(
+            &wt.workspace,
+            &["worktree", "lock", "--reason", &reason, &path_s],
+        )
+        .ok_or("git could not be run")?;
+        if !locked.status.success() {
+            let why = first_line(&locked.stderr);
+            wt.remove();
+            return Err(format!("the new worktree could not be locked: {why}"));
+        }
         match wt.seed() {
-            Some((baseline, skipped)) => Some(Self {
+            Some((baseline, skipped)) => Ok(Self {
                 baseline,
                 skipped,
                 ..wt
             }),
             None => {
                 wt.remove();
-                None
+                Err("your uncommitted changes could not be copied into the worktree".into())
             }
         }
     }
@@ -251,17 +269,26 @@ impl Worktree {
     /// caller's view: a leaked worktree is a wart, not a failure worth
     /// propagating into a sub-agent's result.
     pub fn remove(self) {
+        let path_s = self.path.display().to_string();
+        let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
+        let _ = git_ok(&self.workspace, &["worktree", "remove", "--force", &path_s]);
+        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = git_ok(&self.workspace, &["worktree", "prune"]);
+    }
+
+    pub fn mark_kept(&self) {
+        let path_s = self.path.display().to_string();
+        let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
         let _ = git_ok(
             &self.workspace,
             &[
                 "worktree",
-                "remove",
-                "--force",
-                &self.path.display().to_string(),
+                "lock",
+                "--reason",
+                &kept_lock_reason(&self.owner),
+                &path_s,
             ],
         );
-        let _ = std::fs::remove_dir_all(&self.path);
-        let _ = git_ok(&self.workspace, &["worktree", "prune"]);
     }
 }
 
@@ -307,7 +334,22 @@ pub struct Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     pub session_id: String,
-    pub pid: u32,
+    pub pid: Option<u32>,
+    pub kind: LockKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockKind {
+    Session,
+    Child,
+    Kept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Held {
+    Free,
+    Hotl(Lock),
+    Other(String),
 }
 
 /// A locked [`SessionWorktree`]: the lock is released when this drops (a
@@ -315,6 +357,7 @@ pub struct Lock {
 #[derive(Debug)]
 pub struct Leased {
     wt: SessionWorktree,
+    session_id: String,
 }
 
 impl Leased {
@@ -331,7 +374,7 @@ impl Leased {
 
 impl Drop for Leased {
     fn drop(&mut self) {
-        self.wt.unlock();
+        self.wt.unlock(&self.session_id);
     }
 }
 
@@ -362,9 +405,12 @@ impl SessionWorktree {
     }
 
     /// Lock it for `session_id` and hand back the guard that unlocks on drop.
-    pub fn lease(self, session_id: &str) -> Leased {
-        self.lock(session_id);
-        Leased { wt: self }
+    pub fn lease(self, session_id: &str) -> Result<Leased, String> {
+        self.lock(session_id)?;
+        Ok(Leased {
+            wt: self,
+            session_id: session_id.to_string(),
+        })
     }
 
     /// `git -C <workspace> worktree add -b <branch> <path> HEAD` — the local
@@ -491,44 +537,144 @@ impl SessionWorktree {
     }
 
     /// `git worktree lock --reason "hotl <id> pid <pid>"`: the ownership
-    /// record `hotl gc` reads. Infallible to the caller.
-    pub fn lock(&self, session_id: &str) {
-        let _ = git_ok(
-            &self.workspace,
-            &["worktree", "unlock", &self.path.display().to_string()],
-        );
-        let _ = git_ok(
+    /// record `hotl gc` reads.
+    pub fn lock(&self, session_id: &str) -> Result<(), String> {
+        let me = std::process::id();
+        let path_s = self.path.display().to_string();
+        match self.held() {
+            Held::Free => {}
+            Held::Hotl(lock) if self.is_mine(&lock, session_id) => return Ok(()),
+            Held::Hotl(lock) if lock.kind != LockKind::Kept && !lock_is_live(&lock) => {
+                let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
+            }
+            other => return Err(self.refusal(other)),
+        }
+        let out = git(
             &self.workspace,
             &[
                 "worktree",
                 "lock",
                 "--reason",
-                &lock_reason(session_id, std::process::id()),
-                &self.path.display().to_string(),
+                &lock_reason(session_id, me),
+                &path_s,
             ],
-        );
+        )
+        .ok_or("git could not be run")?;
+        if out.status.success() {
+            return Ok(());
+        }
+        match self.held() {
+            Held::Hotl(lock) if self.is_mine(&lock, session_id) => Ok(()),
+            Held::Free => Err(format!(
+                "worktree {} could not be locked: {}",
+                self.path.display(),
+                first_line(&out.stderr)
+            )),
+            other => Err(self.refusal(other)),
+        }
     }
 
-    pub fn unlock(&self) {
-        let _ = git_ok(
-            &self.workspace,
-            &["worktree", "unlock", &self.path.display().to_string()],
-        );
+    pub fn unlock(&self, session_id: &str) {
+        if let Held::Hotl(lock) = self.held() {
+            if self.is_mine(&lock, session_id) {
+                let _ = git_ok(
+                    &self.workspace,
+                    &["worktree", "unlock", &self.path.display().to_string()],
+                );
+            }
+        }
     }
+
+    fn is_mine(&self, lock: &Lock, session_id: &str) -> bool {
+        lock.kind == LockKind::Session
+            && lock.session_id == session_id
+            && lock.pid == Some(std::process::id())
+    }
+
+    fn held(&self) -> Held {
+        let Some(out) = git_ok(&self.workspace, &["worktree", "list", "--porcelain"]) else {
+            return Held::Free;
+        };
+        let canon = dunce::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        for (path, _, locked) in worktree_blocks(&String::from_utf8_lossy(&out.stdout)) {
+            let here = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if here == canon || path == self.path {
+                return match locked {
+                    None => Held::Free,
+                    Some(reason) => match parse_lock_reason(&reason) {
+                        Some(lock) => Held::Hotl(lock),
+                        None => Held::Other(reason),
+                    },
+                };
+            }
+        }
+        Held::Free
+    }
+
+    fn refusal(&self, held: Held) -> String {
+        let path = self.path.display();
+        match held {
+            Held::Hotl(Lock {
+                session_id,
+                pid: Some(pid),
+                ..
+            }) => format!("worktree {path} is in use by session {session_id} (pid {pid})"),
+            Held::Hotl(lock) => format!(
+                "worktree {path} was kept after a merge conflict in session {}; remove it with hotl gc",
+                lock.session_id
+            ),
+            Held::Other(reason) => {
+                let reason = if reason.is_empty() {
+                    "no reason given".to_string()
+                } else {
+                    reason
+                };
+                format!(
+                    "worktree {path} is locked by something other than hotl ({reason}); unlock it with git worktree unlock"
+                )
+            }
+            Held::Free => format!("worktree {path} could not be locked"),
+        }
+    }
+}
+
+fn lock_is_live(lock: &Lock) -> bool {
+    lock.pid.is_some_and(hotl_platform::process::pid_alive)
 }
 
 fn lock_reason(session_id: &str, pid: u32) -> String {
     format!("hotl {session_id} pid {pid}")
 }
 
-/// `hotl <id> pid <n>` → the lock; anything else is somebody else's lock.
+fn child_lock_reason(parent_session: &str, pid: u32) -> String {
+    format!("hotl-child {parent_session} pid {pid}")
+}
+
+fn kept_lock_reason(parent_session: &str) -> String {
+    format!("hotl-kept {parent_session}")
+}
+
 fn parse_lock_reason(reason: &str) -> Option<Lock> {
     let mut words = reason.split_whitespace();
-    (words.next()? == "hotl").then_some(())?;
+    let kind = match words.next()? {
+        "hotl" => LockKind::Session,
+        "hotl-child" => LockKind::Child,
+        "hotl-kept" => LockKind::Kept,
+        _ => return None,
+    };
     let session_id = words.next()?.to_string();
-    (words.next()? == "pid").then_some(())?;
-    let pid = words.next()?.parse().ok()?;
-    words.next().is_none().then_some(Lock { session_id, pid })
+    let pid = match kind {
+        LockKind::Kept => None,
+        _ => {
+            (words.next()? == "pid").then_some(())?;
+            Some(words.next()?.parse().ok()?)
+        }
+    };
+    words.next().is_none().then_some(Lock {
+        session_id,
+        pid,
+        kind,
+    })
 }
 
 /// The session worktrees of the repository `workspace` is in: every entry of
@@ -552,27 +698,36 @@ pub fn list_session_worktrees(workspace: &Path) -> Vec<Listed> {
 /// `locked <reason>`.
 fn parse_worktree_list(text: &str, under: &Path) -> Vec<Listed> {
     let mut out = Vec::new();
+    for (path, branch, locked) in worktree_blocks(text) {
+        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if canon.starts_with(under) || path.starts_with(under) {
+            out.push(Listed {
+                path: canon,
+                branch,
+                lock: locked.as_deref().and_then(parse_lock_reason),
+            });
+        }
+    }
+    out
+}
+
+fn worktree_blocks(text: &str) -> Vec<(PathBuf, Option<String>, Option<String>)> {
+    let mut out = Vec::new();
     for block in text.split("\n\n") {
         let mut path: Option<PathBuf> = None;
         let mut branch = None;
-        let mut lock = None;
+        let mut locked = None;
         for line in block.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(PathBuf::from(p));
             } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
                 branch = Some(b.to_string());
             } else if let Some(rest) = line.strip_prefix("locked") {
-                lock = parse_lock_reason(rest.trim());
+                locked = Some(rest.trim().to_string());
             }
         }
-        let Some(path) = path else { continue };
-        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if canon.starts_with(under) || path.starts_with(under) {
-            out.push(Listed {
-                path: canon,
-                branch,
-                lock,
-            });
+        if let Some(path) = path {
+            out.push((path, branch, locked));
         }
     }
     out
@@ -586,6 +741,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
         // Never an ambient repo: a test once escaped its tempdir this way.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .ok()
 }
@@ -764,7 +921,7 @@ mod tests {
         let tmp = repo_or_skip!();
         let root = tmp.path();
         assert_eq!(worktree_count(root), 1);
-        let wt = Worktree::create(root, "01JTESTA").unwrap();
+        let wt = Worktree::create(root, "01JTESTA", "01JPARENT").unwrap();
         assert!(wt.path().is_dir());
         assert_eq!(worktree_count(root), 2);
         let path = wt.path().to_path_buf();
@@ -784,7 +941,7 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("a.txt"), "a1\nPARENT EDIT\na3\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTB").unwrap();
+        let wt = Worktree::create(root, "01JTESTB", "01JPARENT").unwrap();
         assert_eq!(
             std::fs::read_to_string(wt.path().join("a.txt")).unwrap(),
             "a1\nPARENT EDIT\na3\n",
@@ -807,7 +964,7 @@ mod tests {
         std::fs::remove_file(root.join("b.txt")).unwrap();
         std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTC").unwrap();
+        let wt = Worktree::create(root, "01JTESTC", "01JPARENT").unwrap();
         assert!(!wt.path().join("b.txt").exists(), "deletion did not seed");
         assert_eq!(
             std::fs::read(wt.path().join("blob.bin")).unwrap(),
@@ -828,7 +985,7 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("ignored.txt"), "secret\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTD").unwrap();
+        let wt = Worktree::create(root, "01JTESTD", "01JPARENT").unwrap();
         assert!(
             !wt.path().join("ignored.txt").exists(),
             "an ignored file was copied into the child"
@@ -845,7 +1002,7 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("a.txt"), "a1\nPARENT\na3\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTE").unwrap();
+        let wt = Worktree::create(root, "01JTESTE", "01JPARENT").unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
 
         let patch = wt.diff().expect("the child changed b.txt");
@@ -861,7 +1018,7 @@ mod tests {
     fn diff_includes_new_and_modified_files() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTF").unwrap();
+        let wt = Worktree::create(root, "01JTESTF", "01JPARENT").unwrap();
         assert!(wt.diff().is_none(), "an untouched child has no diff");
 
         std::fs::write(wt.path().join("a.txt"), "a1\nCHILD\na3\n").unwrap();
@@ -881,7 +1038,7 @@ mod tests {
     fn apply_to_workspace_lands_the_childs_edit_in_a_dirty_parent() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTG").unwrap();
+        let wt = Worktree::create(root, "01JTESTG", "01JPARENT").unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
         // The parent edits an unrelated file after the child was seeded.
         std::fs::write(root.join("a.txt"), "a1\nPARENT LATER\na3\n").unwrap();
@@ -903,7 +1060,7 @@ mod tests {
     fn apply_to_workspace_on_conflict_leaves_the_parent_untouched() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTH").unwrap();
+        let wt = Worktree::create(root, "01JTESTH", "01JPARENT").unwrap();
         std::fs::write(wt.path().join("a.txt"), "a1\nCHILD\na3\n").unwrap();
         // The parent moves the same line out from under the child.
         std::fs::write(root.join("a.txt"), "a1\nPARENT\na3\n").unwrap();
@@ -929,7 +1086,7 @@ mod tests {
     fn apply_to_workspace_stages_nothing_on_success() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTI").unwrap();
+        let wt = Worktree::create(root, "01JTESTI", "01JPARENT").unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
 
         assert_eq!(wt.apply_to_workspace(), Ok(1));
@@ -943,7 +1100,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        assert!(Worktree::create(tmp.path(), "01JTESTJ").is_none());
+        assert!(Worktree::create(tmp.path(), "01JTESTJ", "01JPARENT").is_err());
     }
 
     /// A half-seeded worktree must never be handed to a child: its files look
@@ -960,7 +1117,7 @@ mod tests {
             return; // running as root, or the platform will not refuse the read
         };
 
-        assert!(Worktree::create(root, "01JTESTK").is_none());
+        assert!(Worktree::create(root, "01JTESTK", "01JPARENT").is_err());
         assert_eq!(worktree_count(root), 1, "a half-seeded worktree leaked");
         assert!(!root.join(WORKTREE_DIR).join("01JTESTK").exists());
 
@@ -1125,7 +1282,7 @@ mod session_tests {
         let tmp = repo_or_skip!();
         let root = tmp.path();
         let wt = SessionWorktree::open(root, "fix-auth").unwrap();
-        wt.lock("01JSESSION");
+        wt.lock("01JSESSION").unwrap();
         let listed = list_session_worktrees(root);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].branch.as_deref(), Some("fix-auth"));
@@ -1133,20 +1290,14 @@ mod session_tests {
             listed[0].lock,
             Some(Lock {
                 session_id: "01JSESSION".into(),
-                pid: std::process::id()
+                pid: Some(std::process::id()),
+                kind: LockKind::Session,
             })
         );
-        // Relocking replaces the reason; unlocking clears it.
-        wt.lock("01JOTHER");
-        assert_eq!(
-            list_session_worktrees(root)[0]
-                .lock
-                .as_ref()
-                .unwrap()
-                .session_id,
-            "01JOTHER"
-        );
-        wt.unlock();
+        wt.lock("01JSESSION").unwrap();
+        wt.unlock("01JOTHER");
+        assert!(list_session_worktrees(root)[0].lock.is_some());
+        wt.unlock("01JSESSION");
         assert_eq!(list_session_worktrees(root)[0].lock, None);
         // A foreign lock (a human's reason, or none) is not ours.
         git_ok(
@@ -1161,7 +1312,11 @@ mod session_tests {
         )
         .unwrap();
         assert_eq!(list_session_worktrees(root)[0].lock, None);
-        wt.unlock();
+        git_ok(
+            root,
+            &["worktree", "unlock", &wt.path().display().to_string()],
+        )
+        .unwrap();
         git_ok(
             root,
             &["worktree", "lock", &wt.path().display().to_string()],
@@ -1202,7 +1357,8 @@ mod session_tests {
             rows[0].lock,
             Some(Lock {
                 session_id: "01J".into(),
-                pid: 42
+                pid: Some(42),
+                kind: LockKind::Session,
             })
         );
         assert_eq!(
@@ -1252,7 +1408,8 @@ mod session_tests {
         let tmp = repo_or_skip!();
         let root = tmp.path();
         let session = SessionWorktree::open(root, "fix-auth").unwrap();
-        let child = Worktree::create(session.path(), "01JCHILD").expect("a child inside a session");
+        let child = Worktree::create(session.path(), "01JCHILD", "01JPARENT")
+            .expect("a child inside a session");
         let main_dir = dunce::canonicalize(root.join(".git/hotl-worktrees")).unwrap();
         assert!(
             child.path().starts_with(&main_dir),
@@ -1276,8 +1433,8 @@ mod session_tests {
         let root = tmp.path();
         let sub = root.join("crates/hotl");
         std::fs::create_dir_all(&sub).unwrap();
-        assert!(Worktree::create(&sub, "01JSUB").is_none());
-        assert!(Worktree::create(root, "01JTOP").is_some());
+        assert!(Worktree::create(&sub, "01JSUB", "01JPARENT").is_err());
+        assert!(Worktree::create(root, "01JTOP", "01JPARENT").is_ok());
     }
 }
 
@@ -1310,7 +1467,8 @@ mod lease_tests {
             .contains("repository root"));
         let leased = SessionWorktree::open(root, "fix-auth")
             .unwrap()
-            .lease("01JSID");
+            .lease("01JSID")
+            .unwrap();
         assert_eq!(leased.branch(), "fix-auth");
         assert_eq!(
             list_session_worktrees(root)[0]
@@ -1330,7 +1488,6 @@ mod lease_tests {
 pub struct WorktreeSweep {
     /// Worktree names removed (with their merged branch).
     pub removed: Vec<String>,
-    /// `(name, session id)` kept because a live pid holds the lock.
     pub kept_live: Vec<(String, String)>,
     /// `(name, reason)` kept because the ask said no — or was never put
     /// (dry run, no tty).
@@ -1344,7 +1501,7 @@ pub struct WorktreeSweep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bin {
     /// A live pid holds the lock.
-    Live { session_id: String },
+    Live { session_id: String, child: bool },
     /// Not live, its session log gone, clean, and merged or empty: removed
     /// without an ask.
     Clean,
@@ -1361,22 +1518,34 @@ pub fn bin_worktree(
     alive: &dyn Fn(u32) -> bool,
 ) -> Bin {
     if let Some(lock) = &listed.lock {
-        if alive(lock.pid) {
+        if lock.kind != LockKind::Kept && lock.pid.is_some_and(alive) {
             return Bin::Live {
                 session_id: lock.session_id.clone(),
+                child: lock.kind == LockKind::Child,
             };
         }
     }
     let mut reasons = Vec::new();
-    // No lock means no session id, which means "unknown": that is an ask.
-    let session_gone = match &listed.lock {
-        Some(lock) => !sessions_dir
-            .join(format!("{}.jsonl", lock.session_id))
-            .exists(),
-        None => false,
-    };
-    if !session_gone {
-        reasons.push("session log still exists".to_string());
+    match &listed.lock {
+        None => reasons.push("no owner recorded".to_string()),
+        Some(lock) => match lock.kind {
+            LockKind::Session => {
+                if sessions_dir
+                    .join(format!("{}.jsonl", lock.session_id))
+                    .exists()
+                {
+                    reasons.push("session log still exists".to_string());
+                }
+            }
+            LockKind::Child => reasons.push(format!(
+                "left by a sub-agent of session {}, which is no longer running",
+                lock.session_id
+            )),
+            LockKind::Kept => reasons.push(format!(
+                "kept after a merge conflict in session {}",
+                lock.session_id
+            )),
+        },
     }
     let dirty =
         git_ok(&listed.path, &["status", "--porcelain"]).is_none_or(|o| !o.stdout.is_empty());
@@ -1459,7 +1628,14 @@ pub fn sweep_worktrees(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         match bin_worktree(workspace, &listed, sessions_dir, alive) {
-            Bin::Live { session_id } => sweep.kept_live.push((name, session_id)),
+            Bin::Live { session_id, child } => {
+                let owner = if child {
+                    format!("a sub-agent of session {session_id}")
+                } else {
+                    format!("session {session_id}")
+                };
+                sweep.kept_live.push((name, owner))
+            }
             Bin::Clean => {
                 if dry_run {
                     sweep
@@ -1606,7 +1782,7 @@ mod sweep_tests {
         let root = tmp.path();
         let sessions = tempfile::tempdir().unwrap();
         let wt = SessionWorktree::open(root, "busy").unwrap();
-        wt.lock("01JLIVE");
+        wt.lock("01JLIVE").unwrap();
         let sweep = sweep_worktrees(
             root,
             sessions.path(),
@@ -1616,7 +1792,7 @@ mod sweep_tests {
         );
         assert_eq!(
             sweep.kept_live,
-            vec![("busy".to_string(), "01JLIVE".to_string())]
+            vec![("busy".to_string(), "session 01JLIVE".to_string())]
         );
         assert!(wt.path().exists());
         // The same lock with the pid dead: clean + gone → removed, no ask.
@@ -1670,10 +1846,237 @@ mod sweep_tests {
             false,
             &|_| false,
             &mut |_, reason| {
-                assert!(reason.contains("session log still exists"));
+                assert!(
+                    reason.starts_with("no owner recorded")
+                        || reason.contains("session log still exists"),
+                    "{reason}"
+                );
                 false
             },
         );
         assert!(names(&sweep.kept_declined).contains(&"anon"));
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    fn repo() -> Option<tempfile::TempDir> {
+        if !git_available() {
+            return None;
+        }
+        let tmp = tempfile::tempdir().ok()?;
+        let dir = tmp.path();
+        git_ok(dir, &["init", "-q", "-b", "main"])?;
+        git_ok(dir, &["config", "user.email", "t@example.com"])?;
+        git_ok(dir, &["config", "user.name", "t"])?;
+        git_ok(dir, &["config", "core.autocrlf", "false"])?;
+        std::fs::write(dir.join("a.txt"), "a1\n").unwrap();
+        git_ok(dir, &["add", "-A"])?;
+        git_ok(dir, &["commit", "-qm", "init"])?;
+        Some(tmp)
+    }
+
+    fn lock_by_hand(wt: &SessionWorktree, reason: &str) {
+        let path = wt.path().display().to_string();
+        let _ = git_ok(wt.workspace(), &["worktree", "unlock", &path]);
+        git_ok(
+            wt.workspace(),
+            &["worktree", "lock", "--reason", reason, &path],
+        )
+        .unwrap();
+    }
+
+    fn raw_reason(root: &Path, path: &Path) -> Option<String> {
+        let out = git_ok(root, &["worktree", "list", "--porcelain"]).unwrap();
+        let canon = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        worktree_blocks(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .find(|(p, _, _)| dunce::canonicalize(p).unwrap_or_else(|_| p.clone()) == canon)
+            .and_then(|(_, _, locked)| locked)
+    }
+
+    fn dead_pid() -> u32 {
+        let mut child = Command::new("git")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn a_second_lease_of_a_live_worktree_is_refused() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let first = SessionWorktree::open(root, "busy").unwrap();
+        let again = first.clone();
+        let _held = first.lease("01JA").unwrap();
+        let err = again.lease("01JB").unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "worktree {} is in use by session 01JA (pid {})",
+                _held.path().display(),
+                std::process::id()
+            )
+        );
+    }
+
+    #[test]
+    fn dropping_a_lease_does_not_unlock_another_sessions_lock() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let wt = SessionWorktree::open(root, "shared").unwrap();
+        let leased = wt.clone().lease("01JA").unwrap();
+        let b = lock_reason("01JB", std::process::id());
+        lock_by_hand(&wt, &b);
+        drop(leased);
+        assert_eq!(raw_reason(root, wt.path()), Some(b));
+    }
+
+    #[test]
+    fn a_lock_left_by_a_dead_pid_is_taken_over() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let wt = SessionWorktree::open(root, "left").unwrap();
+        lock_by_hand(&wt, &lock_reason("01JOLD", dead_pid()));
+        let leased = wt.clone().lease("01JNEW").unwrap();
+        assert_eq!(
+            raw_reason(root, wt.path()),
+            Some(lock_reason("01JNEW", std::process::id()))
+        );
+        drop(leased);
+        assert_eq!(raw_reason(root, wt.path()), None);
+    }
+
+    #[test]
+    fn a_lock_hotl_did_not_write_is_left_alone() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let wt = SessionWorktree::open(root, "theirs").unwrap();
+        lock_by_hand(&wt, "on a usb stick");
+        let err = wt.clone().lease("01JA").unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "worktree {} is locked by something other than hotl (on a usb stick); unlock it with git worktree unlock",
+                wt.path().display()
+            )
+        );
+        assert_eq!(
+            raw_reason(root, wt.path()),
+            Some("on a usb stick".to_string())
+        );
+    }
+
+    #[test]
+    fn a_child_worktree_records_its_parent_session() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        assert_eq!(
+            raw_reason(root, child.path()),
+            Some(format!("hotl-child 01JPARENT pid {}", std::process::id()))
+        );
+        let listed = list_session_worktrees(root);
+        assert_eq!(
+            listed[0].lock,
+            Some(Lock {
+                session_id: "01JPARENT".into(),
+                pid: Some(std::process::id()),
+                kind: LockKind::Child,
+            })
+        );
+        child.mark_kept();
+        assert_eq!(
+            raw_reason(root, child.path()),
+            Some("hotl-kept 01JPARENT".to_string())
+        );
+        child.remove();
+    }
+
+    #[test]
+    fn a_locked_child_worktree_is_fully_removed() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let path = child.path().to_path_buf();
+        child.remove();
+        let out = git_ok(root, &["worktree", "list", "--porcelain"]).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(!text.contains("01JKID"), "{text}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_sweep_never_offers_a_live_childs_worktree() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let sessions = tempfile::tempdir().unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let sweep = sweep_worktrees(
+            root,
+            sessions.path(),
+            false,
+            &|pid| pid == std::process::id(),
+            &mut |_, _| panic!("a running sub-agent's worktree is never offered"),
+        );
+        assert_eq!(
+            sweep.kept_live,
+            vec![(
+                "01JKID".to_string(),
+                "a sub-agent of session 01JPARENT".to_string()
+            )]
+        );
+        assert!(child.path().exists());
+        let mut seen = Vec::new();
+        sweep_worktrees(root, sessions.path(), false, &|_| false, &mut |_, r| {
+            seen.push(r.to_string());
+            false
+        });
+        assert_eq!(
+            seen,
+            vec!["left by a sub-agent of session 01JPARENT, which is no longer running"]
+        );
+        child.remove();
+    }
+
+    #[test]
+    fn the_sweep_says_no_owner_recorded_for_an_unlocked_worktree() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let sessions = tempfile::tempdir().unwrap();
+        let _wt = SessionWorktree::open(root, "anon").unwrap();
+        let mut seen = Vec::new();
+        sweep_worktrees(root, sessions.path(), false, &|_| false, &mut |_, r| {
+            seen.push(r.to_string());
+            false
+        });
+        assert_eq!(seen, vec!["no owner recorded"]);
+    }
+
+    #[test]
+    fn a_kept_conflict_worktree_is_asked_about_with_its_reason() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let sessions = tempfile::tempdir().unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        child.mark_kept();
+        let mut seen = Vec::new();
+        let sweep = sweep_worktrees(root, sessions.path(), false, &|_| true, &mut |_, r| {
+            seen.push(r.to_string());
+            false
+        });
+        assert!(sweep.kept_live.is_empty());
+        assert_eq!(
+            seen,
+            vec!["kept after a merge conflict in session 01JPARENT"]
+        );
+        assert!(child.path().exists());
+        child.remove();
     }
 }
