@@ -49,9 +49,11 @@ pub(crate) fn join(lang: Lang, source: &str, ex: &Extraction, keep_comments: boo
     let py = (lang == Lang::Python).then(|| PyLines::new(source, &ex.tokens));
     let mut text = String::with_capacity(source.len() / 2);
     let mut segments = Vec::with_capacity(ex.tokens.len());
+    let mut hidden = Vec::new();
     let mut prev: Option<&Token> = None;
     for (i, tok) in ex.tokens.iter().enumerate() {
         if tok.kind == TokenKind::Comment && !keep_comments {
+            hidden.push((tok.start, tok.end));
             continue;
         }
         if let Some(p) = prev {
@@ -87,7 +89,11 @@ pub(crate) fn join(lang: Lang, source: &str, ex: &Extraction, keep_comments: boo
         text.push_str(&source[tok.start..tok.end]);
         prev = Some(tok);
     }
-    Minified { text, segments }
+    Minified {
+        text,
+        segments,
+        hidden,
+    }
 }
 
 /// Everything the separator decision needs about one gap between two emitted

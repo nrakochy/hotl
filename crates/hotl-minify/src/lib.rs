@@ -26,6 +26,7 @@ pub struct Minified {
     /// One entry per emitted token, sorted by `out_start`. The gaps between
     /// entries are synthetic — separators that exist nowhere in the source.
     segments: Vec<Segment>,
+    hidden: Vec<(usize, usize)>,
 }
 
 /// A run of `len` bytes at `text[out_start..]` that is a **verbatim copy** of
@@ -81,6 +82,13 @@ impl Minified {
         let lead = first.out_start.saturating_sub(start);
         let trail = end.saturating_sub(last.out_start + last.len);
         (lead, trail)
+    }
+
+    pub fn hidden_in(&self, src_start: usize, src_end: usize) -> Option<(usize, usize)> {
+        self.hidden
+            .iter()
+            .copied()
+            .find(|&(a, b)| a < src_end && b > src_start)
     }
 }
 
@@ -475,6 +483,24 @@ mod fixture_tests {
         let at = m.text.find("\n y=2\n").unwrap();
         assert_eq!(m.invented_edges(at, at + "\n y=2\n".len()), (2, 1));
         assert_eq!(m.invented_edges(at, at + 1), (1, 1));
+    }
+
+    #[test]
+    fn a_range_over_a_dropped_comment_is_reported() {
+        let src = "fn f() -> u32 {\n    let a = 1;\n    // SAFETY: a is nonzero, checked by caller\n    let b = 2;\n    a + b\n}\n";
+        let comment = "// SAFETY: a is nonzero, checked by caller";
+        let at = src.find(comment).unwrap();
+        let stripped = minify(Lang::Rust, src, false).unwrap();
+        let from = src.find("let a").unwrap();
+        let to = src.find("let b = 2;").unwrap() + "let b = 2;".len();
+        assert_eq!(stripped.hidden_in(from, to), Some((at, at + comment.len())));
+        assert_eq!(stripped.hidden_in(src.find("let b").unwrap(), to), None);
+        assert_eq!(
+            stripped.hidden_in(from, src.find("let a = 1;").unwrap() + 10),
+            None
+        );
+        let kept = minify(Lang::Rust, src, true).unwrap();
+        assert_eq!(kept.hidden_in(from, to), None);
     }
 
     #[test]
