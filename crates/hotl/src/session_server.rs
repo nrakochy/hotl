@@ -441,7 +441,7 @@ pub async fn serve_on(listener: Listener, served: Served, token: String) {
     if let (Some(p), Some(handle)) = (served.prompt, connection.handle()) {
         handle.prompt(p).await;
     }
-    accept_loop(
+    let connection = accept_loop(
         listener,
         connection,
         slot,
@@ -451,6 +451,9 @@ pub async fn serve_on(listener: Listener, served: Served, token: String) {
         signal,
     )
     .await;
+    connection
+        .finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
+        .await;
 }
 
 /// Removes the endpoint's on-disk artifact when the server exits — but only
@@ -528,16 +531,18 @@ async fn accept_loop(
     ask_expiry: std::time::Duration,
     mut status: StatusFile,
     signal: RunSignal,
-) {
+) -> Connection {
     let mut reader: Option<Lines> = None;
     let token: Arc<str> = token.into();
     let handshakes = Arc::new(tokio::sync::Semaphore::new(HANDSHAKES_MAX));
     let (shaken_tx, mut shaken) = tokio::sync::mpsc::channel(HANDSHAKES_MAX);
+    let mut shutdown = crate::signals::Shutdown::new().ok();
     let mut sweep = tokio::time::interval(sweep_period(ask_expiry));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         status.publish(connection.run_state());
         tokio::select! {
+            () = shutdown_asked(&mut shutdown) => break,
             () = signal.changed.notified() => {}
             // A parked ask nobody ever answers holds a turn open forever
             // (0059 T5). Denying it is the fail-closed answer, and the engine
@@ -615,6 +620,16 @@ async fn accept_loop(
                 }
             }
         }
+    }
+    connection
+}
+
+async fn shutdown_asked(shutdown: &mut Option<crate::signals::Shutdown>) {
+    match shutdown {
+        Some(signals) => {
+            signals.recv().await;
+        }
+        None => std::future::pending().await,
     }
 }
 
@@ -749,6 +764,12 @@ mod tests {
     }
 
     fn scripted_session_logged() -> (SessionHandle, PathBuf) {
+        scripted_session_hooked(None)
+    }
+
+    fn scripted_session_hooked(
+        hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
+    ) -> (SessionHandle, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 0).unwrap();
         let log_path = log.path().to_path_buf();
@@ -763,6 +784,7 @@ mod tests {
             max_turns: 6,
             ..Default::default()
         };
+        deps.hooks = hooks;
         let handle = spawn_session(deps);
         (handle, log_path)
     }
@@ -1255,6 +1277,72 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stopped_background_session_runs_a_slow_session_end_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ended");
+        let (handle, _) =
+            scripted_session_hooked(Some(crate::acp::serve_tests::slow_session_end(&marker)));
+        let (id, task) = start(handle, std::time::Duration::ZERO);
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        let stop = client.request("_hotl/session/stop", json!({})).await;
+        assert_eq!(client.reply_to(stop).await["result"]["ok"], true);
+        tokio::time::timeout(std::time::Duration::from_secs(30), task)
+            .await
+            .expect("the server exits on stop")
+            .unwrap();
+        assert!(
+            marker.exists(),
+            "the session end hook finished before the server returned"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigterm_removes_the_socket_token_and_status_files() {
+        if !crate::agent::runs_in_its_own_process(
+            module_path!(),
+            "sigterm_removes_the_socket_token_and_status_files",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = endpoint_id("term");
+        let socket = hotl_platform::IPC
+            .artifact_path(&id)
+            .expect("a unix socket is a file");
+        let token = token_path(&id);
+        let status = crate::run_status::status_path(&id);
+        let code = runtime.block_on(async {
+            let server = tokio::spawn(serve(served(
+                &id,
+                scripted_session(),
+                std::time::Duration::ZERO,
+            )));
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !(socket.exists() && token.exists() && status.exists()) {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the server comes up");
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGTERM);
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(30), server)
+                .await
+                .expect("the server returns on SIGTERM")
+                .unwrap()
+        });
+        assert_eq!(code, 0);
+        assert!(!socket.exists(), "the socket is gone");
+        assert!(!token.exists(), "the token file is gone");
+        assert!(!status.exists(), "the status file is gone");
     }
 
     #[tokio::test]

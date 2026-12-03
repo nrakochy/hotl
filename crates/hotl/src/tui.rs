@@ -175,7 +175,7 @@ pub async fn tui_main(
             }
         }
     };
-    let (mut client, mut reader, model, opened) = match opened {
+    let (mut client, mut reader, model, opened, server) = match opened {
         Ok(o) => o,
         Err(e) => {
             drop(guard);
@@ -204,6 +204,9 @@ pub async fn tui_main(
     )
     .await;
     drop(guard);
+    drop(client);
+    drop(reader);
+    let _ = tokio::time::timeout(hotl_engine::hooks::NOTIFICATION_TIMEOUT, server).await;
     match result {
         Ok(code) => code,
         Err(e) => {
@@ -320,7 +323,16 @@ fn seed_state(state: &mut State, model: String, opened: Opened, first_run_hint: 
 async fn open_session(
     tui_args: TuiArgs,
     cfg: crate::config::Config,
-) -> Result<(Client, ServerReader, String, Opened), String> {
+) -> Result<
+    (
+        Client,
+        ServerReader,
+        String,
+        Opened,
+        tokio::task::JoinHandle<crate::acp::ServeEnd>,
+    ),
+    String,
+> {
     let (factory, info, startup_warnings) = crate::agent::build_acp_strict(cfg).await?;
     let model = info.model.clone();
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -328,7 +340,7 @@ async fn open_session(
     // `serve` with the reload hook: `/reload` asks the engine to rebuild
     // itself from `config.toml`. The TUI stays a pure ACP client — it hands
     // over the hook and never calls it.
-    tokio::spawn(crate::acp::serve(
+    let server = tokio::spawn(crate::acp::serve(
         sread,
         swrite,
         factory,
@@ -341,7 +353,7 @@ async fn open_session(
     let mut client = AcpClient::new(cwrite);
     let mut opened = handshake(&mut client, &mut reader, tui_args).await?;
     opened.warnings.splice(0..0, startup_warnings);
-    Ok((client, reader, model, opened))
+    Ok((client, reader, model, opened, server))
 }
 
 /// Session settings from the handshake pair. The session's own `mode` wins

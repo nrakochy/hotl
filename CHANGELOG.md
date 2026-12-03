@@ -259,6 +259,12 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl serve`, which runs every `hotl bg` session, now stops cleanly on
+  SIGTERM (`kill <pid>`) or SIGHUP: it removes its socket, token file and
+  status file and exits 0. Before, it died at once and left all three
+  behind. The `session_end` hook now gets up to 10 s to finish however a
+  session ends: `/stop`, a signal, a client closing `hotl acp`, or quitting
+  the console.
 - `hotl attach` shows the agent's questions. A question prints on stderr
   with numbered choices; type a number to pick one (numbers separated by
   commas when several are allowed), any other text to send your own
@@ -753,7 +759,7 @@ semver promise of their own.
   `` `<request>` was refused: <reason> ``. Before this the refusal was
   dropped without a word.
 - When its standard input closes, `hotl acp` now stops the running turn and
-  gives the session up to 2 seconds to finish before it exits with code 0,
+  gives the session up to 10 seconds to finish before it exits with code 0,
   so a `session_end` hook runs. Before this it exited at once and the hook
   did not run.
 - A `session/prompt` is now always answered. If the session behind it has

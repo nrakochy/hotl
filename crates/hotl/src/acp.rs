@@ -851,7 +851,10 @@ pub async fn serve(
             ClientLine::End => break ServeEnd::InputClosed,
         }
     };
-    connection.close(CLOSE_GRACE).await;
+    connection
+        .close(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
+        .await;
+    connection.wait_ending().await;
     if end == ServeEnd::InputClosed {
         connection.writer.drained(CLOSE_GRACE).await;
     }
@@ -925,6 +928,7 @@ pub(crate) struct Connection {
     parked: ParkedMap,
     session: Option<SessionState>,
     run_signal: Option<RunSignal>,
+    ending: Vec<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -978,6 +982,7 @@ impl Connection {
             parked: ParkedMap::default(),
             session: None,
             run_signal: None,
+            ending: Vec::new(),
         }
     }
 
@@ -1236,8 +1241,23 @@ impl Connection {
             &mut self.info,
             &mut self.reload,
             &mut self.client_caps,
+            &mut self.ending,
         )
         .await;
+    }
+
+    pub(crate) async fn finish(mut self, grace: std::time::Duration) {
+        let current = retire_session(&self.writer, &mut self.session, &self.parked).await;
+        if let Some(state) = current {
+            state.finish(grace).await;
+        }
+        self.wait_ending().await;
+    }
+
+    async fn wait_ending(&mut self) {
+        for ending in std::mem::take(&mut self.ending) {
+            let _ = ending.await;
+        }
     }
 }
 
@@ -1274,6 +1294,23 @@ impl SessionState {
             let _ = go.send(());
         }
     }
+
+    async fn finish(self, grace: std::time::Duration) {
+        let SessionState { handle, _lease, .. } = self;
+        if let Ok(handle) = Arc::try_unwrap(handle) {
+            handle.finish(grace).await;
+        }
+        drop(_lease);
+    }
+}
+
+fn finish_later(ending: &mut Vec<tokio::task::JoinHandle<()>>, retired: Option<SessionState>) {
+    ending.retain(|task| !task.is_finished());
+    if let Some(state) = retired {
+        ending.push(tokio::spawn(
+            state.finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT),
+        ));
+    }
 }
 
 async fn open_off_thread(
@@ -1304,6 +1341,7 @@ async fn handle_request(
     info: &mut ServerInfo,
     reload: &mut Option<Reload>,
     client_caps: &mut ClientCaps,
+    ending: &mut Vec<tokio::task::JoinHandle<()>>,
 ) {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     match msg.get("method").and_then(Value::as_str).unwrap_or("") {
@@ -1611,12 +1649,14 @@ async fn handle_request(
                     }
                 };
             if session.as_ref().is_some_and(|s| s.id == request.session_id) {
-                retire_session(writer, session, parked).await;
+                let retired = retire_session(writer, session, parked).await;
+                finish_later(ending, retired);
             }
             reply_ok(writer, id, &json!({})).await;
         }
         "_hotl/session/stop" => {
-            retire_session(writer, session, parked).await;
+            let retired = retire_session(writer, session, parked).await;
+            finish_later(ending, retired);
             reply_ok(writer, id, &Ack { ok: true }).await;
         }
         "session/prompt" => {
@@ -3011,10 +3051,12 @@ fn keep_spec(msg: &Value) -> Result<KeepSpec, String> {
     }
 }
 
-async fn retire_session(writer: &Writer, session: &mut Option<SessionState>, parked: &ParkedMap) {
-    let Some(mut old) = session.take() else {
-        return;
-    };
+async fn retire_session(
+    writer: &Writer,
+    session: &mut Option<SessionState>,
+    parked: &ParkedMap,
+) -> Option<SessionState> {
+    let mut old = session.take()?;
     old.handle.interrupt();
     old.drain.abort();
     let _ = (&mut old.drain).await;
@@ -3032,6 +3074,7 @@ async fn retire_session(writer: &Writer, session: &mut Option<SessionState>, par
     for id in outstanding {
         reply_cancelled(writer, id).await;
     }
+    Some(old)
 }
 
 fn lock_config(config: &SharedConfig) -> std::sync::MutexGuard<'_, crate::acp_map::ConfigState> {
@@ -5874,5 +5917,152 @@ mod caps_tests {
         assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": "all"})).frames_only);
         assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": true})).frames_only);
         assert!(!caps(json!({"hotl.dev/frames": "only"})).frames_only);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod serve_tests {
+    use super::*;
+    use hotl_engine::spawn_session;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use hotl_store::{Masker, SessionLog};
+
+    pub(crate) struct SlowSessionEnd(std::path::PathBuf);
+
+    impl hotl_engine::hooks::Hooks for SlowSessionEnd {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a serde_json::Value,
+        ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+            Box::pin(async { hotl_engine::hooks::PreToolDecision::Continue })
+        }
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+            _truncated: bool,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+        fn on_session_end<'a>(
+            &'a self,
+            _actor: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                std::fs::write(&self.0, "ended").unwrap();
+            })
+        }
+    }
+
+    pub(crate) fn slow_session_end(
+        marker: &std::path::Path,
+    ) -> std::sync::Arc<dyn hotl_engine::hooks::Hooks> {
+        std::sync::Arc::new(SlowSessionEnd(marker.to_path_buf()))
+    }
+
+    fn info() -> ServerInfo {
+        ServerInfo {
+            skills: Vec::new(),
+            workflows: Vec::new(),
+            workflows_report: || json!({"runs": []}),
+            default_mode: "ask".into(),
+            default_plan: false,
+            context_window: 200_000,
+            stream_idle_secs: 90,
+            model_resolver: None,
+            key_available: true,
+            sessions_dir: None,
+            fallback_models: Vec::new(),
+            model: "m".into(),
+        }
+    }
+
+    fn hooked_factory(hooks: Arc<dyn hotl_engine::hooks::Hooks>) -> SessionFactory {
+        Box::new(move |_spec| {
+            let log = SessionLog::create_ephemeral("m", None, Masker::empty(), 0)
+                .map_err(|e| e.to_string())?;
+            let session_id = log.session_id.clone();
+            let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
+                hotl_provider::ScriptedProvider::text_reply("done"),
+            ]));
+            Ok(SessionOpen {
+                history: Vec::new(),
+                memory_mode: None,
+                worktree: None,
+                lease: None,
+                color: None,
+                handle: {
+                    let mut deps = hotl_testkit::session_deps(provider, log);
+                    deps.system = "sys".into();
+                    deps.hooks = Some(Arc::clone(&hooks));
+                    spawn_session(deps)
+                },
+                name: None,
+                mode: "ask".into(),
+                plan: false,
+                default_effort: None,
+                effort_schedule: None,
+                goal: None,
+                todos: Vec::new(),
+                effort: None,
+                previous_model: None,
+                session_id,
+                warnings: Vec::new(),
+                mcp_warnings: Vec::new(),
+                title: None,
+                model: None,
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn an_acp_client_that_disconnects_lets_session_end_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ended");
+        let factory = hooked_factory(slow_session_end(&marker));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sread, swrite) = tokio::io::split(server);
+        let task = tokio::spawn(serve(sread, swrite, factory, info(), None, None));
+        let (cread, mut cwrite) = tokio::io::split(client);
+        let mut lines = BufReader::new(cread).lines();
+        for msg in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": std::env::temp_dir(), "mcpServers": []}}),
+        ] {
+            cwrite
+                .write_all(format!("{msg}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("the server hung up");
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["id"] == 2 {
+                    assert!(msg.get("result").is_some(), "{msg}");
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the session opens");
+        drop(cwrite);
+        drop(lines);
+        tokio::time::timeout(std::time::Duration::from_secs(30), task)
+            .await
+            .expect("the server returns once the client is gone")
+            .unwrap();
+        assert!(
+            marker.exists(),
+            "the session end hook finished before the server returned"
+        );
     }
 }

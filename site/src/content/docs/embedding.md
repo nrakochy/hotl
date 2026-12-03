@@ -58,7 +58,7 @@ waiting for your program to read them, hotl stops the same way, with
 `hotl acp: the client left more than 128 MiB of hotl's replies unread; stopping.`
 
 To end a `hotl acp` session, close its standard input. hotl stops the running
-turn, gives the session up to 2 seconds to finish, which runs your
+turn, gives the session up to 10 seconds to finish, which runs your
 `session_end` hook, and exits with code 0.
 
 **`hotl bg`.** This starts `hotl serve` in the background and returns at once.

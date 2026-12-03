@@ -2103,10 +2103,7 @@ impl SessionHandle {
     /// delay the process's exit, but never wedge it.
     ///
     /// Call this (not a bare `drop(handle)`) right before a one-shot CLI
-    /// function returns. The long-lived TUI/interactive/`hotl serve` paths
-    /// must NOT call this — their runtime stays alive on its own, so both
-    /// the notification and session-end hooks get to run naturally without
-    /// this explicit wait.
+    /// function returns.
     pub async fn finish(self, grace: Duration) {
         self.notifications.drain(grace).await;
         let SessionHandle {
