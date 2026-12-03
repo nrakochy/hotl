@@ -26,7 +26,7 @@ The console is a pure ACP client of the same engine `-p` headless uses — same 
 
 ### What the terminal is told
 
-Two things, both for the terminal's own chrome:
+Three things, all for the terminal's own chrome:
 
 - **The title.** `hotl · <name> — working` / `— waiting on you`, or bare
   `hotl` when idle. The name is the session's `-n`/`/rename` name, else its
@@ -327,7 +327,7 @@ block stalled for 120s`). The reasoning that already streamed stays on
 screen — it is still true — and a second block follows. `[provider]
 thinking_stall_secs` changes the number.
 
-There is **no bell, ever** — salience is visual only. `hotl watch` is the thing that pings across panes; the console itself is silent.
+By default the console makes no sound; what needs you is shown, not rung. `hotl watch` is the thing that pings across panes. To hear a bell when hotl starts waiting on you, set `[behavior] bell_on_ask = true` (see [What the terminal is told](#what-the-terminal-is-told)).
 
 ## Prompting and steering
 
