@@ -56,6 +56,10 @@ When hotl stops answering, or something went wrong and you want to know why afte
 
 Each line is one JSON object: `t` (milliseconds since 1970), `pid`, `kind`, `name`, and, when they apply, `ms` (how long it took), `ok`, `session` and `detail`. The kinds are `wait` (hotl waited on the network or another program), `retry`, `spawn` (hotl started a program), `hook`, `stall` (hotl itself was held up), `ignored_error` (an error hotl set aside and carried on) and `note`.
 
+What it records:
+
+- Each request to the model: a `wait` named `provider.request` with how long the attempt took, whether it got an answer, and the provider's host and port, the attempt number, what happened (`ok`, `retry`, `failed`, `auth failed` or `probe`) and the HTTP status. A retry adds a `retry` named `provider.retry` with how long hotl waits before trying again and why.
+
 The log never holds what you or the model wrote, tool input or output, file contents, environment values, request or response headers, or your key helper's command. A shell command the model runs is recorded only as its first word and its length. Programs hotl runs for itself (`git`, `tmux`, `ps`, the sandbox check) are recorded with their arguments. Any text that matches the value of a secret in your environment is replaced with `«masked:NAME»` before it is written.
 
 The file is readable only by you (mode `0600`; on Windows, only your account). Log files in `<data dir>/logs/` older than 14 days are removed when hotl opens a new one.

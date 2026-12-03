@@ -70,10 +70,38 @@ pub trait AttemptObserver: Send + Sync {
     fn record(&self, event: &AttemptEvent);
 }
 
-struct RecordsNothing;
+pub struct DebugLog;
 
-impl AttemptObserver for RecordsNothing {
-    fn record(&self, _event: &AttemptEvent) {}
+impl AttemptObserver for DebugLog {
+    fn record(&self, event: &AttemptEvent) {
+        use hotl_types::debug_log::{record, Fields, Kind};
+        let host = &event.host;
+        let attempt = event.attempt;
+        if let Some(wait) = event.wait {
+            let reason = event.reason.as_deref().unwrap_or("no reason given");
+            record(Kind::Retry, "provider.retry", || Fields {
+                ms: Some(wait.as_millis() as u64),
+                detail: Some(format!(
+                    "{host}, after attempt {attempt}, waiting {} ms: {reason}",
+                    wait.as_millis()
+                )),
+                ..Default::default()
+            });
+            return;
+        }
+        let status = event
+            .status
+            .map_or_else(|| "no HTTP status".to_string(), |s| format!("HTTP {s}"));
+        record(Kind::Wait, "provider.request", || Fields {
+            ms: Some(event.elapsed.as_millis() as u64),
+            ok: Some(event.outcome == "ok"),
+            detail: Some(format!(
+                "{host}, attempt {attempt}, {}, {status}",
+                event.outcome
+            )),
+            ..Default::default()
+        });
+    }
 }
 
 pub struct HttpTransport {
@@ -91,7 +119,7 @@ impl HttpTransport {
             key_source,
             timeouts: Timeouts::default(),
             armed: Arc::new(AtomicU64::new(0)),
-            observer: Arc::new(RecordsNothing),
+            observer: Arc::new(DebugLog),
         }
     }
 
@@ -1483,6 +1511,47 @@ mod transport_tests {
         for hidden in ["hidden", "path", "abc", "secret", "user", "/v1"] {
             assert!(!text.contains(hidden), "{hidden} leaked: {text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_retried_request_is_in_the_debug_log_by_default() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![RETRY_429, SSE_OK], Record::Body, seen).await;
+        let host = host_of(&base);
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        let mine = |kind, name| -> Vec<serde_json::Value> {
+            captured(kind, name)
+                .into_iter()
+                .filter(|r| {
+                    r["detail"]
+                        .as_str()
+                        .is_some_and(|d| d.starts_with(&format!("{host},")))
+                })
+                .collect()
+        };
+        let requests = mine(Kind::Wait, "provider.request");
+        let details: Vec<_> = requests.iter().map(|r| r["detail"].clone()).collect();
+        assert_eq!(
+            details,
+            [
+                format!("{host}, attempt 1, retry, HTTP 429"),
+                format!("{host}, attempt 2, ok, HTTP 200"),
+            ]
+        );
+        assert_eq!(requests[0]["ok"], false);
+        assert_eq!(requests[1]["ok"], true);
+        assert!(requests[0]["ms"].is_u64());
+        let retries = mine(Kind::Retry, "provider.retry");
+        assert_eq!(retries.len(), 1, "{retries:?}");
+        let wait = retries[0]["ms"].as_u64().unwrap();
+        assert_eq!(
+            retries[0]["detail"],
+            format!("{host}, after attempt 1, waiting {wait} ms: HTTP 429")
+        );
     }
 
     #[tokio::test]
