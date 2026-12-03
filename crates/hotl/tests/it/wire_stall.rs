@@ -1,11 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig};
 use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -51,26 +49,15 @@ fn factory(scripts: Vec<Script>) -> acp::SessionFactory {
             worktree: None,
             lease: None,
             color: None,
-            handle: spawn_session(SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry: Arc::new(Registry::builtin()),
-                rules: Arc::new(Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: std::env::temp_dir(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config: EngineConfig {
+            handle: spawn_session({
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.system = "sys".into();
+                deps.cwd = std::env::temp_dir();
+                deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
-                },
+                };
+                deps
             }),
             name,
             mode: "ask".to_string(),

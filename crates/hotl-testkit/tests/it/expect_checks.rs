@@ -3,13 +3,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hotl_engine::hooks::{EventMask, Hooks, PreToolDecision};
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{Item, SyntheticReason};
 use serde_json::{json, Value};
 
@@ -39,24 +36,10 @@ fn session(
     ]));
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.hooks = hooks;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
 }
 

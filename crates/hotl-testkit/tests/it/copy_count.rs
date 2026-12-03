@@ -2,16 +2,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Permission, Registry, Tool, ToolOutcome};
+use hotl_tools::{Permission, Registry, Tool, ToolOutcome};
 use hotl_types::{StopReason, TokenUsage, UserImage};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::alloc_count::{armed_runtime, measure, Counts};
+use hotl_testkit::session_deps;
 
 const MIB: usize = 1 << 20;
 
@@ -53,24 +53,11 @@ fn session(
     config: EngineConfig,
 ) -> SessionHandle {
     let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).expect("log");
-    spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    })
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry());
+    deps.system = "sys".into();
+    deps.config = config;
+    spawn_session(deps)
 }
 
 async fn until_done(handle: &mut SessionHandle) {
