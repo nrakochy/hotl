@@ -28,7 +28,8 @@ semver promise of their own.
 - A message you send while a turn runs is no longer lost without a word
   when the session log can no longer be written. Before this, the message
   was held until the next step and then quietly dropped. Now hotl shows
-  `your message was not saved: the session log is sealed`.
+  `your message was not saved: the session log is sealed`, or `N messages
+  were not saved: …` when several were waiting.
 - Three error messages now say what happened. A reply from the model that
   stops with no finish signal says `the model's reply ended early with no
   finish signal. Send the prompt again.` instead of `stream ended without

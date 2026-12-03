@@ -3464,13 +3464,17 @@ async fn release_steers(
     let earns_turn = held
         .iter()
         .any(|s| s.synthetic != SyntheticReason::ShellCommand);
-    for steer in std::mem::take(held) {
+    let steers = std::mem::take(held);
+    let total = steers.len();
+    for (saved, steer) in steers.into_iter().enumerate() {
         if !append_steer(shared, log, head, pipeline, steer).await {
-            let _ = events
-                .send(EngineEvent::Notice {
-                    message: STEER_NOT_SAVED.into(),
-                })
-                .await;
+            let lost = total - saved;
+            let message = if lost == 1 {
+                STEER_NOT_SAVED.to_string()
+            } else {
+                format!("{lost} messages were not saved: the session log is sealed")
+            };
+            let _ = events.send(EngineEvent::Notice { message }).await;
             return false;
         }
     }
@@ -5679,6 +5683,42 @@ pub(crate) mod tests {
             &tokio::sync::mpsc::channel(8).0,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn every_steer_lost_to_a_sealed_log_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, mut log, mut head) = test_shared(dir.path());
+        log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+        let steer = |text: &str| super::HeldSteer {
+            text: text.to_string(),
+            images: Vec::new(),
+            synthetic: SyntheticReason::Steer,
+            key: None,
+        };
+        let mut held = vec![steer("one"), steer("two"), steer("three")];
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        release_steers(
+            &shared,
+            &mut log,
+            &mut head,
+            &mut Pipeline::default(),
+            &mut held,
+            &mut super::PlanNote::new(false),
+            super::Boundary::TurnEnded,
+            &tx,
+        )
+        .await;
+        let mut notices = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let crate::EngineEvent::Notice { message } = ev {
+                notices.push(message);
+            }
+        }
+        assert_eq!(
+            notices,
+            vec!["3 messages were not saved: the session log is sealed".to_string()]
+        );
     }
 
     #[tokio::test]
