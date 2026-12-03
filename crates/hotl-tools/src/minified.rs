@@ -112,6 +112,10 @@ mod enabled {
                  (omit `minified`) with offset/limit.",
             ));
         }
+        let lang = match gate(path, cfg) {
+            Ok(lang) => lang,
+            Err(reason) => return plain_with_note(root, path, input, &reason).await,
+        };
         let mut file = builtins::open_for_read(root, path)?;
         if let Some(reason) = over_the_size_limit(&file) {
             return plain_with_note(root, path, input, &reason, cfg, cancel).await;
@@ -123,7 +127,7 @@ mod enabled {
                  files."
             ))
         })?;
-        match minified_view(path, &source, cfg) {
+        match minified_view(path, lang, &source, cfg) {
             Ok(body) => Ok(ToolOutcome::ok(body)),
             // Every failure degrades to the plain view rather than to nothing:
             // an imperfect minifier costs savings, never access.
@@ -141,8 +145,12 @@ mod enabled {
         })
     }
 
-    fn minified_view(path: &str, source: &str, cfg: &MinifyConfig) -> Result<String, String> {
-        let lang = gate(path, cfg)?;
+    fn minified_view(
+        path: &str,
+        lang: Lang,
+        source: &str,
+        cfg: &MinifyConfig,
+    ) -> Result<String, String> {
         let m = minify(lang, source, cfg.keep_comments).map_err(|e| e.to_string())?;
         if m.text.len() > builtins::READ_MAX_BYTES {
             return Err(format!(
@@ -1192,6 +1200,37 @@ mod enabled {
                 &out.content[out.content.len() - 300..]
             );
             assert!(!out.content.contains("does not parse"));
+        }
+
+        #[tokio::test]
+        async fn a_big_file_with_minify_off_or_no_grammar_gets_that_note_not_the_size_note() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let body = just_over_the_size_limit();
+            write(&root, "src/big.rs", &body);
+            write(&root, "src/big.md", &body);
+            let off = read_minified_in(
+                &root,
+                &json!({"path": "src/big.rs", "minified": true}),
+                &MinifyConfig::default(),
+            )
+            .await
+            .unwrap();
+            let tail = &off.content[off.content.len() - 300..];
+            assert!(
+                tail.contains("minified reads are disabled by config"),
+                "{tail}"
+            );
+            assert!(!tail.contains("byte limit"), "{tail}");
+            let md = read_minified_in(
+                &root,
+                &json!({"path": "src/big.md", "minified": true}),
+                &on(),
+            )
+            .await
+            .unwrap();
+            let tail = &md.content[md.content.len() - 300..];
+            assert!(tail.contains("no grammar for this file type"), "{tail}");
+            assert!(!tail.contains("byte limit"), "{tail}");
         }
 
         #[tokio::test]
