@@ -1496,10 +1496,7 @@ fn item_block<'a>(
             // between one and three rows per frame.
             if running && !agent {
                 if let Some(pr) = progress.as_ref().filter(|pr| !pr.tail.is_empty()) {
-                    let clipped: String = expand_tabs(&pr.tail, TAB_STOP)
-                        .chars()
-                        .take(inner)
-                        .collect();
+                    let clipped = text::cut(&expand_tabs(&pr.tail, TAB_STOP), inner).to_string();
                     rows.push(Line::styled(clipped, Style::new().fg(p.faint)));
                 }
             }
@@ -2784,9 +2781,9 @@ fn fit_strip(
     width: usize,
 ) -> (Vec<anim::Segment>, Vec<Chip>) {
     let join = anim::join;
-    let chips_w = |chips: &[Chip]| chips.iter().map(|c| c.text.chars().count()).sum::<usize>();
+    let chips_w = |chips: &[Chip]| chips.iter().map(|c| text::width(&c.text)).sum::<usize>();
     let fits = |segs: &[anim::Segment], chips: &[Chip]| {
-        snake_w + 1 + join(segs).chars().count() + chips_w(chips) <= width
+        snake_w + 1 + text::width(&join(segs)) + chips_w(chips) <= width
     };
     while !fits(&segs, &chips) {
         // Lowest rank first; a foldable segment folds before anything drops.
@@ -4640,6 +4637,21 @@ mod tests {
         assert!(!rows[2].contains('x'), "the tail wrapped: {:?}", rows[2]);
     }
 
+    #[test]
+    fn a_wide_character_tail_is_clipped_by_columns_never_wrapped() {
+        let mut s = State::new(true, "m".into());
+        s.transcript.push(with_progress(
+            anim::TICK_HZ,
+            anim::TICK_HZ,
+            &"日本".repeat(100),
+            1,
+        ));
+        let rows = draw(&s);
+        assert!(rows[1].contains('日'), "{:?}", rows[1]);
+        assert!(!rows[2].contains('日'), "the tail wrapped: {:?}", rows[2]);
+        assert!(!rows[2].contains('本'), "the tail wrapped: {:?}", rows[2]);
+    }
+
     /// The tail row takes the slot the result row will take, so the block's
     /// height does not jump at the moment the tool settles.
     #[test]
@@ -5371,6 +5383,21 @@ mod tests {
         // Wide enough for everything: nothing is touched.
         let (kept, _) = fit_strip(segs(), Vec::new(), 0, 40);
         assert_eq!(anim::join(&kept), "bash · 3s · 2/4");
+    }
+
+    #[test]
+    fn a_wide_character_chip_is_measured_in_columns() {
+        let chip = Chip {
+            text: "日本語日本語".into(),
+            style: Style::new(),
+            rank: 1,
+        };
+        let segs = vec![anim::Segment::rank("abc", anim::KEEP)];
+        let (kept, chips) = fit_strip(segs, vec![chip], 0, 12);
+        let used = 1
+            + text::width(&anim::join(&kept))
+            + chips.iter().map(|c| text::width(&c.text)).sum::<usize>();
+        assert!(used <= 12, "{used} columns: {kept:?} {:?}", chips.len());
     }
 
     #[test]

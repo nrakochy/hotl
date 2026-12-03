@@ -932,8 +932,8 @@ semver promise of their own.
   `4m 12s`; all of them now say `4m 12s`, and `1h 02m` past an hour.
 - Chinese, Japanese and emoji count as two columns where `hotl watch` cuts
   an agent's status line and where the console shortens its key hints, the
-  status strip and the sub-agent list. Text with them used to run past the
-  edge or be cut short.
+  status strip, the sub-agent list and a running tool's newest output line.
+  Text with them used to run past the edge or be cut short.
 
 ### Changed
 
