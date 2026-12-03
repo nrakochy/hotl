@@ -2636,7 +2636,7 @@ fn render_strip(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
     let mut x = area.right();
     for chip in &chips {
-        let w = chip.text.chars().count() as u16;
+        let w = text::width(&chip.text) as u16;
         x = x.saturating_sub(w);
         let rect = Rect {
             x,
@@ -2668,8 +2668,8 @@ fn strip_chips(state: &State, p: &Palette) -> Vec<Chip> {
     let mut chips = Vec::new();
     // The Claude-style badge just above the input.
     if let Some(name) = &state.session_name {
-        let mut label: String = name.chars().take(NAME_CHIP_MAX).collect();
-        if label.chars().count() < name.chars().count() {
+        let mut label = text::cut(name, NAME_CHIP_MAX).to_string();
+        if label.len() < name.len() {
             label.push('…');
         }
         chips.push(Chip {
@@ -6649,6 +6649,23 @@ mod tests {
             .unwrap()
             .modifier
             .contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_wide_character_name_badge_is_drawn_whole() {
+        let mut s = State::new(true, "m".into());
+        s.session_name = Some("日本語".into());
+        let rows = draw(&s);
+        for c in ['日', '本', '語'] {
+            assert!(rows[STRIP].contains(c), "{c}: {:?}", rows[STRIP]);
+        }
+        s.session_name = Some("語".repeat(60));
+        let buf = draw_buffer(&s);
+        let row: String = (0..80u16)
+            .map(|x| buf.cell((x, STRIP as u16)).unwrap().symbol().to_string())
+            .collect();
+        assert!(row.contains('…'), "{row:?}");
+        assert_eq!(row.matches('語').count(), NAME_CHIP_MAX / 2, "{row:?}");
     }
 
     #[test]
