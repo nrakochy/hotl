@@ -1368,6 +1368,11 @@ async fn scaffold(
     }
     let sandbox_status = sandbox::probe();
     crate::timing::mark("sandbox_probe");
+    warnings.extend(
+        sandbox::start_warnings(&sandbox_status, sandbox::read_carve_enforced())
+            .into_iter()
+            .map(str::to_string),
+    );
     // [network] egress policy — installed process-wide (set-once) before any
     // command can run; child sessions inherit it via the global, and nothing
     // downstream can re-init it back to Open.
@@ -1375,9 +1380,7 @@ async fn scaffold(
     if let Some(warning) = &egress_warning {
         warnings.push(format!("WARNING — {warning}"));
     }
-    if let Some(warning) = allowlist_port_warning(&egress_policy, cfg!(target_os = "linux")) {
-        warnings.push(warning.to_string());
-    }
+    warnings.extend(allowlist_warning(&egress_policy, cfg!(target_os = "linux")));
     if !matches!(egress_policy, hotl_tools::net::EgressPolicy::Open) {
         let _ = sandbox::udp_filter_status();
     }
@@ -1717,14 +1720,20 @@ fn bash_may_auto_approve(
         && daemon_socket.is_none()
 }
 
-fn allowlist_port_warning(
-    policy: &hotl_tools::net::EgressPolicy,
-    linux: bool,
-) -> Option<&'static str> {
-    (linux && matches!(policy, hotl_tools::net::EgressPolicy::Allowlist(_))).then_some(
-        "WARNING — on Linux the network allowlist cannot stop a command from reaching another \
-         host on the proxy's port. See docs/SECURITY.md, Network egress.",
-    )
+fn allowlist_warning(policy: &hotl_tools::net::EgressPolicy, linux: bool) -> Option<String> {
+    if !matches!(policy, hotl_tools::net::EgressPolicy::Allowlist(_)) {
+        return None;
+    }
+    let first = if linux {
+        "on Linux the network allowlist cannot stop a command from reaching another host on \
+         the proxy's port."
+    } else {
+        "the network allowlist checks host names only."
+    };
+    Some(format!(
+        "WARNING — {first} An allowed CDN host can front for other sites on the same CDN. \
+         See docs/SECURITY.md, Network egress."
+    ))
 }
 
 fn hidden_env_line(names: &[String]) -> Option<String> {
@@ -12284,15 +12293,26 @@ mod tests {
     fn the_linux_allowlist_warns_that_any_host_on_the_proxy_port_is_reachable() {
         let allow = hotl_tools::net::EgressPolicy::Allowlist(vec!["github.com".into()]);
         assert_eq!(
-            allowlist_port_warning(&allow, true),
+            allowlist_warning(&allow, true).as_deref(),
             Some(
                 "WARNING — on Linux the network allowlist cannot stop a command from reaching \
-                 another host on the proxy's port. See docs/SECURITY.md, Network egress."
+                 another host on the proxy's port. An allowed CDN host can front for other \
+                 sites on the same CDN. See docs/SECURITY.md, Network egress."
             )
         );
-        assert_eq!(allowlist_port_warning(&allow, false), None);
         assert_eq!(
-            allowlist_port_warning(&hotl_tools::net::EgressPolicy::Off, true),
+            allowlist_warning(&allow, false).as_deref(),
+            Some(
+                "WARNING — the network allowlist checks host names only. An allowed CDN host \
+                 can front for other sites on the same CDN. See docs/SECURITY.md, Network egress."
+            )
+        );
+        assert_eq!(
+            allowlist_warning(&hotl_tools::net::EgressPolicy::Off, true),
+            None
+        );
+        assert_eq!(
+            allowlist_warning(&hotl_tools::net::EgressPolicy::Open, false),
             None
         );
     }

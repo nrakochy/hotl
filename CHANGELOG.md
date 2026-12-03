@@ -1037,6 +1037,19 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- Start-up now says so when the sandbox is weaker than it looks. On a host
+  where the probe finds shell commands can still read credential folders,
+  hotl prints `WARNING — this host cannot block reads of credential folders;
+  shell commands can read ~/.ssh and the like.` Under
+  `HOTL_SANDBOX=best-effort` on an older Linux kernel it prints
+  `WARNING — HOTL_SANDBOX=best-effort: on this kernel a command can empty
+  files outside the working folder.` Before this, only the ask label hinted
+  at either.
+
+- The network allowlist warning at start now also says
+  `An allowed CDN host can front for other sites on the same CDN.`, and it is
+  printed on every system whenever an allowlist is set, not only on Linux.
+
 - On Windows, if hotl cannot stop acting as a program that connected to its
   session pipe after checking who that program is, hotl now stops at once
   with a message. Before this, the failure was ignored and hotl could keep

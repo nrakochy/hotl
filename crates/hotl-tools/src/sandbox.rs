@@ -722,6 +722,26 @@ pub fn read_carve_enforced() -> Option<bool> {
 
 static READ_CARVE_ENFORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+pub const READ_BLOCK_UNENFORCED_WARNING: &str = "WARNING — this host cannot block reads of \
+     credential folders; shell commands can read ~/.ssh and the like.";
+
+pub const BEST_EFFORT_WARNING: &str = "WARNING — HOTL_SANDBOX=best-effort: on this kernel a \
+     command can empty files outside the working folder.";
+
+pub fn start_warnings(status: &SandboxStatus, read_carve: Option<bool>) -> Vec<&'static str> {
+    let SandboxStatus::Enforced(mechanism) = status else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if mechanism.ends_with("(partial)") {
+        out.push(BEST_EFFORT_WARNING);
+    }
+    if read_carve == Some(false) {
+        out.push(READ_BLOCK_UNENFORCED_WARNING);
+    }
+    out
+}
+
 /// The exit-code base the probe script uses. Anything outside `BASE..BASE+4`
 /// means the child never reached our `exit` — a `sandbox-exec` that refused
 /// the profile, a killed process — and is reported as *unverifiable* rather
@@ -2169,6 +2189,37 @@ mod env_tests {
 #[cfg(test)]
 mod write_set_tests {
     use super::*;
+
+    #[test]
+    fn an_unenforced_read_block_warns_at_start() {
+        let enforced = SandboxStatus::Enforced("seatbelt");
+        assert_eq!(
+            start_warnings(&enforced, Some(false)),
+            [READ_BLOCK_UNENFORCED_WARNING]
+        );
+        assert_eq!(
+            READ_BLOCK_UNENFORCED_WARNING,
+            "WARNING — this host cannot block reads of credential folders; shell commands can \
+             read ~/.ssh and the like."
+        );
+        assert!(start_warnings(&enforced, Some(true)).is_empty());
+        assert!(start_warnings(&enforced, None).is_empty());
+    }
+
+    #[test]
+    fn best_effort_warns_at_start() {
+        assert_eq!(
+            start_warnings(&SandboxStatus::Enforced("landlock(partial)"), Some(true)),
+            [BEST_EFFORT_WARNING]
+        );
+        assert_eq!(
+            BEST_EFFORT_WARNING,
+            "WARNING — HOTL_SANDBOX=best-effort: on this kernel a command can empty files \
+             outside the working folder."
+        );
+        assert!(start_warnings(&SandboxStatus::Enforced("landlock"), Some(true)).is_empty());
+        assert!(start_warnings(&SandboxStatus::Unavailable("x".into()), Some(false)).is_empty());
+    }
 
     #[test]
     fn write_roots_with_appends_extras_after_the_base_set() {
