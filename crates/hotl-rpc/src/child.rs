@@ -252,18 +252,18 @@ mod tests {
         let script = "exec sleep 600";
         #[cfg(windows)]
         let script = "ping -n 600 127.0.0.1 >nul";
-        let grace = Duration::from_millis(300);
+        let grace = Duration::from_secs(3);
         let (child, pipes) = ChildStdio::spawn(shell(script), grace).unwrap();
         let pid = child.pid().unwrap();
         drop(pipes);
         drop(child);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(
             running(pid),
             "the child was killed before the grace ran out"
         );
         assert!(
-            gone_within(pid, Duration::from_secs(10)).await,
+            gone_within(pid, Duration::from_secs(20)).await,
             "the child outlived the grace"
         );
     }

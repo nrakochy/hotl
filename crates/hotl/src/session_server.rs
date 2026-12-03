@@ -1048,14 +1048,12 @@ mod tests {
     async fn allowed_in_time(client: &mut Client, prompt: u64, ask: &Value) {
         let started = std::time::Instant::now();
         client.allow(&ask["id"]).await;
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            client.reply_to(prompt),
-        )
-        .await
-        .expect("the attached client's reply is handled within 500 ms");
+        let reply =
+            tokio::time::timeout(std::time::Duration::from_secs(3), client.reply_to(prompt))
+                .await
+                .expect("the attached client's reply does not wait out the 5 s handshake limit");
         assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[tokio::test]

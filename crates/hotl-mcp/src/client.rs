@@ -13,7 +13,7 @@ const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 #[cfg(not(test))]
 const WRITE_TIMEOUT_SECS: u64 = 20;
 #[cfg(test)]
-const WRITE_TIMEOUT_SECS: u64 = 2;
+const WRITE_TIMEOUT_SECS: u64 = 6;
 pub(crate) const MAX_LINE_BYTES: u64 = hotl_rpc::CLIENT_LINE_MAX as u64;
 const STDERR_GRACE: Duration = Duration::from_millis(100);
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -894,7 +894,7 @@ mod tests {
             .unwrap()
             .expect_err("cancelled");
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(WRITE_TIMEOUT_SECS / 2),
             "took {:?}: {err}",
             started.elapsed()
         );

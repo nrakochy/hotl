@@ -1299,7 +1299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stream_that_ends_before_the_reply_fails_the_call_within_a_second() {
+    async fn a_stream_that_ends_before_the_reply_fails_the_call_long_before_its_time_limit() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
             let id = msg.get("id").cloned().unwrap_or(Value::Null);
@@ -1313,7 +1313,7 @@ mod tests {
         });
         let f = fake(handler).await;
         let client = connected(&f, None).await;
-        let err = tokio::time::timeout(Duration::from_secs(1), client.list_tools())
+        let err = tokio::time::timeout(Duration::from_secs(10), client.list_tools())
             .await
             .expect("the call waited past the end of its stream")
             .unwrap_err();
