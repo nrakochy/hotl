@@ -2473,6 +2473,7 @@ pub(crate) mod tests {
             _actor: &'a str,
             _name: &'a str,
             _result: &'a str,
+            _truncated: bool,
         ) -> futures_util::future::BoxFuture<'a, Option<String>> {
             Box::pin(async { None })
         }
