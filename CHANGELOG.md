@@ -286,6 +286,9 @@ semver promise of their own.
   edit files. Before, that `resume` waited forever for the lock its parent
   already held. A `resume` still waiting for that lock stops when the turn
   is cancelled and leaves the sub-agent parked.
+- A sub-agent whose definition names its own `model` records that model in
+  its session log, so `hotl stats` prices its tokens at the right rate.
+  Before, the log named the parent's model.
 - `hotl export` masks each secret before it escapes the text, so a secret
   holding `&`, `<`, `>` or a quote is masked in the HTML page and inside a
   tool call's JSON too. Each Markdown code fence is one backtick longer than

@@ -1212,9 +1212,7 @@ impl Connection {
         let now = std::time::Instant::now();
         let expired = |sent: &Sent| now.duration_since(sent.at) >= after;
         let mut n = 0;
-        let gone = self
-            .parked
-            .retain(|_, slot| !expired(slot.sent()));
+        let gone = self.parked.retain(|_, slot| !expired(slot.sent()));
         for (_, slot) in gone {
             match slot {
                 Parked::Ask(slot) => {
@@ -5986,8 +5984,8 @@ mod no_key_tests {
 pub(crate) mod serve_tests {
     use super::*;
     use hotl_engine::spawn_session;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use hotl_store::{Masker, SessionLog};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     pub(crate) struct SlowSessionEnd(std::path::PathBuf);
 

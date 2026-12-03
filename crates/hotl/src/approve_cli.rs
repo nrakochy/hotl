@@ -136,7 +136,8 @@ async fn until_ready<R: tokio::io::AsyncRead + Unpin>(
     let deadline = tokio::time::Instant::now() + limit;
     let mut parked = Vec::new();
     loop {
-        let msg = match tokio::time::timeout_at(deadline, crate::attach::next_message(lines)).await {
+        let msg = match tokio::time::timeout_at(deadline, crate::attach::next_message(lines)).await
+        {
             Err(_) => return Err(Unready::TimedOut),
             Ok(Some(Some(msg))) => msg,
             Ok(Some(None)) => continue,

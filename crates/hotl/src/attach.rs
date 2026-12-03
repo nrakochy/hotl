@@ -99,10 +99,8 @@ pub(crate) enum Opened {
 }
 
 pub(crate) async fn open(client: &mut Client, lines: &mut Lines, id: &str, token: &str) -> Opened {
-    let Ok(init) = client.request(
-        "initialize",
-        initialize_params(token, "hotl-attach", false),
-    ) else {
+    let Ok(init) = client.request("initialize", initialize_params(token, "hotl-attach", false))
+    else {
         return Opened::Closed;
     };
     match response(lines, init).await {

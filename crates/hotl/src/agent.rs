@@ -3356,9 +3356,10 @@ impl HotlChildBuilder {
                 crate::spawn::remove_worktree_later(wt);
             }
         };
+        let config = self.child_config(def);
         let mut log = match SessionLog::create(
             &self.sessions_dir,
-            &self.model,
+            &config.model,
             lineage.map(|(parent, _)| parent),
             self.masker(),
             self.clock.now_ms(),
@@ -3389,7 +3390,6 @@ impl HotlChildBuilder {
             .system_prompt
             .clone()
             .unwrap_or_else(|| self.system.clone());
-        let config = self.child_config(def);
         let config_model = config.model.clone();
         // The parent's hooks under this child's own actor marker: a hook can
         // tell parent from child, and can still only deny — never grant. The
@@ -7595,6 +7595,35 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("not on PATH"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_childs_log_header_names_the_model_it_runs() {
+        let (cb, store) = test_child_builder();
+        let mut def = hotl_tools::agents::builtin("explore").unwrap();
+        def.model = Some("child-model".into());
+        let child = cb
+            .spawn_child(
+                &def,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
+            .expect("child spawns");
+        assert_eq!(child.model, "child-model");
+        child
+            .handle
+            .finish(std::time::Duration::from_millis(500))
+            .await;
+        let log = std::fs::read_dir(store.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+            .expect("the child wrote a log");
+        let header = std::fs::read_to_string(log).unwrap();
+        let header = header.lines().next().unwrap_or_default();
+        assert!(header.contains("\"model\":\"child-model\""), "{header}");
     }
 
     /// `[agents] review_model` reaches the built-in reviewer and nothing else.
