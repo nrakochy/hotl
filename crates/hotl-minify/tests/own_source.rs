@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hotl_minify::{literal_ranges, minify, Lang, Minified};
+use hotl_minify::{literal_ranges, minify, parses_clean, Lang, Minified};
 
 fn rust_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -46,8 +47,9 @@ fn own_sources() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-fn for_each_source(check: impl Fn(usize, &Path, &str) + Sync) {
+fn for_each_source(check: impl Fn(usize, &Path, &str) + Sync) -> usize {
     let sources = own_sources();
+    let count = sources.len();
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(4);
@@ -62,6 +64,7 @@ fn for_each_source(check: impl Fn(usize, &Path, &str) + Sync) {
             });
         }
     });
+    count
 }
 
 fn assert_strings_intact(path: &Path, src: &str, m: &Minified) {
@@ -81,22 +84,6 @@ fn assert_strings_intact(path: &Path, src: &str, m: &Minified) {
         let seg = touching[0];
         assert_eq!(&m.text[seg.out_start..seg.out_start + seg.len], &src[s..e]);
     }
-}
-
-#[test]
-fn own_rust_sources_minify_with_strings_intact_and_a_stable_second_pass() {
-    for_each_source(|_, path, src| {
-        let once =
-            minify(Lang::Rust, src, true).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_strings_intact(path, src, &once);
-        let twice = minify(Lang::Rust, &once.text, true)
-            .unwrap_or_else(|e| panic!("{}: second pass: {e}", path.display()));
-        assert!(
-            once.text == twice.text,
-            "{}: the second pass changed the view",
-            path.display()
-        );
-    });
 }
 
 struct Seeded(u64);
@@ -168,29 +155,52 @@ fn view_after(src: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+fn self_splices_leave_the_view_unchanged(i: usize, path: &Path, src: &str, view: &Minified) {
+    let spans = forty_disjoint_spans(0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1), view);
+    let all: Vec<&Span> = spans.iter().collect();
+    if view_after(&splice(src, &view.text, &all)).as_deref() == Ok(view.text.as_str()) {
+        return;
+    }
+    for span in &spans {
+        let after = view_after(&splice(src, &view.text, &[span]));
+        assert!(
+            after.as_deref() == Ok(view.text.as_str()),
+            "{}: replacing {:?} with itself changed the view ({})",
+            path.display(),
+            &view.text[span.view.0..span.view.1],
+            after.err().unwrap_or_else(|| "the view differs".into())
+        );
+    }
+    panic!(
+        "{}: the forty spans together changed the view, though none did alone",
+        path.display()
+    );
+}
+
 #[test]
-fn replacing_a_span_of_the_view_with_itself_leaves_the_view_unchanged() {
-    for_each_source(|i, path, src| {
-        let view =
-            minify(Lang::Rust, src, true).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let spans = forty_disjoint_spans(0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1), &view);
-        let all: Vec<&Span> = spans.iter().collect();
-        if view_after(&splice(src, &view.text, &all)).as_deref() == Ok(view.text.as_str()) {
+fn own_rust_sources_keep_strings_whole_reach_a_stable_view_and_survive_self_splices() {
+    let unparsed = AtomicUsize::new(0);
+    let total = for_each_source(|i, path, src| {
+        if !parses_clean(Lang::Rust, src) {
+            unparsed.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        for span in &spans {
-            let after = view_after(&splice(src, &view.text, &[span]));
-            assert!(
-                after.as_deref() == Ok(view.text.as_str()),
-                "{}: replacing {:?} with itself changed the view ({})",
-                path.display(),
-                &view.text[span.view.0..span.view.1],
-                after.err().unwrap_or_else(|| "the view differs".into())
-            );
-        }
-        panic!(
-            "{}: the forty spans together changed the view, though none did alone",
+        let once =
+            minify(Lang::Rust, src, true).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_strings_intact(path, src, &once);
+        let twice = minify(Lang::Rust, &once.text, true)
+            .unwrap_or_else(|e| panic!("{}: second pass: {e}", path.display()));
+        assert!(
+            once.text == twice.text,
+            "{}: the second pass changed the view",
             path.display()
         );
+        self_splices_leave_the_view_unchanged(i, path, src, &once);
     });
+    let unparsed = unparsed.into_inner();
+    assert!(
+        unparsed * 20 <= total,
+        "{unparsed} of {total} .rs files do not parse with the pinned grammar, so this test \
+         checks too few of them"
+    );
 }

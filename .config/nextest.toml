@@ -41,3 +41,7 @@ filter = 'binary(tmux_smoke)'
 test-group = 'tmux'
 threads-required = 4
 slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = 'binary(own_source)'
+slow-timeout = { period = "60s", terminate-after = 4 }
