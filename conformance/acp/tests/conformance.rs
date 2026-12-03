@@ -73,7 +73,7 @@ async fn run<R>(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, main);
-    tokio::time::timeout(Duration::from_secs(600), client)
+    tokio::time::timeout(Duration::from_secs(120), client)
         .await
         .expect("the run timed out")
         .expect("the connection failed")
