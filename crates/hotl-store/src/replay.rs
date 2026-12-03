@@ -160,7 +160,33 @@ impl Projection {
             self.items.retain(|slot| matches!(slot, Slot::Real(_)));
             return;
         }
+        if self.items_left_after_dropping_answers_without_calls() == inherited_items {
+            self.drop_answers_without_calls();
+            return;
+        }
         self.stand_in_front(inherited_items);
+    }
+
+    fn items_left_after_dropping_answers_without_calls(&self) -> usize {
+        let mut calls = std::collections::HashSet::new();
+        self.items
+            .iter()
+            .filter(|slot| match slot {
+                Slot::StandIn => false,
+                Slot::Real(hotl_types::Item::Assistant { blocks, .. }) => {
+                    calls.extend(
+                        hotl_types::assistant_tool_uses(blocks)
+                            .into_iter()
+                            .map(|call| call.id),
+                    );
+                    true
+                }
+                Slot::Real(hotl_types::Item::ToolResults { results }) => {
+                    results.iter().any(|r| calls.contains(&r.tool_use_id))
+                }
+                Slot::Real(_) => true,
+            })
+            .count()
     }
 
     fn drop_answers_without_calls(&mut self) {
@@ -2091,6 +2117,44 @@ mod tests {
         assert_eq!(user_texts(&replayed.items), ["c1"]);
         assert!(
             replayed.warnings.iter().any(|w| w == ORPHAN_WARNING),
+            "{:?}",
+            replayed.warnings
+        );
+    }
+
+    #[test]
+    fn a_count_taken_after_an_orphan_was_dropped_still_lines_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = root_with(dir.path(), vec![user("p1"), calls("t1")]);
+        let mut second = resumed_from(dir.path(), &first, Some(2));
+        push(
+            &mut second,
+            EntryPayload::Item {
+                item: answers("t1"),
+            },
+        );
+        push_user(&mut second, "c1", 4);
+        push_user(&mut second, "c2", 4);
+        drop_and_delete(first);
+        let seen = replay_chain(dir.path(), &second.session_id).unwrap();
+        assert_eq!(user_texts(&seen.items), ["c1", "c2"]);
+
+        let mut third = resumed_from(dir.path(), &second, Some(seen.items.len() as u64));
+        for text in ["d1", "d2", "d3"] {
+            push_user(&mut third, text, 4);
+        }
+        push(&mut third, compaction(1, 4, "D"));
+
+        let replayed = replay_chain(dir.path(), &third.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["c1", "D", "d3"]);
+        assert!(!has_tool_results(&replayed.items), "{:?}", replayed.items);
+        assert_eq!(
+            replayed
+                .warnings
+                .iter()
+                .filter(|w| *w == ORPHAN_WARNING)
+                .count(),
+            1,
             "{:?}",
             replayed.warnings
         );
