@@ -19,8 +19,13 @@ pub enum Match {
         reindent: Option<Reindent>,
     },
     None,
-    Ambiguous(usize),
+    Ambiguous {
+        count: usize,
+        lines: Vec<usize>,
+    },
 }
+
+const AMBIGUOUS_LINES_SHOWN: usize = 5;
 
 /// How to rebase a replacement block onto the file's own indentation.
 ///
@@ -81,9 +86,9 @@ fn leading_ws(s: &str) -> &str {
 }
 
 pub fn find(content: &str, old: &str) -> Match {
-    match content.match_indices(old).take(2).count() {
-        1 => {
-            let start = content.find(old).expect("counted above");
+    let mut hits = content.match_indices(old);
+    if let Some((start, _)) = hits.next() {
+        let Some((second, _)) = hits.next() else {
             return Match::Unique {
                 start,
                 end: start + old.len(),
@@ -91,9 +96,20 @@ pub fn find(content: &str, old: &str) -> Match {
                 crlf: false,
                 reindent: None, // exact: the file's own bytes, nothing to rebase
             };
+        };
+        let mut lines = Vec::with_capacity(AMBIGUOUS_LINES_SHOWN);
+        let mut count = 0usize;
+        let mut line = 1usize;
+        let mut scanned = 0usize;
+        for at in [start, second].into_iter().chain(hits.map(|(at, _)| at)) {
+            count += 1;
+            if lines.len() < AMBIGUOUS_LINES_SHOWN {
+                line += content[scanned..at].matches('\n').count();
+                scanned = at;
+                lines.push(line);
+            }
         }
-        n if n > 1 => return Match::Ambiguous(content.matches(old).count()),
-        _ => {}
+        return Match::Ambiguous { count, lines };
     }
     // Level 2: per-line trim (indentation/trailing-space drift).
     // Level 3: collapse every whitespace run (tabs vs spaces inside lines).
@@ -122,9 +138,13 @@ fn find_lines(content: &str, old: &str, normalize: fn(&str) -> String) -> Match 
         .collect();
     let mut found: Option<(usize, usize, bool, Reindent)> = None;
     let mut count = 0usize;
+    let mut lines = Vec::new();
     for window_start in 0..=(content_lines.len() - old_lines.len()) {
         if normalized[window_start..window_start + old_lines.len()] == old_lines[..] {
             count += 1;
+            if lines.len() < AMBIGUOUS_LINES_SHOWN {
+                lines.push(window_start + 1);
+            }
             let window = &content_lines[window_start..window_start + old_lines.len()];
             let (_, start, first_end, first_term_end) = window[0];
             let (_, _, last_end, last_term_end) = window[window.len() - 1];
@@ -146,7 +166,7 @@ fn find_lines(content: &str, old: &str, normalize: fn(&str) -> String) -> Match 
             reindent: Some(reindent),
         },
         (0, _) => Match::None,
-        (n, _) => Match::Ambiguous(n),
+        (count, _) => Match::Ambiguous { count, lines },
     }
 }
 
@@ -247,7 +267,7 @@ mod tests {
                 start, end, exact, ..
             } => (start, end, exact),
             Match::None => panic!("no match"),
-            Match::Ambiguous(n) => panic!("ambiguous ({n})"),
+            Match::Ambiguous { count, .. } => panic!("ambiguous ({count})"),
         }
     }
 
@@ -362,7 +382,10 @@ mod tests {
     fn tolerance_never_breaks_uniqueness() {
         let content = "  a();\n\ta();\n";
         // Trimmed, both lines are `a();` — ambiguous, not silently applied.
-        assert!(matches!(find(content, "a();"), Match::Ambiguous(2)));
+        assert!(matches!(
+            find(content, "a();"),
+            Match::Ambiguous { count: 2, .. }
+        ));
         assert!(matches!(find(content, "missing()"), Match::None));
     }
 }

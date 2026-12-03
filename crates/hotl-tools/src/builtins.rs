@@ -205,6 +205,12 @@ impl WriteTarget {
         path: &str,
     ) -> Result<String, ToolOutcome> {
         let not_read = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                return ToolOutcome::err(format!(
+                    "`{path}` is not valid UTF-8 text, so `edit` cannot change it (`read` shows it \
+                     with replacement characters, which never match). Change it with `bash` instead."
+                ));
+            }
             ToolOutcome::err(format!(
                 "Could not read `{path}`: {e}. Read the file first to confirm the path."
             ))
@@ -1209,6 +1215,12 @@ async fn edit_with_hook(
             "`old_string` is empty. Use `write` to create a file, or provide the exact text to replace.",
         ));
     }
+    if old == new {
+        return Err(ToolOutcome::err(format!(
+            "`old_string` and `new_string` are identical, so there is nothing to change in \
+             `{path}`. The file was not written."
+        )));
+    }
     // Tier A (plan 0022): an edit reads *and* writes, so it is the same
     // refusal on both counts.
     if let Some(why) = hotl_own_dir_reason(path) {
@@ -1218,9 +1230,20 @@ async fn edit_with_hook(
     let content = target.read_text(root, path)?;
     match crate::matcher::find(&content, old) {
         crate::matcher::Match::None => Err(ToolOutcome::err(not_found(path, &content, old))),
-        crate::matcher::Match::Ambiguous(n) => Err(ToolOutcome::err(format!(
-            "`old_string` matches {n} places in `{path}`. Add surrounding lines so it matches exactly once."
-        ))),
+        crate::matcher::Match::Ambiguous { count, lines } => {
+            let mut shown = lines
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if count > lines.len() {
+                shown.push_str(&format!(" and {} more", count - lines.len()));
+            }
+            Err(ToolOutcome::err(format!(
+                "`old_string` matches {count} places in `{path}` (lines {shown}). Add surrounding \
+                 lines so it matches exactly once."
+            )))
+        }
         crate::matcher::Match::Unique {
             start,
             end,
@@ -1245,11 +1268,15 @@ async fn edit_with_hook(
                 }
             }
             if crlf {
-                spliced = spliced
-                    .replace("\r\n", "\n")
-                    .replace('\n', "\r\n");
+                spliced = spliced.replace("\r\n", "\n").replace('\n', "\r\n");
             }
             let updated = format!("{}{spliced}{}", &content[..start], &content[end..]);
+            if updated == content {
+                return Err(ToolOutcome::err(format!(
+                    "The edit would leave `{path}` unchanged: the file already holds this text \
+                     apart from whitespace. The file was not written."
+                )));
+            }
             between();
             // INVARIANT: an edit either applies to exactly the bytes it matched
             // or it fails loudly — a concurrent external write is never
@@ -3994,6 +4021,107 @@ mod tests {
         assert_eq!(out, "\tc();\r\n\td();\r\n");
         assert!(!out.contains("\r\r\n"));
         assert_eq!(out.matches('\n').count(), out.matches("\r\n").count());
+    }
+
+    async fn failed_edit(file: &[u8], old: &str, new: &str) -> (String, bool) {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let path = root.join("f.rs");
+        std::fs::write(&path, file).unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let out = joined(
+            edit_in(
+                &root,
+                &[],
+                &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
+            )
+            .await,
+        );
+        assert!(out.is_error, "{}", out.content);
+        let untouched = std::fs::read(&path).unwrap() == file
+            && path.metadata().unwrap().modified().unwrap() == past;
+        (out.content, untouched)
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_edit_lists_the_matching_lines() {
+        let mut file = String::new();
+        for i in 1..=100 {
+            file.push_str(if [12, 40, 97].contains(&i) {
+                "a();\n"
+            } else {
+                "x\n"
+            });
+        }
+        let (msg, untouched) = failed_edit(file.as_bytes(), "a();", "b();").await;
+        assert_eq!(
+            msg,
+            "`old_string` matches 3 places in `f.rs` (lines 12, 40, 97). Add surrounding lines \
+             so it matches exactly once."
+        );
+        assert!(untouched);
+        let tolerant = file.replace("a();", "\ta();");
+        let (msg, _) = failed_edit(tolerant.as_bytes(), "    a();\n", "b();\n").await;
+        assert!(
+            msg.contains("matches 3 places in `f.rs` (lines 12, 40, 97)."),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_edit_with_many_matches_lists_five_and_a_count() {
+        let mut file = String::new();
+        for i in 1..=200 {
+            file.push_str(if [12, 40, 97, 120, 133, 150, 199].contains(&i) {
+                "a();\n"
+            } else {
+                "x\n"
+            });
+        }
+        let (msg, _) = failed_edit(file.as_bytes(), "a();", "b();").await;
+        assert_eq!(
+            msg,
+            "`old_string` matches 7 places in `f.rs` (lines 12, 40, 97, 120, 133 and 2 more). \
+             Add surrounding lines so it matches exactly once."
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_with_identical_strings_does_not_write() {
+        let (msg, untouched) = failed_edit(b"a();\n", "a();", "a();").await;
+        assert_eq!(
+            msg,
+            "`old_string` and `new_string` are identical, so there is nothing to change in \
+             `f.rs`. The file was not written."
+        );
+        assert!(untouched);
+    }
+
+    #[tokio::test]
+    async fn a_tolerant_edit_that_changes_nothing_does_not_write() {
+        let (msg, untouched) = failed_edit(b"\ta();\n}\n", "    a();\n", "\ta();\n").await;
+        assert_eq!(
+            msg,
+            "The edit would leave `f.rs` unchanged: the file already holds this text apart from \
+             whitespace. The file was not written."
+        );
+        assert!(untouched);
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_a_non_utf8_file_points_at_bash() {
+        let (msg, untouched) = failed_edit(b"caf\xe9 a();\n", "a();", "b();").await;
+        assert_eq!(
+            msg,
+            "`f.rs` is not valid UTF-8 text, so `edit` cannot change it (`read` shows it with \
+             replacement characters, which never match). Change it with `bash` instead."
+        );
+        assert!(untouched);
     }
 
     #[cfg(unix)]

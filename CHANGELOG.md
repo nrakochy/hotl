@@ -173,6 +173,13 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- An `edit` whose `old_string` matches more than once now names the lines
+  it matched (the first five, then how many more), so the model can add the
+  right surrounding lines. An edit whose `old_string` and `new_string` are the
+  same, or a whitespace-tolerant edit that would leave the file as it was, now
+  fails with a message saying so instead of reporting success; the file is not
+  written and no formatter or check runs. An edit of a file that is not UTF-8
+  now says so and points at `bash`, instead of an unclear read error.
 - The `[formatters]` and `[diagnostics]` commands now run in the session's
   working directory, so a session started with `-w`, or an isolated
   sub-agent, formats and checks its own worktree instead of the folder hotl
