@@ -99,11 +99,26 @@ struct Adapter {
     http: reqwest::Client,
     session_id: Mutex<Option<String>>,
     protocol_version: Mutex<String>,
-    write: tokio::sync::Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+    write: Arc<LineWriter>,
     client: Weak<Client>,
     open_calls: Mutex<HashMap<u64, CancellationToken>>,
     closing: CancellationToken,
     live_posts: Arc<AtomicUsize>,
+}
+
+type LineWriter = tokio::sync::Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>;
+
+async fn write_whole_line(write: &Arc<LineWriter>, line: &str) {
+    let mut bytes = Vec::with_capacity(line.len() + 1);
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    let write = Arc::clone(write);
+    let _ = tokio::spawn(async move {
+        let mut w = write.lock().await;
+        let _ = w.write_all(&bytes).await;
+        let _ = w.flush().await;
+    })
+    .await;
 }
 
 struct LivePost(Arc<AtomicUsize>);
@@ -145,10 +160,7 @@ impl Adapter {
     }
 
     async fn write_line(&self, line: &str) {
-        let mut w = self.write.lock().await;
-        let _ = w.write_all(line.as_bytes()).await;
-        let _ = w.write_all(b"\n").await;
-        let _ = w.flush().await;
+        write_whole_line(&self.write, line).await;
     }
 
     async fn fail_call(&self, id: &Value, msg: String) {
@@ -531,7 +543,7 @@ fn connect_counted(
         http,
         session_id: Mutex::new(None),
         protocol_version: Mutex::new(PROTOCOL_VERSION.to_string()),
-        write: tokio::sync::Mutex::new(adapter_write),
+        write: Arc::new(tokio::sync::Mutex::new(adapter_write)),
         client: Arc::downgrade(&client),
         open_calls: Mutex::new(HashMap::new()),
         closing: CancellationToken::new(),
@@ -1452,6 +1464,41 @@ mod tests {
         assert_eq!(del.header("authorization"), Some("Bearer tok-1"));
         assert_eq!(del.header("mcp-protocol-version"), Some("2025-11-25"));
         assert_eq!(del.header("mcp-session-id"), Some("sess-1"));
+    }
+
+    #[tokio::test]
+    async fn a_line_cut_off_part_way_is_still_written_whole() {
+        let (read, write) = tokio::io::duplex(64 * 1024);
+        let (_, write) = tokio::io::split(write);
+        let write: Arc<LineWriter> = Arc::new(tokio::sync::Mutex::new(write));
+        let line = "x".repeat(300 * 1024);
+        let cut =
+            tokio::time::timeout(Duration::from_millis(50), write_whole_line(&write, &line)).await;
+        assert!(cut.is_err(), "the write waits for a reader");
+        let want = format!("{line}\nnext\n").into_bytes();
+        let expected = want.len();
+        let reader = tokio::spawn(async move {
+            let (mut read, _) = tokio::io::split(read);
+            let mut got = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            while got.len() < expected {
+                match read.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            got
+        });
+        tokio::time::timeout(Duration::from_secs(10), write_whole_line(&write, "next"))
+            .await
+            .expect("the next line is written in time");
+        drop(write);
+        let got = tokio::time::timeout(Duration::from_secs(10), reader)
+            .await
+            .expect("the reader finishes in time")
+            .unwrap();
+        assert_eq!(got.len(), want.len());
+        assert!(got == want, "the next line is glued to a cut-off fragment");
     }
 
     #[test]
