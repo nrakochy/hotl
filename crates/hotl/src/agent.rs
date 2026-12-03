@@ -398,15 +398,70 @@ pub(crate) fn cold_cache_note(
 /// with. Enforced by
 /// `a_forks_first_request_extends_the_parents_last_request_byte_identically`
 /// (hotl-testkit) and `a_fresh_sessions_seed_survives_into_its_own_replay`.
-fn record_fresh_seed(log: &mut SessionLog, items: &[hotl_types::Item], now_ms: u64) {
+fn record_fresh_seed(
+    log: &mut SessionLog,
+    items: &[hotl_types::Item],
+    now_ms: u64,
+) -> Result<(), String> {
     for item in items {
-        // Best-effort, like the other bootstrap appends on this path: a seed
-        // that fails to commit costs replay fidelity, never the session.
-        let _ = log.append(
+        log_or_stop(
+            log,
             &hotl_types::EntryPayload::Item { item: item.clone() },
             now_ms,
-        );
+            "the opening context",
+        )?;
     }
+    Ok(())
+}
+
+fn log_or_stop(
+    log: &mut SessionLog,
+    payload: &hotl_types::EntryPayload,
+    now_ms: u64,
+    what: &str,
+) -> Result<(), String> {
+    log.append(payload, now_ms)
+        .map(|_| ())
+        .map_err(|e| format!("could not write {what} to the session log: {e}"))
+}
+
+fn copy_forward_mode(
+    log: &mut SessionLog,
+    inherited_mode: Option<String>,
+    mode_override: Option<hotl_tools::rules::PermissionMode>,
+    legacy_plan: bool,
+    plan_override: Option<bool>,
+    now_ms: u64,
+) -> Result<(), String> {
+    if let Some(m) = inherited_mode {
+        // Re-log the *coerced* mode so a `security-enforced` build's log
+        // never claims `bypass` while the session actually runs `ask` —
+        // mirroring the runtime `SetMode` path. A recognized mode passes
+        // through `enforced_mode`; an unrecognized (future) mode copies
+        // forward verbatim, since we can't coerce what we can't parse.
+        // A legacy `"plan"` is *not* copied forward as a mode: it is
+        // re-logged below as the `PlanSet` it now means.
+        if !legacy_plan {
+            let logged = mode_override
+                .map(|pm| hotl_tools::rules::enforced_mode(pm).as_str().to_string())
+                .unwrap_or(m);
+            log_or_stop(
+                log,
+                &hotl_types::EntryPayload::ModeSet { mode: logged },
+                now_ms,
+                "the permission mode",
+            )?;
+        }
+    }
+    if let Some(p) = plan_override {
+        log_or_stop(
+            log,
+            &hotl_types::EntryPayload::PlanSet { on: p },
+            now_ms,
+            "plan mode",
+        )?;
+    }
+    Ok(())
 }
 
 /// Create the new session's log for a fresh / resumed / forked open. The one
@@ -593,10 +648,15 @@ async fn structured_main(
         }
     };
     if let Some(n) = &name {
-        let _ = log.append(
+        if let Err(e) = log_or_stop(
+            &mut log,
             &hotl_types::EntryPayload::Rename { name: n.clone() },
             scaffold.clock.now_ms(),
-        );
+            "the session name",
+        ) {
+            eprintln!("hotl: {e}");
+            return 1;
+        }
     }
     let (mut items, notices) = initial_items_capped(
         &scaffold.config_dir,
@@ -608,7 +668,10 @@ async fn structured_main(
     );
     print_warnings(&notices);
     items.push(crate::structured::contract_item(&schema));
-    record_fresh_seed(&mut log, &items, scaffold.clock.now_ms());
+    if let Err(e) = record_fresh_seed(&mut log, &items, scaffold.clock.now_ms()) {
+        eprintln!("hotl: {e}");
+        return 1;
+    }
     let session_id = log.session_id.clone();
     // Headless never writes memory (0069 decision 6).
     let mut spawn_reg = scaffold.spawn_registration(session_id.clone(), None);
@@ -856,7 +919,8 @@ pub(crate) async fn build_acp_with(
                 is_fork,
             )?
         };
-        let _ = log.append(
+        log_or_stop(
+            &mut log,
             &hotl_types::EntryPayload::CwdSet {
                 path: dunce::canonicalize(&base)
                     .unwrap_or_else(|_| base.clone())
@@ -864,14 +928,17 @@ pub(crate) async fn build_acp_with(
                     .to_string(),
             },
             scaffold.clock.now_ms(),
-        );
+            "the working directory",
+        )?;
         // Copy-forward: the resumed name lives in this log too, so listing
         // and name resolution stay a single-file scan.
         if let Some(n) = &requested {
-            let _ = log.append(
+            log_or_stop(
+                &mut log,
                 &hotl_types::EntryPayload::Rename { name: n.clone() },
                 scaffold.clock.now_ms(),
-            );
+                "the session name",
+            )?;
         }
         // The title copies forward the same way (0071 T4); a fork inherits
         // neither label (D-A3).
@@ -881,10 +948,12 @@ pub(crate) async fn build_acp_with(
             .filter(|_| !is_fork)
             .and_then(|r| r.title.clone());
         if let Some(t) = &inherited_title {
-            let _ = log.append(
+            log_or_stop(
+                &mut log,
                 &hotl_types::EntryPayload::Title { title: t.clone() },
                 scaffold.clock.now_ms(),
-            );
+                "the session title",
+            )?;
         }
         // Title once, on the first completed turn, unless the session already
         // has a name or a title (a resumed one is never re-titled).
@@ -908,30 +977,14 @@ pub(crate) async fn build_acp_with(
             .as_ref()
             .and_then(|r| r.plan)
             .or(legacy_plan.then_some(true));
-        if let Some(m) = inherited_mode {
-            // Re-log the *coerced* mode so a `security-enforced` build's log
-            // never claims `bypass` while the session actually runs `ask` —
-            // mirroring the runtime `SetMode` path. A recognized mode passes
-            // through `enforced_mode`; an unrecognized (future) mode copies
-            // forward verbatim, since we can't coerce what we can't parse.
-            // A legacy `"plan"` is *not* copied forward as a mode: it is
-            // re-logged below as the `PlanSet` it now means.
-            if !legacy_plan {
-                let logged = mode_override
-                    .map(|pm| hotl_tools::rules::enforced_mode(pm).as_str().to_string())
-                    .unwrap_or(m);
-                let _ = log.append(
-                    &hotl_types::EntryPayload::ModeSet { mode: logged },
-                    scaffold.clock.now_ms(),
-                );
-            }
-        }
-        if let Some(p) = plan_override {
-            let _ = log.append(
-                &hotl_types::EntryPayload::PlanSet { on: p },
-                scaffold.clock.now_ms(),
-            );
-        }
+        copy_forward_mode(
+            &mut log,
+            inherited_mode,
+            mode_override,
+            legacy_plan,
+            plan_override,
+            scaffold.clock.now_ms(),
+        )?;
         // A resumed `/model` switch (0067): run it when this machine can
         // serve it, else warn and run the configured model. A fork inherits
         // the model too (it is the history's dialect). The entry copies
@@ -949,12 +1002,14 @@ pub(crate) async fn build_acp_with(
                     Ok((switch, mut switch_warnings)) => {
                         model_notices.append(&mut switch_warnings);
                         running_spec = switch.spec.clone();
-                        let _ = log.append(
+                        log_or_stop(
+                            &mut log,
                             &hotl_types::EntryPayload::ModelSet {
                                 model: switch.spec.clone(),
                             },
                             scaffold.clock.now_ms(),
-                        );
+                            "the model",
+                        )?;
                         resumed_model = Some(ResumedModel {
                             dialect_changed: switch.provider.is_some(),
                             switch,
@@ -976,12 +1031,14 @@ pub(crate) async fn build_acp_with(
             .and_then(|r| r.effort.clone())
             .map(|raw| raw.and_then(|s| s.parse::<Effort>().ok()));
         if let Some(e) = effort_override {
-            let _ = log.append(
+            log_or_stop(
+                &mut log,
                 &hotl_types::EntryPayload::EffortSet {
                     effort: e.map(|e| e.as_str().to_string()),
                 },
                 scaffold.clock.now_ms(),
-            );
+                "the effort level",
+            )?;
         }
         // Unlike name/mode, the inherited todos are *not* copy-forwarded
         // into this log: `hotl_store::replay`/`session_name` never need a
@@ -1073,7 +1130,7 @@ pub(crate) async fn build_acp_with(
         }
         notices.append(&mut model_notices);
         if resumed.is_none() {
-            record_fresh_seed(&mut log, &initial, scaffold.clock.now_ms());
+            record_fresh_seed(&mut log, &initial, scaffold.clock.now_ms())?;
         }
         // What the open reply needs, taken before the engine-spawn closure
         // moves the inherited state (0040): the client seeds its status
@@ -1357,10 +1414,13 @@ async fn serve_open(
     )
     .map_err(|e| (1, format!("could not create session log: {e}")))?;
     if let Some(n) = &name {
-        let _ = log.append(
+        log_or_stop(
+            &mut log,
             &hotl_types::EntryPayload::Rename { name: n.clone() },
             scaffold.clock.now_ms(),
-        );
+            "the session name",
+        )
+        .map_err(|e| (1, e))?;
     }
     let session_id = log.session_id.clone();
     // The worktree (0065): held across `serve` so a clean `/stop` unlocks.
@@ -1380,7 +1440,7 @@ async fn serve_open(
         opened.as_ref().map(|o| o.note.as_str()),
     );
     print_warnings(&notices);
-    record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms());
+    record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()).map_err(|e| (1, e))?;
     let lease = opened.map(|o| o.lease);
     let handle = spawn_interactive_session(
         scaffold.registry_rooted(root.as_deref()),
@@ -2565,10 +2625,15 @@ async fn run_session(
             .and_then(|l| l.inherited_name.clone())
     });
     if let Some(n) = &name {
-        let _ = log.append(
+        if let Err(e) = log_or_stop(
+            &mut log,
             &hotl_types::EntryPayload::Rename { name: n.clone() },
             scaffold.clock.now_ms(),
-        );
+            "the session name",
+        ) {
+            eprintln!("hotl: {e}");
+            return 1;
+        }
     }
     // An explicit --goal is durably logged at create so the log and a later
     // resume agree; the actor seeds from `initial_goal` below (never a
@@ -2576,13 +2641,18 @@ async fn run_session(
     // inherits a goal (0034 decision 6); a resume keeps the chain's unless the
     // flag replaces it.
     if let Some(g) = &goal {
-        let _ = log.append(
+        if let Err(e) = log_or_stop(
+            &mut log,
             &hotl_types::EntryPayload::GoalSet {
                 condition: Some(g.clone()),
                 outcome: None,
             },
             scaffold.clock.now_ms(),
-        );
+            "the goal",
+        ) {
+            eprintln!("hotl: {e}");
+            return 1;
+        }
     }
     let goal = goal.or_else(|| {
         lineage
@@ -2645,7 +2715,10 @@ async fn run_session(
     );
     print_warnings(&notices);
     if lineage.is_none() {
-        record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms());
+        if let Err(e) = record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()) {
+            eprintln!("hotl: {e}");
+            return 1;
+        }
     }
     let initial_todos = lineage
         .as_ref()
@@ -4014,13 +4087,19 @@ fn open_worktree(
         .map(str::to_string)
         .unwrap_or_else(|| hotl_store::worktree::derived_branch(&log.session_id));
     let wt = hotl_store::worktree::SessionWorktree::open(cwd, &branch)?;
-    let _ = log.append(
+    if let Err(e) = log.append(
         &hotl_types::EntryPayload::WorktreeSet {
             path: Some(wt.path().display().to_string()),
             branch: Some(branch.clone()),
         },
         now_ms,
-    );
+    ) {
+        return Err(format!(
+            "the worktree at {} on branch {branch} was made but could not be recorded in the \
+             session log ({e}); remove it with hotl gc",
+            wt.path().display()
+        ));
+    }
     let note = worktree_note(cwd, wt.path(), &branch, None);
     Ok(OpenedWorktree {
         lease: wt.lease(&log.session_id),
@@ -4041,13 +4120,15 @@ fn reopen_worktree(
     use hotl_store::worktree::{list_session_worktrees, Reopened, SessionWorktree};
     let (path, branch) = inherited;
     if no_worktree {
-        let _ = log.append(
+        log_or_stop(
+            log,
             &hotl_types::EntryPayload::WorktreeSet {
                 path: None,
                 branch: None,
             },
             now_ms,
-        );
+            "the --no-worktree choice",
+        )?;
         return Ok(None);
     }
     let path = std::path::Path::new(path);
@@ -4073,13 +4154,15 @@ fn reopen_worktree(
         )
     })?;
     // Copy-forward, like the name: this log is self-contained.
-    let _ = log.append(
+    log_or_stop(
+        log,
         &hotl_types::EntryPayload::WorktreeSet {
             path: Some(wt.path().display().to_string()),
             branch: Some(branch.clone()),
         },
         now_ms,
-    );
+        "the worktree",
+    )?;
     let note = worktree_note(
         cwd,
         wt.path(),
@@ -6788,7 +6871,7 @@ mod fork_tests {
             },
         ];
         let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        record_fresh_seed(&mut log, &seed, 2);
+        record_fresh_seed(&mut log, &seed, 2).unwrap();
         // The conversation the session then has.
         push_user(&mut log, "explore the auth flow", 3);
 
@@ -6804,6 +6887,53 @@ mod fork_tests {
         // of what it inherits (D-A6).
         let forked = load_lineage(dir.path(), &log.session_id, KeepSpec::All).unwrap();
         assert_eq!(forked.items, replayed.items);
+    }
+
+    #[test]
+    fn a_failed_seed_write_stops_the_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+        let seed = vec![Item::User {
+            text: "<memory>the project uses hotl</memory>".into(),
+            synthetic: None,
+            images: Vec::new(),
+        }];
+        let err = record_fresh_seed(&mut log, &seed, 2).unwrap_err();
+        assert!(
+            err.starts_with("could not write the opening context to the session log: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_failed_mode_write_stops_a_resume_instead_of_running_in_the_default_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+        let err = copy_forward_mode(
+            &mut log,
+            Some("bypass".into()),
+            hotl_tools::rules::PermissionMode::from_str("bypass"),
+            false,
+            Some(true),
+            2,
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("could not write the permission mode to the session log: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn no_start_up_append_discards_its_result() {
+        let src = include_str!("agent.rs");
+        let needle = concat!("let _ = log", ".append(");
+        assert!(
+            !src.contains(needle),
+            "a start-up write to the session log must stop the open when it fails"
+        );
     }
 
     #[test]
@@ -11661,6 +11791,32 @@ mod worktree_session_tests {
         let mut log2 = log_in(store.path());
         let derived = open_worktree(repo.path(), 3, &mut log2, &WorktreeArg::Derived).unwrap();
         assert_eq!(derived.lease.branch(), format!("hotl/{}", log2.session_id));
+    }
+
+    #[test]
+    fn a_failed_worktree_write_stops_the_open_and_names_the_worktree() {
+        let Some(repo) = repo() else { return };
+        let store = tempfile::tempdir().unwrap();
+        let mut log = log_in(store.path());
+        log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+        let err = open_worktree(
+            repo.path(),
+            2,
+            &mut log,
+            &WorktreeArg::Named("fix-auth".into()),
+        )
+        .unwrap_err();
+        let listed = list_session_worktrees(repo.path());
+        assert_eq!(listed.len(), 1);
+        let made = listed[0].path.display().to_string();
+        assert!(
+            err.starts_with(&format!(
+                "the worktree at {made} on branch fix-auth was made but could not be recorded \
+                 in the session log ("
+            )),
+            "{err}"
+        );
+        assert!(err.ends_with("); remove it with hotl gc"), "{err}");
     }
 
     #[test]

@@ -300,6 +300,14 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- Opening, resuming or forking a session now stops with `could not write …
+  to the session log: …` when hotl cannot record the session's name, title,
+  working directory, permission mode, plan mode, model, effort level, goal,
+  worktree or opening context. Before this the failure was ignored and the
+  session ran on: a resume could fall back to the default permission mode, a
+  worktree session could run in the main checkout on the next resume, and no
+  later turn could be saved anyway. When the worktree was already made, the
+  message names its folder and branch and says to remove it with `hotl gc`.
 - `hotl gc` no longer deletes a session that is open in another hotl process,
   or any session that one was resumed from. Each running session now holds a
   lock on its log, and `hotl gc` and the startup prune keep any session whose
