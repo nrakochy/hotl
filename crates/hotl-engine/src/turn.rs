@@ -2966,10 +2966,11 @@ impl Turn {
             };
             // The human half of a truncation notice has no channel mid-turn;
             // the model half rides inside the envelope.
-            if let Some((marker, item, _notice)) = hotl_context::nested_instructions(
+            if let Some((marker, item, _notice)) = hotl_context::nested_instructions_unless(
                 &self.shared.cwd,
                 Path::new(path),
                 self.shared.config.instructions_max_bytes,
+                |marker| self.injected_hints.contains(marker),
             ) {
                 if self.fresh_hint(marker) {
                     out.push(item);
@@ -2992,14 +2993,13 @@ impl Turn {
         out
     }
 
-    /// True once per marker: records it, unless this turn or the committed
-    /// projection already carries it.
     fn fresh_hint(&mut self, marker: String) -> bool {
-        if self.injected_hints.contains(&marker) || self.in_projection(&marker) {
+        if self.injected_hints.contains(&marker) {
             return false;
         }
+        let fresh = !self.in_projection(&marker);
         self.injected_hints.insert(marker);
-        true
+        fresh
     }
 
     fn in_projection(&self, marker: &str) -> bool {

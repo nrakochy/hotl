@@ -304,6 +304,15 @@ pub fn nested_instructions(
     touched: &Path,
     max: usize,
 ) -> Option<(String, Item, Option<String>)> {
+    nested_instructions_unless(cwd, touched, max, |_| false)
+}
+
+pub fn nested_instructions_unless(
+    cwd: &Path,
+    touched: &Path,
+    max: usize,
+    seen: impl Fn(&str) -> bool,
+) -> Option<(String, Item, Option<String>)> {
     let abs = if touched.is_absolute() {
         touched.to_path_buf()
     } else {
@@ -313,13 +322,16 @@ pub fn nested_instructions(
     while dir != *cwd && dir.starts_with(cwd) {
         for name in AGENTS_FILES {
             let path = dir.join(name);
+            let rel = path.strip_prefix(cwd).unwrap_or(&path);
+            let source = rel.display().to_string();
+            let marker = format!("source=\"{source}\"");
+            if seen(&marker) && std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                return None;
+            }
             if let Ok(content) = std::fs::read_to_string(&path) {
                 if content.trim().is_empty() {
                     continue;
                 }
-                let rel = path.strip_prefix(cwd).unwrap_or(&path);
-                let source = rel.display().to_string();
-                let marker = format!("source=\"{source}\"");
                 let (text, notice) = envelope_capped(&source, &content, max);
                 let item = Item::User {
                     text,
@@ -859,6 +871,28 @@ mod tests {
             "{notice}"
         );
         assert!(text.contains(&notice));
+        std::fs::remove_dir_all(&cwd).ok();
+    }
+
+    #[test]
+    fn a_seen_hint_file_stops_the_walk_and_a_missing_one_does_not() {
+        let cwd = tempfile_dir("nested-seen");
+        let sub = cwd.join("web/app");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(cwd.join("web/AGENTS.md"), "web rules").unwrap();
+        std::fs::write(sub.join("AGENTS.md"), "app rules").unwrap();
+        let touched = sub.join("page.tsx");
+        let (app, ..) =
+            nested_instructions(&cwd, &touched, INSTRUCTIONS_BUDGET_BYTES).expect("app hint");
+        let seen = |marker: &str| marker == app;
+        assert!(
+            nested_instructions_unless(&cwd, &touched, INSTRUCTIONS_BUDGET_BYTES, seen).is_none()
+        );
+
+        std::fs::remove_file(sub.join("AGENTS.md")).unwrap();
+        let (web, ..) = nested_instructions_unless(&cwd, &touched, INSTRUCTIONS_BUDGET_BYTES, seen)
+            .expect("the parent hint, as before");
+        assert!(web.replace('\\', "/").contains("web/AGENTS.md"), "{web}");
         std::fs::remove_dir_all(&cwd).ok();
     }
 

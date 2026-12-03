@@ -79,8 +79,12 @@ async fn until_done(handle: &mut SessionHandle) {
             .await
             .expect("event timeout")
             .expect("event channel closed");
-        if matches!(ev, EngineEvent::TurnDone { .. }) {
-            break;
+        match ev {
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(hotl_engine::AskReply::Allow);
+            }
+            EngineEvent::TurnDone { .. } => break,
+            _ => {}
         }
     }
 }
@@ -225,7 +229,8 @@ fn later_calls_under_a_folder_whose_hint_is_already_in_history() {
         std::fs::write(dir.path().join(format!("sub/{name}.rs")), "fn f() {}\n").unwrap();
     }
     let read = |id: &str, name: &str| {
-        ScriptedProvider::tool_call(id, "read", json!({"path": format!("sub/{name}.rs")}))
+        let path = dir.path().join(format!("sub/{name}.rs"));
+        ScriptedProvider::tool_call(id, "read", json!({"path": path}))
     };
     let provider = Arc::new(ScriptedProvider::new(vec![
         read("t1", "a"),
@@ -250,6 +255,7 @@ fn later_calls_under_a_folder_whose_hint_is_already_in_history() {
     });
     drop(handle);
     report("four later calls under a hinted folder", counts);
+    assert!(counts.large <= 1, "{counts:?}");
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
