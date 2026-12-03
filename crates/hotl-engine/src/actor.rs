@@ -767,6 +767,7 @@ pub(crate) struct SharedDeps {
     /// (0045 D1): stable across resume, distinct per fork, shared by the
     /// speculative sample — which IS the next prefix.
     pub session_id: Arc<str>,
+    pub network_session: Arc<str>,
     /// Monotonic masking-rules epoch (commit-protocol.md §Proposal
     /// payloads' `rules_epoch` guard). Today masking rules never change
     /// mid-session, so this is constant for the life of a `SharedDeps` — the
@@ -868,6 +869,11 @@ impl SharedDeps {
         // under the exact same rules the log's own inline path uses.
         let masker = deps.log.masker_handle();
         let session_id: Arc<str> = deps.log.session_id.as_str().into();
+        let network_session: Arc<str> = deps
+            .config
+            .network_session
+            .as_deref()
+            .map_or_else(|| Arc::clone(&session_id), Arc::from);
         let system: Arc<str> = deps.system.into();
         let system_estimate = tokens::estimate_text_with(&system, &deps.config.token_profile);
         let active = Arc::new(ActiveModel {
@@ -910,6 +916,7 @@ impl SharedDeps {
             notifications,
             masker,
             session_id,
+            network_session,
             rules_epoch: std::sync::atomic::AtomicU32::new(0),
             head_rx,
             plan_files: deps.plan_files,

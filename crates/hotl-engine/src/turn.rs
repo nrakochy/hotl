@@ -2481,7 +2481,10 @@ impl Turn {
                             Arc::clone(&self.shared.jobs),
                             hotl_tools::children::CHILDREN.scope(
                                 Arc::clone(&self.shared.children),
-                                tool.run(input, self.cancel.clone()),
+                                hotl_tools::net::NETWORK_SESSION.scope(
+                                    Arc::clone(&self.shared.network_session),
+                                    tool.run(input, self.cancel.clone()),
+                                ),
                             ),
                         ),
                     ),

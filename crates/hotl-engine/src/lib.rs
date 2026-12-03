@@ -207,6 +207,7 @@ pub struct EngineConfig {
     /// turn (0071 T4). Off here; the interactive surfaces turn it on for a
     /// session that has no name and no title yet. `-p` never does.
     pub auto_title: bool,
+    pub network_session: Option<String>,
     /// Bytes of a nested `AGENTS.md` the just-in-time load shows the model
     /// (0070 T9) — the same number the root load uses. `usize::MAX` = no cap.
     pub instructions_max_bytes: usize,
@@ -297,6 +298,7 @@ impl Default for EngineConfig {
             context_window: 200_000,
             thinking_stall: hotl_provider::timeouts::THINKING_STALL,
             auto_title: false,
+            network_session: None,
             instructions_max_bytes: hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             fast_model: None,
             utility_model: None,
@@ -1700,11 +1702,16 @@ pub struct SessionHandle {
     /// scheduler turn before the runtime goes away.
     actor: tokio::task::JoinHandle<()>,
     prices: Arc<hotl_provider::catalog::PriceBook>,
+    kept: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl SessionHandle {
     pub fn prices(&self) -> Arc<hotl_provider::catalog::PriceBook> {
         Arc::clone(&self.prices)
+    }
+
+    pub fn keep_until_dropped(&mut self, value: Box<dyn std::any::Any + Send + Sync>) {
+        self.kept.push(value);
     }
 
     /// A read-only view of the actor's published projection head
@@ -2254,6 +2261,7 @@ pub fn spawn_session_with_channels(
         head: head_rx,
         actor,
         prices,
+        kept: Vec::new(),
     }
 }
 
@@ -2576,10 +2584,6 @@ pub(crate) fn memory_confirm(
 /// Every failure resolves to `NoAnswer`: a gone session, a send failure, a
 /// dropped reply, a cancelled turn. `NoAnswer` refuses the connection and is
 /// never written to the session table.
-///
-/// Only *weak* senders are captured, for the same reason [`question_sink`]
-/// captures weak ones: this sink is installed process-wide and outlives the
-/// session, so a strong sender here would keep the actor alive forever.
 ///
 /// The sink is built once per session but resolves `cancel` per ask, so an
 /// interrupt lands on the turn that is actually running (see

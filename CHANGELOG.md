@@ -1037,6 +1037,15 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- The network prompt now belongs to a session. Before this, the first
+  session in a process kept the prompt for good: after `/reload`, or with a
+  second ACP session in the same process, every host outside
+  `[network].allow` was refused with no prompt, and a host allowed in one
+  session stayed allowed in the next. Now each session asks for its own
+  commands and forgets its answers when it ends. A sub-agent's blocked host
+  is asked in the session that started it. The proxy URL handed to commands
+  now reads `http://hotl-<session id>:<token>@127.0.0.1:<port>`.
+
 - `web_fetch` now checks what a name points to. When it looks up a host
   name, on the first request or on a redirect, it drops every private,
   loopback or cloud-metadata address and connects only to a public one. If

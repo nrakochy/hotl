@@ -1839,6 +1839,7 @@ impl Scaffold {
                 std::path::Path::to_path_buf,
             ),
             parent_session: session_id.clone(),
+            network_session: Some(session_id.clone()),
             ..(*self.spawn_builder).clone()
         });
         SpawnRegistration {
@@ -2827,12 +2828,13 @@ fn spawn_session_inner(
         }
     }
     let deps = build_deps(Arc::new(registry));
-    // Taken before the sender moves into the session; only a weak one is kept,
-    // for the same reason `question_sink` keeps weak senders — the egress sink
-    // is process-wide and outlives the session, and a strong sender here would
-    // keep the actor alive forever.
+    let network_session = deps
+        .config
+        .network_session
+        .clone()
+        .unwrap_or_else(|| deps.log.session_id.clone());
     let weak_events = event_tx.downgrade();
-    let handle = hotl_engine::spawn_session_with_channels(
+    let mut handle = hotl_engine::spawn_session_with_channels(
         deps,
         cmd_tx,
         cmd_rx,
@@ -2841,14 +2843,11 @@ fn spawn_session_inner(
         notifications,
     );
     if egress_ask {
-        // Set-once and process-wide, like the egress policy itself: the first
-        // interactive session installs the human, and nothing downstream —
-        // including a sub-agent's own session — can swap in a more permissive
-        // one.
-        hotl_tools::net::init_ask_sink(hotl_engine::egress_ask_sink(
-            weak_events,
-            handle.turn_cancel(),
-        ));
+        let guard = hotl_tools::net::set_ask_sink(
+            &network_session,
+            hotl_engine::egress_ask_sink(weak_events, handle.turn_cancel()),
+        );
+        handle.keep_until_dropped(Box::new(guard));
     }
     // Filled the instant the session exists — and always before any turn
     // (and so any `fork`) can run, since a turn only starts on a prompt.
@@ -3199,6 +3198,7 @@ struct HotlChildBuilder {
     /// What a child's own `spawn` registration needs; `None` (tests) means a
     /// child never gets one.
     nested: Option<NestedSpawn>,
+    network_session: Option<String>,
 }
 
 /// The per-process halves of a child's `SpawnRegistration` (0072 D9) —
@@ -3320,6 +3320,9 @@ impl HotlChildBuilder {
         }
         if let Some(n) = def.max_turns {
             config.max_turns = n;
+        }
+        if let Some(session) = &self.network_session {
+            config.network_session = Some(session.clone());
         }
         config
     }
@@ -3799,6 +3802,7 @@ fn child_builder(
         sessions_dir,
         concurrency,
         review_model,
+        network_session: None,
     })
 }
 
@@ -7653,6 +7657,7 @@ mod tests {
             actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
             parent_session: String::new(),
             nested: None,
+            network_session: None,
         };
         (cb, store)
     }
@@ -8672,6 +8677,163 @@ mod tests {
         let items = seen.expect("todo_write should have reached this session's own actor");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].content, "wire it up");
+    }
+
+    fn interactive_test_session(dir: &std::path::Path) -> (SessionHandle, String) {
+        let config = EngineConfig::default();
+        let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).unwrap();
+        let session_id = log.session_id.clone();
+        let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
+            hotl_provider::ScriptedProvider::text_reply("ok"),
+        ]));
+        let handle =
+            spawn_interactive_session(Registry::builtin(), None, None, None, None, |registry| {
+                SessionDeps {
+                    concurrency: Default::default(),
+                    provider,
+                    registry,
+                    rules: Arc::new(hotl_tools::rules::Rules::default()),
+                    sandbox_enforced: false,
+                    clock: Arc::new(SystemClock),
+                    log,
+                    system: "sys".into(),
+                    cwd: dir.to_path_buf(),
+                    hooks: None,
+                    initial_items: Vec::new(),
+                    initial_todos: Vec::new(),
+                    initial_decisions: Vec::new(),
+                    plan_files: None,
+                    initial_goal: None,
+                    config,
+                }
+            });
+        (handle, session_id)
+    }
+
+    #[tokio::test]
+    async fn a_network_ask_reaches_the_session_after_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, _) = interactive_test_session(dir.path());
+        let (mut after, after_id) = interactive_test_session(dir.path());
+        drop(before);
+        let ask = tokio::spawn(hotl_tools::net::NETWORK_SESSION.scope(
+            after_id.as_str().into(),
+            hotl_tools::net::resolve_host("after-reload.example"),
+        ));
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match after.events.recv().await {
+                    Some(EngineEvent::EgressAsk { host, reply }) => break Some((host, reply)),
+                    Some(_) => continue,
+                    None => break None,
+                }
+            }
+        })
+        .await
+        .expect("the reloaded session was never asked");
+        let (host, reply) = event.expect("the reloaded session's events closed");
+        assert_eq!(host, "after-reload.example");
+        let _ = reply.send(hotl_tools::net::EgressDecision::Allow);
+        let decision = tokio::time::timeout(std::time::Duration::from_secs(10), ask)
+            .await
+            .expect("the ask did not finish")
+            .unwrap();
+        assert_eq!(decision, hotl_tools::net::EgressDecision::Allow);
+    }
+
+    struct EgressProbe;
+
+    impl hotl_tools::Tool for EgressProbe {
+        fn name(&self) -> &'static str {
+            "egress_probe"
+        }
+        fn description(&self) -> &str {
+            "asks to reach a host"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn permission(&self, _input: &serde_json::Value) -> hotl_tools::Permission {
+            hotl_tools::Permission::None
+        }
+        fn run<'a>(
+            &'a self,
+            _input: serde_json::Value,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> futures_util::future::BoxFuture<'a, hotl_tools::ToolOutcome> {
+            Box::pin(async move {
+                let decision = hotl_tools::net::resolve_host("sub-agent.example").await;
+                hotl_tools::ToolOutcome::ok(format!("{decision:?}"))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_ask_goes_to_its_top_level_session() {
+        let (mut cb, _store) = test_child_builder();
+        cb.network_session = Some("01TOPLEVEL".into());
+        let nested = cb.nested_for(
+            hotl_tools::agents::ToolScope::All,
+            &std::env::temp_dir(),
+            None,
+            "child:x".into(),
+            "01JCHILDX",
+        );
+        let def = hotl_tools::agents::builtin("general-purpose").unwrap();
+        let config = nested.child_config(&def);
+        assert_eq!(config.network_session.as_deref(), Some("01TOPLEVEL"));
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let _top = hotl_tools::net::set_ask_sink(
+            "01TOPLEVEL",
+            Arc::new(move |ask: hotl_tools::net::EgressAsk| {
+                if ask.host == "sub-agent.example" {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Box::pin(async { hotl_tools::net::EgressDecision::Deny })
+            }),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).unwrap();
+        let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
+            hotl_provider::ScriptedProvider::tool_call("t1", "egress_probe", serde_json::json!({})),
+            hotl_provider::ScriptedProvider::text_reply("done"),
+        ]));
+        let mut registry = Registry::builtin();
+        registry.register(Box::new(EgressProbe));
+        let mut handle =
+            spawn_session_with_todos(registry, None, None, None, None, true, |registry| {
+                SessionDeps {
+                    concurrency: Default::default(),
+                    provider,
+                    registry,
+                    rules: Arc::new(hotl_tools::rules::Rules::default()),
+                    sandbox_enforced: false,
+                    clock: Arc::new(SystemClock),
+                    log,
+                    system: "sys".into(),
+                    cwd: dir.path().to_path_buf(),
+                    hooks: None,
+                    initial_items: Vec::new(),
+                    initial_todos: Vec::new(),
+                    initial_decisions: Vec::new(),
+                    plan_files: None,
+                    initial_goal: None,
+                    config,
+                }
+            });
+        handle.prompt("go".into()).await;
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(30), handle.events.recv())
+                .await
+                .expect("event timeout")
+                .expect("event channel closed");
+            if matches!(ev, EngineEvent::TurnDone { .. }) {
+                break;
+            }
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A `fork` seeds its child by **committing** the history it inherits, so
