@@ -146,7 +146,10 @@ pub(crate) fn granted_extras() -> &'static [std::path::PathBuf] {
 /// A path that does not exist is normalized lexically against the working
 /// directory rather than skipped: a `write` creates its target.
 pub(crate) fn hotl_own_dir_reason(path: &str) -> Option<String> {
-    let always = &sandbox::read_deny().always;
+    own_dir_reason_in(path, &sandbox::read_deny().always)
+}
+
+fn own_dir_reason_in(path: &str, always: &[std::path::PathBuf]) -> Option<String> {
     if always.is_empty() {
         return None;
     }
@@ -155,14 +158,18 @@ pub(crate) fn hotl_own_dir_reason(path: &str) -> Option<String> {
     let hit = always
         .iter()
         .find(|dir| candidates.iter().any(|c| c.starts_with(dir)))?;
-    Some(format!(
+    Some(own_dir_refusal(path, hit))
+}
+
+fn own_dir_refusal(path: &str, hit: &std::path::Path) -> String {
+    format!(
         "`{path}` is inside hotl's own {} — allow-rules, hooks, and the \
          session token live there, and the token drives the session socket \
          that *is* the permission gate. This is refused outright, in every \
          mode; there is no approval that unlocks it. Ask the user directly \
          for anything you need from it.",
         hit.display()
-    ))
+    )
 }
 
 fn absolute_lexical(path: &std::path::Path) -> std::path::PathBuf {
@@ -719,11 +726,118 @@ pub(crate) fn open_for_read(
     root: &std::path::Path,
     path: &str,
 ) -> Result<std::fs::File, ToolOutcome> {
+    open_for_read_with(root, path, &sandbox::read_deny().always, open_by_placement)
+}
+
+fn open_for_read_with(
+    root: &std::path::Path,
+    path: &str,
+    always: &[std::path::PathBuf],
+    open: impl FnOnce(&std::path::Path, &str) -> Result<std::fs::File, ToolOutcome>,
+) -> Result<std::fs::File, ToolOutcome> {
     // The run-time door, so the refusal holds even if a permission-layer path
     // is ever missed — the same belt-and-braces `Placement::Outside` gets.
-    if let Some(why) = hotl_own_dir_reason(path) {
+    if let Some(why) = own_dir_reason_in(path, always) {
         return Err(ToolOutcome::err(why));
     }
+    let file = open(root, path)?;
+    match opened_file_own_dir_reason(&file, root, path, always, OWN_FOLDER_WALK_CAP) {
+        Some(why) => Err(ToolOutcome::err(why)),
+        None => Ok(file),
+    }
+}
+
+const OWN_FOLDER_WALK_CAP: usize = 50_000;
+
+fn opened_file_own_dir_reason(
+    file: &std::fs::File,
+    root: &std::path::Path,
+    path: &str,
+    always: &[std::path::PathBuf],
+    cap: usize,
+) -> Option<String> {
+    use hotl_platform::openat;
+    if always.is_empty() {
+        return None;
+    }
+    let named = root.join(path);
+    let real = match openat::real_path_of(file, &named) {
+        Ok(real) => real,
+        Err(e) => {
+            return Some(format!(
+                "Could not check which file `{path}` opened ({e}), so it is refused. \
+                 Try again; if it keeps failing, ask the user directly for what you need."
+            ))
+        }
+    };
+    let reals = [dunce::simplified(&real).to_path_buf(), real.clone()];
+    for dir in always {
+        let dirs = [dir.clone(), fsguard::resolve_as_far_as_it_exists(dir)];
+        if reals.iter().any(|r| dirs.iter().any(|d| r.starts_with(d))) {
+            return Some(own_dir_refusal(path, dir));
+        }
+    }
+    let one_name = file.metadata().map(|m| !m.is_file()).unwrap_or(true)
+        || openat::link_count(file).map(|n| n <= 1).unwrap_or(false);
+    if one_name {
+        return None;
+    }
+    let Ok(id) = openat::identity_of(file) else {
+        return Some(format!(
+            "Could not check which file `{path}` opened, so it is refused. \
+             Ask the user directly for what you need."
+        ));
+    };
+    let mut seen = 0usize;
+    for dir in always {
+        match has_other_name(dir, id, &mut seen, cap) {
+            Some(true) => return Some(own_dir_refusal(path, dir)),
+            Some(false) => {}
+            None => {
+                return Some(format!(
+                    "`{path}` has more than one name on disk, and hotl's own folders hold \
+                     more than {cap} entries, so hotl could not check that none of those \
+                     names is inside them. It is refused. Ask the user directly for \
+                     anything you need from it."
+                ))
+            }
+        }
+    }
+    None
+}
+
+fn has_other_name(
+    dir: &std::path::Path,
+    id: hotl_platform::openat::NodeId,
+    seen: &mut usize,
+    cap: usize,
+) -> Option<bool> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            *seen += 1;
+            if *seen > cap {
+                return None;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file()
+                && hotl_platform::openat::identity_at(&entry.path()).is_ok_and(|e| e == id)
+            {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+fn open_by_placement(root: &std::path::Path, path: &str) -> Result<std::fs::File, ToolOutcome> {
     match fsguard::classify(root, path) {
         // Inside: the fd descent is the boundary.
         fsguard::Placement::Inside(rel) => {
@@ -3440,6 +3554,95 @@ mod tests {
             "must be a prompt: {}",
             out.content
         );
+    }
+
+    #[cfg(unix)]
+    fn own_folder_with_token(home: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let own = home.join(".hotl");
+        std::fs::create_dir_all(own.join("run")).unwrap();
+        let token = own.join("run").join("abc.token");
+        std::fs::write(&token, "session-token-canary\n").unwrap();
+        (own, token)
+    }
+
+    #[cfg(unix)]
+    fn refused_as_own_folder(got: Result<std::fs::File, ToolOutcome>, path: &str) {
+        match got {
+            Ok(_) => panic!("`{path}` opened a file inside hotl's own folder"),
+            Err(e) => assert!(
+                e.content.contains("hotl's own"),
+                "wrong refusal for `{path}`: {}",
+                e.content
+            ),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_refuses_a_hard_link_to_a_file_in_hotls_own_folder() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let (own, token) = own_folder_with_token(&home);
+        let always = vec![own];
+        std::fs::hard_link(&token, root.join("notes.txt")).unwrap();
+        let outside = home.join("copy.txt");
+        std::fs::hard_link(&token, &outside).unwrap();
+        for path in ["notes.txt", outside.to_str().unwrap()] {
+            refused_as_own_folder(
+                open_for_read_with(&root, path, &always, open_by_placement),
+                path,
+            );
+        }
+        let plain = open_for_read_with(&root, "src/lib.rs", &always, open_by_placement);
+        assert!(plain.is_ok(), "an ordinary file must still open");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_own_folder_walk_finds_another_name_and_refuses_past_its_cap() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let (own, token) = own_folder_with_token(&home);
+        let copy = home.join("copy.txt");
+        std::fs::hard_link(&token, &copy).unwrap();
+        let id = hotl_platform::openat::identity_of(&std::fs::File::open(&copy).unwrap()).unwrap();
+        assert_eq!(has_other_name(&own, id, &mut 0, 50_000), Some(true));
+        assert_eq!(has_other_name(&own, id, &mut 0, 1), None);
+
+        let plain = home.join("plain.txt");
+        std::fs::write(&plain, "ordinary\n").unwrap();
+        let single = std::fs::File::open(&plain).unwrap();
+        let always = vec![own];
+        let name = plain.to_str().unwrap();
+        assert_eq!(
+            opened_file_own_dir_reason(&single, &root, name, &always, 1),
+            None
+        );
+        std::fs::hard_link(&plain, home.join("plain2.txt")).unwrap();
+        let why = opened_file_own_dir_reason(&single, &root, name, &always, 1)
+            .expect("a walk past its cap must refuse");
+        assert!(why.contains("more than 1 entries"), "{why}");
+        assert_eq!(
+            opened_file_own_dir_reason(&single, &root, name, &always, 50_000),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_checks_the_file_it_opened_not_the_name() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let (own, token) = own_folder_with_token(&home);
+        let always = vec![own];
+        let plain = home.join("plain.txt");
+        std::fs::write(&plain, "ordinary\n").unwrap();
+        let link = home.join("swap.txt");
+        std::os::unix::fs::symlink(&plain, &link).unwrap();
+        let path = link.to_str().unwrap().to_string();
+        let got = open_for_read_with(&root, &path, &always, |root, path| {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&token, &link).unwrap();
+            open_by_placement(root, path)
+        });
+        refused_as_own_folder(got, &path);
     }
 
     #[tokio::test]

@@ -481,6 +481,12 @@ pub(super) fn identity_of(file: &File) -> io::Result<NodeId> {
     id_from(file.as_raw_handle() as HANDLE)
 }
 
+pub(super) fn link_count(file: &File) -> io::Result<u64> {
+    info_by_handle(file.as_raw_handle() as HANDLE)
+        .map(|info| u64::from(info.nNumberOfLinks))
+        .ok_or_else(io::Error::last_os_error)
+}
+
 pub(super) fn identity_at(path: &Path) -> io::Result<NodeId> {
     // `FILE_FLAG_OPEN_REPARSE_POINT` is the `AT_SYMLINK_NOFOLLOW`: identify the
     // link itself, never what it points at. `FILE_FLAG_BACKUP_SEMANTICS` is

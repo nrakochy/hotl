@@ -93,6 +93,28 @@ pub(super) fn identity_at(path: &Path) -> io::Result<NodeId> {
     })
 }
 
+pub(super) fn link_count(file: &File) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn path_from_descriptor(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(end);
+    Ok(std::ffi::OsString::from_vec(buf).into())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn path_from_descriptor(file: &File) -> io::Result<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
 pub(super) fn clear_nonblock(file: &File) -> io::Result<()> {
     // SAFETY: plain fcntl(2) on a fd we own.
     let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };

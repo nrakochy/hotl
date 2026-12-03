@@ -225,6 +225,34 @@ pub fn identity_at(path: &Path) -> io::Result<NodeId> {
     }
 }
 
+pub fn link_count(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        unix::link_count(file)
+    }
+    #[cfg(windows)]
+    {
+        windows::link_count(file)
+    }
+}
+
+pub fn real_path_of(file: &File, name: &Path) -> io::Result<PathBuf> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        if let Ok(path) = unix::path_from_descriptor(file) {
+            return Ok(path);
+        }
+    }
+    let resolved = dunce::canonicalize(name)?;
+    if identity_at(&resolved)? == identity_of(file)? {
+        Ok(resolved)
+    } else {
+        Err(io::Error::other(
+            "the name no longer leads to the file that was opened",
+        ))
+    }
+}
+
 /// The OS's own normalized name for an open handle.
 ///
 /// `Ok(None)` where the platform has no such call — Unix, where `/proc/self/fd`
@@ -330,6 +358,22 @@ fn is_reserved_device_name(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn real_path_of_names_the_opened_file_and_link_count_sees_a_second_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let target = base.join("target.txt");
+        std::fs::write(&target, b"x").unwrap();
+        let link = base.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let file = File::open(&link).unwrap();
+        assert_eq!(real_path_of(&file, &link).unwrap(), target);
+        assert_eq!(link_count(&file).unwrap(), 1);
+        std::fs::hard_link(&target, base.join("second.txt")).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 2);
+    }
 
     /// Checked on every platform, so the assertions are too. A name hotl
     /// refuses is a name no path matcher can disagree with Win32 about.

@@ -1037,6 +1037,16 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- The `read` tool can no longer reach hotl's own folders through a hard
+  link. Before this, a second name for the session token made anywhere,
+  inside the working folder or outside it, was read, because the check
+  looked only at the name. Now `read` opens the file first, checks where
+  the opened file really is, and when the file has more than one name,
+  looks for another name inside hotl's own folders and refuses on a match.
+  A name swapped between the check and the open is caught the same way.
+  Shell commands could not make such a link on macOS or Linux; tests now
+  keep it that way.
+
 - On macOS a shell command can no longer reach `.git/hooks` or
   `.github/workflows` by renaming the folder around them. Before this,
   `mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git` planted a hook,

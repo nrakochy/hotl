@@ -19,6 +19,7 @@ testing = ["dep:tempfile"]
 [dependencies]
 getrandom = { workspace = true }
 dirs = { workspace = true }
+dunce = { workspace = true }
 # `process` for Command/Child in the ProcessControl seam; no runtime is started
 # here, only commands shaped and handles adopted.
 tokio = { workspace = true, features = ["process", "net", "io-util", "rt", "time"] }
