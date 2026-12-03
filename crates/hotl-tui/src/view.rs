@@ -858,7 +858,7 @@ fn rollup_text(run: &[TranscriptItem]) -> String {
 
 /// `12s` · `2m 14s` · `1h 02m`. Shared with the turn summary so two readouts
 /// of the same number never disagree.
-fn fmt_elapsed(secs: u64) -> String {
+pub(crate) fn fmt_elapsed(secs: u64) -> String {
     match secs {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m {}s", s / 60, s % 60),
@@ -1825,8 +1825,6 @@ fn plan_lines<'a>(plan: &crate::app::PresentedPlan, p: &Palette) -> Vec<Line<'a>
     out
 }
 
-/// `a1b2c3 · explore · running · 2m10s · find every place …`, one row per
-/// sub-agent (0072).
 fn child_lines<'a>(rows: &[crate::app::ChildRow], p: &Palette) -> Vec<Line<'a>> {
     let mut out = vec![Line::styled(
         format!(
@@ -1850,11 +1848,7 @@ fn child_lines<'a>(rows: &[crate::app::ChildRow], p: &Palette) -> Vec<Line<'a>> 
             Span::styled(format!(" · {}", r.agent_type), Style::new().fg(p.muted)),
             Span::styled(format!(" · {state}"), Style::new().fg(color)),
             Span::styled(
-                format!(
-                    " · {}{background} · {}",
-                    crate::app::fmt_secs(r.secs),
-                    r.summary
-                ),
+                format!(" · {}{background} · {}", fmt_elapsed(r.secs), r.summary),
                 Style::new().fg(p.muted),
             ),
         ]));
@@ -1862,7 +1856,6 @@ fn child_lines<'a>(rows: &[crate::app::ChildRow], p: &Palette) -> Vec<Line<'a>> 
     out
 }
 
-/// `a1b2c3 · running · 4m12s · cargo nextest run`, one row per job (0064).
 fn job_lines<'a>(rows: &[crate::app::JobRow], p: &Palette) -> Vec<Line<'a>> {
     let mut out = vec![Line::styled(
         format!(
@@ -1884,11 +1877,7 @@ fn job_lines<'a>(rows: &[crate::app::JobRow], p: &Palette) -> Vec<Line<'a>> {
             Span::styled(r.id.clone(), Style::new().fg(p.ink).bold()),
             Span::styled(format!(" · {state}"), Style::new().fg(color)),
             Span::styled(
-                format!(
-                    " · {}{detached} · {}",
-                    crate::app::fmt_secs(r.secs),
-                    r.command
-                ),
+                format!(" · {}{detached} · {}", fmt_elapsed(r.secs), r.command),
                 Style::new().fg(p.muted),
             ),
         ]));
@@ -7354,6 +7343,62 @@ mod tests {
             ]),
             "read 2 files, ran 1 shell command · 0s"
         );
+    }
+
+    #[test]
+    fn both_elapsed_readouts_use_one_format() {
+        let p = Palette::default();
+        let text = |lines: Vec<Line>| -> String {
+            lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let jobs = text(job_lines(
+            &[crate::app::JobRow {
+                id: "a1".into(),
+                state: "running".into(),
+                rc: None,
+                secs: 65,
+                command: "make".into(),
+                detached: false,
+            }],
+            &p,
+        ));
+        assert!(jobs.contains(" · 1m 5s · make"), "{jobs}");
+        let children = text(child_lines(
+            &[crate::app::ChildRow {
+                id: "c1".into(),
+                agent_type: "explore".into(),
+                state: "running".into(),
+                ok: None,
+                secs: 3725,
+                summary: "look".into(),
+                background: true,
+            }],
+            &p,
+        ));
+        assert!(children.contains(" · 1h 02m · look"), "{children}");
+        let mut s = State::test_default();
+        crate::app::update(
+            &mut s,
+            crate::app::Msg::Update(serde_json::json!({
+                "type": "job_done", "job": "a1", "rc": "0", "secs": 65
+            })),
+        );
+        match s.transcript.last() {
+            Some(TranscriptItem::Notice { text }) => {
+                assert_eq!(text.as_str(), "job a1 ended · exit 0 · 1m 5s")
+            }
+            other => panic!("expected a notice, got {other:?}"),
+        }
+        assert_eq!(fmt_elapsed(65), "1m 5s");
     }
 
     #[test]

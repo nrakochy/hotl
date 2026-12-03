@@ -920,6 +920,9 @@ semver promise of their own.
   the selection: `↑↓` normally and `j/k` with `vim_mode` on. When the
   selected agent goes away, the selection stays on the same row, or the
   last one if the list got shorter, instead of jumping to the top.
+- The console writes every elapsed time one way. `/jobs`, `/agents` and the
+  notice when a job ends used to say `4m12s` while the turn summary said
+  `4m 12s`; all of them now say `4m 12s`, and `1h 02m` past an hour.
 
 ### Changed
 

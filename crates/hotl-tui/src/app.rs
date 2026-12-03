@@ -2388,7 +2388,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                     "job {} ended · exit {} · {}{by}",
                     text_of("job"),
                     text_of("rc"),
-                    fmt_secs(secs)
+                    crate::view::fmt_elapsed(secs)
                 ),
             );
         }
@@ -2593,15 +2593,6 @@ fn push_context_report(state: &mut State, v: &Value) {
         free: window.saturating_sub(estimated.max(reported.unwrap_or(0))),
         rows: display,
     }));
-}
-
-/// `4m12s` / `38s`, for the job lines.
-pub fn fmt_secs(secs: u64) -> String {
-    if secs >= 60 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{secs}s")
-    }
 }
 
 /// Turn a `children_report` payload into a `TranscriptItem::ChildrenReport`
@@ -10179,7 +10170,7 @@ mod tests {
             &mut s,
             json!({"type": "job_done", "job": "a1b2c3", "rc": "0", "secs": 252, "stopped_by": null}),
         );
-        assert_eq!(last_notice(&s), "job a1b2c3 ended · exit 0 · 4m12s");
+        assert_eq!(last_notice(&s), "job a1b2c3 ended · exit 0 · 4m 12s");
         upd(
             &mut s,
             json!({"type": "job_done", "job": "d4e5f6", "rc": "killed:SIGKILL", "secs": 38, "stopped_by": "timeout"}),
