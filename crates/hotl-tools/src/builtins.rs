@@ -1370,6 +1370,35 @@ impl Tool for GlobTool {
     }
 }
 
+fn glob_relative_pattern(pattern: &str, walk_root: &Path) -> Result<(String, bool), ToolOutcome> {
+    if Path::new(pattern).is_absolute() {
+        let canonical = dunce::canonicalize(walk_root).ok();
+        let under = std::iter::once(walk_root)
+            .chain(canonical.as_deref())
+            .find_map(|r| {
+                let prefix = r.to_string_lossy();
+                let prefix = prefix.trim_end_matches(['/', '\\']);
+                pattern
+                    .strip_prefix(prefix)?
+                    .strip_prefix(['/', '\\'])
+                    .map(str::to_string)
+            });
+        return under.map(|rest| (rest, true)).ok_or_else(|| {
+            ToolOutcome::err(format!(
+                "`{pattern}` is an absolute path outside the working directory. `glob` patterns \
+                 are relative to `path` (default: the working directory)."
+            ))
+        });
+    }
+    let mut rest = pattern;
+    let mut anchored = false;
+    while let Some(stripped) = rest.strip_prefix("./") {
+        rest = stripped.trim_start_matches('/');
+        anchored = true;
+    }
+    Ok((rest.to_string(), anchored))
+}
+
 /// `root`-parameterized so tests drive the walk against a tempdir without
 /// touching the process-global cwd (`std::env::set_current_dir` would race
 /// every other test in this crate that spawns a subprocess relying on ambient
@@ -1386,11 +1415,12 @@ async fn glob_run_input(
     // walk outside the tree. After this, the resolved path IS the real path
     // (no component was a link), so handing it to `ignore` is safe.
     let dir = guarded_search_root("glob", root, base, true)?;
+    let (pattern, anchored) = glob_relative_pattern(&pattern, &dir)?;
 
     let matcher = globset::GlobBuilder::new(&pattern)
         // `*` stops at `/` only for patterns that speak in paths; a bare
         // `*.rs` is matched against the file name, where there is no `/`.
-        .literal_separator(pattern.contains('/'))
+        .literal_separator(anchored || pattern.contains('/'))
         .build()
         .map_err(|e| {
             ToolOutcome::err(format!(
@@ -1398,7 +1428,7 @@ async fn glob_run_input(
             ))
         })?
         .compile_matcher();
-    let name_only = !pattern.contains('/');
+    let name_only = !anchored && !pattern.contains('/');
 
     // INVARIANT: the walk runs on the blocking pool, never on a tokio worker —
     // a large or hostile tree must not stall the runtime. Enforced by
@@ -2092,6 +2122,7 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
         timeout_ms,
         reaper.is_some(),
         sandbox_status(),
+        root,
     ))
 }
 
@@ -2322,13 +2353,45 @@ fn progress_tail(raw: &str) -> String {
 
 /// A sandbox write-denial reads as a bare EPERM/EACCES to the model, which
 /// then burns samples diagnosing policy it cannot see. Name the policy once.
-fn sandbox_denial_hint(text: &str, status: &SandboxStatus) -> Option<&'static str> {
+fn sandbox_denial_hint(
+    text: &str,
+    status: &SandboxStatus,
+    root: &Path,
+    writable: &[std::path::PathBuf],
+) -> Option<&'static str> {
     if !matches!(status, SandboxStatus::Enforced(_)) {
         return None;
     }
-    let denied = text.contains("Operation not permitted")
-        || text.contains("Permission denied")
-        || text.contains("Read-only file system");
+    let temp = std::env::temp_dir();
+    let mut allowed: Vec<std::path::PathBuf> = Vec::new();
+    for dir in std::iter::once(root)
+        .chain(std::iter::once(temp.as_path()))
+        .chain(writable.iter().map(|p| p.as_path()))
+    {
+        allowed.push(dir.to_path_buf());
+        if let Ok(real) = dunce::canonicalize(dir) {
+            allowed.push(real);
+        }
+    }
+    let home = hotl_platform::KNOWN_PATHS.home();
+    let denied = text.lines().any(|line| {
+        let phrase = line.contains("Operation not permitted")
+            || line.contains("Permission denied")
+            || line.contains("Read-only file system");
+        phrase
+            && line
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ',' | '(' | ')')
+                })
+                .map(|word| word.trim_end_matches([':', '.', ';']))
+                .filter_map(|word| match word.strip_prefix("~/") {
+                    Some(rest) => home.as_ref().map(|h| h.join(rest)),
+                    None => word
+                        .starts_with('/')
+                        .then(|| std::path::PathBuf::from(word)),
+                })
+                .any(|path| !allowed.iter().any(|dir| path.starts_with(dir)))
+    });
     denied.then_some(
         "\n<system-hint>this command ran inside hotl's filesystem sandbox: writes are \
          allowed only under the workspace, the temp dir, and [sandbox].writable \
@@ -2344,6 +2407,7 @@ fn shell_outcome(
     timeout_ms: u64,
     tree_killed: bool,
     sandbox: &SandboxStatus,
+    root: &Path,
 ) -> ToolOutcome {
     let text = run.output.text();
     let status = match run.end {
@@ -2393,7 +2457,7 @@ fn shell_outcome(
         ),
     };
     let mut content = format!("Command exited with {label}.\n{text}\n{trailer}");
-    if let Some(h) = sandbox_denial_hint(&text, sandbox) {
+    if let Some(h) = sandbox_denial_hint(&text, sandbox, root, sandbox::extra_writable()) {
         content.push_str(h);
     }
     ToolOutcome::err(content).with_facts(facts)
@@ -4372,6 +4436,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn glob_matches_a_pattern_that_starts_with_dot_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/deep")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+        std::fs::write(dir.path().join("src/deep/b.rs"), "x").unwrap();
+        let out = done(glob_run(dir.path(), "./src/*.rs", ".", CancellationToken::new()).await);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("src/a.rs"), "{}", out.content);
+        assert!(!out.content.contains("src/deep/b.rs"), "{}", out.content);
+        let top = done(glob_run(dir.path(), "./*.rs", "src", CancellationToken::new()).await);
+        assert!(top.content.contains("a.rs"), "{}", top.content);
+        assert!(!top.content.contains("b.rs"), "{}", top.content);
+    }
+
+    #[tokio::test]
+    async fn glob_matches_an_absolute_pattern_under_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+        let pattern = format!("{}/src/*.rs", dir.path().display());
+        let out = done(glob_run(dir.path(), &pattern, ".", CancellationToken::new()).await);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("src/a.rs"), "{}", out.content);
+
+        let elsewhere =
+            done(glob_run(dir.path(), "/etc/*.conf", ".", CancellationToken::new()).await);
+        assert!(elsewhere.is_error, "{}", elsewhere.content);
+        assert_eq!(
+            elsewhere.content,
+            "`/etc/*.conf` is an absolute path outside the working directory. `glob` patterns \
+             are relative to `path` (default: the working directory)."
+        );
+    }
+
+    #[tokio::test]
     async fn glob_refuses_escape() {
         let out = GlobTool::default()
             .run(
@@ -5199,11 +5298,15 @@ mod tests {
         assert!(snip.contains("… snippet capped"), "{snip}");
     }
 
+    const ENFORCED: SandboxStatus = SandboxStatus::Enforced("seatbelt");
+
     #[test]
     fn a_denial_under_an_enforced_sandbox_gets_the_hint() {
         let hint = sandbox_denial_hint(
             "mkdir: /Users/you/.cargo/registry: Operation not permitted",
-            &SandboxStatus::Enforced("seatbelt"),
+            &ENFORCED,
+            Path::new("/work/proj"),
+            &[],
         )
         .expect("an enforced-sandbox denial must name the policy");
         assert!(hint.contains("[sandbox].writable"), "{hint}");
@@ -5212,14 +5315,54 @@ mod tests {
     #[test]
     fn no_hint_when_the_sandbox_is_off_or_the_text_is_clean() {
         let denial = "touch: cannot touch '/etc/x': Permission denied";
-        assert!(sandbox_denial_hint(denial, &SandboxStatus::Disabled).is_none());
-        assert!(
-            sandbox_denial_hint(denial, &SandboxStatus::Unavailable("no mechanism".into()))
-                .is_none()
+        let root = Path::new("/work/proj");
+        assert!(sandbox_denial_hint(denial, &SandboxStatus::Disabled, root, &[]).is_none());
+        assert!(sandbox_denial_hint(
+            denial,
+            &SandboxStatus::Unavailable("no mechanism".into()),
+            root,
+            &[]
+        )
+        .is_none());
+        assert!(sandbox_denial_hint("exit 1: tests failed", &ENFORCED, root, &[]).is_none());
+    }
+
+    #[test]
+    fn the_sandbox_hint_is_not_added_for_an_ssh_key_refusal() {
+        let text = "git@github.com: Permission denied (publickey).\n\
+                    fatal: Could not read from remote repository.";
+        assert!(sandbox_denial_hint(text, &ENFORCED, Path::new("/work/proj"), &[]).is_none());
+    }
+
+    #[test]
+    fn the_sandbox_hint_is_not_added_for_a_denied_path_inside_the_workspace() {
+        let root = Path::new("/work/proj");
+        let inside = "rm: /work/proj/locked.txt: Permission denied";
+        assert!(sandbox_denial_hint(inside, &ENFORCED, root, &[]).is_none());
+        let granted = "touch: cannot touch '/opt/cache/x': Operation not permitted";
+        assert!(sandbox_denial_hint(
+            granted,
+            &ENFORCED,
+            root,
+            &[std::path::PathBuf::from("/opt/cache")]
+        )
+        .is_none());
+        let temp = format!(
+            "touch: {}/x: Read-only file system",
+            std::env::temp_dir()
+                .display()
+                .to_string()
+                .trim_end_matches('/')
         );
-        assert!(
-            sandbox_denial_hint("exit 1: tests failed", &SandboxStatus::Enforced("seatbelt"))
-                .is_none()
-        );
+        assert!(sandbox_denial_hint(&temp, &ENFORCED, root, &[]).is_none());
+    }
+
+    #[test]
+    fn the_sandbox_hint_is_added_for_a_denied_write_under_home() {
+        let root = Path::new("/work/proj");
+        let tilde = "error: could not write ~/.npm/_cacache/index: Operation not permitted";
+        assert!(sandbox_denial_hint(tilde, &ENFORCED, root, &[]).is_some());
+        let quoted = "touch: cannot touch '/home/you/.cache/x': Permission denied";
+        assert!(sandbox_denial_hint(quoted, &ENFORCED, root, &[]).is_some());
     }
 }

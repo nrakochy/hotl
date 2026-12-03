@@ -173,6 +173,13 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- `glob` now matches a pattern that starts with `./` (`./src/*.rs`) or
+  is an absolute path inside `path`; before, both matched nothing. An
+  absolute pattern anywhere else is refused with a note that patterns are
+  relative to `path`. The `bash` note that blames the sandbox for a refusal
+  now appears only when the refusal names a path outside the workspace, the
+  temp directory and `[sandbox].writable`, so an SSH key refusal or a locked
+  file inside the project no longer sends the model to the sandbox settings.
 - A `recall` search of the session log now shows the part of a long item
   where the text matched: the excerpt starts up to 1,000 bytes before the
   match and marks how many bytes were left out before and after it. Before,
