@@ -309,6 +309,7 @@ enum AskCall<'a> {
 struct Executed {
     outcome: ToolOutcome,
     chargeable: bool,
+    expect: Option<crate::expect::Miss>,
 }
 
 struct TurnStopped;
@@ -1650,6 +1651,7 @@ impl Turn {
         let run_uses: &[ToolUse] = deduped
             .as_ref()
             .map_or(uses, |(unique, _)| unique.as_slice());
+        let fan = deduped.as_ref().map(|(_, fan)| fan.as_slice());
         let mut results = Vec::with_capacity(run_uses.len());
         let mut budget_blown: Option<String> = None;
         // The first call whose result missed its stated `expect` (0050 T5).
@@ -1681,8 +1683,14 @@ impl Turn {
                 let gate = self.gate(only).await;
                 let executed = self.execute(only, gate).await;
                 results.push(
-                    self.finish_call(only, executed, &mut budget_blown, 1, &mut miss)
-                        .await,
+                    self.finish_call(
+                        only,
+                        executed,
+                        &mut budget_blown,
+                        original_call(fan, 1),
+                        &mut miss,
+                    )
+                    .await,
                 );
             }
         } else {
@@ -1730,8 +1738,14 @@ impl Turn {
                 for (tu, executed) in chunk.iter().zip(outcomes) {
                     call_index += 1;
                     results.push(
-                        self.finish_call(tu, executed, &mut budget_blown, call_index, &mut miss)
-                            .await,
+                        self.finish_call(
+                            tu,
+                            executed,
+                            &mut budget_blown,
+                            original_call(fan, call_index),
+                            &mut miss,
+                        )
+                        .await,
                     );
                 }
             }
@@ -1906,10 +1920,11 @@ impl Turn {
         // The expectation check (0050 T5), before the outcome moves into the
         // failure budget. Only the *first* miss in a batch is recorded: the
         // calls after it did not run, so nothing later can surprise anyone.
-        let found = miss
-            .is_none()
-            .then(|| crate::expect::check(&tu.name, &tu.input, &executed.outcome))
-            .flatten();
+        let found = if miss.is_none() {
+            executed.expect.take()
+        } else {
+            None
+        };
         // Read before `executed` moves into the failure budget.
         let chargeable = executed.chargeable;
         let exit = executed.outcome.facts.exit;
@@ -1986,6 +2001,7 @@ impl Turn {
         let Executed {
             outcome,
             chargeable,
+            ..
         } = executed;
         let mut content = outcome.content;
         if outcome.is_error && !chargeable {
@@ -2246,6 +2262,7 @@ impl Turn {
                 return Executed {
                     outcome,
                     chargeable,
+                    expect: None,
                 }
             }
         };
@@ -2257,6 +2274,7 @@ impl Turn {
             return Executed {
                 outcome: ToolOutcome::err("Not executed (turn stopped)."),
                 chargeable: false,
+                expect: None,
             };
         };
         self.emit(EngineEvent::ToolStart {
@@ -2287,6 +2305,7 @@ impl Turn {
             return Executed {
                 outcome: unknown_tool(self.tool_defs(), &tu.name),
                 chargeable: true,
+                expect: None,
             };
         };
         // Plan 0022: the grant lives in a task-local scoped around exactly
@@ -2315,6 +2334,7 @@ impl Turn {
                 ),
             )
             .await;
+        let expect = crate::expect::check(&tu.name, &tu.input, &outcome);
         // PostToolUse: a node-style proposal may replace a successful result.
         // §S1 HookRouter gate: a masked-off (or hook-less) session never
         // reaches `call_post_tool` — no cap copy, no timeout/cancel race.
@@ -2354,6 +2374,7 @@ impl Turn {
         Executed {
             outcome,
             chargeable: true,
+            expect,
         }
     }
 
@@ -3649,6 +3670,11 @@ fn dedup_batch(
         }
     }
     any_dup.then_some((unique, fan))
+}
+
+fn original_call(fan: Option<&[usize]>, unique_call: usize) -> usize {
+    fan.and_then(|fan| fan.iter().position(|&at| at + 1 == unique_call))
+        .map_or(unique_call, |at| at + 1)
 }
 
 /// Expand a deduplicated batch's results back to one `ToolResultItem` per

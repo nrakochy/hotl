@@ -26,6 +26,13 @@ semver promise of their own.
   has taken and ends. A one-shot `hotl` run now keeps reading the last
   output while it shuts down, so a full output buffer can no longer make it
   skip the `session_end` hook.
+- A prediction the model makes about a `bash` or `grep` result is now
+  checked against the command's full output. Before this, it was checked
+  after a long output had been cut down to its start and end, or after a
+  `post_tool` hook had rewritten it, so a right guess could count as wrong
+  and the rest of the calls in that batch were skipped. When the same call
+  appears twice in one batch, the note about a wrong guess now names the
+  call that was wrong, where before it could name a different one.
 - `Esc` during a fold can no longer leave the session log and the history in
   memory telling two different stories. Before this, a stop that landed
   while the fold's entry was being written could leave the entry on disk

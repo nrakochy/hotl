@@ -19,6 +19,7 @@ mod drop_queued;
 mod durability;
 mod effort;
 mod egress_ask;
+mod expect_checks;
 mod goal_gate;
 mod grants_do_not_survive_resume;
 mod hook_bounds;
