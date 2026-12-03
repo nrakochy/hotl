@@ -334,6 +334,10 @@ What is lost or paid for twice:
   as failed with the text `Not executed (the turn ended first).` hotl cannot
   tell whether the call had already started. If it had, its effects stay, and
   the model may run it again.
+- If the process died while writing a line of the log, that line is dropped
+  and everything before it loads, with a warning that the final log line is
+  incomplete. This holds even when the cut fell inside an accented letter or
+  an emoji.
 
 Refusals:
 

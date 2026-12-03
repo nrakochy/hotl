@@ -271,10 +271,10 @@ fn apply_log(
     let mut pending_questions: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     // One-item lookahead so a parse failure can ask "was that the last line?".
-    let mut lines = BufReader::new(file).lines().enumerate().peekable();
+    let mut lines = byte_lines(BufReader::new(file)).enumerate().peekable();
     while let Some((n, line)) = lines.next() {
         let line = line.map_err(|e| format!("read {}: {e}", path.display()))?;
-        let entry: Entry = match serde_json::from_str(&line) {
+        let entry: Entry = match serde_json::from_slice(&line) {
             Ok(entry) => entry,
             // A torn *final* line is the crash signature of a non-atomic append
             // (T1-2): everything before it was durably written. Recover the
@@ -449,6 +449,25 @@ fn apply_log(
     Ok(Applied {
         header,
         last_entry_id: prev_id,
+    })
+}
+
+fn byte_lines<R: BufRead>(mut reader: R) -> impl Iterator<Item = std::io::Result<Vec<u8>>> {
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => None,
+            Ok(_) => {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                }
+                Some(Ok(line))
+            }
+            Err(e) => Some(Err(e)),
+        }
     })
 }
 
@@ -992,6 +1011,76 @@ mod tests {
             "recovery must warn, got {:?}",
             replayed.warnings
         );
+    }
+
+    fn log_torn_inside_a_character(dir: &Path, last_text: &str, keep: &[u8]) -> (String, PathBuf) {
+        let mut log = SessionLog::create(dir, "m", None, Masker::empty(), 1).unwrap();
+        push_user(&mut log, "one", 2);
+        push_user(&mut log, last_text, 3);
+        let path = log.path().to_path_buf();
+        let id = log.session_id.clone();
+        drop(log);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last_start = bytes[..bytes.len() - 1]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .unwrap()
+            + 1;
+        let cut = bytes[last_start..]
+            .windows(keep.len())
+            .position(|w| w == keep)
+            .unwrap()
+            + last_start
+            + keep.len();
+        bytes.truncate(cut);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(bytes.last(), keep.last());
+        (id, path)
+    }
+
+    fn assert_recovered_one_item(replayed: &Replayed) {
+        assert_eq!(user_texts(&replayed.items), ["one"]);
+        let torn: Vec<_> = replayed
+            .warnings
+            .iter()
+            .filter(|w| w.contains("final log line is incomplete"))
+            .collect();
+        assert_eq!(torn.len(), 1, "got {:?}", replayed.warnings);
+    }
+
+    #[test]
+    fn replay_recovers_a_final_line_cut_inside_a_two_byte_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path) = log_torn_inside_a_character(dir.path(), "café", &[0xC3]);
+        let replayed = replay(&path).expect("a torn tail must not stop the session loading");
+        assert_recovered_one_item(&replayed);
+        assert_eq!(replayed.warnings.len(), 1, "got {:?}", replayed.warnings);
+    }
+
+    #[test]
+    fn replay_recovers_a_final_line_cut_inside_a_four_byte_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path) = log_torn_inside_a_character(dir.path(), "smile 😀", &[0xF0, 0x9F]);
+        let replayed = replay(&path).expect("a torn tail must not stop the session loading");
+        assert_recovered_one_item(&replayed);
+        assert_eq!(replayed.warnings.len(), 1, "got {:?}", replayed.warnings);
+    }
+
+    #[test]
+    fn replay_chain_loads_a_child_whose_parent_has_a_torn_multibyte_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent_id, _) = log_torn_inside_a_character(dir.path(), "café", &[0xC3]);
+        let child = SessionLog::create(
+            dir.path(),
+            "m",
+            Some(ParentRef::unpinned(parent_id)),
+            Masker::empty(),
+            4,
+        )
+        .unwrap();
+        let replayed = replay_chain(dir.path(), &child.session_id)
+            .expect("a torn parent must not stop the child loading");
+        assert_recovered_one_item(&replayed);
     }
 
     #[test]

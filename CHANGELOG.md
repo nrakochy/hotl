@@ -300,6 +300,11 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A session whose log was cut off in the middle of an accented letter or an
+  emoji, because hotl was killed while writing, now loads. The cut line is
+  dropped with a warning and everything before it is kept, as for any other
+  cut-off last line. Before this, that session and every session resumed
+  from it failed to load with `stream did not contain valid UTF-8`.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
