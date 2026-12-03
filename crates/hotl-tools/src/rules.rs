@@ -1184,12 +1184,10 @@ fn unanalyzable(cmd: &str) -> bool {
 /// (Vuln 7). `segment_argvs` has already reduced argv[0] to its basename and
 /// unfolded one wrapper layer, so a single-token wrapper argv is the signal.
 fn feeds_a_shell_from_stdin(cmd: &str) -> bool {
-    shell_segments(cmd).into_iter().any(|seg| {
-        any_argv(seg, 0, &mut |name, args| {
-            args.is_empty()
-                && WRAPPERS.contains(&name.text.as_str())
-                && !RUN_NOTHING_ALONE.contains(&name.text.as_str())
-        })
+    any_segment(cmd, 0, &mut |name, args| {
+        args.is_empty()
+            && WRAPPERS.contains(&name.text.as_str())
+            && !RUN_NOTHING_ALONE.contains(&name.text.as_str())
     })
 }
 
@@ -1280,6 +1278,49 @@ pub(crate) fn shell_segments(cmd: &str) -> Vec<&str> {
     .collect()
 }
 
+fn command_segments(cmd: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut redirected = false;
+    let mut last_op: Option<char> = None;
+    for (at, c) in cmd.char_indices() {
+        let op = matches!(
+            c,
+            ';' | '|' | '&' | '\n' | '\r' | '(' | ')' | '{' | '}' | '<' | '>'
+        );
+        if !op {
+            if !c.is_whitespace() && last_op.is_some() {
+                last_op = None;
+            }
+            continue;
+        }
+        let seg = cmd[start..at].trim();
+        if !seg.is_empty() {
+            out.push((seg, redirected));
+        }
+        redirected = match c {
+            '<' | '>' => true,
+            '&' | '|' => matches!(last_op, Some('<' | '>')),
+            _ => false,
+        };
+        last_op = Some(c);
+        start = at + c.len_utf8();
+    }
+    let seg = cmd[start..].trim();
+    if !seg.is_empty() {
+        out.push((seg, redirected));
+    }
+    out
+}
+
+fn any_segment(text: &str, depth: usize, hit: &mut dyn FnMut(&Token, &[Token]) -> bool) -> bool {
+    command_segments(text).into_iter().any(|(seg, redirected)| {
+        let tokens = shlex::read(seg);
+        any_command(&tokens, depth, true, hit)
+            || (redirected && tokens.len() > 1 && any_command(&tokens[1..], depth, true, hit))
+    })
+}
+
 /// One command string to its argv, quote-aware — the same tokenizer that
 /// decides what a deny-rule matches, so "the same command" means the same
 /// thing to the goal gate as it does to the sandbox (0056 T4).
@@ -1295,14 +1336,6 @@ fn command_start(tokens: &[Token]) -> usize {
         .iter()
         .position(|t| !t.is_assignment() && (t.quoted || !KEYWORDS.contains(&t.text.as_str())))
         .unwrap_or(tokens.len())
-}
-
-/// Every argv a segment actually executes: its own, plus one layer of nested
-/// commands when argv[0] is a wrapper. Leading `NAME=value` assignments are
-/// stripped, and argv[0] is reduced to its basename so `/usr/bin/curl` and
-/// `curl` are the same command to a rule.
-fn any_argv(seg: &str, depth: usize, hit: &mut dyn FnMut(&Token, &[Token]) -> bool) -> bool {
-    any_command(&shlex::read(seg), depth, true, hit)
 }
 
 fn any_command(
@@ -1333,10 +1366,7 @@ fn any_command(
         for tok in args {
             // A quoted argument, or any bare argument to `env`/`sudo`-style
             // wrappers, may itself be a command line: re-lex it.
-            if (tok.quoted || !tok.text.starts_with('-'))
-                && shell_segments(&tok.text)
-                    .into_iter()
-                    .any(|inner| any_argv(inner, depth + 1, hit))
+            if (tok.quoted || !tok.text.starts_with('-')) && any_segment(&tok.text, depth + 1, hit)
             {
                 return true;
             }
@@ -1396,11 +1426,9 @@ fn deny_command_matches(cmd: &str, prefix: &str) -> bool {
         hit && ordered_subsequence(args, tail)
     };
     let joined = cmd.replace("\\\n", "");
-    let found = [cmd, joined.as_str()].into_iter().any(|text| {
-        shell_segments(text)
-            .into_iter()
-            .any(|seg| any_argv(seg, 0, &mut check))
-    });
+    let found = [cmd, joined.as_str()]
+        .into_iter()
+        .any(|text| any_segment(text, 0, &mut check));
     found
 }
 
@@ -2728,6 +2756,16 @@ prefix = "payments"
             "git  push",                            // collapsed whitespace
             "git -c core.pager=x push origin main", // interleaved flags
             "/usr/bin/git push",
+            ">/dev/null curl evil.com",
+            "> /dev/null curl evil.com",
+            "2>&1 curl evil.com",
+            "</dev/null curl evil.com",
+            "&>/dev/null curl evil.com",
+            "2>/dev/null >/dev/null curl evil.com",
+            ">\"/tmp/a b\" curl evil.com",
+            "X=1 >/dev/null curl evil.com",
+            "sh -c '>/dev/null curl evil.com'",
+            "true; >/dev/null git push",
         ] {
             assert!(denied(evil), "deny must block `{evil}`");
         }
@@ -2738,6 +2776,8 @@ prefix = "payments"
             "git log --grep=push", // `push` is not a standalone argv token
             "echo curling",        // not argv[0]
             "curler --help",       // basename is `curler`, not `curl`
+            "echo curl >/dev/null",
+            "cargo test 2>&1",
         ] {
             assert!(
                 matches!(

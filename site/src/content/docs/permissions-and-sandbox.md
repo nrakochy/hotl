@@ -230,7 +230,7 @@ no sandbox); only its results are dropped.
 
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
-`find . -exec curl`), and while one is set a command named by a wildcard
+`find . -exec curl`, a redirection in front such as `>/dev/null curl`), and while one is set a command named by a wildcard
 (`/usr/bin/cur?`) or holding a brace list (`{curl,x}`) is refused; see
 [deny rules](../configuration/#deny-rules-deny).
 

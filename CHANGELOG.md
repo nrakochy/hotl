@@ -1223,8 +1223,9 @@ semver promise of their own.
 
 - `[[deny]] bash` rules now catch plain respellings of a command. `c\url`,
   `eval curl …`, `exec`, `time`, `builtin` and `ionice` in front,
-  `find … -exec curl`, `env git push`, `timeout 5 git push` and `git pus?`
-  are refused by the rule they spell. While any `bash` deny rule is set, a
+  `find … -exec curl`, `env git push`, `timeout 5 git push`, `git pus?` and
+  a redirection written before the command name (`>/dev/null curl …`,
+  `2>&1 curl …`) are refused by the rule they spell. While any `bash` deny rule is set, a
   command whose name is a wildcard (`/usr/bin/cur? x`), or that holds a brace
   list (`{curl,x}`), is refused and the model is asked for the plain command
   name, or to write each name of a brace list out; wildcards in arguments

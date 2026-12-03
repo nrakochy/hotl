@@ -69,6 +69,7 @@ enum Layer {
         before: &'static str,
         op: &'static str,
     },
+    Redirect(&'static str),
 }
 
 fn layer() -> impl Strategy<Value = Layer> {
@@ -102,6 +103,17 @@ fn layer() -> impl Strategy<Value = Layer> {
             prop::sample::select(vec![";", "&&", "|", " ; ", " && ", " | "]),
         )
             .prop_map(|(before, op)| Layer::After { before, op }),
+        prop::sample::select(vec![
+            ">/dev/null ",
+            "> /dev/null ",
+            "2>&1 ",
+            "2>/dev/null >/dev/null ",
+            "</dev/null ",
+            "&>/dev/null ",
+            ">>/tmp/log ",
+            ">\"/tmp/a b\" ",
+        ])
+        .prop_map(Layer::Redirect),
     ]
 }
 
@@ -153,6 +165,7 @@ fn wrap(core: &str, layers: &[Layer]) -> String {
             Layer::Shell(_) => continue,
             Layer::Wrapper(w) => format!("{w} {cmd}"),
             Layer::After { before, op } => format!("{before}{op}{cmd}"),
+            Layer::Redirect(r) => format!("{r}{cmd}"),
         };
     }
     cmd
