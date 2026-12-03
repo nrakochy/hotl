@@ -9,10 +9,11 @@ use futures_util::stream::BoxStream;
 use hotl_engine::{
     spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::session_deps;
+use hotl_tools::Registry;
 use serde_json::json;
 
 struct Session {
@@ -33,31 +34,15 @@ fn session_with_hooks(
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
         hooks,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(provider, log)
     });
     Session { handle, dir }
 }
 
 async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
+    hotl_testkit::next_event(&mut s.handle.events).await
 }
 
 #[tokio::test]
@@ -275,31 +260,42 @@ impl Provider for ReportingHungSummarize {
     }
 }
 
-/// Routes compaction summarize requests into a stream that never completes;
-/// everything else goes to the scripted main provider.
-struct HangingSummarize {
+/// Routes compaction summarize requests into a stream that waits at a gate
+/// the test never opens; everything else goes to the scripted main provider.
+struct HeldSummarize {
     main: Arc<ScriptedProvider>,
+    summarize: GatedProvider,
 }
 
-impl Provider for HangingSummarize {
+impl Provider for HeldSummarize {
     fn stream(
         &self,
         req: SamplingRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
         if req.system.contains("compress") {
-            Box::pin(futures_util::stream::pending())
+            self.summarize.stream(req)
         } else {
             self.main.stream(req)
         }
     }
 }
 
+fn held_summarize(main: &Arc<ScriptedProvider>) -> (Arc<HeldSummarize>, Gate) {
+    let summarize = GatedProvider::before_completed(Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("GOAL: never delivered"),
+    ])));
+    let gate = summarize.gate();
+    let provider = Arc::new(HeldSummarize {
+        main: Arc::clone(main),
+        summarize,
+    });
+    (provider, gate)
+}
+
 #[tokio::test]
 async fn interrupt_lands_during_the_inline_compaction_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
-    let provider = Arc::new(HangingSummarize {
-        main: Arc::clone(&main),
-    });
+    let (provider, summarize) = held_summarize(&main);
     // Reset-mode compaction never speculates, so the fold's summarize runs
     // inline in the actor — the window that used to swallow interrupts.
     let mut s = session(
@@ -343,9 +339,7 @@ async fn interrupt_lands_during_the_inline_compaction_summarize() {
             _ => {}
         }
     }
-    // Let the turn finish and the actor park in the hanging summarize, then
-    // interrupt: the compaction window must honor it.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    summarize.entered().await;
     s.handle.interrupt();
     let outcome = loop {
         if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
@@ -366,9 +360,7 @@ async fn interrupt_lands_during_the_inline_compaction_summarize() {
 #[tokio::test]
 async fn interrupt_lands_during_the_speculative_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
-    let provider = Arc::new(HangingSummarize {
-        main: Arc::clone(&main),
-    });
+    let (provider, summarize) = held_summarize(&main);
     let mut s = session(
         provider,
         EngineConfig {
@@ -407,6 +399,7 @@ async fn interrupt_lands_during_the_speculative_summarize() {
             _ => {}
         }
     }
+    summarize.entered().await;
     // The turn is now parked in take_speculation on a task that will never
     // finish. The interrupt must land there, not after the process is killed.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -555,22 +548,10 @@ fn fold_session(
     let pause_acks = log.pause_ack_handle();
     let fault = Box::new(log.fault_injector());
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
         hooks,
         initial_items,
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(provider, log)
     });
     FoldSession {
         handle,
@@ -813,22 +794,9 @@ async fn a_cancel_between_gates_starts_none_of_the_rest() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
         registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(provider, log)
     });
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
@@ -1108,22 +1076,9 @@ async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
         hooks: Some(hooks.clone()),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(provider, log)
     });
     let s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
@@ -1169,22 +1124,9 @@ async fn a_call_gated_before_esc_with_a_free_slot_never_starts() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
         registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(provider, log)
     });
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;

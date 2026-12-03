@@ -3,24 +3,22 @@
 //! and the log entry, and meets the ladder's fold as one fold, not two.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use hotl_engine::{
     spawn_session, EngineConfig, EngineEvent, FoldAdmission, Outcome, SessionDeps, SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::{entries, event_name, session_deps};
 use hotl_types::{EntryPayload, Item, StopReason, TokenUsage, ToolResultItem};
 
 type BoxStream = futures_util::stream::BoxStream<'static, Result<StreamEvent, ProviderError>>;
 
 /// Routes the compaction summarize to one of two scripts — by whether the
-/// prompt carries a focus — so the digest says which path ran. The main
-/// script streams slowly, so a test can act while a turn is open.
+/// prompt carries a focus — so the digest says which path ran.
 struct Router {
-    main: Arc<ScriptedProvider>,
+    main: GatedProvider,
     unfocused: Arc<ScriptedProvider>,
     focused: Arc<ScriptedProvider>,
     hang_digest: bool,
@@ -42,21 +40,7 @@ impl Provider for Router {
                 self.unfocused.stream(req)
             }
         } else {
-            let inner = self.main.stream(req);
-            // Hold the turn open: a pause after the first delta.
-            let mut delta_sent = false;
-            let mut paused = false;
-            Box::pin(futures_util::StreamExt::then(inner, move |ev| {
-                let pause = delta_sent && !paused;
-                paused |= pause;
-                delta_sent |= matches!(ev, Ok(StreamEvent::TextDelta { .. }));
-                async move {
-                    if pause {
-                        tokio::time::sleep(Duration::from_millis(1_000)).await;
-                    }
-                    ev
-                }
-            }))
+            self.main.stream(req)
         }
     }
 }
@@ -127,6 +111,7 @@ struct Session {
     main: Arc<ScriptedProvider>,
     unfocused: Arc<ScriptedProvider>,
     focused: Arc<ScriptedProvider>,
+    gate: Gate,
 }
 
 fn digest_reply(text: &str, input: u64, output: u64) -> Vec<Result<StreamEvent, ProviderError>> {
@@ -144,11 +129,11 @@ fn digest_reply(text: &str, input: u64, output: u64) -> Vec<Result<StreamEvent, 
     ]
 }
 
-fn session(window: u64, initial_items: Vec<Item>, main_replies: usize) -> Session {
-    session_with(window, initial_items, main_replies, false)
+fn held_session(window: u64, initial_items: Vec<Item>, main_replies: usize) -> Session {
+    held_session_with(window, initial_items, main_replies, false)
 }
 
-fn session_with(
+fn held_session_with(
     window: u64,
     initial_items: Vec<Item>,
     main_replies: usize,
@@ -172,28 +157,20 @@ fn session_with(
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
+    let gated = GatedProvider::before_completed(main.clone());
+    let gate = gated.gate();
     let handle = spawn_session(SessionDeps {
-        provider: Arc::new(Router {
-            main: Arc::clone(&main),
-            unfocused: Arc::clone(&unfocused),
-            focused: Arc::clone(&focused),
-            hang_digest,
-        }),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
         initial_items,
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        concurrency: Default::default(),
         config,
+        ..session_deps(
+            Arc::new(Router {
+                main: gated,
+                unfocused: Arc::clone(&unfocused),
+                focused: Arc::clone(&focused),
+                hang_digest,
+            }),
+            log,
+        )
     });
     Session {
         handle,
@@ -202,14 +179,27 @@ fn session_with(
         main,
         unfocused,
         focused,
+        gate,
     }
 }
 
+fn session(window: u64, initial_items: Vec<Item>, main_replies: usize) -> Session {
+    session_with(window, initial_items, main_replies, false)
+}
+
+fn session_with(
+    window: u64,
+    initial_items: Vec<Item>,
+    main_replies: usize,
+    hang_digest: bool,
+) -> Session {
+    let s = held_session_with(window, initial_items, main_replies, hang_digest);
+    s.gate.release();
+    s
+}
+
 async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
+    hotl_testkit::next_event(&mut s.handle.events).await
 }
 
 /// Event names until (and including) the one `until` picks.
@@ -217,7 +207,7 @@ async fn events_until(s: &mut Session, until: impl Fn(&EngineEvent) -> bool) -> 
     let mut out = Vec::new();
     loop {
         let ev = next_event(s).await;
-        let name = format!("{ev:?}").split('(').next().unwrap().to_string();
+        let name = event_name(&ev);
         let done = until(&ev);
         out.push(name);
         if done {
@@ -227,10 +217,8 @@ async fn events_until(s: &mut Session, until: impl Fn(&EngineEvent) -> bool) -> 
 }
 
 fn compaction_entries(log_path: &std::path::Path) -> Vec<Option<String>> {
-    std::fs::read_to_string(log_path)
-        .expect("read log")
-        .lines()
-        .filter_map(|l| serde_json::from_str::<hotl_types::Entry>(l).ok())
+    entries(log_path)
+        .into_iter()
         .filter_map(|e| match e.payload {
             EntryPayload::Compaction { focus, .. } => Some(focus),
             _ => None,
@@ -239,10 +227,7 @@ fn compaction_entries(log_path: &std::path::Path) -> Vec<Option<String>> {
 }
 
 fn log_lines(log_path: &std::path::Path) -> usize {
-    std::fs::read_to_string(log_path)
-        .expect("read log")
-        .lines()
-        .count()
+    entries(log_path).len()
 }
 
 fn digest_text(items: &[Arc<Item>]) -> Option<String> {
@@ -342,10 +327,11 @@ async fn a_human_compact_stops_on_esc() {
 
 #[tokio::test]
 async fn a_fold_during_a_turn_waits_for_the_boundary() {
-    let mut s = session(1_600, seeded(), 1);
+    let mut s = held_session(1_600, seeded(), 1);
     s.handle.prompt("go".into()).await;
-    events_until(&mut s, |e| matches!(e, EngineEvent::TextDelta(_))).await;
+    s.gate.entered().await;
     assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Queued));
+    s.gate.release();
     let order = events_until(&mut s, |e| matches!(e, EngineEvent::Compacted { .. })).await;
     let done = order
         .iter()
@@ -362,11 +348,12 @@ async fn a_fold_during_a_turn_waits_for_the_boundary() {
 
 #[tokio::test]
 async fn a_pending_fold_runs_before_the_queued_prompt() {
-    let mut s = session(1_600, seeded(), 2);
+    let mut s = held_session(1_600, seeded(), 2);
     s.handle.prompt("one".into()).await;
-    events_until(&mut s, |e| matches!(e, EngineEvent::TextDelta(_))).await;
+    s.gate.entered().await;
     assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Queued));
     s.handle.prompt("two".into()).await;
+    s.gate.release();
     let order = events_until(&mut s, |e| matches!(e, EngineEvent::Compacted { .. })).await;
     assert_eq!(
         order.iter().filter(|n| *n == "TurnDone").count(),
@@ -427,11 +414,12 @@ async fn an_unfocused_request_at_the_ladder_boundary_adopts_the_speculative_dige
 
 #[tokio::test]
 async fn the_newest_pending_focus_wins() {
-    let mut s = session(1_600, seeded(), 1);
+    let mut s = held_session(1_600, seeded(), 1);
     s.handle.prompt("go".into()).await;
-    events_until(&mut s, |e| matches!(e, EngineEvent::TextDelta(_))).await;
+    s.gate.entered().await;
     s.handle.fold(Some("first idea".into())).await;
     s.handle.fold(Some("second idea".into())).await;
+    s.gate.release();
     let order = events_until(&mut s, |e| matches!(e, EngineEvent::Compacted { .. })).await;
     assert_eq!(order.iter().filter(|n| *n == "Compacted").count(), 1);
     assert_eq!(

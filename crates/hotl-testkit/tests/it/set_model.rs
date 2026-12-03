@@ -3,26 +3,22 @@
 //! the model that produced it — dispatch and selection kept apart.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use hotl_engine::{
     spawn_session, EngineConfig, EngineEvent, ModelProfile, ModelSwitch, Outcome, SessionDeps,
     SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::{entries, kinds, run_to_done, session_deps};
 use hotl_types::{EntryPayload, Item};
 
 type BoxStream = futures_util::stream::BoxStream<'static, Result<StreamEvent, ProviderError>>;
 
-/// Routes the housekeeping summarize to its own script; the main stream can
-/// be slowed so a switch lands while a turn is open.
 struct Router {
-    main: Arc<ScriptedProvider>,
+    main: Arc<dyn Provider>,
     summarize: Arc<ScriptedProvider>,
-    slow: bool,
 }
 
 impl Provider for Router {
@@ -30,23 +26,7 @@ impl Provider for Router {
         if req.system.contains("compress") {
             return self.summarize.stream(req);
         }
-        let inner = self.main.stream(req);
-        if !self.slow {
-            return inner;
-        }
-        let mut first = true;
-        Box::pin(futures_util::StreamExt::then(inner, move |ev| {
-            let pause = first && matches!(ev, Ok(StreamEvent::TextDelta { .. }));
-            if pause {
-                first = false;
-            }
-            async move {
-                if pause {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                }
-                ev
-            }
-        }))
+        self.main.stream(req)
     }
 }
 
@@ -54,6 +34,7 @@ struct Session {
     handle: SessionHandle,
     main: Arc<ScriptedProvider>,
     summarize: Arc<ScriptedProvider>,
+    gate: Gate,
     log_path: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -61,43 +42,38 @@ struct Session {
 fn session_with(
     scripts: Vec<Vec<Result<StreamEvent, ProviderError>>>,
     config: EngineConfig,
-    slow: bool,
+    hold: bool,
 ) -> Session {
     let main = Arc::new(ScriptedProvider::new(scripts));
     let summarize = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("GOAL: digest"),
         ScriptedProvider::text_reply("GOAL: digest"),
     ]));
+    let gated = GatedProvider::before_completed(main.clone());
+    let gate = gated.gate();
+    if !hold {
+        gate.release();
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
     let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(Router {
-            main: Arc::clone(&main),
-            summarize: Arc::clone(&summarize),
-            slow,
-        }),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
         system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
         config,
+        ..session_deps(
+            Arc::new(Router {
+                main: Arc::new(gated),
+                summarize: Arc::clone(&summarize),
+            }),
+            log,
+        )
     });
     Session {
         handle,
         main,
         summarize,
+        gate,
         log_path,
         _dir: dir,
     }
@@ -121,41 +97,12 @@ fn switch(spec: &str, provider: Option<Arc<dyn Provider>>) -> ModelSwitch {
 }
 
 async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
+    hotl_testkit::next_event(&mut s.handle.events).await
 }
 
 async fn run_turn(s: &mut Session, prompt: &str) -> (Outcome, Vec<String>) {
     s.handle.prompt(prompt.into()).await;
-    let mut names = Vec::new();
-    loop {
-        let ev = next_event(s).await;
-        names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
-        match ev {
-            EngineEvent::Ask { reply, .. } => {
-                let _ = reply.send(hotl_engine::AskReply::Allow);
-            }
-            EngineEvent::TurnDone { outcome, .. } => return (outcome, names),
-            _ => {}
-        }
-    }
-}
-
-fn entries(log_path: &std::path::Path) -> Vec<hotl_types::Entry> {
-    std::fs::read_to_string(log_path)
-        .expect("read log")
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("entry"))
-        .collect()
-}
-
-fn kinds(log_path: &std::path::Path) -> Vec<String> {
-    entries(log_path)
-        .into_iter()
-        .map(|e| format!("{:?}", hotl_store::EntryKind::from(&e.payload)).to_lowercase())
-        .collect()
+    run_to_done(&mut s.handle.events).await
 }
 
 fn model_sets(log_path: &std::path::Path) -> Vec<String> {
@@ -252,7 +199,7 @@ async fn set_model_during_a_turn_waits_for_the_boundary() {
     assert_eq!(reqs[2].model, "other");
     // The entry sits after the first turn's last item.
     let k = kinds(&s.log_path);
-    let set_at = k.iter().position(|k| k == "modelset").unwrap();
+    let set_at = k.iter().position(|k| k == "model_set").unwrap();
     let last_item_of_turn_one = k[..set_at].iter().rposition(|k| k == "item").unwrap();
     assert!(last_item_of_turn_one < set_at);
     let models = assistant_models(&s.log_path);
@@ -275,11 +222,7 @@ async fn a_second_switch_while_parked_replaces_the_first() {
         true,
     );
     s.handle.prompt("go".into()).await;
-    loop {
-        if matches!(next_event(&mut s).await, EngineEvent::TextDelta(_)) {
-            break;
-        }
-    }
+    s.gate.entered().await;
     assert_eq!(
         s.handle.set_model(switch("anthropic/first", None)).await,
         Ok(false)
@@ -288,6 +231,7 @@ async fn a_second_switch_while_parked_replaces_the_first() {
         s.handle.set_model(switch("anthropic/second", None)).await,
         Ok(false)
     );
+    s.gate.release();
     let mut changed = Vec::new();
     loop {
         match next_event(&mut s).await {
@@ -313,7 +257,7 @@ async fn set_model_appends_a_model_set_and_nothing_else() {
     );
     next_event(&mut s).await;
     let mut expected = before;
-    expected.push("modelset".into());
+    expected.push("model_set".into());
     assert_eq!(kinds(&s.log_path), expected);
 }
 
@@ -323,9 +267,11 @@ async fn a_switch_to_the_active_model_appends_nothing() {
     let before = kinds(&s.log_path);
     let current = EngineConfig::default().model;
     assert_eq!(s.handle.set_model(switch(&current, None)).await, Ok(true));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(kinds(&s.log_path), before);
-    assert!(s.handle.events.try_recv().is_err(), "no ModelChanged");
+    let (_, names) = run_turn(&mut s, "a").await;
+    assert!(!names.iter().any(|n| n == "ModelChanged"), "{names:?}");
+    let after = kinds(&s.log_path);
+    assert_eq!(&after[..before.len()], &before[..]);
+    assert!(!after.iter().any(|k| k == "model_set"), "{after:?}");
 }
 
 #[tokio::test]
@@ -580,9 +526,8 @@ async fn signed_thinking_survives_a_round_trip_in_the_log() {
     next_event(&mut s).await;
     run_turn(&mut s, "b").await;
     let back: Arc<dyn Provider> = Arc::new(Router {
-        main: Arc::clone(&s.main),
+        main: s.main.clone(),
         summarize: Arc::clone(&s.summarize),
-        slow: false,
     });
     s.handle
         .set_model(switch(&EngineConfig::default().model, Some(back)))
