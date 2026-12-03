@@ -8,6 +8,17 @@ semver promise of their own.
 
 ### Fixed
 
+- A `pre_tool` hook that fails now blocks the call instead of letting it
+  through. A non-zero exit, no answer within 10 seconds, a command that
+  cannot start, or more than 64 KB of output each refuse the call with a
+  message naming the hook and the cause, and the hook is never dropped.
+  Before this, a failing guard allowed the call and was dropped for the
+  session after three failures. `on_failure = "allow"` on a `[[hook]]` entry
+  keeps the old behaviour for that hook. A `pre_tool` hook now sees the whole
+  call; before, any field longer than 2048 bytes was cut, so a guard could
+  miss what came after. A `[[hook]]` entry that cannot be read, or an
+  unknown `event`, now stops hotl before it starts, and `hotl doctor` shows
+  it as a `FAIL` row; before, it was skipped without a word.
 - The admin rules file can no longer be dropped by the user it binds. When
   `/etc/hotl/preapproved.toml` exists, `HOTL_PREAPPROVED` is ignored with a
   warning instead of replacing it, and a security-enforced build always

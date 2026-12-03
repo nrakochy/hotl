@@ -14,7 +14,7 @@ The rule: **every recovery path has an explicit budget with per-incident reset.*
   - *Writer disk-full*: one retry after an fsync/space check → session enters **"log sealed"** read-only state; the projection never advances past un-acked bytes, so there is nothing to un-commit.
   - *MCP reconnect*: 5 attempts, jittered → server marked degraded, its tools drop from the registry with an errors-as-prompts notice; manual re-enable.
   - *Catalog etag refresh* (future, when the provider catalog ships): one failed refresh → stale-with-timestamp; retry next process start, never in-session loops.
-  - *Hook repeat-offender*: 3 timeouts/errors in a session → handler evicted for the session, surfaced once.
+  - *Hook repeat-offender*: 3 timeouts/errors in a session → handler evicted for the session, surfaced once. A `pre_tool` shell hook is the exception: a failure blocks the call and the hook is never evicted, unless its `[[hook]]` entry sets `on_failure = "allow"`.
   - *WASM epoch repeat-offender* (future, when the browser target ships): 3 epoch kills → component demoted to metadata-visible/execution-blocked.
 - **Retention/GC**: session logs are append-only and permanent *by design*, which is exactly why secrets must be masked at ingestion — masking is the retention policy for secrets. For bulk: a GC budget (age- or size-triggered archive/prune of whole session files, never in-file rewrites) is owed but not yet built.
 

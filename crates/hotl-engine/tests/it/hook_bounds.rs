@@ -8,11 +8,11 @@
 //! is proven here is the part that needs a real session: the interrupt lands,
 //! and the capped hook view never reaches the tool.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hotl_engine::hooks::{Hooks, InProcessHooks, PreToolDecision, HOOK_PAYLOAD_CAP};
+use hotl_engine::hooks::{Hooks, InProcessHooks, PreToolDecision};
 use hotl_engine::{
     spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
 };
@@ -104,60 +104,39 @@ async fn an_interrupt_lands_while_a_pre_tool_hook_hangs() {
     assert_eq!(outcome, Outcome::Cancelled);
 }
 
-/// T2-12b: the hook sees a capped view, the tool runs on the full input.
 #[tokio::test]
-async fn the_hook_sees_a_capped_input_but_the_tool_gets_the_full_one() {
-    let seen: Arc<Mutex<Option<usize>>> = Arc::default();
-    let recorder = {
-        let seen = Arc::clone(&seen);
-        InProcessHooks::new().on_pre_tool(move |_name, input| {
-            if let Some(content) = input.get("content").and_then(Value::as_str) {
-                *seen.lock().expect("lock") = Some(content.len());
+async fn a_pre_tool_hook_sees_a_command_longer_than_2048_bytes_in_full() {
+    let guard = InProcessHooks::new().on_pre_tool(|name, input| {
+        let command = input.get("command").and_then(Value::as_str).unwrap_or("");
+        if name == "bash" && command.contains("curl") {
+            PreToolDecision::Deny {
+                message: "no curl".into(),
             }
+        } else {
             PreToolDecision::Continue
-        })
-    };
-    let body = "z".repeat(5_000);
-    let dir_probe = tempfile::tempdir().expect("tempdir");
-    let target = dir_probe.path().join("written.txt");
-    let path = target.to_str().expect("utf8 path").to_string();
+        }
+    });
+    let command = format!(": {} ; curl x", "p".repeat(2_100));
     let provider = Arc::new(ScriptedProvider::new(vec![
-        ScriptedProvider::tool_call(
-            "t1",
-            "write",
-            json!({"path": path, "content": body.clone()}),
-        ),
-        ScriptedProvider::text_reply("wrote it"),
+        ScriptedProvider::tool_call("t1", "bash", json!({ "command": command })),
+        ScriptedProvider::text_reply("stopped"),
     ]));
-    let mut s = session(provider, Arc::new(recorder), EngineConfig::default());
+    let mut s = session(provider, Arc::new(guard), EngineConfig::default());
 
-    s.handle.prompt("write the file".into()).await;
-    let outcome = loop {
+    s.handle.prompt("go".into()).await;
+    let mut asked = false;
+    let mut blocked = false;
+    loop {
         match next_event(&mut s).await {
             EngineEvent::Ask { reply, .. } => {
-                let _ = reply.send(AskReply::Allow);
+                asked = true;
+                let _ = reply.send(AskReply::Deny { message: None });
             }
-            EngineEvent::TurnDone { outcome, .. } => break outcome,
+            EngineEvent::ToolDenied { .. } => blocked = true,
+            EngineEvent::TurnDone { .. } => break,
             _ => {}
         }
-    };
-    assert_eq!(
-        outcome,
-        Outcome::Done {
-            text: "wrote it".into()
-        }
-    );
-
-    let recorded = seen.lock().expect("lock").expect("the hook must have run");
-    assert!(
-        recorded <= HOOK_PAYLOAD_CAP + 64,
-        "hook saw an uncapped payload: {recorded} bytes"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&target)
-            .expect("the file must exist")
-            .len(),
-        5_000,
-        "capping must not truncate the write"
-    );
+    }
+    assert!(blocked, "the hook must block the call");
+    assert!(!asked, "the call must never reach the permission ask");
 }

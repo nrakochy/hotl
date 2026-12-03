@@ -1673,7 +1673,7 @@ async fn scaffold(
     );
     // Loaded before the child builder, not after: a child now runs the
     // parent's hooks (0058 T3), so the builder has to be handed them.
-    let hooks = load_hooks(&cfg, concurrency.clone());
+    let hooks = load_hooks(&cfg, concurrency.clone())?;
     let sessions_dir = sessions_dir();
     let spawn_builder = child_builder(
         provider.clone(),
@@ -4207,13 +4207,15 @@ fn carryover_reminder(files: &hotl_engine::PlanFiles) -> Option<hotl_types::Item
 /// the process-wide `SessionConcurrency` (the same shared budget `bash`/
 /// `grep` draw from) — every shell hook process acquires a `subproc()`
 /// permit before it spawns.
-fn load_hooks(
+pub(crate) fn load_hooks(
     cfg: &crate::config::Config,
     concurrency: hotl_tools::concurrency::SessionConcurrency,
-) -> Option<Arc<dyn hotl_engine::hooks::Hooks>> {
-    cfg.hooks_toml()
-        .and_then(|t| crate::shell_hooks::load_str(&t, concurrency))
-        .map(|h| Arc::new(h) as Arc<dyn hotl_engine::hooks::Hooks>)
+) -> Result<Option<Arc<dyn hotl_engine::hooks::Hooks>>, String> {
+    let Some(toml) = cfg.hooks_toml() else {
+        return Ok(None);
+    };
+    Ok(crate::shell_hooks::load_str(&toml, concurrency)?
+        .map(|h| Arc::new(h) as Arc<dyn hotl_engine::hooks::Hooks>))
 }
 
 pub(crate) const ADMIN_RULES_PATH: &str = "/etc/hotl/preapproved.toml";
@@ -10713,8 +10715,11 @@ mod tests {
             "[[hook]]\nevent = \"notification\"\ncommand = \"touch {notif}\"\n\
              [[hook]]\nevent = \"session_end\"\ncommand = \"touch {end}\"\n",
         );
-        let hooks: Arc<dyn hotl_engine::hooks::Hooks> =
-            Arc::new(crate::shell_hooks::load_str(&toml, test_concurrency()).unwrap());
+        let hooks: Arc<dyn hotl_engine::hooks::Hooks> = Arc::new(
+            crate::shell_hooks::load_str(&toml, test_concurrency())
+                .unwrap()
+                .unwrap(),
+        );
 
         // The exact runtime shape `main.rs::block_on` builds for every
         // one-shot CLI path — NOT `#[tokio::test]`, whose own generous

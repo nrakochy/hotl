@@ -129,6 +129,32 @@ fn headless_refuses_a_deny_rule_that_does_not_parse() {
 }
 
 #[test]
+fn headless_refuses_a_hook_with_a_misspelled_event() {
+    let home = Home::with_config(
+        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[hook]]\nevent = \"pre-tool\"\ncommand = \"guard\"\n",
+    );
+    let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "config.toml [[hook]] event = \"pre-tool\" is not an event (pre_tool, post_tool, \
+             user_prompt, notification, stop, session_end, pre_compact, post_compact), so hotl \
+             did not start."
+        ),
+        "{stderr}"
+    );
+    let sessions = files_under(&home.data().join("hotl/sessions"));
+    assert!(sessions.is_empty(), "{sessions:?}");
+    let doctor = home.run(&["doctor"]);
+    let report = format!("{}{}", text(&doctor.stdout), text(&doctor.stderr));
+    assert!(
+        report.contains("hooks: config.toml [[hook]] event = \"pre-tool\""),
+        "{report}"
+    );
+}
+
+#[test]
 fn headless_runs_past_a_bad_allow_rule_with_a_warning() {
     let home = Home::with_config(
         "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[allow]]\ntool = \"bash\"\nprefix = 5\n",

@@ -347,8 +347,8 @@ in config.toml). The tool is absent when nothing is configured.
 
 Two lanes, both owner-authored in `~/.config/hotl/config.toml` — hotl does not load configuration from the repository it runs in, so a repo cannot ship hooks or settings that change behavior:
 
-- **In-process hooks** (`PreToolUse`/`PostToolUse`), payload-capped.
-- **Shell-command hooks** — JSON over stdio, run under the sandbox floor with a 10 s timeout. Three consecutive failures evict the hook for the session. Malformed output is a no-op: **fail-open on the decision, never on permission** — a broken hook cannot grant, only fail to block.
+- **In-process hooks** (`PreToolUse`/`PostToolUse`). A `PreToolUse` hook sees the whole call; a `PostToolUse` hook sees the first 2 KB of the result.
+- **Shell-command hooks** — JSON over stdio, run under the sandbox floor with a 10 s timeout. A `pre_tool` hook that fails (a non-zero exit, no answer in time, cannot start, too much output) **blocks the call** and is never dropped; the engine's own 15 s limit on any `PreToolUse` hook blocks the same way. `on_failure = "allow"` on a `[[hook]]` entry restores skip-on-failure for that one hook, which is then dropped after three failures. Other events skip a failing hook and drop it after three failures. A `[[hook]]` entry that cannot be read, or names an unknown event, stops start-up. A hook can block, never grant.
 
 ## Data at rest
 

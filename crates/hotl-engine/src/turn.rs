@@ -1955,16 +1955,13 @@ impl Turn {
             };
         };
         // PreToolUse: a wrap-style intercept may block or rewrite the call.
-        // §S1 HookRouter gate: masked-off (or hook-less) sessions skip the
-        // cap copy, the call, and the post-await cancel recheck entirely.
         let mut input = tu.input.clone();
         crate::hooks::hook_gate!(
             self.shared.hooks,
             self.shared.hook_mask(),
             crate::hooks::EventMask::PRE_TOOL,
             |hooks| {
-                let view = crate::hooks::cap_tool_input(&input);
-                match crate::hooks::call_pre_tool(hooks, crate::hooks::ACTOR_MAIN, &tu.name, &view, &self.cancel).await {
+                match crate::hooks::call_pre_tool(hooks, crate::hooks::ACTOR_MAIN, &tu.name, &input, &self.cancel).await {
                     crate::hooks::PreToolDecision::Continue => {}
                     crate::hooks::PreToolDecision::Deny { message } => {
                         self.emit(EngineEvent::ToolDenied {
@@ -1980,7 +1977,7 @@ impl Turn {
                         };
                     }
                     crate::hooks::PreToolDecision::Rewrite { input: rewritten } => {
-                        input = crate::hooks::restore_capped(&input, rewritten)
+                        input = rewritten
                     }
                 }
                 // The hook may have been abandoned by an interrupt rather

@@ -60,6 +60,7 @@ event = "pre_tool"
 command = "/usr/local/bin/guard"
 matcher = "bash,write"      # exact tool names, comma-separated; "*" or omitted = every tool
 env = { LOG_LEVEL = "warn" } # optional extra env for the command (see identity env, below)
+on_failure = "deny"         # pre_tool only: "deny" (the default) or "allow" — what a failing hook means
 
 [[hook]]
 event = "post_tool"
@@ -82,7 +83,7 @@ event = "session_end"
 command = "/usr/local/bin/cleanup"
 ```
 
-`matcher` only applies to `pre_tool`/`post_tool` (the tool-scoped events); it's ignored elsewhere. When several hooks match the same event they run **concurrently**, and their results are folded **deterministically in the order they're listed in config.toml** — never by whichever finishes first — so a fast hook can never race a slower, more-restrictive one.
+`matcher` only applies to `pre_tool`/`post_tool` (the tool-scoped events); it's ignored elsewhere. `on_failure` is read only on a `pre_tool` hook; on any other event it stops hotl at start-up, as does a value other than `deny` or `allow`, an `event` that is not one of the eight above, or a `[[hook]]` entry that cannot be read (a missing `command`, a number where text belongs). When several hooks match the same event they run **concurrently**, and their results are folded **deterministically in the order they're listed in config.toml** — never by whichever finishes first — so a fast hook can never race a slower, more-restrictive one.
 
 Your command receives the event as JSON on **stdin** and returns a decision as JSON on **stdout**.
 
@@ -100,7 +101,7 @@ session.
 {"decision":"deny","message":"why the model should not do this"}
 {"decision":"rewrite","input":{ ...replacement args... }}
 ```
-A `deny` becomes an error tool result carrying your message. A `rewrite` swaps the arguments and **re-enters the normal permission gate** — a hook cannot push a call past the y/N ask. With several matching hooks, `deny` beats `rewrite` beats `continue`.
+The hook sees the whole call: `input` is never cut short, so a long `bash` command or a large `write` reaches your hook in full. A `deny` becomes an error tool result carrying your message. A `rewrite` swaps the arguments and **re-enters the normal permission gate** — a hook cannot push a call past the y/N ask. With several matching hooks, `deny` beats `rewrite` beats `continue`.
 
 **post_tool** — stdin `{"event":"post_tool","hookEventName":"PostToolUse","actor":"main","tool":"read","result":"<up to 2KB>"}`, respond with `{"result":"replacement"}` to change what the model sees, or anything else to leave it.
 
@@ -133,8 +134,10 @@ Each pinned `tool_use` id's result is re-appended verbatim right after the diges
 - Hook commands run **under the sandbox floor**, like `bash` — they're commands, not trusted-by-position.
 - Each hook process draws a permit from the same concurrent-process budget `bash`/`grep` share (`[concurrency].subprocs`, default 8) — a burst of hooks (or a `notification` storm) can't fork-storm the host.
 - The result a `post_tool` hook sees is **capped at 2 KB**; injected context (`user_prompt`/`stop`) is capped around 10K characters.
-- A hook that fails 3 times in a session is **evicted** for that session.
-- A hook can **block** a call, or **add context**, but never **grant** anything: a crashed, malformed, or timed-out hook is a no-op, never an auto-approval.
+- A `pre_tool` hook that fails — exits with a code other than 0, does not answer within 10 seconds, cannot be started, or prints more than 64 KB — **blocks the call**. The model sees ``A hook blocked this tool call: the pre_tool hook `<command>` exited with code 2, so this call was not run`` (or the matching cause). The hook is never dropped: it is asked again on the next call. A run of three blocked calls ends the turn, like three refusals from you. A `pre_tool` hook that exits 0 with output that is not JSON means "continue".
+- To keep a flaky `pre_tool` hook from blocking work, set `on_failure = "allow"` on it: a failure then lets the call go on to the normal permission check, and the hook is dropped for the session after 3 failures.
+- Hooks on every other event that fail are skipped, never an auto-approval, and are dropped for the session after 3 failures.
+- A hook can **block** a call, or **add context**, but never **grant** anything.
 - `env` in a `[[hook]]` entry is applied *before* hotl's own identity env (`HOTL_HOOK_EVENT`) — your config can't spoof which event your own script thinks it's answering.
 - `notification` still never blocks the turn, but in one-shot `hotl -p` runs the process waits (briefly, ~10 s) for any still-running `notification` hook before exiting — so a `tmux display-message`/desktop-notifier hook actually fires instead of being silently killed when the process exits right after the turn ends.
 

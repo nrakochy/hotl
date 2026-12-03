@@ -1,17 +1,5 @@
 //! Lane 2 — the Claude-compatible shell-hook adapter (M5, tier-1 gap #7).
 //!
-//! Owner-configured commands in config.toml's `[[hook]]` run at the six
-//! events lane 1 exposes: `pre_tool`/`post_tool` (matcher-filtered), plus
-//! `user_prompt`/`notification`/`stop`/`session_end`. A hook command receives
-//! the event as JSON on stdin and returns a decision as JSON on stdout, runs
-//! **under the sandbox floor** (it is a command, not trusted-by-position),
-//! sees byte-capped payloads, draws a `SessionConcurrency::subproc()` permit
-//! per process (the same fork-storm guard `bash`/`grep` share), and is
-//! **evicted after 3 failures in a session** (RELIABILITY.md repeat-offender
-//! rule). A malformed or failed decision is a no-op — a shell hook can
-//! *block* or *add context* but can never *grant* (fail-open on decision,
-//! never on permission).
-//!
 //! ```toml
 //! # ~/.config/hotl/config.toml
 //! [[hook]]
@@ -82,6 +70,45 @@ struct HookSpec {
     /// *before* identity env so it can never override `HOTL_HOOK_EVENT`.
     #[serde(default)]
     env: HashMap<String, String>,
+    #[serde(default)]
+    on_failure: Option<String>,
+}
+
+const EVENTS: &str =
+    "pre_tool, post_tool, user_prompt, notification, stop, session_end, pre_compact, post_compact";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnFailure {
+    Deny,
+    Allow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookFailure {
+    Evicted,
+    Exited(Option<i32>),
+    TimedOut(std::time::Duration),
+    CouldNotStart,
+    TooMuchOutput,
+}
+
+impl HookFailure {
+    fn cause(self) -> String {
+        match self {
+            HookFailure::Evicted => "was dropped for this session".into(),
+            HookFailure::Exited(Some(code)) => format!("exited with code {code}"),
+            HookFailure::Exited(None) => "was stopped before it exited".into(),
+            HookFailure::TimedOut(limit) => {
+                let secs = limit.as_secs();
+                let unit = if secs == 1 { "second" } else { "seconds" };
+                format!("did not answer within {secs} {unit}")
+            }
+            HookFailure::CouldNotStart => "could not be started".into(),
+            HookFailure::TooMuchOutput => {
+                format!("printed more than {} KB", HOOK_MAX_OUTPUT / 1024)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -129,6 +156,8 @@ struct ShellHook {
     command: String,
     env: HashMap<String, String>,
     strikes: AtomicU32,
+    on_failure: OnFailure,
+    timeout: std::time::Duration,
 }
 
 pub struct ShellHooks {
@@ -159,12 +188,38 @@ pub struct ShellHooks {
     mask: Arc<AtomicU8>,
 }
 
-/// Parse shell hooks from a TOML string (the `[[hook]]` section of
-/// config.toml, fed in by the binary), threading in the process-wide
-/// `SessionConcurrency` every hook process draws its permit from. `None` if
-/// none are configured.
-pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks> {
-    let parsed: HooksFile = toml::from_str(raw).ok()?;
+fn spec_on_failure(spec: &HookSpec) -> Result<OnFailure, String> {
+    let Some(value) = spec.on_failure.as_deref() else {
+        return Ok(if spec.event == "pre_tool" {
+            OnFailure::Deny
+        } else {
+            OnFailure::Allow
+        });
+    };
+    if spec.event != "pre_tool" {
+        return Err(format!(
+            "config.toml [[hook]] on_failure is only read on a pre_tool hook, and this one has \
+             event = \"{}\", so hotl did not start.",
+            spec.event
+        ));
+    }
+    match value {
+        "deny" => Ok(OnFailure::Deny),
+        "allow" => Ok(OnFailure::Allow),
+        other => Err(format!(
+            "config.toml [[hook]] on_failure = \"{other}\" is not deny or allow, so hotl did not start."
+        )),
+    }
+}
+
+pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Result<Option<ShellHooks>, String> {
+    let parsed: HooksFile = toml::from_str(raw).map_err(|e| {
+        format!(
+            "config.toml [[hook]] could not be read, so hotl did not start: {}. \
+             A guard hook that is not loaded blocks nothing.",
+            e.to_string().trim_end()
+        )
+    })?;
     let mut pre = Vec::new();
     let mut post = Vec::new();
     let mut prompt = Vec::new();
@@ -174,11 +229,20 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks
     let mut pre_compact = Vec::new();
     let mut post_compact = Vec::new();
     for spec in parsed.hooks {
+        if !EVENTS.split(", ").any(|e| e == spec.event) {
+            return Err(format!(
+                "config.toml [[hook]] event = \"{}\" is not an event ({EVENTS}), so hotl did not start.",
+                spec.event
+            ));
+        }
+        let on_failure = spec_on_failure(&spec)?;
         let matcher = parse_matcher(spec.matcher.as_deref());
         let hook = ShellHook {
             command: spec.command,
             env: spec.env,
             strikes: AtomicU32::new(0),
+            on_failure,
+            timeout: std::time::Duration::from_secs(HOOK_TIMEOUT_SECS),
         };
         match spec.event.as_str() {
             "pre_tool" => pre.push((matcher, hook)),
@@ -188,8 +252,7 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks
             "stop" => stop.push(hook),
             "session_end" => session_end.push(hook),
             "pre_compact" => pre_compact.push(hook),
-            "post_compact" => post_compact.push(hook),
-            _ => {} // unknown event: ignored (forward-compat)
+            _ => post_compact.push(hook),
         }
     }
     if pre.is_empty()
@@ -201,7 +264,7 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks
         && pre_compact.is_empty()
         && post_compact.is_empty()
     {
-        return None;
+        return Ok(None);
     }
     let mut mask = EventMask::NONE;
     if !pre.is_empty() {
@@ -228,7 +291,7 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks
     if !post_compact.is_empty() {
         mask = mask.union(EventMask::POST_COMPACT);
     }
-    Some(ShellHooks {
+    Ok(Some(ShellHooks {
         pre,
         post,
         prompt,
@@ -239,23 +302,36 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks
         post_compact,
         concurrency,
         mask: Arc::new(AtomicU8::new(mask.bits())),
-    })
+    }))
 }
 
 impl ShellHook {
-    /// Run the command with `payload` on stdin; `None` if evicted, timed out,
-    /// failed, or produced no parseable stdout. `event` becomes the
-    /// `HOTL_HOOK_EVENT` identity env var, applied strictly after the
-    /// hook's own `env` table so a `[[hook]] env` setting of the same key
-    /// can never spoof it.
     async fn invoke(
         &self,
         payload: &Value,
         event: &str,
         concurrency: &SessionConcurrency,
-    ) -> Option<Value> {
-        if self.strikes.load(Ordering::Relaxed) >= MAX_STRIKES {
-            return None; // evicted for the session
+    ) -> Result<Value, HookFailure> {
+        let failure = match self.run(payload, event, concurrency).await {
+            Ok(value) => return Ok(value),
+            Err(failure) => failure,
+        };
+        if self.on_failure == OnFailure::Allow && failure != HookFailure::Evicted {
+            self.strike();
+        }
+        Err(failure)
+    }
+
+    async fn run(
+        &self,
+        payload: &Value,
+        event: &str,
+        concurrency: &SessionConcurrency,
+    ) -> Result<Value, HookFailure> {
+        if self.on_failure == OnFailure::Allow
+            && self.strikes.load(Ordering::Relaxed) >= MAX_STRIKES
+        {
+            return Err(HookFailure::Evicted);
         }
         // The runaway-spawn guard: one permit per hook *process*, drawn from
         // the same shared pool bash/grep use — held for this call's whole
@@ -273,10 +349,8 @@ impl ShellHook {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let child = cmd.spawn().ok();
-        let Some(mut child) = child else {
-            self.strike();
-            return None;
+        let Ok(mut child) = cmd.spawn() else {
+            return Err(HookFailure::CouldNotStart);
         };
         // Everything that can block on the child — the stdin write included —
         // runs inside the timeout: a hook that never drains stdin would
@@ -287,7 +361,7 @@ impl ShellHook {
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take();
         let payload = payload.to_string();
-        let out = tokio::time::timeout(std::time::Duration::from_secs(HOOK_TIMEOUT_SECS), async {
+        let out = tokio::time::timeout(self.timeout, async {
             let write = async {
                 if let Some(mut stdin) = stdin {
                     use tokio::io::AsyncWriteExt;
@@ -315,16 +389,13 @@ impl ShellHook {
         })
         .await;
         match out {
-            Ok((Ok(status), buf)) if status.success() && buf.len() <= HOOK_MAX_OUTPUT => {
-                serde_json::from_slice(&buf).ok().or_else(|| {
-                    // Exited 0 but no JSON: treat as continue (not a failure).
-                    Some(json!({"decision": "continue"}))
-                })
-            }
-            _ => {
-                self.strike();
-                None
-            }
+            Err(_) => Err(HookFailure::TimedOut(self.timeout)),
+            Ok((_, buf)) if buf.len() > HOOK_MAX_OUTPUT => Err(HookFailure::TooMuchOutput),
+            Ok((Err(_), _)) => Err(HookFailure::Exited(None)),
+            Ok((Ok(status), _)) if !status.success() => Err(HookFailure::Exited(status.code())),
+            Ok((Ok(_), buf)) => Ok(
+                serde_json::from_slice(&buf).unwrap_or_else(|_| json!({"decision": "continue"}))
+            ),
         }
     }
 
@@ -402,8 +473,17 @@ impl Hooks for ShellHooks {
                     let payload = payload.clone();
                     async move {
                         match hook.invoke(&payload, "pre_tool", &self.concurrency).await {
-                            Some(decision) => decode_pre_tool(&decision),
-                            None => PreToolDecision::Continue,
+                            Ok(decision) => decode_pre_tool(&decision),
+                            Err(failure) if hook.on_failure == OnFailure::Deny => {
+                                PreToolDecision::Deny {
+                                    message: format!(
+                                        "the pre_tool hook `{}` {}, so this call was not run",
+                                        hook.command,
+                                        failure.cause()
+                                    ),
+                                }
+                            }
+                            Err(_) => PreToolDecision::Continue,
                         }
                     }
                 });
@@ -436,8 +516,7 @@ impl Hooks for ShellHooks {
                     "tool": name,
                     "result": view
                 });
-                if let Some(decision) = hook.invoke(&payload, "post_tool", &self.concurrency).await
-                {
+                if let Ok(decision) = hook.invoke(&payload, "post_tool", &self.concurrency).await {
                     if let Some(replacement) = decision.get("result").and_then(Value::as_str) {
                         if !replacement.is_empty() {
                             current = Some(replacement.to_string());
@@ -467,7 +546,8 @@ impl Hooks for ShellHooks {
                 async move {
                     let decision = hook
                         .invoke(&payload, "user_prompt", &self.concurrency)
-                        .await?;
+                        .await
+                        .ok()?;
                     decision
                         .get("hookSpecificOutput")
                         .and_then(|h| h.get("additionalContext"))
@@ -526,8 +606,8 @@ impl Hooks for ShellHooks {
                 let payload = payload.clone();
                 async move {
                     match hook.invoke(&payload, "stop", &self.concurrency).await {
-                        Some(decision) => decode_stop(&decision),
-                        None => StopDecision::Allow,
+                        Ok(decision) => decode_stop(&decision),
+                        Err(_) => StopDecision::Allow,
                     }
                 }
             });
@@ -578,8 +658,8 @@ impl Hooks for ShellHooks {
                         .invoke(&payload, "pre_compact", &self.concurrency)
                         .await
                     {
-                        Some(decision) => decode_pre_compact(&decision),
-                        None => PreCompactDecision::default(),
+                        Ok(decision) => decode_pre_compact(&decision),
+                        Err(_) => PreCompactDecision::default(),
                     }
                 }
             });
@@ -678,6 +758,10 @@ mod tests {
         SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits::default())
     }
 
+    fn load_ok(raw: &str, concurrency: SessionConcurrency) -> Option<ShellHooks> {
+        load_str(raw, concurrency).unwrap()
+    }
+
     /// 0058 T3: the envelope says who the call is about, so a hook that
     /// only wants to police the human's own session can. `main` for the
     /// parent; `child:<ulid>` for a sub-agent, which the `ChildHooks`
@@ -689,7 +773,7 @@ mod tests {
         // A Windows backslash is an escape inside a TOML basic string; forward
         // slashes parse and still resolve.
         let out_toml = out.display().to_string().replace('\\', "/");
-        let hooks = load_str(
+        let hooks = load_ok(
             &format!(
                 "[[hook]]\nevent = \"pre_tool\"\n\
                  command = \"jq -r .actor >> {out_toml}\"\n",
@@ -734,7 +818,7 @@ mod tests {
         // A Windows backslash is an escape inside a TOML basic string; forward
         // slashes parse and still resolve.
         let out_toml = out.display().to_string().replace('\\', "/");
-        let hooks = load_str(
+        let hooks = load_ok(
             &format!(
                 "[[hook]]\nevent = \"pre_compact\"\n\
                  command = \"jq -r .actor >> {out_toml}\"\n\
@@ -788,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn pre_hook_denies_over_stdio() {
         // A hook that reads the event on stdin and denies bash calls.
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\n\
              command = \"cat >/dev/null; echo '{\\\"decision\\\":\\\"deny\\\",\\\"message\\\":\\\"shell says no\\\"}'\"\n",
             concurrency(),
@@ -810,7 +894,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_hook_replaces_result_and_none_when_unconfigured() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"post_tool\"\n\
              command = \"cat >/dev/null; echo '{\\\"result\\\":\\\"cleaned\\\"}'\"\n",
             concurrency(),
@@ -824,7 +908,7 @@ mod tests {
             Some("cleaned")
         );
         // A config with no hooks loads as None.
-        assert!(load_str("# no hooks here\n", concurrency()).is_none());
+        assert!(load_ok("# no hooks here\n", concurrency()).is_none());
     }
 
     /// The envelope a real `~/.claude`-style script keys on, and the reply
@@ -835,7 +919,7 @@ mod tests {
         if which_jq().is_none() {
             return;
         }
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_compact\"\n\
              command = \"if grep -q focus; then echo '{\\\"pin\\\":[\\\"has-focus\\\"]}'; \
              else echo '{\\\"pin\\\":[\\\"no-focus\\\"]}'; fi\"\n",
@@ -867,7 +951,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shell_pre_compact_hook_pins_by_id() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_compact\"\n\
              command = \"grep -q '\\\"hookEventName\\\":\\\"PreCompact\\\"' && \
              echo '{\\\"pin\\\":[\\\"t7\\\"]}'\"\n",
@@ -897,7 +981,7 @@ mod tests {
         // A Windows backslash is an escape inside a TOML basic string; forward
         // slashes parse and still resolve.
         let path_toml = path.replace('\\', "/");
-        let hooks = load_str(
+        let hooks = load_ok(
             &format!("[[hook]]\nevent = \"post_compact\"\ncommand = \"cat > {path_toml}\"\n"),
             concurrency(),
         )
@@ -913,13 +997,29 @@ mod tests {
 
     #[tokio::test]
     async fn failing_hook_is_evicted_after_three_strikes() {
-        let hooks = load_str(
-            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\n",
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"post_tool\"\ncommand = \"exit 1\"\n",
             concurrency(),
         )
         .unwrap();
-        // A failing hook is a no-op (continue), and after 3 strikes it's evicted
-        // (still continue — a hook can block but never grant).
+        for _ in 0..5 {
+            assert_eq!(
+                hooks
+                    .post_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", "out")
+                    .await,
+                None
+            );
+        }
+        assert!(hooks.post[0].1.strikes.load(Ordering::Relaxed) >= MAX_STRIKES);
+    }
+
+    #[tokio::test]
+    async fn on_failure_allow_keeps_the_old_behaviour() {
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\non_failure = \"allow\"\n",
+            concurrency(),
+        )
+        .unwrap();
         for _ in 0..5 {
             assert_eq!(
                 hooks
@@ -929,11 +1029,224 @@ mod tests {
             );
         }
         assert!(hooks.pre[0].1.strikes.load(Ordering::Relaxed) >= MAX_STRIKES);
+        assert!(!hooks.event_mask().contains(EventMask::PRE_TOOL));
+    }
+
+    #[tokio::test]
+    async fn a_pre_tool_hook_that_times_out_blocks_the_call() {
+        let mut hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"sleep 30\"\n",
+            concurrency(),
+        )
+        .unwrap();
+        hooks.pre[0].1.timeout = std::time::Duration::from_secs(1);
+        let start = std::time::Instant::now();
+        assert_eq!(
+            hooks
+                .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+                .await,
+            PreToolDecision::Deny {
+                message: "the pre_tool hook `sleep 30` did not answer within 1 second, so this call was not run".into()
+            }
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn one_malformed_hook_entry_is_a_load_error() {
+        let err = load_str(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"guard\"\n\
+             [[hook]]\nevent = \"pre_tool\"\ncommand = 5\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert!(
+            err.starts_with("config.toml [[hook]] could not be read, so hotl did not start: "),
+            "{err}"
+        );
+        assert!(
+            err.ends_with(". A guard hook that is not loaded blocks nothing."),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_misspelled_event_is_a_load_error() {
+        let err = load_str(
+            "[[hook]]\nevent = \"pre-tool\"\ncommand = \"guard\"\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert_eq!(
+            err,
+            "config.toml [[hook]] event = \"pre-tool\" is not an event (pre_tool, post_tool, \
+             user_prompt, notification, stop, session_end, pre_compact, post_compact), so hotl \
+             did not start."
+        );
+    }
+
+    #[test]
+    fn on_failure_on_a_stop_hook_is_a_load_error() {
+        let err = load_str(
+            "[[hook]]\nevent = \"stop\"\ncommand = \"gate\"\non_failure = \"deny\"\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert_eq!(
+            err,
+            "config.toml [[hook]] on_failure is only read on a pre_tool hook, and this one has \
+             event = \"stop\", so hotl did not start."
+        );
+        let err = load_str(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"guard\"\non_failure = \"maybe\"\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert_eq!(
+            err,
+            "config.toml [[hook]] on_failure = \"maybe\" is not deny or allow, so hotl did not start."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pre_tool_hook_that_exits_two_blocks_the_call() {
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"cat >/dev/null; exit 2\"\n",
+            concurrency(),
+        )
+        .unwrap();
+        assert_eq!(
+            hooks
+                .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+                .await,
+            PreToolDecision::Deny {
+                message: "the pre_tool hook `cat >/dev/null; exit 2` exited with code 2, so this call was not run".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pre_tool_hook_that_cannot_start_blocks_the_call() {
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"true\"\nenv = { BAD = \"a\\u0000b\" }\n",
+            concurrency(),
+        )
+        .unwrap();
+        assert_eq!(
+            hooks
+                .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+                .await,
+            PreToolDecision::Deny {
+                message: "the pre_tool hook `true` could not be started, so this call was not run"
+                    .into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_guard_is_still_consulted_on_the_tenth_call() {
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\n",
+            concurrency(),
+        )
+        .unwrap();
+        for _ in 0..10 {
+            assert!(matches!(
+                hooks
+                    .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+                    .await,
+                PreToolDecision::Deny { .. }
+            ));
+        }
+        assert!(hooks.event_mask().contains(EventMask::PRE_TOOL));
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_always_fails_ends_the_turn_as_a_denial_spiral() {
+        use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps};
+        use hotl_provider::ScriptedProvider;
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            load_ok(
+                "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\n",
+                concurrency(),
+            )
+            .unwrap(),
+        );
+        let scripts: Vec<_> = (0..6)
+            .map(|i| {
+                ScriptedProvider::tool_call(
+                    &format!("t{i}"),
+                    "bash",
+                    json!({"command": format!("echo {i}")}),
+                )
+            })
+            .chain(std::iter::once(ScriptedProvider::text_reply("unreachable")))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let config = EngineConfig {
+            max_turns: 20,
+            ..Default::default()
+        };
+        let log = hotl_store::SessionLog::create(
+            dir.path(),
+            &config.model,
+            None,
+            hotl_store::Masker::empty(),
+            0,
+        )
+        .unwrap();
+        let mut handle = spawn_session(SessionDeps {
+            concurrency: Default::default(),
+            provider: Arc::new(ScriptedProvider::new(scripts)),
+            registry: Arc::new(hotl_tools::Registry::builtin()),
+            rules: Arc::new(hotl_tools::rules::Rules::default()),
+            sandbox_enforced: false,
+            clock: Arc::new(hotl_platform::SystemClock),
+            log,
+            system: "sys".into(),
+            cwd: dir.path().to_path_buf(),
+            hooks: Some(hooks),
+            initial_items: Vec::new(),
+            initial_todos: Vec::new(),
+            initial_decisions: Vec::new(),
+            plan_files: None,
+            initial_goal: None,
+            config,
+        });
+        handle.prompt("go".into()).await;
+        let mut asked = false;
+        let outcome = loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(30), handle.events.recv())
+                    .await
+                    .expect("event timeout")
+                    .expect("event channel closed");
+            match event {
+                EngineEvent::Ask { reply, .. } => {
+                    asked = true;
+                    let _ = reply.send(hotl_engine::AskReply::Deny { message: None });
+                }
+                EngineEvent::TurnDone { outcome, .. } => break outcome,
+                _ => {}
+            }
+        };
+        assert!(!asked, "a failing guard must block before the ask");
+        assert_eq!(
+            outcome,
+            Outcome::DenialSpiral {
+                consecutive: 3,
+                total: 3
+            }
+        );
     }
 
     #[tokio::test]
     async fn matcher_scopes_a_shell_hook_to_named_tools() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\nmatcher = \"bash\"\n\
              command = \"cat >/dev/null; echo '{\\\"decision\\\":\\\"deny\\\",\\\"message\\\":\\\"no\\\"}'\"\n",
             concurrency(),
@@ -958,7 +1271,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_prompt_hook_returns_additional_context_via_the_claude_schema_shape() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"user_prompt\"\n\
              command = \"cat >/dev/null; echo '{\\\"hookSpecificOutput\\\":{\\\"additionalContext\\\":\\\"X\\\"}}'\"\n",
             concurrency(),
@@ -975,7 +1288,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_hook_can_block_with_a_reason() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"stop\"\n\
              command = \"cat >/dev/null; echo '{\\\"decision\\\":\\\"block\\\",\\\"reason\\\":\\\"not yet\\\"}'\"\n",
             concurrency(),
@@ -991,7 +1304,7 @@ mod tests {
 
     #[tokio::test]
     async fn event_mask_reflects_only_the_configured_events() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 0\"\n\
              [[hook]]\nevent = \"stop\"\ncommand = \"exit 0\"\n",
             concurrency(),
@@ -1014,7 +1327,7 @@ mod tests {
     /// both bits; a lost update would show up as one of them missing.
     #[test]
     fn refresh_mask_bit_does_not_lose_a_concurrent_update_to_a_different_bit() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 0\"\n\
              [[hook]]\nevent = \"post_tool\"\ncommand = \"exit 0\"\n",
             concurrency(),
@@ -1043,8 +1356,8 @@ mod tests {
 
     #[tokio::test]
     async fn event_mask_narrows_once_the_last_hook_for_an_event_is_evicted() {
-        let hooks = load_str(
-            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\n",
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\non_failure = \"allow\"\n",
             concurrency(),
         )
         .unwrap();
@@ -1074,7 +1387,7 @@ event = "stop"
 command = "printf '{\"decision\":\"block\",\"reason\":\"%s\"}' \"$HOTL_HOOK_EVENT\""
 env = { HOTL_HOOK_EVENT = "spoofed-should-not-win" }
 "#;
-        let hooks = load_str(toml, concurrency()).unwrap();
+        let hooks = load_ok(toml, concurrency()).unwrap();
         let decision = hooks.on_stop(hotl_engine::hooks::ACTOR_MAIN, "done").await;
         assert_eq!(
             decision,
@@ -1087,7 +1400,7 @@ env = { HOTL_HOOK_EVENT = "spoofed-should-not-win" }
 
     #[tokio::test]
     async fn notification_and_session_end_hooks_run_without_error() {
-        let hooks = load_str(
+        let hooks = load_ok(
             "[[hook]]\nevent = \"notification\"\ncommand = \"cat >/dev/null\"\n\
              [[hook]]\nevent = \"session_end\"\ncommand = \"cat >/dev/null\"\n",
             concurrency(),
@@ -1123,7 +1436,7 @@ env = { HOTL_HOOK_EVENT = "spoofed-should-not-win" }
             "[[hook]]\nevent = \"notification\"\ncommand = \"cat > {notif}\"\n\
              [[hook]]\nevent = \"stop\"\ncommand = \"cat > {stop}; echo '{{}}'\"\n",
         );
-        let hooks = load_str(&toml, concurrency()).unwrap();
+        let hooks = load_ok(&toml, concurrency()).unwrap();
         hooks
             .on_notification(
                 hotl_engine::hooks::ACTOR_MAIN,

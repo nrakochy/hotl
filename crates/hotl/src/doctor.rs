@@ -107,6 +107,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     checks.extend(config_warning_rows(&loaded));
     checks.push(permissions_check(cfg));
     checks.extend(rules_check(rule_report, cfg));
+    checks.extend(hooks_check(cfg));
     checks.push(sessions_check(&sessions_dir));
     checks.extend(mcp_check(&config_dir, cfg));
     checks.extend(skills_check(
@@ -564,6 +565,13 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
 /// The rule set, plus its lint. `Rules::lint` reports rules that can never
 /// match and `lint_containment` adds the ones the kernel cannot reach; a lint
 /// line nobody prints is a rule that fails silently, which is the shape of T1-7.
+fn hooks_check(cfg: &crate::config::Config) -> Option<Check> {
+    let concurrency = hotl_tools::concurrency::SessionConcurrency::new(Default::default());
+    crate::agent::load_hooks(cfg, concurrency)
+        .err()
+        .map(|why| fail(format!("hooks: {why}")))
+}
+
 fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config) -> Vec<Check> {
     let rule_warnings = match loaded {
         Ok(warnings) => warnings,
