@@ -526,12 +526,13 @@ async fn ask_one(
     let Some(sink) = sink else {
         return hotl_types::QuestionAnswer::NoHuman;
     };
-    let call = sink(q, cancel.clone());
+    let call = tokio::spawn(sink(q, cancel.clone()));
+    let answered = async { call.await.unwrap_or(hotl_types::QuestionAnswer::NoHuman) };
     match timeout {
-        Some(d) => tokio::time::timeout(d, call)
+        Some(d) => tokio::time::timeout(d, answered)
             .await
             .unwrap_or(hotl_types::QuestionAnswer::NoHuman),
-        None => call.await,
+        None => answered.await,
     }
 }
 
@@ -573,6 +574,7 @@ impl ChildRunner {
     async fn ask_human_impl(&self, q: hotl_workflow::HumanQuestion) -> hotl_workflow::HumanAnswer {
         use hotl_types::{Question, QuestionAnswer, QuestionOption};
         let cancel = CancellationToken::new();
+        let _withdraw_on_drop = cancel.clone().drop_guard();
         let mut fields = serde_json::Map::new();
         for field in &q.fields {
             let options: Vec<QuestionOption> = field
@@ -1094,6 +1096,46 @@ mod tests {
     /// 0058 T10: a resumed run replays the calls whose *content* is
     /// unchanged, and re-runs from the first one that differs. Replaying by
     /// position would be a lie — different `args` mean a different question.
+    #[tokio::test]
+    async fn a_dropped_workflow_question_is_withdrawn() {
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let withdrawn = Arc::new(tokio::sync::Notify::new());
+        let sink: hotl_tools::ask::QuestionSink = {
+            let (asked, withdrawn) = (asked.clone(), withdrawn.clone());
+            Arc::new(move |_question, cancel: CancellationToken| {
+                let (asked, withdrawn) = (asked.clone(), withdrawn.clone());
+                Box::pin(async move {
+                    asked.notify_one();
+                    cancel.cancelled().await;
+                    withdrawn.notify_one();
+                    hotl_types::QuestionAnswer::NoHuman
+                })
+            })
+        };
+        let runner = ChildRunner {
+            builder: Arc::new(ScriptedBuilder::new(|_, _| Vec::new())),
+            config_dir: PathBuf::new(),
+            include_claude: false,
+            creation: tokio::sync::Mutex::new(()),
+            ask: Some(sink),
+            prefix_stagger: std::time::Duration::ZERO,
+        };
+        let asking = runner.ask_human_impl(hotl_workflow::HumanQuestion {
+            phase: "Ship".into(),
+            prompt: "go?".into(),
+            fields: Vec::new(),
+            actions: vec!["yes".into()],
+            timeout: None,
+        });
+        tokio::select! {
+            _ = asking => panic!("nobody answered, so the ask cannot finish"),
+            _ = asked.notified() => {}
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), withdrawn.notified())
+            .await
+            .expect("the question was withdrawn once its ask was dropped");
+    }
+
     #[tokio::test]
     async fn journal_replays_cached_agent_results_by_content_key() {
         let calls = Arc::new(AtomicUsize::new(0));

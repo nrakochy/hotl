@@ -344,7 +344,8 @@ semver promise of their own.
   longer shows that phase's agents as running forever. Each visit's agents
   now get their own ids, ending `@2`, `@3` and so on. Cancelling a run that
   is waiting on a `human_input` step with no `timeout_secs` now stops it at
-  once instead of waiting for an answer. A phase that would go over
+  once instead of waiting for an answer, and the question is taken back so
+  the next resume does not warn about an unanswered question. A phase that would go over
   `max_agents` now fails before any of its agents start, and when one agent's
   prompt names a value that is not there, the other agents of that phase are
   stopped instead of running to the end.
