@@ -279,6 +279,11 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl export` masks each secret before it escapes the text, so a secret
+  holding `&`, `<`, `>` or a quote is masked in the HTML page and inside a
+  tool call's JSON too. Each Markdown code fence is one backtick longer than
+  the longest run of backticks inside it, so a body holding four or more
+  backticks stays inside its block.
 - A turn, sub-agent or workflow agent that stops early now says why in a
   plain sentence, such as `the turn did not complete: interrupted` or
   ``The sub-agent did not finish: stopped — `bash` failed too many times in

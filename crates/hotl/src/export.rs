@@ -76,10 +76,10 @@ fn export(
 ) -> Result<(String, Vec<String>), String> {
     let replayed = hotl_store::replay_chain(dir, id)?;
     let text = match format {
-        Format::Markdown => render_md(&replayed),
-        Format::Html => render_html(&replayed),
+        Format::Markdown => render_md(&replayed, masker),
+        Format::Html => render_html(&replayed, masker),
     };
-    Ok((masker.apply(&text), replayed.warnings.clone()))
+    Ok((text, replayed.warnings.clone()))
 }
 
 /// Plain words for a synthetic user item's origin.
@@ -108,11 +108,32 @@ fn label(reason: &SyntheticReason) -> &'static str {
 
 /// One section per item: `(heading, body)`. Thinking blocks are omitted;
 /// `tool_use` blocks are JSON; tool results are one block each.
-fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
+fn mask_json(v: &serde_json::Value, masker: &Masker) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => serde_json::Value::String(masker.apply(s)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|i| mask_json(i, masker)).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (masker.apply(k), mask_json(v, masker)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn masked_json(v: &serde_json::Value, masker: &Masker) -> String {
+    serde_json::to_string_pretty(&mask_json(v, masker)).unwrap_or_default()
+}
+
+fn sections(r: &Replayed, masker: &Masker) -> Vec<(String, Vec<Block>)> {
     let mut out = Vec::new();
     for item in &r.items {
         match item {
-            Item::System { text } => out.push(("system".into(), vec![Block::Text(text.clone())])),
+            Item::System { text } => {
+                out.push(("system".into(), vec![Block::Text(masker.apply(text))]))
+            }
             Item::User {
                 text, synthetic, ..
             } => {
@@ -120,7 +141,7 @@ fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
                     Some(reason) => format!("user ({})", label(reason)),
                     None => "user".into(),
                 };
-                out.push((heading, vec![Block::Text(text.clone())]));
+                out.push((heading, vec![Block::Text(masker.apply(text))]));
             }
             Item::Assistant { blocks, .. } => {
                 let mut body = Vec::new();
@@ -128,7 +149,7 @@ fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
                     match b.get("type").and_then(|t| t.as_str()) {
                         Some("text") => {
                             if let Some(t) = b.get("text").and_then(|t| t.as_str()) {
-                                body.push(Block::Text(t.to_string()));
+                                body.push(Block::Text(masker.apply(t)));
                             }
                         }
                         Some("tool_use") => body.push(Block::Fenced {
@@ -136,15 +157,15 @@ fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
                             title: b
                                 .get("name")
                                 .and_then(|n| n.as_str())
-                                .map(|n| format!("tool_use {n}")),
-                            text: serde_json::to_string_pretty(b).unwrap_or_default(),
+                                .map(|n| format!("tool_use {}", masker.apply(n))),
+                            text: masked_json(b, masker),
                         }),
                         // Thinking is the model's scratch space, not the transcript.
                         Some("thinking") | Some("redacted_thinking") | Some("reasoning_text") => {}
                         _ => body.push(Block::Fenced {
                             lang: "json",
                             title: None,
-                            text: serde_json::to_string_pretty(b).unwrap_or_default(),
+                            text: masked_json(b, masker),
                         }),
                     }
                 }
@@ -157,10 +178,10 @@ fn sections(r: &Replayed) -> Vec<(String, Vec<Block>)> {
                         lang: "",
                         title: Some(format!(
                             "{}{}",
-                            res.tool_use_id,
+                            masker.apply(&res.tool_use_id),
                             if res.is_error { " (error)" } else { "" }
                         )),
-                        text: res.content.clone(),
+                        text: masker.apply(&res.content),
                     })
                     .collect();
                 out.push(("tool results".into(), body));
@@ -180,7 +201,7 @@ enum Block {
     },
 }
 
-fn header_lines(r: &Replayed) -> Vec<(&'static str, String)> {
+fn header_lines(r: &Replayed, masker: &Masker) -> Vec<(&'static str, String)> {
     let h = &r.header;
     let mut lines = vec![("id", h.session_id.clone())];
     if let Some(n) = &r.name {
@@ -192,15 +213,27 @@ fn header_lines(r: &Replayed) -> Vec<(&'static str, String)> {
         lines.push(("parent", p.clone()));
     }
     lines
+        .into_iter()
+        .map(|(k, v)| (k, masker.apply(&v)))
+        .collect()
 }
 
-pub(crate) fn render_md(r: &Replayed) -> String {
+fn fence_for(text: &str) -> String {
+    let longest = text
+        .split(|c: char| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    "`".repeat((longest + 1).max(3))
+}
+
+pub(crate) fn render_md(r: &Replayed, masker: &Masker) -> String {
     let mut out = String::new();
     out.push_str("# hotl session\n\n");
-    for (k, v) in header_lines(r) {
+    for (k, v) in header_lines(r, masker) {
         out.push_str(&format!("- {k}: {v}\n"));
     }
-    for (heading, body) in sections(r) {
+    for (heading, body) in sections(r, masker) {
         out.push_str(&format!("\n## {heading}\n\n"));
         for block in body {
             match block {
@@ -212,8 +245,9 @@ pub(crate) fn render_md(r: &Replayed) -> String {
                     if let Some(t) = title {
                         out.push_str(&format!("**{t}**\n\n"));
                     }
-                    // Four backticks so a body holding three stays intact.
-                    out.push_str(&format!("````{lang}\n{}\n````\n\n", text.trim_end()));
+                    let body = text.trim_end();
+                    let fence = fence_for(body);
+                    out.push_str(&format!("{fence}{lang}\n{body}\n{fence}\n\n"));
                 }
             }
         }
@@ -236,11 +270,8 @@ fn escape(s: &str) -> String {
     out
 }
 
-pub(crate) fn render_html(r: &Replayed) -> String {
-    let title = r
-        .name
-        .clone()
-        .unwrap_or_else(|| r.header.session_id.clone());
+pub(crate) fn render_html(r: &Replayed, masker: &Masker) -> String {
+    let title = masker.apply(r.name.as_deref().unwrap_or(&r.header.session_id));
     let mut out = String::new();
     out.push_str("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     out.push_str(&format!("<title>hotl: {}</title>\n", escape(&title)));
@@ -256,11 +287,11 @@ pub(crate) fn render_html(r: &Replayed) -> String {
          </style>\n</head>\n<body>\n<article>\n",
     );
     out.push_str("<h1>hotl session</h1>\n<dl>\n");
-    for (k, v) in header_lines(r) {
+    for (k, v) in header_lines(r, masker) {
         out.push_str(&format!("<dt>{k}</dt><dd>{}</dd>\n", escape(&v)));
     }
     out.push_str("</dl>\n");
-    for (heading, body) in sections(r) {
+    for (heading, body) in sections(r, masker) {
         let class = heading
             .split(|c: char| !c.is_alphanumeric())
             .next()
@@ -416,8 +447,80 @@ mod tests {
         )
         .unwrap();
         assert!(!md.contains("private"), "thinking leaked: {md}");
-        assert!(md.contains("**tool_use read**\n\n````json\n{"), "{md}");
+        assert!(md.contains("**tool_use read**\n\n```json\n{"), "{md}");
         assert!(md.contains("\"name\": \"read\""));
+    }
+
+    fn one_item(dir: &std::path::Path, item: Item) -> SessionLog {
+        let mut log = SessionLog::create(dir, "m", None, Masker::empty(), 1).unwrap();
+        push(&mut log, item);
+        log
+    }
+
+    #[test]
+    fn a_secret_with_an_ampersand_is_masked_in_html() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = one_item(
+            dir.path(),
+            Item::User {
+                text: "the key is ab&cd-1234-efgh".into(),
+                synthetic: None,
+                images: Vec::new(),
+            },
+        );
+        let later = Masker::empty().with_value("VENDOR_KEY", "ab&cd-1234-efgh");
+        let (html, _) = export(dir.path(), &log.session_id, Format::Html, &later).unwrap();
+        assert!(!html.contains("1234-efgh"), "{html}");
+        assert!(html.contains("«masked:VENDOR_KEY»"), "{html}");
+    }
+
+    #[test]
+    fn a_secret_with_a_quote_is_masked_in_tool_call_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = one_item(
+            dir.path(),
+            Item::Assistant {
+                blocks: vec![serde_json::json!({
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "bash",
+                    "input": {"command": "curl -H 'x: ab\"cd-1234-efgh'"}
+                })],
+                model: None,
+            },
+        );
+        let later = Masker::empty().with_value("VENDOR_KEY", "ab\"cd-1234-efgh");
+        for format in [Format::Markdown, Format::Html] {
+            let (text, _) = export(dir.path(), &log.session_id, format, &later).unwrap();
+            assert!(!text.contains("1234-efgh"), "{format:?}: {text}");
+            assert!(text.contains("«masked:VENDOR_KEY»"), "{format:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn content_with_four_backticks_stays_inside_its_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = one_item(
+            dir.path(),
+            Item::ToolResults {
+                results: vec![ToolResultItem {
+                    tool_use_id: "t1".into(),
+                    content: "before\n````\nafter".into(),
+                    is_error: false,
+                }],
+            },
+        );
+        let (md, _) = export(
+            dir.path(),
+            &log.session_id,
+            Format::Markdown,
+            &Masker::empty(),
+        )
+        .unwrap();
+        assert!(
+            md.contains("**t1**\n\n`````\nbefore\n````\nafter\n`````\n"),
+            "{md}"
+        );
     }
 
     #[test]
