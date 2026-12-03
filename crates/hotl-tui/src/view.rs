@@ -7,6 +7,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use hotl_theme::text::{expand_tabs, expand_tabs_from, TAB_STOP};
 use hotl_theme::{Density, Palette};
 use hotl_types::ContextKind;
 use ratatui::prelude::*;
@@ -789,7 +790,8 @@ fn item_visual_lines<'a>(
     let (spine, content) = item_block(item, p, thinking_expanded, inner, band_keys);
     let mut out = Vec::new();
     for (cl, full) in &content {
-        for wl in wrap::line(cl, if *full { inner } else { inner.min(measure) }) {
+        let cl = untab(cl);
+        for wl in wrap::line(&cl, if *full { inner } else { inner.min(measure) }) {
             let first = out.is_empty();
             out.push(spine.wrap(wl, gutter, first));
         }
@@ -798,6 +800,28 @@ fn item_visual_lines<'a>(
         out.push(spine.wrap(Line::raw(""), gutter, true));
     }
     out
+}
+
+fn untab<'a, 'b>(line: &'b Line<'a>) -> std::borrow::Cow<'b, Line<'a>> {
+    if !line.spans.iter().any(|s| s.content.contains('\t')) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let mut col = 0usize;
+    let spans = line
+        .spans
+        .iter()
+        .map(|span| {
+            Span::styled(
+                expand_tabs_from(&span.content, TAB_STOP, &mut col).into_owned(),
+                span.style,
+            )
+        })
+        .collect();
+    std::borrow::Cow::Owned(Line {
+        spans,
+        style: line.style,
+        alignment: line.alignment,
+    })
 }
 
 /// Content rows tagged with whether they keep the full width (`true`: cards,
@@ -829,6 +853,8 @@ fn assistant_lines<'a>(text: &str, p: &Palette) -> Tagged<'a> {
 /// carried across lines, which is what lets the incremental render re-enter
 /// mid-text.
 fn assistant_line<'a>(raw: &str, in_fence: &mut bool, p: &Palette) -> (Line<'a>, bool) {
+    let expanded = expand_tabs(raw, TAB_STOP);
+    let raw: &str = &expanded;
     let lead = raw.trim_start();
     // ``` toggles a code fence; the fence line itself renders as a quiet
     // divider rather than literal backticks shouting on screen.
@@ -1128,7 +1154,7 @@ fn item_block<'a>(
             lines.extend(
                 all[hidden..]
                     .iter()
-                    .map(|l| Line::styled((*l).to_string(), dim)),
+                    .map(|l| Line::styled(expand_tabs(l, TAB_STOP).into_owned(), dim)),
             );
             if *running && output.is_empty() {
                 lines.push(Line::styled("running…".to_string(), dim.italic()));
@@ -1273,7 +1299,10 @@ fn item_block<'a>(
             // between one and three rows per frame.
             if running && !agent {
                 if let Some(pr) = progress.as_ref().filter(|pr| !pr.tail.is_empty()) {
-                    let clipped: String = pr.tail.chars().take(inner).collect();
+                    let clipped: String = expand_tabs(&pr.tail, TAB_STOP)
+                        .chars()
+                        .take(inner)
+                        .collect();
                     rows.push(Line::styled(clipped, Style::new().fg(p.faint)));
                 }
             }
@@ -2347,7 +2376,10 @@ fn render_agent_stream(
     if !child_text.is_empty() {
         content.push(Line::raw(""));
         for line in child_text.lines() {
-            content.push(Line::styled(line.to_string(), Style::new().fg(p.muted)));
+            content.push(Line::styled(
+                expand_tabs(line, TAB_STOP).into_owned(),
+                Style::new().fg(p.muted),
+            ));
         }
     }
     let gutter = state.density.gutter();
@@ -2361,7 +2393,8 @@ fn render_agent_stream(
     };
     let mut rows: Vec<Line> = Vec::new();
     for cl in &content {
-        for wl in wrap::line(cl, inner) {
+        let cl = untab(cl);
+        for wl in wrap::line(&cl, inner) {
             let first = rows.is_empty();
             rows.push(spine.wrap(wl, gutter, first));
         }
@@ -2671,7 +2704,9 @@ fn input_rows(text: &str, cursor: (usize, usize), width: usize) -> (Vec<String>,
             if r == cursor.0 && cursor.1 >= a && (cursor.1 < b || i == last) {
                 at = (out.len(), wrap::columns(line, a, cursor.1));
             }
-            out.push(wrap::slice(line, a, b));
+            out.push(
+                wrap::slice(line, a, b).replace('\t', &" ".repeat(hotl_theme::text::TAB_STOP)),
+            );
         }
         // A cursor one past a brim-full row belongs at the start of the next
         // one, not a column beyond the border.
@@ -2989,7 +3024,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
                 DiffOp::Trailer => ("  ", Style::new().fg(p.faint).dim()),
             };
             body.push((
-                Line::styled(format!("{prefix}{}", l.text), style),
+                Line::styled(format!("{prefix}{}", expand_tabs(&l.text, TAB_STOP)), style),
                 Fold::Clip,
             ));
         }
@@ -7743,6 +7778,77 @@ mod tests {
         }
         let rows = shell_rows("out\n", Some(ShellEnd::Exited(0)));
         assert!(!rows.contains("[exit"), "{rows}");
+    }
+
+    #[test]
+    fn tab_indented_code_keeps_its_indent() {
+        let mut s = State::new(true, "m".into());
+        s.transcript.push(TranscriptItem::Assistant {
+            text: "```go\nfunc main() {\n\tfmt.Println(1)\n}\n```\n\tbare tab code".into(),
+        });
+        let rows = draw(&s);
+        let func = rows.iter().find(|r| r.contains("func main")).unwrap();
+        let call = rows.iter().find(|r| r.contains("fmt.Println")).unwrap();
+        assert_eq!(
+            call.find("fmt").unwrap(),
+            func.find("func").unwrap() + 4,
+            "{func:?} / {call:?}"
+        );
+        let bare = rows.iter().find(|r| r.contains("bare tab code")).unwrap();
+        assert!(bare.contains("    bare tab code"), "{bare:?}");
+    }
+
+    #[test]
+    fn a_diff_row_keeps_tab_indent_after_its_sign() {
+        let mut s = ask_with_diff(0);
+        if let Phase::WaitingAsk { diff, .. } = &mut s.phase {
+            diff.push(crate::app::DiffLine {
+                op: DiffOp::Add,
+                text: "\treturn x".into(),
+            });
+            diff.push(crate::app::DiffLine {
+                op: DiffOp::Del,
+                text: "ab\tc".into(),
+            });
+        }
+        let all = draw(&s).join("\n");
+        assert!(all.contains("+     return x"), "{all}");
+        assert!(all.contains("- ab  c"), "{all}");
+    }
+
+    #[test]
+    fn a_tab_in_a_prompt_or_a_notice_is_drawn_as_spaces() {
+        let mut s = State::new(true, "m".into());
+        s.transcript.push(TranscriptItem::User {
+            text: "ab\tcd".into(),
+        });
+        s.transcript.push(TranscriptItem::Notice {
+            text: "x\t**y**\tz".into(),
+        });
+        let all = draw(&s).join("\n");
+        assert!(all.contains("ab  cd"), "{all}");
+        assert!(all.contains("x   **y**   z"), "{all}");
+    }
+
+    #[test]
+    fn shell_output_keeps_tab_columns() {
+        let rows = shell_rows(
+            "a\tb\nabcde\tf\n",
+            Some(hotl_tools::user_shell::ShellEnd::Exited(0)),
+        );
+        assert!(rows.contains("a   b"), "{rows}");
+        assert!(rows.contains("abcde   f"), "{rows}");
+    }
+
+    #[test]
+    fn a_tab_in_the_composer_moves_the_cursor_four_columns() {
+        let mut s = State::new(true, "m".into());
+        s.editor.set_text("\tx");
+        s.editor.cursor_to((0, 1));
+        assert_eq!(draw_cursor(&s).0, TEXT_COL + 4);
+        let body = input_body(&draw(&s));
+        assert_eq!(body, vec!["    x".to_string()], "{body:?}");
+        assert_eq!(s.editor.text(), "\tx");
     }
 
     #[cfg(unix)]

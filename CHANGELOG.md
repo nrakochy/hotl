@@ -31,6 +31,10 @@ semver promise of their own.
   answer taller than the screen can be reached, and a run of folded tool
   cards no longer costs a keypress per hidden card. `PageUp`/`PageDown` move
   a screen less one row. A sub-agent's stream scrolls the same way.
+- Tabs are drawn. They used to vanish, so tab-indented code, Makefiles,
+  `!` output and the diff in a permission ask lost their indent. The
+  transcript now draws a tab as spaces up to the next multiple of 4 columns.
+  A tab in the draft is still sent as a tab and is drawn 4 columns wide.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

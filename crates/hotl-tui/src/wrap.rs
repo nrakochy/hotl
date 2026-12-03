@@ -35,7 +35,7 @@ pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
         // (char, byte) of the first char that does NOT fit, if any.
         let mut overflow = None;
         for (b, c) in text[row_byte..].char_indices() {
-            let w = c.width().unwrap_or(0);
+            let w = cell_width(c);
             if used + w > width {
                 overflow = Some((i, row_byte + b));
                 break;
@@ -77,8 +77,16 @@ pub fn columns(text: &str, a: usize, b: usize) -> usize {
     text.chars()
         .skip(a)
         .take(b.saturating_sub(a))
-        .map(|c| c.width().unwrap_or(0))
+        .map(cell_width)
         .sum()
+}
+
+pub fn cell_width(c: char) -> usize {
+    if c == '\t' {
+        hotl_theme::text::TAB_STOP
+    } else {
+        c.width().unwrap_or(0)
+    }
 }
 
 /// The chars of `text` in `[a, b)`.
