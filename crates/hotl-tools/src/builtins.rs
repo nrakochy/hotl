@@ -1945,7 +1945,8 @@ impl Tool for BashTool {
         "Run a shell command (`sh -c`, POSIX). Default timeout 120s (`timeout_ms` overrides, max 600s); \
          the whole process group is killed on timeout or cancel. stdout and stderr share one pipe, \
          so output arrives in the order the command actually wrote it (as a terminal shows it) and \
-         the two are not distinguishable. Truncated at 50KB. A failure ends with a structured \
+         the two are not distinguishable. Output over 50KB keeps its first 10KB and last 40KB. \
+         On timeout or cancel the output so far is returned. A failure ends with a structured \
          trailer: `[exit N]` or `[killed by SIGNAME]`. \
          Prefer the dedicated `read`, `grep`, and `glob` tools over `cat`/`grep`/`find`/`ls` \
          for reading and searching — they are faster and their output is budgeted. Use bash \
@@ -2882,6 +2883,19 @@ mod tests {
         assert_eq!(class, ProtectedClass::ExecuteLater);
         assert!(summary.contains("(background)"), "{summary}");
         assert!(why.contains("outlives this session"), "{why}");
+    }
+
+    #[test]
+    fn bash_description_says_which_part_of_long_output_is_kept() {
+        let desc = BashTool::default().description().to_string();
+        assert!(
+            desc.contains(
+                "Output over 50KB keeps its first 10KB and last 40KB. On timeout or cancel the \
+                 output so far is returned."
+            ),
+            "{desc}"
+        );
+        assert!(!desc.contains("Truncated at 50KB"), "{desc}");
     }
 
     #[test]
