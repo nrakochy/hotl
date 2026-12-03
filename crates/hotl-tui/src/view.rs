@@ -349,7 +349,7 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
             secs,
             calls,
             finished_at,
-        } => (10u8, secs, calls, finished_at).hash(&mut h),
+        } => (14u8, secs, calls, finished_at).hash(&mut h),
     }
     h.finish()
 }
@@ -2690,7 +2690,11 @@ fn fit_strip(
         let mut out: Vec<anim::Segment> = Vec::new();
         let mut used = 0usize;
         for mut seg in segs {
-            let sep = if out.is_empty() { 0 } else { " · ".len() };
+            let sep = if out.is_empty() {
+                0
+            } else {
+                " · ".chars().count()
+            };
             if used + sep >= want.len() {
                 break;
             }
@@ -5185,6 +5189,85 @@ mod tests {
         // Wide enough for everything: nothing is touched.
         let (kept, _) = fit_strip(segs(), Vec::new(), 0, 40);
         assert_eq!(anim::join(&kept), "bash · 3s · 2/4");
+    }
+
+    #[test]
+    fn a_shortened_strip_keeps_its_last_character_and_ellipsis() {
+        let segs = vec![
+            anim::Segment::rank("aaaa", anim::KEEP),
+            anim::Segment::rank("bbbb", anim::KEEP),
+            anim::Segment::rank("cccccccccc", anim::KEEP),
+        ];
+        let width = 14;
+        let room = width - 1;
+        let (kept, _) = fit_strip(segs, Vec::new(), 0, width);
+        let joined = anim::join(&kept);
+        assert!(joined.ends_with('…'), "{joined:?}");
+        assert_eq!(joined.chars().count(), room, "{joined:?}");
+        assert_eq!(joined, "aaaa · bbbb …");
+    }
+
+    #[test]
+    fn every_transcript_variant_has_its_own_fingerprint_byte() {
+        let items = vec![
+            TranscriptItem::User { text: "".into() },
+            TranscriptItem::Steer {
+                text: "".into(),
+                queued: false,
+            },
+            TranscriptItem::Shell {
+                command: String::new(),
+                output: String::new(),
+                end: None,
+                running: false,
+            },
+            TranscriptItem::Assistant { text: "".into() },
+            TranscriptItem::Thinking { text: "".into() },
+            TranscriptItem::Tool {
+                id: String::new(),
+                name: String::new(),
+                summary: String::new(),
+                status: ToolStatus::Running,
+                ticks: 0,
+                calls: Vec::new(),
+                children: Vec::new(),
+                child_text: String::new(),
+                progress: None,
+            },
+            TranscriptItem::Notice { text: "".into() },
+            TranscriptItem::Aside {
+                question: String::new(),
+                text: "".into(),
+            },
+            TranscriptItem::Error { text: "".into() },
+            TranscriptItem::Report(crate::app::ContextReport {
+                model: String::new(),
+                window: 0,
+                reported: None,
+                estimated: 0,
+                rows: Vec::new(),
+                free: 0,
+            }),
+            TranscriptItem::WorkflowsReport(Vec::new()),
+            TranscriptItem::JobsReport(Vec::new()),
+            TranscriptItem::ChildrenReport(Vec::new()),
+            TranscriptItem::Plan(crate::app::PresentedPlan {
+                summary: String::new(),
+                steps: Vec::new(),
+                path: None,
+                live: false,
+            }),
+            TranscriptItem::TurnSummary {
+                secs: 0,
+                calls: 0,
+                finished_at: None,
+            },
+        ];
+        let prints: std::collections::HashSet<u64> = items
+            .iter()
+            .map(|i| item_fingerprint(i, false, false))
+            .collect();
+        assert_eq!(prints.len(), items.len());
     }
 
     /// A blocked segment never folds and never drops, and keeps its tone
