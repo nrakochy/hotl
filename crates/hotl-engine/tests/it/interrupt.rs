@@ -429,9 +429,13 @@ async fn esc_while_the_fold_entry_is_being_written_keeps_log_and_head_in_step() 
     s.pause_acks
         .store(true, std::sync::atomic::Ordering::SeqCst);
     open.notify_one();
-    while compaction_entries(&s.log_path) == 0 {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while compaction_entries(&s.log_path) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fold entry never reached the log");
     s.handle.interrupt();
     s.pause_acks
         .store(false, std::sync::atomic::Ordering::SeqCst);
