@@ -23,6 +23,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
@@ -691,17 +692,21 @@ impl SseAssembler for Assembler {
     }
 }
 
+fn to_bytes(body: &Value) -> Bytes {
+    Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
+}
+
 async fn send_attempt(
     client: &reqwest::Client,
     url: &str,
     api_key: Option<&str>,
-    body: &Value,
+    body: &Bytes,
     attempt: u32,
 ) -> Attempt {
     let mut builder = client
         .post(url)
         .header("content-type", "application/json")
-        .json(body);
+        .body(body.clone());
     if let Some(key) = api_key {
         builder = builder.bearer_auth(key);
     }
@@ -736,7 +741,9 @@ impl Provider for OpenAiCompatProvider {
         let explicit = self.wants_explicit(&req);
         let reasoning_rejected = Arc::clone(&self.reasoning_rejected);
         let mut reasoning = !reasoning_rejected.load(Ordering::Relaxed);
-        let mut body = Self::body_with(&req, legacy, explicit, reasoning);
+        let rendered = Self::body_with(&req, legacy, explicit, reasoning);
+        let mut sends = sends_reasoning(&rendered);
+        let mut body = to_bytes(&rendered);
         let rejected = Arc::clone(&self.breakpoints_rejected);
 
         Box::pin(async_stream::stream! {
@@ -819,12 +826,12 @@ impl Provider for OpenAiCompatProvider {
                     Attempt::Fail(e) if !legacy && rejects_max_completion_tokens(&e) => {
                         // A capability probe, not a failure: no retry slot.
                         legacy = true;
-                        body = Self::body_with(
+                        body = to_bytes(&Self::body_with(
                             &req,
                             true,
                             explicit && !rejected.load(Ordering::Relaxed),
                             reasoning,
-                        );
+                        ));
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -846,7 +853,7 @@ impl Provider for OpenAiCompatProvider {
                         // A capability probe, not a failure: no retry slot,
                         // latched per provider.
                         rejected.store(true, Ordering::Relaxed);
-                        body = Self::body_with(&req, legacy, false, reasoning);
+                        body = to_bytes(&Self::body_with(&req, legacy, false, reasoning));
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -859,16 +866,17 @@ impl Provider for OpenAiCompatProvider {
                         });
                     }
                     Attempt::Fail(e)
-                        if reasoning && sends_reasoning(&body) && rejects_reasoning(&e) =>
+                        if reasoning && sends && rejects_reasoning(&e) =>
                     {
                         reasoning = false;
                         reasoning_rejected.store(true, Ordering::Relaxed);
-                        body = Self::body_with(
+                        sends = false;
+                        body = to_bytes(&Self::body_with(
                             &req,
                             legacy,
                             explicit && !rejected.load(Ordering::Relaxed),
                             false,
-                        );
+                        ));
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -2503,6 +2511,42 @@ mod tests {
                  UPDATE_WIRE_GOLDEN=1 cargo nextest run -p {} request_bytes_match_the_pinned_files",
                 env!("CARGO_PKG_NAME")
             );
+        }
+
+        #[tokio::test]
+        async fn a_retry_resends_the_same_bytes() {
+            const RETRY_500: &str = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
+            let req = pinned_requests()
+                .into_iter()
+                .find(|(name, _)| *name == "tool-call-and-result")
+                .map(|(_, req)| req)
+                .expect("the pinned case exists");
+            let pinned = render(&req);
+            let seen = Arc::new(StdMutex::new(Vec::new()));
+            let base = hotl_provider_http::test_support::tcp_double(
+                vec![RETRY_500, SSE_OK],
+                hotl_provider_http::test_support::Record::Body,
+                seen.clone(),
+            )
+            .await;
+            let p = OpenAiCompatProvider::new(
+                base,
+                Arc::new(hotl_provider::key::StaticKey(Some("k".into()))),
+            );
+            let events: Vec<_> = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                p.stream(req).collect::<Vec<_>>(),
+            )
+            .await
+            .expect("the stream ends");
+            assert!(
+                events.iter().all(Result::is_ok),
+                "the retry succeeded: {events:?}"
+            );
+            let bodies = seen.lock().unwrap().clone();
+            assert_eq!(bodies.len(), 2, "one 500, one retry");
+            assert_eq!(bodies[0], bodies[1], "the retry sent the same bytes");
+            assert_eq!(bodies[0], pinned, "the bytes are the pinned rendering");
         }
     }
 }

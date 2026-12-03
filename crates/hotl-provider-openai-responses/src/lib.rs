@@ -23,6 +23,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
@@ -800,17 +801,21 @@ impl OpenAiResponsesProvider {
     }
 }
 
+fn to_bytes(body: &Value) -> Bytes {
+    Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
+}
+
 async fn send_attempt(
     client: &reqwest::Client,
     url: &str,
     api_key: Option<&str>,
-    body: &Value,
+    body: &Bytes,
     attempt: u32,
 ) -> Attempt {
     let mut builder = client
         .post(url)
         .header("content-type", "application/json")
-        .json(body);
+        .body(body.clone());
     if let Some(key) = api_key {
         builder = builder.bearer_auth(key);
     }
@@ -845,7 +850,7 @@ impl Provider for OpenAiResponsesProvider {
         let headers_timeout = self.headers_timeout;
         let stream_idle_timeout = self.stream_idle_timeout;
         let explicit = self.wants_explicit(&req);
-        let mut body = body_for(&req, explicit);
+        let mut body = to_bytes(&body_for(&req, explicit));
         let rejected = Arc::clone(&self.breakpoints_rejected);
 
         Box::pin(async_stream::stream! {
@@ -933,7 +938,7 @@ impl Provider for OpenAiResponsesProvider {
                         // A capability probe, not a failure: no retry slot,
                         // latched per provider.
                         rejected.store(true, Ordering::Relaxed);
-                        body = body_for(&req, false);
+                        body = to_bytes(&body_for(&req, false));
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -2492,6 +2497,42 @@ mod tests {
                     "adding two items changed the bytes of the first {n}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn a_retry_resends_the_same_bytes() {
+            const RETRY_500: &str = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
+            let req = pinned_requests()
+                .into_iter()
+                .find(|(name, _)| *name == "tool-call-and-result")
+                .map(|(_, req)| req)
+                .expect("the pinned case exists");
+            let pinned = render(&req);
+            let seen = Arc::new(StdMutex::new(Vec::new()));
+            let base = hotl_provider_http::test_support::tcp_double(
+                vec![RETRY_500, SSE_OK],
+                hotl_provider_http::test_support::Record::Body,
+                seen.clone(),
+            )
+            .await;
+            let p = OpenAiResponsesProvider::new(
+                base,
+                Arc::new(hotl_provider::key::StaticKey(Some("k".into()))),
+            );
+            let events: Vec<_> = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                p.stream(req).collect::<Vec<_>>(),
+            )
+            .await
+            .expect("the stream ends");
+            assert!(
+                events.iter().all(Result::is_ok),
+                "the retry succeeded: {events:?}"
+            );
+            let bodies = seen.lock().unwrap().clone();
+            assert_eq!(bodies.len(), 2, "one 500, one retry");
+            assert_eq!(bodies[0], bodies[1], "the retry sent the same bytes");
+            assert_eq!(bodies[0], pinned, "the bytes are the pinned rendering");
         }
     }
 }

@@ -1128,6 +1128,7 @@ name = "hotl-provider-anthropic"
 version = "0.36.0"
 dependencies = [
  "async-stream",
+ "bytes",
  "futures-util",
  "hotl-provider",
  "hotl-provider-http",
@@ -1152,6 +1153,7 @@ name = "hotl-provider-openai"
 version = "0.36.0"
 dependencies = [
  "async-stream",
+ "bytes",
  "futures-util",
  "hotl-provider",
  "hotl-provider-http",
@@ -1166,6 +1168,7 @@ name = "hotl-provider-openai-responses"
 version = "0.36.0"
 dependencies = [
  "async-stream",
+ "bytes",
  "futures-util",
  "hotl-provider",
  "hotl-provider-http",

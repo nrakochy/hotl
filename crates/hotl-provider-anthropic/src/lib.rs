@@ -15,6 +15,7 @@ mod sse;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
@@ -877,7 +878,7 @@ async fn send_attempt(
     client: &reqwest::Client,
     url: &str,
     api_key: &str,
-    body: &[u8],
+    body: &Bytes,
     attempt: u32,
 ) -> Attempt {
     let sent = client
@@ -887,7 +888,7 @@ async fn send_attempt(
         .header("content-type", "application/json")
         // Pre-serialized once per request (`WireBody`); a retry re-sends the
         // same bytes instead of re-serializing the whole session.
-        .body(body.to_vec())
+        .body(body.clone())
         .send()
         .await;
     match sent {
@@ -942,8 +943,10 @@ impl Provider for AnthropicProvider {
         let mut with_format = req.output_format.is_some()
             && hotl_provider::catalog::supports_structured_output(&req.model)
             && !format_rejected.load(Ordering::Relaxed);
-        let mut body = serde_json::to_vec(&WireBody::with_format(&req, with_format))
-            .expect("a request body always serializes");
+        let mut body = Bytes::from(
+            serde_json::to_vec(&WireBody::with_format(&req, with_format))
+                .expect("a request body always serializes"),
+        );
         let source = self.key_source.clone();
         let api_url = self.api_url.clone();
         let no_credential = self.no_credential;
@@ -1031,8 +1034,10 @@ impl Provider for AnthropicProvider {
                     Attempt::Fail(e) if with_format && rejects_output_format(&e) => {
                         with_format = false;
                         format_rejected.store(true, Ordering::Relaxed);
-                        body = serde_json::to_vec(&WireBody::with_format(&req, false))
-                            .expect("a request body always serializes");
+                        body = Bytes::from(
+                            serde_json::to_vec(&WireBody::with_format(&req, false))
+                                .expect("a request body always serializes"),
+                        );
                         let status = match &e {
                             ProviderError::Http { status, .. } => Some(*status),
                             _ => None,
