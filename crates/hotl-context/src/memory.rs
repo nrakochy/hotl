@@ -352,7 +352,14 @@ mod tests {
                 let start = start.clone();
                 std::thread::spawn(move || {
                     start.wait();
-                    append(&mem, "abc", &format!("note {i}"), "2026-12-03").map(|_| ())
+                    append_waiting(
+                        &mem,
+                        "abc",
+                        &format!("note {i}"),
+                        "2026-12-03",
+                        Duration::from_secs(60),
+                    )
+                    .map(|_| ())
                 })
             })
             .collect();
