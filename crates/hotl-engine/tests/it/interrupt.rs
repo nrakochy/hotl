@@ -508,6 +508,7 @@ struct FoldSession {
     handle: SessionHandle,
     log_path: std::path::PathBuf,
     pause_acks: Arc<std::sync::atomic::AtomicBool>,
+    fault: Box<dyn Fn(hotl_store::WriteFault) + Send + Sync>,
     _dir: tempfile::TempDir,
 }
 
@@ -533,6 +534,7 @@ fn fold_session(
     }
     let log_path = log.path().to_path_buf();
     let pause_acks = log.pause_ack_handle();
+    let fault = Box::new(log.fault_injector());
     let handle = spawn_session(SessionDeps {
         concurrency: Default::default(),
         provider,
@@ -555,6 +557,7 @@ fn fold_session(
         handle,
         log_path,
         pause_acks,
+        fault,
         _dir: dir,
     }
 }
@@ -629,6 +632,41 @@ async fn esc_while_the_fold_entry_is_being_written_keeps_log_and_head_in_step() 
     assert_eq!(outcome, Outcome::Cancelled);
     assert_eq!(compaction_entries(&s.log_path), 1);
     assert_eq!(replayed_items(&s), live_items(&s));
+}
+
+#[tokio::test]
+async fn a_fold_that_cannot_be_saved_still_counts_its_summary() {
+    let open = Arc::new(tokio::sync::Notify::new());
+    let mut digest = ScriptedProvider::text_reply("GOAL: keep going");
+    if let Some(Ok(StreamEvent::Completed { usage, .. })) = digest.last_mut() {
+        usage.input_tokens = 4_321;
+    }
+    let provider = Arc::new(GatedDigest {
+        main: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "must never be reached",
+        )])),
+        digest: Arc::new(ScriptedProvider::new(vec![digest])),
+        open: Arc::clone(&open),
+    });
+    let mut s = fold_session(provider, None);
+    s.handle.prompt("third".into()).await;
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::Compacting { .. }
+    ) {}
+    (s.fault)(hotl_store::WriteFault::FailBeforeWrite);
+    open.notify_one();
+    let (outcome, usage) = loop {
+        if let EngineEvent::TurnDone { outcome, usage, .. } = next_fold_event(&mut s).await {
+            break (outcome, usage);
+        }
+    };
+    assert!(
+        matches!(&outcome, Outcome::Error { message } if message.contains("sealed")),
+        "{outcome:?}"
+    );
+    assert_eq!(usage.input_tokens, 4_321, "{usage:?}");
+    assert_eq!(compaction_entries(&s.log_path), 0);
 }
 
 #[tokio::test]

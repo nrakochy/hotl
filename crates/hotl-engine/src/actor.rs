@@ -55,12 +55,12 @@ const FOLD_STOPPED: &str = "compaction stopped";
 #[derive(Debug)]
 enum FoldError {
     Stopped(TokenUsage),
-    Failed(String),
+    Failed(String, TokenUsage),
 }
 
 impl From<&str> for FoldError {
     fn from(reason: &str) -> Self {
-        Self::Failed(reason.to_owned())
+        Self::Failed(reason.to_owned(), TokenUsage::default())
     }
 }
 /// The goal evaluator's output is two short lines; the bound is generous.
@@ -2331,7 +2331,8 @@ async fn fold_now(
                 })
                 .await;
         }
-        Err(FoldError::Failed(reason)) => {
+        Err(FoldError::Failed(reason, spent)) => {
+            *carry_usage += spent;
             let _ = events.send(EngineEvent::FoldSkipped { reason }).await;
         }
     }
@@ -3106,7 +3107,10 @@ async fn try_compact(
             *folded += spent;
             Some(Outcome::Cancelled)
         }
-        Err(FoldError::Failed(message)) => Some(Outcome::Error { message }),
+        Err(FoldError::Failed(message, spent)) => {
+            *folded += spent;
+            Some(Outcome::Error { message })
+        }
     }
 }
 
@@ -3997,7 +4001,10 @@ async fn compact(
         focus: focus.map(str::to_owned),
     };
     if !shared.append(log, pipeline, head, payload).await {
-        return Err("session log is sealed".into());
+        return Err(FoldError::Failed(
+            "session log is sealed".into(),
+            fold_usage,
+        ));
     }
     head.last_fold = head.leaf.clone();
     head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
