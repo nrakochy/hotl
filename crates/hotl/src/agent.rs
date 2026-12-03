@@ -2706,9 +2706,10 @@ fn spawn_session_inner(
             cmd_tx.downgrade(),
         ))));
         registry.register(Box::new(crate::children_tools::SendTool));
-        registry.register(Box::new(crate::children_tools::ResumeTool::new(Some(
-            cmd_tx.downgrade(),
-        ))));
+        registry.register(Box::new(
+            crate::children_tools::ResumeTool::new(Some(cmd_tx.downgrade()))
+                .under_parent_permit(nested),
+        ));
         // The workflow runner (0044) drives the same child builder; its
         // agents never see it either (`Registry::filtered`), and neither does
         // any child (D9: a batch runner under a batch runner is fan-out

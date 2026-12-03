@@ -282,6 +282,10 @@ semver promise of their own.
 - A sub-agent that was stopped mid-turn and then resumed returns the answer
   of its new turn. Before, `resume` could return the stopped turn's
   "cancelled" result at once and leave the new answer unread.
+- A sub-agent that can edit files can now resume its own sub-agent that can
+  edit files. Before, that `resume` waited forever for the lock its parent
+  already held. A `resume` still waiting for that lock stops when the turn
+  is cancelled and leaves the sub-agent parked.
 - `hotl export` masks each secret before it escapes the text, so a secret
   holding `&`, `<`, `>` or a quote is masked in the HTML page and inside a
   tool call's JSON too. Each Markdown code fence is one backtick longer than

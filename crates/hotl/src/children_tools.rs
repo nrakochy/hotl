@@ -239,11 +239,20 @@ impl Tool for SendTool {
 /// context intact (D7).
 pub struct ResumeTool {
     notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>,
+    under_parent_permit: bool,
 }
 
 impl ResumeTool {
     pub fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
-        Self { notify }
+        Self {
+            notify,
+            under_parent_permit: false,
+        }
+    }
+
+    pub fn under_parent_permit(mut self, nested: bool) -> Self {
+        self.under_parent_permit = nested;
+        self
     }
 
     async fn run_impl(&self, input: Value, cancel: CancellationToken) -> ToolOutcome {
@@ -316,9 +325,18 @@ impl ResumeTool {
         }
         // A foreground resume of a child that can write serializes against
         // other shared-tree children, as its first run did.
-        let _guard = match read_only {
+        let _guard = match read_only || self.under_parent_permit {
             true => None,
-            false => Some(crate::spawn::mutating_child_lock().lock().await),
+            false => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return ToolOutcome::err(format!(
+                        "the resume was cancelled before sub-agent {id} started; it is still \
+                         parked."
+                    ))
+                }
+                guard = crate::spawn::mutating_child_lock().lock() => Some(guard),
+            },
         };
         let (reply, rx) = tokio::sync::oneshot::channel();
         if tx
@@ -953,5 +971,85 @@ mod tests {
         .expect("the resume returns");
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("second answer"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn a_child_can_resume_its_own_mutating_child_at_depth_two() {
+        let builder = Arc::new(TypedChild::new(vec![
+            reports("completed", "first answer"),
+            reports("completed", "second answer"),
+        ]));
+        let spawn = typed_tool(builder, tempfile::tempdir().unwrap().keep())
+            .with_prefix_stagger(Duration::ZERO)
+            .under_parent_permit(true);
+        let reg = Arc::new(Children::default());
+        let _parent_holds_the_tree = crate::spawn::mutating_child_lock().lock().await;
+        let out = tokio::time::timeout(Duration::from_secs(5), async {
+            let first = in_session(
+                &reg,
+                spawn.run(
+                    json!({"agent_type": "general-purpose", "task": "edit"}),
+                    CancellationToken::new(),
+                ),
+            )
+            .await;
+            assert!(!first.is_error, "{}", first.content);
+            let id = reg.list()[0].id.clone();
+            in_session(
+                &reg,
+                ResumeTool::new(None).under_parent_permit(true).run(
+                    json!({"child": id, "text": "again"}),
+                    CancellationToken::new(),
+                ),
+            )
+            .await
+        })
+        .await
+        .expect("a nested resume must not wait on the lock its parent holds");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("second answer"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn a_resume_waiting_for_the_tree_lock_stops_when_its_turn_is_cancelled() {
+        let builder = Arc::new(TypedChild::new(vec![
+            reports("completed", "first answer"),
+            reports("completed", "second answer"),
+        ]));
+        let spawn = typed_tool(builder, tempfile::tempdir().unwrap().keep())
+            .with_prefix_stagger(Duration::ZERO);
+        let reg = Arc::new(Children::default());
+        let first = in_session(
+            &reg,
+            spawn.run(
+                json!({"agent_type": "general-purpose", "task": "edit"}),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+        assert!(!first.is_error, "{}", first.content);
+        let id = reg.list()[0].id.clone();
+        let _other_child_holds_the_tree = crate::spawn::mutating_child_lock().lock().await;
+        let cancel = CancellationToken::new();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopper.cancel();
+        });
+        let out = tokio::time::timeout(
+            Duration::from_secs(5),
+            in_session(
+                &reg,
+                ResumeTool::new(None).run(json!({"child": id, "text": "again"}), cancel),
+            ),
+        )
+        .await
+        .expect("a cancelled resume stops waiting for the lock");
+        assert!(out.is_error);
+        assert!(out.content.contains("still parked"), "{}", out.content);
+        assert!(matches!(
+            reg.record(&id).unwrap().state,
+            ChildState::Done { .. }
+        ));
     }
 }
