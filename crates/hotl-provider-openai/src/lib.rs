@@ -2220,6 +2220,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_auth_refresh_does_not_consume_a_retry_slot() {
+        const RETRY_429: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 5\r\nconnection: close\r\n\r\nslow!";
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double(vec![AUTH_401, RETRY_429, SSE_OK], seen.clone()).await;
+        let p = OpenAiCompatProvider::new(base, Arc::new(FlippingKey(StdMutex::new(1))));
+        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
+        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        let attempts: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::Retrying {
+                    attempt, reason, ..
+                }) if reason.starts_with("HTTP") => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(attempts, vec![1]);
+        let refresh = events
+            .iter()
+            .find_map(|e| match e {
+                Ok(StreamEvent::Retrying {
+                    reason,
+                    delay_ms,
+                    status,
+                    ..
+                }) if reason.starts_with("auth") => Some((*delay_ms, *status)),
+                _ => None,
+            })
+            .expect("the refresh announced itself");
+        assert_eq!(refresh, (0, None));
+    }
+
+    #[tokio::test]
+    async fn a_500_reports_the_jittered_delay_it_sleeps() {
+        const RETRY_500: &str = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double(vec![RETRY_500, SSE_OK], seen.clone()).await;
+        let p = OpenAiCompatProvider::new(
+            base,
+            Arc::new(hotl_provider::key::StaticKey(Some("k".into()))),
+        );
+        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
+        let (delay_ms, status) = events
+            .iter()
+            .find_map(|e| match e {
+                Ok(StreamEvent::Retrying {
+                    delay_ms, status, ..
+                }) => Some((*delay_ms, *status)),
+                _ => None,
+            })
+            .expect("the 500 was retried");
+        assert_eq!(status, Some(500));
+        assert!(
+            (500..=1000).contains(&delay_ms),
+            "full jitter of a 1s base: {delay_ms}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_400_is_not_retried() {
+        const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nbad request";
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double(vec![BAD_REQUEST], seen.clone()).await;
+        let p = OpenAiCompatProvider::new(
+            base,
+            Arc::new(hotl_provider::key::StaticKey(Some("k".into()))),
+        );
+        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
+        assert!(matches!(
+            events.last(),
+            Some(Err(ProviderError::Http { status: 400, .. }))
+        ));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn static_source_auth_401_surfaces_immediately() {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let base = tcp_double(vec![AUTH_401], seen.clone()).await;
