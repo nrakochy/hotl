@@ -628,6 +628,10 @@ impl hotl_provider::Provider for PausedFinish {
 }
 
 fn toggle_session(provider: Arc<dyn hotl_provider::Provider>) -> Session {
+    toggle_session_in(provider, false)
+}
+
+fn toggle_session_in(provider: Arc<dyn hotl_provider::Provider>, plan: bool) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
@@ -636,7 +640,11 @@ fn toggle_session(provider: Arc<dyn hotl_provider::Provider>) -> Session {
         concurrency: Default::default(),
         provider,
         registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default().with_mode(PermissionMode::Ask)),
+        rules: Arc::new(
+            Rules::default()
+                .with_mode(PermissionMode::Ask)
+                .with_plan(plan),
+        ),
         sandbox_enforced: true,
         clock: Arc::new(SystemClock),
         log,
@@ -829,4 +837,72 @@ async fn a_parked_plan_reminder_does_not_start_a_turn() {
         logged.last().is_some_and(is_plan_reminder),
         "the reminder lands at the end of the turn, after the reply: {logged:#?}"
     );
+}
+
+async fn toggles_inside_one_batch(start_in_plan: bool, toggles: [bool; 2]) -> Vec<Item> {
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
+        ScriptedProvider::text_reply("done"),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let mut s = toggle_session_in(provider, start_in_plan);
+    s.handle.prompt("go".into()).await;
+    let reply = until_ask(&mut s).await;
+    for plan in toggles {
+        s.handle.set_plan(plan).await;
+    }
+    let _ = reply.send(AskReply::Allow);
+    until_turn_done(&mut s).await;
+    logged_items(&session_log(&s))
+}
+
+fn reminder_texts(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| is_plan_reminder(i))
+        .filter_map(|i| match i {
+            Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn plan_on_while_on_then_off_inside_one_batch_tells_the_model_it_is_off() {
+    let items = toggles_inside_one_batch(true, [true, false]).await;
+    let said = reminder_texts(&items);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Plan mode is off"), "{said:?}");
+    let call = items.iter().position(calls_a_tool).expect("logged call");
+    assert!(matches!(
+        items.get(call + 1),
+        Some(Item::ToolResults { .. })
+    ));
+    assert!(
+        items.get(call + 2).is_some_and(is_plan_reminder),
+        "{items:#?}"
+    );
+}
+
+#[tokio::test]
+async fn plan_off_while_off_then_on_inside_one_batch_tells_the_model_it_is_on() {
+    let items = toggles_inside_one_batch(false, [false, true]).await;
+    let said = reminder_texts(&items);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Plan mode is on"), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_repeated_plan_toggle_outside_a_batch_adds_no_second_reminder() {
+    let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "one",
+    )]));
+    let mut s = toggle_session(provider);
+    s.handle.set_plan(true).await;
+    s.handle.set_plan(true).await;
+    s.handle.prompt("go".into()).await;
+    until_turn_done(&mut s).await;
+    let said = reminder_texts(&logged_items(&session_log(&s)));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Plan mode is on"), "{said:?}");
 }

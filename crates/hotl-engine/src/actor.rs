@@ -1265,7 +1265,6 @@ pub(crate) async fn run(
     // Steers that arrived while a turn was live (or a tool batch open),
     // waiting for a boundary before they can be appended.
     let mut held_steers: Vec<HeldSteer> = Vec::new();
-    let mut pending_plan_reminder: Option<bool> = None;
     // A notification released at a mid-turn commit boundary that the model
     // may never sample against (the sample it landed behind ended the turn):
     // `TurnFinished` turns it into a `Continue` (0064 D3, 0072 T3).
@@ -1342,6 +1341,7 @@ pub(crate) async fn run(
     shared.meter = meter;
     shared.cancels = cancels;
     let shared = Arc::new(shared);
+    let mut plan_note = PlanNote::new(shared.effective_plan());
     // Usage carried across compaction respawns within one logical turn.
     let mut carry_usage = TokenUsage::default();
     // The misprediction count's twin of `carry_usage` (0050 T5): a compaction
@@ -1393,7 +1393,7 @@ pub(crate) async fn run(
                     &mut head,
                     &mut pipeline,
                     &mut held_steers,
-                    &mut pending_plan_reminder,
+                    &mut plan_note,
                     Boundary::CommitSettled { stage },
                 )
                 .await;
@@ -1728,16 +1728,13 @@ pub(crate) async fn run(
                         EntryPayload::PlanSet { on: plan },
                     )
                     .await;
-                if running || awaiting_tool_results(head.items()) {
-                    pending_plan_reminder = match pending_plan_reminder {
-                        Some(parked) if parked != plan => None,
-                        _ => Some(plan),
-                    };
-                } else {
-                    pending_plan_reminder = None;
-                    let _ = shared
-                        .append(&mut log, &mut pipeline, &mut head, plan_reminder(plan))
-                        .await;
+                plan_note.set(plan);
+                if !running && !awaiting_tool_results(head.items()) {
+                    if let Some(on) = plan_note.take() {
+                        let _ = shared
+                            .append(&mut log, &mut pipeline, &mut head, plan_reminder(on))
+                            .await;
+                    }
                 }
             }
             SessionCmd::SetModel { switch, reply } => {
@@ -2001,7 +1998,7 @@ pub(crate) async fn run(
                         &mut head,
                         &mut pipeline,
                         &mut held_steers,
-                        &mut pending_plan_reminder,
+                        &mut plan_note,
                         Boundary::CommitSettled { stage },
                     )
                     .await;
@@ -2037,7 +2034,7 @@ pub(crate) async fn run(
                     &mut head,
                     &mut pipeline,
                     &mut held_steers,
-                    &mut pending_plan_reminder,
+                    &mut plan_note,
                     Boundary::TurnEnded,
                 )
                 .await;
@@ -3364,7 +3361,7 @@ async fn release_steers(
     head: &mut Head,
     pipeline: &mut Pipeline,
     held: &mut Vec<HeldSteer>,
-    plan: &mut Option<bool>,
+    plan: &mut PlanNote,
     at: Boundary,
 ) -> bool {
     debug_assert!(
@@ -3389,6 +3386,30 @@ async fn release_steers(
         append_steer(shared, log, head, pipeline, steer).await;
     }
     earns_turn
+}
+
+struct PlanNote {
+    told: bool,
+    pending: Option<bool>,
+}
+
+impl PlanNote {
+    fn new(told: bool) -> Self {
+        Self {
+            told,
+            pending: None,
+        }
+    }
+
+    fn set(&mut self, plan: bool) {
+        self.pending = (plan != self.told).then_some(plan);
+    }
+
+    fn take(&mut self) -> Option<bool> {
+        let on = self.pending.take()?;
+        self.told = on;
+        Some(on)
+    }
 }
 
 fn plan_reminder(on: bool) -> EntryPayload {
@@ -5408,7 +5429,7 @@ mod tests {
             &mut head,
             &mut Pipeline::default(),
             &mut held,
-            &mut None,
+            &mut super::PlanNote::new(false),
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::InSample,
             },
@@ -5433,7 +5454,7 @@ mod tests {
             &mut head,
             &mut Pipeline::default(),
             &mut held,
-            &mut None,
+            &mut super::PlanNote::new(false),
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::AtBoundary,
             },

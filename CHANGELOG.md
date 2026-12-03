@@ -27,7 +27,8 @@ semver promise of their own.
   between the tool call and its result, and every later request was refused
   until the session was resumed. Now the note waits until the tool results
   are in, or until the model's current reply has finished, and turning plan
-  mode on and back off in that time sends no note at all.
+  mode on and back off in that time sends no note at all. Turning it on when
+  it is already on no longer sends the same note twice.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
