@@ -313,13 +313,96 @@ pub fn first_run_hint(config_dir: &Path) -> Option<String> {
     ))
 }
 
+pub struct FileRefPolicy {
+    pub rules: std::sync::Arc<hotl_tools::rules::Rules>,
+    pub read_deny: hotl_tools::sandbox::ReadDeny,
+    pub typed: bool,
+}
+
+impl FileRefPolicy {
+    pub fn not_typed() -> Self {
+        Self {
+            rules: Default::default(),
+            read_deny: Default::default(),
+            typed: false,
+        }
+    }
+
+    pub fn typed(
+        rules: std::sync::Arc<hotl_tools::rules::Rules>,
+        config_dir: &Path,
+        data_dir: &Path,
+        home: Option<&Path>,
+    ) -> Self {
+        let containment = hotl_tools::rules::project(&rules, &|p| dunce::canonicalize(p).ok());
+        let read_deny = hotl_tools::sandbox::ReadDeny {
+            always: vec![config_dir.to_path_buf(), data_dir.to_path_buf()],
+            secrets: home
+                .map(hotl_tools::sandbox::credential_read_paths)
+                .unwrap_or_default(),
+            rules: containment.read_deny.into_iter().map(|d| d.path).collect(),
+        };
+        Self {
+            rules,
+            read_deny,
+            typed: true,
+        }
+    }
+
+    pub fn typed_from_config() -> Self {
+        let config_dir = crate::agent::config_dir();
+        let rules = crate::config::Config::load(&config_dir)
+            .ok()
+            .and_then(|cfg| crate::agent::load_rules_reporting(&cfg).ok())
+            .map(|(rules, _)| rules)
+            .unwrap_or_default();
+        Self::typed(
+            rules,
+            &config_dir,
+            &crate::agent::data_dir(),
+            crate::config::home_dir().as_deref(),
+        )
+    }
+
+    fn refusal(&self, path: &str) -> Option<&'static str> {
+        use hotl_tools::sandbox::ReadTier;
+        match self.read_deny.tier_of(Path::new(path)) {
+            Some(ReadTier::HotlOwn) => {
+                return Some("hotl's own files are never read into a prompt")
+            }
+            Some(ReadTier::Credential) => {
+                return Some("credential files are never read into a prompt")
+            }
+            Some(ReadTier::DenyRule) => return Some("a deny rule covers it"),
+            None => {}
+        }
+        let [resolved, _] = hotl_tools::sandbox::read_candidates(Path::new(path));
+        let denied = |p: &str| {
+            self.rules
+                .denied("read", &serde_json::json!({ "path": p }))
+                .is_some()
+        };
+        (denied(path) || denied(&resolved.to_string_lossy())).then_some("a deny rule covers it")
+    }
+}
+
 /// Expand `@[path]` tokens in a prompt to the file's contents (zsh `@[file]`
 /// capture, M1 residual). A missing/unreadable file leaves the token in place
 /// with an inline note — never silently dropped, never a hard error. Each
 /// captured file is wrapped so the model knows where the text came from.
-pub fn expand_file_refs(text: &str) -> String {
+pub fn expand_typed_file_refs(text: &str) -> String {
+    expand_file_refs(text, &FileRefPolicy::typed_from_config())
+}
+
+pub fn expand_file_refs(text: &str, policy: &FileRefPolicy) -> String {
+    if !policy.typed {
+        return text.to_string();
+    }
     let mut taken = 0u64;
-    each_file_ref(text, |path| read_file_ref(path, &mut taken))
+    each_file_ref(text, |path| match policy.refusal(path) {
+        Some(reason) => format!("@[{path}] (not read: {reason})"),
+        None => read_file_ref(path, &mut taken),
+    })
 }
 
 pub const FILE_REF_MAX_BYTES: u64 = 256 * 1024;
@@ -327,7 +410,7 @@ pub const FILE_REF_PROMPT_MAX_BYTES: u64 = 1024 * 1024;
 pub const FILE_REF_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub async fn expand_file_refs_off_thread(text: &str) -> String {
-    expand_file_refs_within(text, FILE_REF_WAIT, expand_file_refs).await
+    expand_file_refs_within(text, FILE_REF_WAIT, expand_typed_file_refs).await
 }
 
 pub(crate) async fn expand_file_refs_within(
@@ -602,16 +685,187 @@ mod tests {
         let f = dir.path().join("note.txt");
         std::fs::write(&f, "hello from file").unwrap();
         let prompt = format!("summarize @[{}] please", f.display());
-        let out = expand_file_refs(&prompt);
+        let out = expand_file_refs(&prompt, &plain_policy());
         assert!(out.contains("hello from file") && out.contains("<file path="));
         assert!(out.starts_with("summarize") && out.trim_end().ends_with("please"));
         // A missing file leaves an inline note, not an error.
-        let missing = expand_file_refs("see @[/no/such/file]");
+        let missing = expand_file_refs("see @[/no/such/file]", &plain_policy());
         assert!(missing.contains("could not read"));
         // Text with no token is untouched.
-        assert_eq!(expand_file_refs("plain prompt"), "plain prompt");
+        assert_eq!(
+            expand_file_refs("plain prompt", &plain_policy()),
+            "plain prompt"
+        );
         // Unclosed token is left verbatim.
-        assert_eq!(expand_file_refs("oops @[unclosed"), "oops @[unclosed");
+        assert_eq!(
+            expand_file_refs("oops @[unclosed", &plain_policy()),
+            "oops @[unclosed"
+        );
+    }
+
+    fn plain_policy() -> FileRefPolicy {
+        FileRefPolicy::typed(
+            Default::default(),
+            Path::new("/nonexistent-hotl-config"),
+            Path::new("/nonexistent-hotl-data"),
+            None,
+        )
+    }
+
+    struct Layout {
+        _dir: tempfile::TempDir,
+        root: std::path::PathBuf,
+        home: std::path::PathBuf,
+        config: std::path::PathBuf,
+        data: std::path::PathBuf,
+    }
+
+    fn layout() -> Layout {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let home = root.join("home");
+        let config = root.join("config");
+        let data = root.join("data");
+        for d in [&home, &config, &data] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        Layout {
+            _dir: dir,
+            root,
+            home,
+            config,
+            data,
+        }
+    }
+
+    fn policy_for(l: &Layout, rules: hotl_tools::rules::Rules) -> FileRefPolicy {
+        FileRefPolicy::typed(
+            std::sync::Arc::new(rules),
+            &l.config,
+            &l.data,
+            Some(&l.home),
+        )
+    }
+
+    fn token(path: &Path) -> String {
+        format!("look at @[{}] now", path.display())
+    }
+
+    #[test]
+    fn a_piped_prompt_keeps_its_at_tokens_unexpanded() {
+        let l = layout();
+        let f = l.root.join("notes.txt");
+        std::fs::write(&f, "SECRET BODY").unwrap();
+        let text = token(&f);
+        assert_eq!(expand_file_refs(&text, &FileRefPolicy::not_typed()), text);
+    }
+
+    #[test]
+    fn a_typed_token_naming_a_credential_file_is_not_read() {
+        let l = layout();
+        let key = l.home.join(".ssh").join("id_ed25519");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "PRIVATE KEY").unwrap();
+        let out = expand_file_refs(
+            &token(&key),
+            &policy_for(&l, hotl_tools::rules::Rules::default()),
+        );
+        assert!(!out.contains("PRIVATE KEY"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "@[{}] (not read: credential files are never read into a prompt)",
+                key.display()
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_typed_token_naming_hotls_own_folder_is_not_read() {
+        let l = layout();
+        let token_file = l.data.join("run").join("abc.token");
+        std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
+        std::fs::write(&token_file, "SESSION TOKEN").unwrap();
+        let hooks = l.config.join("hooks.toml");
+        std::fs::write(&hooks, "HOOKS").unwrap();
+        let policy = policy_for(&l, hotl_tools::rules::Rules::default());
+        for f in [&token_file, &hooks] {
+            let out = expand_file_refs(&token(f), &policy);
+            assert!(
+                !out.contains("SESSION TOKEN") && !out.contains("HOOKS"),
+                "{out}"
+            );
+            assert!(
+                out.contains(&format!(
+                    "@[{}] (not read: hotl's own files are never read into a prompt)",
+                    f.display()
+                )),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typed_token_a_read_deny_rule_covers_is_not_read() {
+        let l = layout();
+        let vault = l.root.join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        let f = vault.join("plan.txt");
+        std::fs::write(&f, "HIDDEN PLAN").unwrap();
+        let rules = hotl_tools::rules::Rules::from_toml(&format!(
+            "[[deny]]\ntool = \"read\"\npath_prefix = \"{}\"\n",
+            vault.display()
+        ))
+        .unwrap();
+        let out = expand_file_refs(&token(&f), &policy_for(&l, rules));
+        assert!(!out.contains("HIDDEN PLAN"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "@[{}] (not read: a deny rule covers it)",
+                f.display()
+            )),
+            "{out}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_a_credential_file_is_not_read() {
+        let l = layout();
+        let key = l.home.join(".aws").join("credentials");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "AWS SECRET").unwrap();
+        let link = l.root.join("innocent.txt");
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        let out = expand_file_refs(
+            &token(&link),
+            &policy_for(&l, hotl_tools::rules::Rules::default()),
+        );
+        assert!(!out.contains("AWS SECRET"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "@[{}] (not read: credential files are never read into a prompt)",
+                link.display()
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_typed_token_for_an_ordinary_file_is_read() {
+        let l = layout();
+        let f = l.root.join("elsewhere").join("notes.txt");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "ORDINARY BODY").unwrap();
+        let out = expand_file_refs(
+            &token(&f),
+            &policy_for(&l, hotl_tools::rules::Rules::default()),
+        );
+        assert!(out.contains("ORDINARY BODY"), "{out}");
+        assert!(
+            out.contains(&format!("<file path=\"{}\">", f.display())),
+            "{out}"
+        );
     }
 
     #[cfg(unix)]
@@ -624,7 +878,7 @@ mod tests {
         let prompt = format!("see @[{}]", fifo.display());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(expand_file_refs(&prompt));
+            let _ = tx.send(expand_file_refs(&prompt, &plain_policy()));
         });
         let out = rx.recv_timeout(std::time::Duration::from_secs(5));
         let writer = std::os::unix::fs::OpenOptionsExt::custom_flags(
@@ -640,7 +894,7 @@ mod tests {
         );
         let dir_ref = format!("@[{}]", dir.path().display());
         assert_eq!(
-            expand_file_refs(&dir_ref),
+            expand_file_refs(&dir_ref, &plain_policy()),
             format!("{dir_ref} (not read: not a regular file)")
         );
     }
@@ -652,7 +906,10 @@ mod tests {
         std::fs::write(&big, vec![b'x'; 300 * 1024]).unwrap();
         let at_cap = dir.path().join("at_cap.log");
         std::fs::write(&at_cap, vec![b'y'; 256 * 1024]).unwrap();
-        let out = expand_file_refs(&format!("@[{}] @[{}]", big.display(), at_cap.display()));
+        let out = expand_file_refs(
+            &format!("@[{}] @[{}]", big.display(), at_cap.display()),
+            &plain_policy(),
+        );
         assert!(
             out.starts_with(&format!(
                 "@[{}] (not read: 300 KB is over the 256 KB limit for @[file]; ask for it to be read instead)",
@@ -677,7 +934,7 @@ mod tests {
         let small = dir.path().join("small.txt");
         std::fs::write(&small, "tiny").unwrap();
         refs.push(format!("@[{}]", small.display()));
-        let out = expand_file_refs(&refs.join(" "));
+        let out = expand_file_refs(&refs.join(" "), &plain_policy());
         for i in 0..4u8 {
             assert!(out.contains(&((b'a' + i) as char).to_string().repeat(250 * 1024)));
         }

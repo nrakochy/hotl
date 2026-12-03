@@ -178,7 +178,7 @@ fn absolute_lexical(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// `..`/`.` collapsed without touching the filesystem.
-fn lexical_normalize(p: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn lexical_normalize(p: &std::path::Path) -> std::path::PathBuf {
     let mut out = std::path::PathBuf::new();
     for part in p.components() {
         match part {

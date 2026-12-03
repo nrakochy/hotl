@@ -564,11 +564,11 @@ pub async fn agent_main(
     let prompt = headless_prompt(parsed.prompt.take(), parsed.goal.as_deref());
     match (parsed.schema.take(), prompt) {
         (Some(schema), Some(prompt)) => match prompt.resolve() {
-            Ok(text) => structured_main(&text, &schema, parsed.name, cfg).await,
+            Ok((text, _)) => structured_main(&text, &schema, parsed.name, cfg).await,
             Err(code) => code,
         },
         (None, Some(prompt)) => match prompt.resolve() {
-            Ok(text) => run_session(parsed, text, cfg).await,
+            Ok((text, typed)) => run_session(parsed, text, typed, cfg).await,
             Err(code) => code,
         },
         // Reachable via e.g. `hotl --json` with no -p (main.rs routes any
@@ -2378,7 +2378,12 @@ fn masker_with_helper(initial_helper_key: Option<&str>) -> Masker {
     }
 }
 
-async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config) -> i32 {
+async fn run_session(
+    mut args: Args,
+    prompt: String,
+    typed: bool,
+    cfg: crate::config::Config,
+) -> i32 {
     // The worktree's cheap refusals (0065) before a provider is even selected.
     if let Some(arg) = &args.worktree {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -2500,7 +2505,7 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     // 0075 T4: the shell trace rides after the expanded prompt, masked and
     // enveloped untrusted. `-p` only — the `: ` plugin never produces more.
     let text = crate::shell_trace::append_trace(
-        crate::setup::expand_file_refs(&prompt),
+        crate::setup::expand_file_refs(&prompt, &headless_file_refs(&scaffold, typed)),
         args.shell_trace.as_deref(),
         &scaffold.masker(),
     );
@@ -2518,6 +2523,18 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     // before returning.
     surface.finish().await;
     code
+}
+
+fn headless_file_refs(scaffold: &Scaffold, typed: bool) -> crate::setup::FileRefPolicy {
+    if !typed {
+        return crate::setup::FileRefPolicy::not_typed();
+    }
+    crate::setup::FileRefPolicy::typed(
+        scaffold.rules.clone(),
+        &scaffold.config_dir,
+        &data_dir(),
+        crate::config::home_dir().as_deref(),
+    )
 }
 
 /// Spawn a session with `todo_write` *and* `ask_user` registered and wired
@@ -5096,7 +5113,8 @@ enum Prompt {
 impl Prompt {
     /// Resolve to the prompt text, reading stdin to EOF when that is the
     /// source. `Err` carries the exit code.
-    fn resolve(self) -> Result<String, i32> {
+    fn resolve(self) -> Result<(String, bool), i32> {
+        let typed = matches!(self, Prompt::Text(_));
         let text = match self {
             Prompt::Text(t) => t,
             Prompt::Stdin => {
@@ -5119,7 +5137,7 @@ impl Prompt {
             eprintln!("hotl: -p requires a prompt");
             return Err(2);
         }
-        Ok(text)
+        Ok((text, typed))
     }
 }
 
@@ -9572,7 +9590,15 @@ mod tests {
             "cmd=false\nexit=1\nms=3\ncwd=/\ncaptured=none\n---\n",
         )
         .unwrap();
-        let expanded = crate::setup::expand_file_refs(&format!("why @[{}]", file.display()));
+        let expanded = crate::setup::expand_file_refs(
+            &format!("why @[{}]", file.display()),
+            &crate::setup::FileRefPolicy::typed(
+                Default::default(),
+                std::path::Path::new("/nonexistent-hotl-config"),
+                std::path::Path::new("/nonexistent-hotl-data"),
+                None,
+            ),
+        );
         let text = crate::shell_trace::append_trace(
             expanded.clone(),
             Some(&trace),

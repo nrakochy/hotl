@@ -1208,7 +1208,7 @@ fn local_hhmm() -> Option<String> {
 async fn outbound(p: hotl_tui::paste::PromptPayload) -> hotl_tui::paste::PromptPayload {
     outbound_with(
         p,
-        crate::setup::expand_file_refs,
+        crate::setup::expand_typed_file_refs,
         load_image,
         crate::setup::FILE_REF_WAIT,
     )
@@ -2832,6 +2832,19 @@ mod tests {
         );
     }
 
+    fn plain_expand(text: &str) -> String {
+        crate::setup::expand_file_refs(text, &refs())
+    }
+
+    fn refs() -> crate::setup::FileRefPolicy {
+        crate::setup::FileRefPolicy::typed(
+            Default::default(),
+            std::path::Path::new("/nonexistent-hotl-config"),
+            std::path::Path::new("/nonexistent-hotl-data"),
+            None,
+        )
+    }
+
     fn payload(text: &str, images: Vec<ImageAttachment>) -> PromptPayload {
         PromptPayload {
             text: text.into(),
@@ -3376,14 +3389,19 @@ mod tests {
         let p = dir.path().join("note.txt");
         std::fs::write(&p, "CONTENTS").unwrap();
         let typed = format!("look at @[{}]", p.display());
-        assert!(super::outbound(payload(&typed, Vec::new()))
+        let send = |p| {
+            super::outbound_with(
+                p,
+                plain_expand,
+                super::load_image,
+                crate::setup::FILE_REF_WAIT,
+            )
+        };
+        assert!(send(payload(&typed, Vec::new()))
             .await
             .text
             .contains("CONTENTS"));
-        assert_eq!(
-            super::outbound(payload("plain", Vec::new())).await.text,
-            "plain"
-        );
+        assert_eq!(send(payload("plain", Vec::new())).await.text, "plain");
     }
 
     #[test]
@@ -3391,7 +3409,7 @@ mod tests {
         #[allow(clippy::disallowed_methods)]
         fn slow_disk(text: &str) -> String {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            crate::setup::expand_file_refs(text)
+            crate::setup::expand_file_refs(text, &refs())
         }
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("note.txt");
@@ -3426,7 +3444,7 @@ mod tests {
             std::time::Duration::from_secs(1),
             super::outbound_with(
                 payload("see [Image #1]", vec![att]),
-                crate::setup::expand_file_refs,
+                plain_expand,
                 stuck,
                 std::time::Duration::from_millis(200),
             ),
@@ -3473,7 +3491,13 @@ mod tests {
         std::fs::write(&img, b"fake png bytes").unwrap();
         let good = attachment("[Image #1]", &img.display().to_string());
         let gone = attachment("[Image #2]", "/definitely/not/here.png");
-        let out = super::outbound(payload("see [Image #1] and [Image #2]", vec![good, gone])).await;
+        let out = super::outbound_with(
+            payload("see [Image #1] and [Image #2]", vec![good, gone]),
+            plain_expand,
+            super::load_image,
+            crate::setup::FILE_REF_WAIT,
+        )
+        .await;
         // The readable one is encoded in place…
         assert_eq!(out.images.len(), 1);
         assert_eq!(
@@ -3505,7 +3529,13 @@ mod tests {
         let img = dir.path().join("empty.png");
         std::fs::write(&img, b"").unwrap();
         let att = attachment("[Image #1]", &img.display().to_string());
-        let out = super::outbound(payload("see [Image #1]", vec![att])).await;
+        let out = super::outbound_with(
+            payload("see [Image #1]", vec![att]),
+            plain_expand,
+            super::load_image,
+            crate::setup::FILE_REF_WAIT,
+        )
+        .await;
         // The server's `decoded_len` rejects "" and takes the whole prompt with
         // it; refusing here degrades one attachment instead.
         assert!(out.images.is_empty());

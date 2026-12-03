@@ -351,6 +351,51 @@ impl ReadDeny {
     pub fn is_empty(&self) -> bool {
         self.always.is_empty() && self.secrets.is_empty() && self.rules.is_empty()
     }
+
+    pub fn tier_of(&self, path: &std::path::Path) -> Option<ReadTier> {
+        let candidates = read_candidates(path);
+        let covers = |dirs: &[PathBuf]| {
+            dirs.iter().any(|dir| {
+                let resolved = crate::fsguard::resolve_as_far_as_it_exists(dir);
+                candidates.iter().any(|c| {
+                    crate::fsguard::strip_root(c, dir).is_some()
+                        || crate::fsguard::strip_root(c, &resolved).is_some()
+                })
+            })
+        };
+        if covers(&self.always) {
+            Some(ReadTier::HotlOwn)
+        } else if covers(&self.secrets) {
+            Some(ReadTier::Credential)
+        } else if covers(&self.rules) {
+            Some(ReadTier::DenyRule)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTier {
+    HotlOwn,
+    Credential,
+    DenyRule,
+}
+
+pub fn read_candidates(path: &std::path::Path) -> [PathBuf; 2] {
+    let absolute = if path.is_absolute() {
+        crate::builtins::lexical_normalize(path)
+    } else {
+        crate::builtins::lexical_normalize(
+            &std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path),
+        )
+    };
+    [
+        crate::fsguard::resolve_as_far_as_it_exists(&absolute),
+        absolute,
+    ]
 }
 
 /// The `$HOME`-relative credential paths the read-carve denies, absolutized

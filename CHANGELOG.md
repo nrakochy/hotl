@@ -1037,6 +1037,15 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `@[path]` in a prompt now follows the read rules. It is expanded only in
+  text a person typed: a `-p` argument, the console, or `hotl attach`. A
+  prompt piped in with `hotl -p -` keeps its `@[…]` tokens as plain text.
+  A typed token that names hotl's own folders, a credential file, or a path
+  a `[[deny]] read` rule covers is not read and reads
+  `@[path] (not read: <reason>)` instead; a symlink is checked at both ends.
+  Before this, every `@[…]` token was read, wherever it came from and
+  whatever it named.
+
 - The network prompt now belongs to a session. Before this, the first
   session in a process kept the prompt for good: after `/reload`, or with a
   second ACP session in the same process, every host outside
