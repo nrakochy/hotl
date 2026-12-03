@@ -17,6 +17,8 @@ use hotl_provider_anthropic::{AnthropicProvider, DEFAULT_MODEL};
 use hotl_store::{Masker, SessionLog};
 use hotl_tools::{rules::Rules, sandbox, Registry};
 
+mod session_open;
+
 // The `-p --json` stream's schema version and every frame's shape live
 // together in `crate::wire` — `JSON_STREAM_SCHEMA_VERSION` moved there so the
 // version and the frames it describes cannot drift apart. `render_json` below
@@ -466,6 +468,7 @@ fn copy_forward_mode(
 /// everything the parent logs afterwards. Enforced by
 /// `every_fork_writes_a_branch_move_its_own_replay_reproduces` and
 /// `a_forks_replay_is_immune_to_the_parent_working_after_the_fork`.
+#[cfg(test)]
 pub(crate) fn create_session_log(
     sessions_dir: &std::path::Path,
     model: &str,
@@ -895,425 +898,87 @@ async fn build_acp_shared(
     let mut warnings = std::mem::take(&mut scaffold.warnings);
     let info = acp_server_info(&scaffold, &cfg, key_available, &mut warnings);
     let factory: crate::acp::SessionFactory = Box::new(move |spec| {
-        // §S3.2 (TUI/ACP handshake trigger): the provider is process-wide
-        // and shared for the ACP connection's lifetime, so every
-        // session/new or session/load re-arms it. `Warmable`'s own
-        // in-flight guard makes this idempotent (a session switch shortly
-        // after another is a cheap no-op, not a duplicate handshake), and
-        // `detach` is correct here: no session-scoped value exists yet to
-        // hold the guard across (`SessionOpen` is built below and returned
-        // out of this closure), and the warm task is short-lived and
-        // bounded by its own internal timeout regardless. The true
-        // typing-time trigger (first composer keystroke) has no ACP signal
-        // to hang off today — see the task report for that deferral.
         scaffold.provider.arm().detach();
-        let early_git = scaffold.take_early_git();
-        scaffold.use_sessions_dir(sessions_dir());
-        let ephemeral = matches!(
-            spec,
-            crate::acp::SessionSpec::New {
-                ephemeral: true,
-                ..
-            }
-        );
-        let client_mcp;
-        let (resumed, requested, is_fork, worktree_arg, no_worktree, base, replay) = match spec {
-            crate::acp::SessionSpec::New {
-                name,
-                worktree,
-                cwd,
-                mcp,
-                ..
-            } => {
-                client_mcp = mcp;
-                (None, name, false, worktree, false, cwd, false)
-            }
-            crate::acp::SessionSpec::Load {
-                session_id: sid,
-                name,
-                no_worktree,
-                cwd,
-                replay,
-                mcp,
-            } => {
-                client_mcp = mcp;
-                let resumed = load_lineage(&sessions_dir(), &sid, KeepSpec::All)?;
-                // An explicit rename-on-resume beats the inherited name.
-                let name = name.or_else(|| resumed.inherited_name.clone());
-                (Some(resumed), name, false, None, no_worktree, cwd, replay)
-            }
-            // A fork is a resume that (a) may stop at a prefix and (b) never
-            // takes the parent's name: two live sessions sharing one name
-            // would break `-r <name>` resolution outright (D-A3).
-            crate::acp::SessionSpec::Fork {
-                session_id: sid,
-                keep,
-                name,
-                worktree,
-                cwd,
-                mcp,
-            } => {
-                client_mcp = mcp;
-                (
-                    Some(load_lineage(&sessions_dir(), &sid, keep)?),
+        let sessions = sessions_dir();
+        let (lineage, is_fork, name, worktree, no_worktree, base, home, client_mcp, replay) =
+            match spec {
+                crate::acp::SessionSpec::New {
                     name,
+                    worktree,
+                    ephemeral,
+                    cwd,
+                    mcp,
+                } => {
+                    let home = if ephemeral {
+                        LogHome::Ephemeral
+                    } else {
+                        LogHome::Store(&sessions)
+                    };
+                    (None, false, name, worktree, false, cwd, home, mcp, false)
+                }
+                crate::acp::SessionSpec::Load {
+                    session_id: sid,
+                    name,
+                    no_worktree,
+                    cwd,
+                    replay,
+                    mcp,
+                } => {
+                    let resumed = load_lineage(&sessions, &sid, KeepSpec::All)?;
+                    // An explicit rename-on-resume beats the inherited name.
+                    let name = name.or_else(|| resumed.inherited_name.clone());
+                    (
+                        Some(resumed),
+                        false,
+                        name,
+                        None,
+                        no_worktree,
+                        cwd,
+                        LogHome::Store(&sessions),
+                        mcp,
+                        replay,
+                    )
+                }
+                // A fork is a resume that (a) may stop at a prefix and (b) never
+                // takes the parent's name: two live sessions sharing one name
+                // would break `-r <name>` resolution outright (D-A3).
+                crate::acp::SessionSpec::Fork {
+                    session_id: sid,
+                    keep,
+                    name,
+                    worktree,
+                    cwd,
+                    mcp,
+                } => (
+                    Some(load_lineage(&sessions, &sid, keep)?),
                     true,
+                    name,
                     worktree,
                     false,
                     cwd,
+                    LogHome::Store(&sessions),
+                    mcp,
                     false,
-                )
-            }
-        };
-        // The worktree (0065): a cheap refusal before any log is minted.
-        if let Some(arg) = &worktree_arg {
-            hotl_store::worktree::SessionWorktree::precheck(&base, arg.name())?;
-        }
-        let mut log = if ephemeral {
-            let log = create_session_log_in(
-                LogHome::Ephemeral,
-                &scaffold.model,
-                scaffold.masker(),
-                scaffold.clock.now_ms(),
-                None,
-                false,
-            )?;
-            scaffold.use_sessions_dir(log.dir().to_path_buf());
-            log
-        } else {
-            create_session_log(
-                &sessions_dir(),
-                &scaffold.model,
-                scaffold.masker(),
-                scaffold.clock.now_ms(),
-                resumed.as_ref(),
+                ),
+            };
+        let opened = session_open::open_session(
+            &mut scaffold,
+            session_open::OpenSpec {
+                lineage,
                 is_fork,
-            )?
-        };
-        log_or_stop(
-            &mut log,
-            &hotl_types::EntryPayload::CwdSet {
-                path: dunce::canonicalize(&base)
-                    .unwrap_or_else(|_| base.clone())
-                    .display()
-                    .to_string(),
-            },
-            scaffold.clock.now_ms(),
-            "the working directory",
-        )?;
-        // Copy-forward: the resumed name lives in this log too, so listing
-        // and name resolution stay a single-file scan.
-        if let Some(n) = &requested {
-            log_or_stop(
-                &mut log,
-                &hotl_types::EntryPayload::Rename { name: n.clone() },
-                scaffold.clock.now_ms(),
-                "the session name",
-            )?;
-        }
-        // The title copies forward the same way (0071 T4); a fork inherits
-        // neither label (D-A3).
-        let resumed_color = resumed.as_ref().and_then(|r| r.color.clone());
-        let inherited_title = resumed
-            .as_ref()
-            .filter(|_| !is_fork)
-            .and_then(|r| r.title.clone());
-        if let Some(t) = &inherited_title {
-            log_or_stop(
-                &mut log,
-                &hotl_types::EntryPayload::Title { title: t.clone() },
-                scaffold.clock.now_ms(),
-                "the session title",
-            )?;
-        }
-        // Title once, on the first completed turn, unless the session already
-        // has a name or a title (a resumed one is never re-titled).
-        let auto_title = scaffold.auto_title && requested.is_none() && inherited_title.is_none();
-        // Copy-forward the inherited mode too (same reasoning as the name):
-        // this log is now the single-file source of truth for `hotl resume`.
-        // An unrecognized mode string (a future build's mode this binary
-        // doesn't know) copies forward as history but never overrides —
-        // `mode_override` stays `None`, so the session keeps its own default.
-        let inherited_mode = resumed.as_ref().and_then(|r| r.mode.clone());
-        let mode_override = inherited_mode
-            .as_deref()
-            .and_then(hotl_tools::rules::PermissionMode::from_str);
-        // A log written before plan became its own axis says `mode: "plan"`.
-        // That turns the overlay on and leaves the mode alone — it never
-        // named one. An explicit `PlanSet` (newer log) outranks it.
-        let legacy_plan = inherited_mode
-            .as_deref()
-            .is_some_and(hotl_tools::rules::is_legacy_plan_word);
-        let plan_override = resumed
-            .as_ref()
-            .and_then(|r| r.plan)
-            .or(legacy_plan.then_some(true));
-        copy_forward_mode(
-            &mut log,
-            inherited_mode,
-            mode_override,
-            legacy_plan,
-            plan_override,
-            scaffold.clock.now_ms(),
-        )?;
-        // A resumed `/model` switch (0067): run it when this machine can
-        // serve it, else warn and run the configured model. A fork inherits
-        // the model too (it is the history's dialect). The entry copies
-        // forward so this log is self-contained.
-        let configured_spec = {
-            let (p, m) = selected_model(&cfg, &EnvSecrets);
-            format!("{p}/{m}")
-        };
-        let mut running_spec = configured_spec.clone();
-        let mut resumed_model: Option<ResumedModel> = None;
-        let mut model_notices: Vec<String> = Vec::new();
-        if let Some(spec) = resumed.as_ref().and_then(|r| r.model.clone()) {
-            if spec != configured_spec {
-                match resolve_switch(&cfg, &EnvSecrets, &spec) {
-                    Ok((switch, mut switch_warnings)) => {
-                        model_notices.append(&mut switch_warnings);
-                        running_spec = switch.spec.clone();
-                        log_or_stop(
-                            &mut log,
-                            &hotl_types::EntryPayload::ModelSet {
-                                model: switch.spec.clone(),
-                            },
-                            scaffold.clock.now_ms(),
-                            "the model",
-                        )?;
-                        resumed_model = Some(ResumedModel {
-                            dialect_changed: switch.provider.is_some(),
-                            switch,
-                        });
-                    }
-                    Err(e) => model_notices.push(format!(
-                        "this session last ran `{spec}`, which this machine cannot serve ({e}); \
-                         running the configured model instead"
-                    )),
-                }
-            }
-        }
-        // Copy-forward the inherited effort, same shape as the mode: this log
-        // is the single-file source of truth for `hotl resume`. An
-        // unrecognized level (a future build's rung) copies forward as history
-        // but leaves this session on its configured default.
-        let effort_override = resumed
-            .as_ref()
-            .and_then(|r| r.effort.clone())
-            .map(|raw| raw.and_then(|s| s.parse::<Effort>().ok()));
-        if let Some(e) = effort_override {
-            log_or_stop(
-                &mut log,
-                &hotl_types::EntryPayload::EffortSet {
-                    effort: e.map(|e| e.as_str().to_string()),
-                },
-                scaffold.clock.now_ms(),
-                "the effort level",
-            )?;
-        }
-        // Unlike name/mode, the inherited todos are *not* copy-forwarded
-        // into this log: `hotl_store::replay`/`session_name` never need a
-        // single-file todos scan the way listing needs the name, and
-        // re-appending here would durably log a second `Todos` entry this
-        // session never actually wrote (`SetTodos` was never called). The
-        // list instead seeds the actor's starting state directly below.
-        let inherited_todos = resumed
-            .as_ref()
-            .map(|r| r.todos.clone())
-            .unwrap_or_default();
-        let inherited_decisions = resumed
-            .as_ref()
-            .map(|r| r.decisions.clone())
-            .unwrap_or_default();
-        // Like todos, the goal seeds the actor directly and is never
-        // copy-forwarded (chain replay already finds the parent's `GoalSet`).
-        // A fork never inherits it, even at the head (0034 decision 6): a
-        // fork exists to be redirected, and inheriting would immediately
-        // spend money driving the parent's target — mirroring "a fork never
-        // auto-continues".
-        let inherited_goal = if is_fork {
-            None
-        } else {
-            resumed.as_ref().and_then(|r| r.goal.clone())
-        };
-        // The effective mode this session will actually run under: the
-        // inherited-and-coerced override, else the configured default. The
-        // same value `deps()` hands the actor — computed once, reported once,
-        // never inferred by a client.
-        let mode = mode_override
-            .map(hotl_tools::rules::enforced_mode)
-            .unwrap_or_else(|| scaffold.rules.mode())
-            .as_str()
-            .to_string();
-        let plan = plan_override.unwrap_or_else(|| scaffold.rules.plan());
-        let session_id = log.session_id.clone();
-        // The session root (0065): a new worktree, the chain's reopened, or
-        // the main checkout. `-w` on a fork opens a new one and does not
-        // inherit the parent's.
-        let opened = match (
-            &worktree_arg,
-            resumed.as_ref().and_then(|r| r.worktree.clone()),
-        ) {
-            (Some(arg), _) => Some(open_worktree(
-                &base,
-                scaffold.clock.now_ms(),
-                &mut log,
-                arg,
-            )?),
-            (None, Some(inherited)) => reopen_worktree(
-                &base,
-                scaffold.clock.now_ms(),
-                &mut log,
-                &inherited,
-                resumed.as_ref().map_or("", |r| r.parent_id.as_str()),
+                name,
+                worktree,
                 no_worktree,
-            )?,
-            (None, None) => None,
-        };
-        let root = opened
-            .as_ref()
-            .map(|o| o.lease.path().to_path_buf())
-            .or_else(|| (base != scaffold.cwd).then(|| base.clone()));
-        let (plan_files, memory_files) = match &root {
-            Some(r) => files_for_root(
-                scaffold.plan_files.as_ref(),
-                scaffold.plan_repo_dir.as_deref(),
-                scaffold.config.memory_files.as_ref(),
-                r,
-            ),
-            None => (
-                scaffold.plan_files.clone(),
-                scaffold.config.memory_files.clone(),
-            ),
-        };
-        let git = session_git(early_git, resumed.is_none(), root.as_deref(), &scaffold.cwd);
-        let (initial, mut notices) = session_context_with(
-            &scaffold,
-            &resumed,
-            plan,
-            root.as_deref(),
-            opened.as_ref().map(|o| o.note.as_str()),
-            plan_files.as_ref(),
-            memory_files.as_ref(),
-            git,
-        );
-        crate::timing::mark("seed_built");
-        if let Some(o) = &opened {
-            if resumed.is_some() {
-                notices.push(o.note.clone());
-            }
-        }
-        notices.append(&mut model_notices);
-        if resumed.is_none() {
-            record_fresh_seed(&mut log, &initial, scaffold.clock.now_ms())?;
-        }
-        crate::timing::mark("seed_logged");
-        // What the open reply needs, taken before the engine-spawn closure
-        // moves the inherited state (0040): the client seeds its status
-        // surface from these, or it lies by omission at open (§5.7). The
-        // wire mirrors the engine even for an unrecognized inherited level —
-        // it parsed to `Some(None)` above, so both run the provider default.
-        let todos_wire = inherited_todos.clone();
-        let effort_wire = effort_override.map(|o| o.map(|e| e.as_str().to_string()));
-        // Compared against the model actually running (0067): a resumed
-        // switch this machine serves is not a change.
-        let running_bare = running_spec
-            .split_once('/')
-            .map_or(running_spec.as_str(), |(_, m)| m);
-        let previous_model = resumed
-            .as_ref()
-            .map(|r| r.parent_model.clone())
-            .filter(|m| {
-                let bare = m.split_once('/').map_or(m.as_str(), |(_, b)| b);
-                bare != running_bare
-            });
-        let open_model = (running_spec != configured_spec).then(|| running_spec.clone());
-        let worktree_wire = opened.as_ref().map(|o| {
-            (
-                o.lease.path().display().to_string(),
-                o.lease.branch().to_string(),
-            )
-        });
-        let history = resumed
-            .as_ref()
-            .filter(|_| replay)
-            .map(|r| r.items.clone())
-            .unwrap_or_default();
-        let plan_artifact = plan_files
-            .as_ref()
-            .map(|f| f.dir.join("current.md").display().to_string());
-        let mut session_registry = scaffold.registry_rooted(root.as_deref());
-        let mcp_warnings = if client_mcp.is_empty() {
-            Vec::new()
-        } else {
-            let (merged, warnings) = crate::acp_map::merge_mcp(&scaffold.mcp_servers, client_mcp);
-            session_registry.replace(Box::new(hotl_mcp::McpTool::new(
-                merged,
-                hotl_mcp::trust::TrustStore::load(&scaffold.config_dir),
-            )));
-            warnings
-        };
-        let handle = spawn_interactive_session(
-            session_registry,
-            Some(scaffold.spawn_registration(session_id.clone(), root.as_deref())),
-            Some(scaffold.recall_registration(session_id.clone())),
-            scaffold.hooks.clone(),
-            plan_artifact,
-            |registry| {
-                let mut deps = scaffold.deps_with_model(
-                    log,
-                    initial,
-                    Inherited {
-                        mode: mode_override,
-                        plan: plan_override,
-                        effort: effort_override,
-                        auto_title,
-                    },
-                    inherited_todos,
-                    inherited_decisions,
-                    inherited_goal.clone(),
-                    resumed_model,
-                );
-                deps.registry = registry;
-                if let Some(r) = &root {
-                    deps.cwd = r.clone();
-                }
-                deps.plan_files = plan_files;
-                deps.config.memory_files = memory_files;
-                deps
+                base,
+                home,
+                surface: session_open::Surface::Interactive,
+                goal: None,
+                extra_items: Vec::new(),
+                client_mcp,
+                replay,
             },
-        );
-        crate::timing::mark("actor");
-        Ok(crate::acp::SessionOpen {
-            handle,
-            color: resumed_color,
-            worktree: worktree_wire,
-            lease: opened.map(|o| o.lease),
-            name: requested,
-            mode,
-            plan,
-            goal: inherited_goal,
-            todos: todos_wire,
-            effort: effort_wire,
-            previous_model,
-            memory_mode: scaffold
-                .config
-                .memory_files
-                .as_ref()
-                .map(|f| f.mode.as_str().to_string()),
-            // Display-only: what a bare `/effort` reports as the session
-            // default. The engine already holds the same resolved value.
-            default_effort: scaffold.config.effort.map(|e| e.as_str().to_string()),
-            effort_schedule: scaffold.config.effort_schedule.map(|s| s.to_string()),
-            // This log's own id — the one a later `session/load` (and so
-            // `_hotl/session/reload_config`) must name to replay this chain.
-            session_id,
-            warnings: notices,
-            mcp_warnings,
-            title: inherited_title,
-            model: open_model,
-            history,
-        })
+        )?;
+        Ok(opened.session)
     });
     Ok((factory, info, warnings))
 }
