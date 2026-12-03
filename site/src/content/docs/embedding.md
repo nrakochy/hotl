@@ -53,7 +53,9 @@ keeps reading your requests and answering them in order, and holds back the
 running turn's text once 64 lines are waiting. If 120 seconds pass with no
 progress on a write, hotl stops the running turn, prints
 `hotl acp: the client has not read hotl's output for 120 s; stopping.` on
-standard error, and exits with code 1.
+standard error, and exits with code 1. If more than 128 MiB of replies are
+waiting for your program to read them, hotl stops the same way, with
+`hotl acp: the client left more than 128 MiB of hotl's replies unread; stopping.`
 
 To end a `hotl acp` session, close its standard input. hotl stops the running
 turn, gives the session up to 2 seconds to finish, which runs your

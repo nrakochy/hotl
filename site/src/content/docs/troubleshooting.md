@@ -89,6 +89,7 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | `params.cwd must be an absolute path` / `params.cwd is not an existing directory` | The editor sent a project folder hotl cannot use. | Open a folder in the editor first. hotl needs a full path to a folder that exists. |
 | `unknown method \`session/set_model\`` (or another old name) | A client written for hotl's pre-ACP-v1 protocol. hotl now speaks standard ACP v1. | Update the client. The CHANGELOG lists each old method and its new name. |
 | `hotl acp: the client has not read hotl's output for 120 s; stopping.` (exit code 1) | The editor stopped reading what hotl writes for 120 seconds. hotl stops the turn instead of waiting for ever. | Make the client read hotl's output all the time, even while it is busy with something else. |
+| `hotl acp: the client left more than 128 MiB of hotl's replies unread; stopping.` (exit code 1) | The editor sent requests but did not read hotl's answers, and more than 128 MiB of them were waiting. hotl stops the turn instead of holding them all. | Make the client read hotl's output all the time, even while it is busy with something else. |
 | Goals, jobs, or memory notes never show up in the editor | They are hotl-only extras, sent only to a client that asks for them. | Expected. Use the console or `hotl attach` for those. |
 
 ## External agents (`backend: acp`)

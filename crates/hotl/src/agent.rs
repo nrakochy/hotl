@@ -738,15 +738,44 @@ pub async fn acp_main() -> i32 {
         Some(crate::acp::ACP_WRITE_TIMEOUT),
     )
     .await;
-    match end {
-        crate::acp::ServeEnd::InputClosed => 0,
-        crate::acp::ServeEnd::ClientNotReading => {
-            eprintln!(
-                "hotl acp: the client has not read hotl's output for {} s; stopping.",
-                crate::acp::ACP_WRITE_TIMEOUT.as_secs()
-            );
+    match acp_stop_message(end) {
+        None => 0,
+        Some(message) => {
+            eprintln!("{message}");
             1
         }
+    }
+}
+
+fn acp_stop_message(end: crate::acp::ServeEnd) -> Option<String> {
+    match end {
+        crate::acp::ServeEnd::InputClosed => None,
+        crate::acp::ServeEnd::ClientNotReading => Some(format!(
+            "hotl acp: the client has not read hotl's output for {} s; stopping.",
+            crate::acp::ACP_WRITE_TIMEOUT.as_secs()
+        )),
+        crate::acp::ServeEnd::RepliesNotRead => Some(format!(
+            "hotl acp: the client left more than {} MiB of hotl's replies unread; stopping.",
+            crate::acp::REPLY_QUEUE_BYTES / (1024 * 1024)
+        )),
+    }
+}
+
+#[cfg(test)]
+mod acp_stop_tests {
+    use super::*;
+
+    #[test]
+    fn each_way_hotl_acp_stops_has_its_own_sentence() {
+        assert_eq!(acp_stop_message(crate::acp::ServeEnd::InputClosed), None);
+        assert_eq!(
+            acp_stop_message(crate::acp::ServeEnd::ClientNotReading).as_deref(),
+            Some("hotl acp: the client has not read hotl's output for 120 s; stopping.")
+        );
+        assert_eq!(
+            acp_stop_message(crate::acp::ServeEnd::RepliesNotRead).as_deref(),
+            Some("hotl acp: the client left more than 128 MiB of hotl's replies unread; stopping.")
+        );
     }
 }
 

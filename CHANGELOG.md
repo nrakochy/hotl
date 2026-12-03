@@ -475,7 +475,9 @@ semver promise of their own.
   it stops the running turn, prints
   `hotl acp: the client has not read hotl's output for 120 s; stopping.`
   on standard error and exits with code 1. Before this it waited for ever
-  with the turn frozen.
+  with the turn frozen. If more than 128 MiB of replies pile up unread, it
+  stops the same way and says
+  `hotl acp: the client left more than 128 MiB of hotl's replies unread; stopping.`
 - A very long answer from an external agent run as a sub-agent no longer
   grows hotl's memory without limit. hotl keeps the last 1 MiB of each
   answer, which still holds the agent's closing report block.

@@ -864,11 +864,13 @@ pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_se
 pub enum ServeEnd {
     InputClosed,
     ClientNotReading,
+    RepliesNotRead,
 }
 
 fn serve_end(closed: Option<hotl_rpc::Closed>) -> Option<ServeEnd> {
     match closed {
         Some(hotl_rpc::Closed::InputClosed(_)) => None,
+        Some(hotl_rpc::Closed::NotReading) => Some(ServeEnd::RepliesNotRead),
         _ => Some(ServeEnd::ClientNotReading),
     }
 }
@@ -5681,6 +5683,20 @@ mod stall_tests {
             .unwrap();
         assert_eq!(end, ServeEnd::ClientNotReading);
         drop(lines);
+    }
+
+    #[test]
+    fn serve_names_why_the_client_was_dropped() {
+        use hotl_rpc::Closed;
+        assert_eq!(serve_end(Some(Closed::InputClosed(None))), None);
+        assert_eq!(
+            serve_end(Some(Closed::WriteTimedOut(ACP_WRITE_TIMEOUT))),
+            Some(ServeEnd::ClientNotReading)
+        );
+        assert_eq!(
+            serve_end(Some(Closed::NotReading)),
+            Some(ServeEnd::RepliesNotRead)
+        );
     }
 
     #[tokio::test]
