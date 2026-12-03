@@ -617,7 +617,9 @@ semver promise of their own.
   not four times. After the second wait of `[provider] headers_secs` the
   request ends with `<host> accepted the request but sent nothing for <N>s, twice — giving up`.
   At the default that is 20 minutes, not 50. Refused and reset connections
-  are still tried five times.
+  are still tried five times. This error, and the one for a `Retry-After`
+  over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
+  the `Retry-After` one names the status in its text.
 
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
@@ -963,7 +965,7 @@ hotl does.
   waits for the response, retries, refreshes the key once, re-sends a
   request a server rejected for an optional field, and reads the reply.
   `AttemptObserver` hears about each attempt and each wait; it is given the
-  host name only, never the path, query, key or body. `HttpTransport::arm`
+  host name and port only, never the path, query, key or body. `HttpTransport::arm`
   does nothing when no async runtime is running, where before the warm-up
   stopped the program. Also new: `network_cause`, `host_of`, `read_ca_file`
   and `trust_ca_file`.
