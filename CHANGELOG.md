@@ -1138,7 +1138,9 @@ semver promise of their own.
   `OPENAI_API_KEY` and the other names hotl already removes from `bash` and
   hooks are now removed from a server's environment too. An MCP server gets
   a provider key only if its `env` table names it. Before this, every
-  server you started could read the key hotl was using.
+  server you started could read the key hotl was using. A `[[retrieval]]`
+  MCP backend is started the same way, and now also gets its own `env` and
+  `cwd` settings, which it used to ignore.
 
 - `grep` and `glob` now leave out what a deny rule covers. `grep` drops every
   match in a file that a `[[deny]]` path rule for `grep` or `read` covers, and

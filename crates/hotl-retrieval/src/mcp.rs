@@ -67,24 +67,23 @@ impl McpRetriever {
     /// `[[retrieval]]` MCP backends are stdio-only (0063; tracker row): a URL
     /// config is refused here, before any connect.
     pub fn new(cfg: ServerConfig, tool: String, trust: TrustStore) -> Result<Self, String> {
-        let hotl_mcp::config::Transport::Stdio { command, args, .. } = cfg.transport() else {
+        if stdio_command(&cfg).is_none() {
             return Err(format!(
                 "`[[retrieval]]` MCP backend `{}` names a `url`; retrieval backends are \
                  stdio-only — give it a `command`",
                 cfg.name
             ));
-        };
-        let command = command.to_string();
-        let args = args.to_vec();
+        }
+        let server = cfg.clone();
         Ok(Self::with_connector(
             cfg,
             tool,
             trust,
             Box::new(move || {
-                let command = command.clone();
-                let args = args.clone();
+                let cmd = stdio_command(&server);
                 Box::pin(async move {
-                    let client = hotl_mcp::client::Client::connect(&command, &args)?;
+                    let cmd = cmd.ok_or("retrieval backends are stdio-only")?;
+                    let client = hotl_mcp::client::Client::connect_command(cmd)?;
                     client.initialize().await?;
                     let client: Arc<dyn McpCall> = client;
                     Ok(client)
@@ -265,12 +264,35 @@ impl Retriever for McpRetriever {
     }
 }
 
+fn stdio_command(cfg: &ServerConfig) -> Option<tokio::process::Command> {
+    cfg.build_command()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hotl_tools::Permission;
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn a_retrieval_server_gets_no_provider_key_or_secret_looking_variable() {
+        let cfg = ServerConfig::stdio("docs", "server-bin", &["--stdio"]);
+        let cmd = stdio_command(&cfg).expect("a stdio server");
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for name in hotl_tools::sandbox::scrubbed_env_names() {
+            assert!(removed.contains(&name), "{name} not removed: {removed:?}");
+        }
+        assert!(
+            removed.iter().any(|n| n == "ANTHROPIC_API_KEY"),
+            "{removed:?}"
+        );
+    }
 
     struct FakeCall {
         reply: Result<(String, bool), String>,
