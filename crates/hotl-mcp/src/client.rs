@@ -18,7 +18,14 @@ pub(crate) const MAX_LINE_BYTES: u64 = hotl_rpc::CLIENT_LINE_MAX as u64;
 const STDERR_GRACE: Duration = Duration::from_millis(100);
 const CANCELLED: &str = "the user cancelled this call";
 const DISCONNECTED: &str = "server disconnected";
+pub const MAX_TOOL_PAGES: usize = 50;
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolListing {
+    pub tools: Vec<RemoteTool>,
+    pub cut_off: bool,
+}
 
 pub struct Client {
     peer: Peer,
@@ -259,25 +266,42 @@ impl Client {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<RemoteTool>, String> {
+        Ok(self.tool_listing().await?.tools)
+    }
+
+    pub async fn tool_listing(&self) -> Result<ToolListing, String> {
         self.tools_stale.store(false, Ordering::Relaxed);
-        let result = self.request("tools/list", json!({})).await?;
-        Ok(result
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(|tools| {
-                tools
-                    .iter()
-                    .map(|t| RemoteTool {
+        let mut listing = ToolListing::default();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_TOOL_PAGES {
+            let params = match &cursor {
+                Some(cursor) => json!({"cursor": cursor}),
+                None => json!({}),
+            };
+            let page = self.request("tools/list", params).await?;
+            if let Some(tools) = page.get("tools").and_then(Value::as_array) {
+                listing.tools.extend(tools.iter().map(|t| {
+                    RemoteTool {
                         name: str_field(t, "name"),
                         description: str_field(t, "description"),
                         input_schema: t
                             .get("inputSchema")
                             .cloned()
                             .unwrap_or(json!({"type": "object"})),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+                    }
+                }));
+            }
+            cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                return Ok(listing);
+            }
+        }
+        listing.cut_off = true;
+        Ok(listing)
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<(String, bool), String> {
@@ -582,5 +606,91 @@ mod tests {
             .expect("a reply line");
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(reply, json!({"jsonrpc":"2.0","id":"p1","result":{}}));
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<Value>>>;
+
+    fn fake_server(
+        answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
+    ) -> (Arc<Client>, Seen) {
+        let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+        let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(server_end);
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                log.lock().unwrap().push(msg.clone());
+                let Some(result) = answer(&msg) else {
+                    continue;
+                };
+                let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                let out = json!({"jsonrpc":"2.0","id":id,"result":result});
+                if write
+                    .write_all(format!("{out}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let (r, w) = tokio::io::split(client_end);
+        (Client::from_streams(r, w), seen)
+    }
+
+    fn method(msg: &Value) -> Option<&str> {
+        msg.get("method").and_then(Value::as_str)
+    }
+
+    fn calls_to(seen: &Seen, name: &str) -> Vec<Value> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|m| method(m) == Some(name))
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_paged_tool_list_is_read_to_the_end() {
+        let (client, seen) = fake_server(|msg| match method(msg) {
+            Some("tools/list") => {
+                let page = msg.pointer("/params/cursor").and_then(Value::as_str);
+                Some(match page {
+                    None => json!({"tools":[{"name":"a"}],"nextCursor":"p2"}),
+                    Some("p2") => json!({"tools":[{"name":"b"}],"nextCursor":"p3"}),
+                    _ => json!({"tools":[{"name":"c"}]}),
+                })
+            }
+            _ => None,
+        });
+        let tools = tokio::time::timeout(Duration::from_secs(5), client.list_tools())
+            .await
+            .expect("the listing ends")
+            .expect("ok");
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        let cursors: Vec<_> = calls_to(&seen, "tools/list")
+            .iter()
+            .map(|m| m.pointer("/params/cursor").cloned())
+            .collect();
+        assert_eq!(cursors, [None, Some(json!("p2")), Some(json!("p3"))]);
+    }
+
+    #[tokio::test]
+    async fn an_endless_tool_list_stops_at_fifty_pages() {
+        let (client, seen) = fake_server(|msg| match method(msg) {
+            Some("tools/list") => Some(json!({"tools":[{"name":"x"}],"nextCursor":"more"})),
+            _ => None,
+        });
+        let listing = tokio::time::timeout(Duration::from_secs(10), client.tool_listing())
+            .await
+            .expect("the listing stops")
+            .expect("ok");
+        assert_eq!(listing.tools.len(), 50);
+        assert!(listing.cut_off);
+        assert_eq!(calls_to(&seen, "tools/list").len(), 50);
     }
 }

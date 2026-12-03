@@ -11,7 +11,7 @@ use hotl_tools::{Permission, Tool, ToolOutcome};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::client::Client;
+use crate::client::{Client, ToolListing, MAX_TOOL_PAGES};
 use crate::config::{ServerConfig, Transport};
 use crate::sanitize::{self, wrap_budgeted, Budget, MCP_TRAILER};
 use crate::trust::{Fingerprint, TrustStore};
@@ -66,6 +66,26 @@ fn staleness_notice(server: &str, client: &Client) -> String {
          only {{\"server\"}} to see the current tools before relying on a schema.]",
         sanitize::attr_safe(server)
     )
+}
+
+fn listing_text(listing: &ToolListing) -> String {
+    let mut out = String::new();
+    for t in &listing.tools {
+        out.push_str(&format!(
+            "{} — {}\n  schema: {}\n",
+            t.name, t.description, t.input_schema
+        ));
+    }
+    if listing.tools.is_empty() {
+        out = "(this server exposes no tools)".into();
+    }
+    if listing.cut_off {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("(tool list cut off after {MAX_TOOL_PAGES} pages)"));
+    }
+    out
 }
 
 /// How a server config becomes a live client. Public so integration tests can
@@ -382,19 +402,9 @@ impl McpTool {
     }
 
     async fn list(&self, server: &str, client: &Client) -> ToolOutcome {
-        match client.list_tools().await {
-            Ok(tools) => {
-                let mut out = String::new();
-                for t in &tools {
-                    out.push_str(&format!(
-                        "{} — {}\n  schema: {}\n",
-                        t.name, t.description, t.input_schema
-                    ));
-                }
-                if tools.is_empty() {
-                    out = "(this server exposes no tools)".into();
-                }
-                ToolOutcome::ok(self.envelope(server, "tools/list", &out))
+        match client.tool_listing().await {
+            Ok(listing) => {
+                ToolOutcome::ok(self.envelope(server, "tools/list", &listing_text(&listing)))
             }
             Err(e) => ToolOutcome::err(self.envelope(server, "tools/list", &e)),
         }
@@ -500,6 +510,30 @@ impl Tool for McpTool {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn a_cut_off_listing_ends_with_the_cut_off_line() {
+        let tool = crate::client::RemoteTool {
+            name: "x".into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+        };
+        let listing = ToolListing {
+            tools: vec![tool],
+            cut_off: true,
+        };
+        let text = listing_text(&listing);
+        assert_eq!(
+            text.lines().last(),
+            Some("(tool list cut off after 50 pages)"),
+            "{text}"
+        );
+        let whole = ToolListing {
+            cut_off: false,
+            ..listing
+        };
+        assert!(!listing_text(&whole).contains("cut off"));
+    }
 
     /// A minimal in-process server: answers the handshake, echoes any
     /// `tools/call`, lists nothing. Enough to exercise the tool's boundary

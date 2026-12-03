@@ -411,6 +411,10 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- An MCP server that hands out its tool list in pages now has every page
+  read. Before this, hotl kept only the first page, so the model never saw
+  the rest of the server's tools. hotl reads at most 50 pages; past that the
+  listing ends with "(tool list cut off after 50 pages)".
 - A `ping` from an MCP server is now answered with an empty result, as the
   MCP spec asks. Before this, hotl answered it with "hotl does not serve
   requests", and a server that checks the connection that way could decide
