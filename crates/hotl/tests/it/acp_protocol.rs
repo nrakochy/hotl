@@ -4851,6 +4851,58 @@ async fn a_long_replay_arrives_in_order_before_the_load_result() {
 }
 
 #[tokio::test]
+async fn a_long_resume_replay_arrives_in_order_before_the_resume_result() {
+    let turns = 2_000;
+    let padding = "x".repeat(200);
+    let history: Vec<hotl_types::Item> = (0..turns)
+        .flat_map(|n| {
+            [
+                hotl_types::Item::User {
+                    text: format!("ask {n} {padding}"),
+                    synthetic: None,
+                    images: Vec::new(),
+                },
+                hotl_types::Item::Assistant {
+                    blocks: vec![json!({"type": "text", "text": format!("answer {n} {padding}")})],
+                    model: None,
+                },
+            ]
+        })
+        .collect();
+    let (mut w, mut lines) = connect(history_factory(history, vec![]), server_info()).await;
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":2,"method":"session/resume",
+               "params":{"sessionId":"S1","cwd":std::env::temp_dir(),
+                         "_meta":{"hotl.dev/open":{"replayTurns": turns}}}}),
+    )
+    .await;
+    let (before, reply) = frames_through_reply(&mut lines, 2).await;
+    assert!(reply["result"]["modes"].is_object(), "{reply}");
+    let texts: Vec<String> = before
+        .iter()
+        .filter(|m| m["method"] == "_hotl/session/update")
+        .map(|m| {
+            format!(
+                "{} {}",
+                m["params"]["update"]["type"].as_str().unwrap(),
+                m["params"]["update"]["text"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let expected: Vec<String> = (0..turns)
+        .flat_map(|n| {
+            [
+                format!("user_replay ask {n} {padding}"),
+                format!("assistant_replay answer {n} {padding}"),
+            ]
+        })
+        .collect();
+    assert_eq!(texts.len(), expected.len());
+    assert!(texts == expected, "the replay arrived out of order");
+}
+
+#[tokio::test]
 async fn load_of_a_cut_off_tool_marks_it_failed_then_continues() {
     let cut_off = vec![
         hotl_types::Item::User {
