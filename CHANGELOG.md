@@ -1037,6 +1037,13 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `spawn`'s `validate_cmd` is now checked like a `bash` call before the
+  child starts. A `[[deny]] bash` rule, a pre-tool hook that blocks `bash`,
+  and the protected-write check now apply to it, and when `bash` would ask it
+  runs only if you approved that `spawn` yourself. Before this it ran as a
+  plain shell command with none of those checks, and under `bypass` on a host
+  with no sandbox it ran with no prompt at all. A refused `spawn` tells the
+  model to call it again without `validate_cmd` and run the check with `bash`.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty

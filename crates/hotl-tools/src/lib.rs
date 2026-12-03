@@ -232,6 +232,9 @@ pub trait Tool: Send + Sync {
     fn awaits_child_session(&self) -> bool {
         false
     }
+    fn shell_command(&self, _input: &Value) -> Option<String> {
+        None
+    }
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome>;
 }
 

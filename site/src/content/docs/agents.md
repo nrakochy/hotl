@@ -24,6 +24,14 @@ By default the call blocks until the child reports; `background: true`
 returns at once and the result arrives later — see
 [Background sub-agents](#background-sub-agents-wait-send-resume).
 
+`validate_cmd` is a shell command, so it is checked as if the model had
+called `bash` with it, before the child starts. Your `[[deny]] bash` rules
+apply to it, your pre-tool hooks see it as a `bash` call, and it runs only if
+`bash` would run it without asking, or if you approved this `spawn` with a
+plain yes (the prompt shows the command). Under `bypass` with no sandbox,
+where `bash` asks, a `spawn` with a `validate_cmd` is refused and the model is
+told to run the check itself with `bash`.
+
 ## Choosing an `agent_type`
 
 Four built-in agent types ship with hotl:

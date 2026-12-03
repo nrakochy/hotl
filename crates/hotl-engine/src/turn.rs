@@ -275,6 +275,12 @@ enum Gate {
     },
 }
 
+enum ShellCheck {
+    Pass,
+    Refused(String),
+    Stopped,
+}
+
 /// What [`Turn::approve_input`] produces: the reply, plus whether a *human*
 /// produced it.
 ///
@@ -2153,9 +2159,11 @@ impl Turn {
         );
         let mut secret_reads = false;
         let mut shown = None;
+        let mut person_allowed = false;
         if let Some(summary) = summary {
             let Approval { reply, by_human } =
                 self.approve_input(tu, &input, summary, why, class).await;
+            person_allowed = by_human && matches!(reply, AskReply::Allow);
             // Plan 0026: register the hosts the human actually read, and only
             // those. `display` is `safe_summary(summary)` — byte-for-byte what
             // `Turn::ask` renders — so the invariant is checkable rather than
@@ -2235,11 +2243,95 @@ impl Turn {
                 chargeable: false,
             };
         }
+        let command = self
+            .shared
+            .registry
+            .get(&tu.name)
+            .and_then(|tool| tool.shell_command(&input));
+        if let Some(command) = command {
+            let reason = match self.judge_shell_command(&command, person_allowed).await {
+                ShellCheck::Pass => None,
+                ShellCheck::Stopped => {
+                    return Gate::Resolved {
+                        outcome: ToolOutcome::err("Not executed (turn stopped)."),
+                        chargeable: false,
+                    };
+                }
+                ShellCheck::Refused(reason) => Some(reason),
+            };
+            if let Some(reason) = reason {
+                self.emit(EngineEvent::ToolDenied {
+                    id: tu.id.clone(),
+                    name: tu.name.clone(),
+                })
+                .await;
+                return Gate::Resolved {
+                    outcome: ToolOutcome::err(format!(
+                        "validate_cmd was refused: {reason}. Call spawn again without \
+                         validate_cmd and run the check yourself with bash."
+                    )),
+                    chargeable: false,
+                };
+            }
+        }
         Gate::Ready {
             input,
             summary: display,
             secret_reads,
             shown,
+        }
+    }
+
+    async fn judge_shell_command(&mut self, command: &str, person_allowed: bool) -> ShellCheck {
+        let Some(bash) = self.shared.registry.get("bash") else {
+            return ShellCheck::Refused("this session has no bash tool".into());
+        };
+        let input = serde_json::json!({ "command": command });
+        let facts = hotl_tools::rules::CallFacts {
+            sandbox_enforced: self.shared.sandbox_enforced,
+            container_sandbox: hotl_tools::sandbox::container_sandbox(),
+            protected: match bash.permission(&input) {
+                Permission::AskProtected { class, .. } => Some(class),
+                Permission::Ask { .. } | Permission::None => None,
+            },
+            read_only: bash.read_only(),
+            edits_files: bash.edits_files(),
+        };
+        crate::hooks::hook_gate!(
+            self.shared.hooks,
+            self.shared.hook_mask(),
+            crate::hooks::EventMask::PRE_TOOL,
+            |hooks| {
+                if let crate::hooks::PreToolDecision::Deny { message } = crate::hooks::call_pre_tool(
+                    hooks,
+                    crate::hooks::ACTOR_MAIN,
+                    "bash",
+                    &input,
+                    &self.cancel,
+                )
+                .await
+                {
+                    return ShellCheck::Refused(format!("a hook blocked it: {message}"));
+                }
+                if self.cancel.is_cancelled() {
+                    return ShellCheck::Stopped;
+                }
+            },
+            else {}
+        );
+        match self.shared.rules.evaluate(
+            self.shared.effective_mode(),
+            self.shared.effective_plan(),
+            "bash",
+            &input,
+            facts,
+        ) {
+            Verdict::Deny { rule } | Verdict::DenyFlagged { rule } => ShellCheck::Refused(rule),
+            Verdict::Auto { .. } | Verdict::AutoFlagged { .. } => ShellCheck::Pass,
+            Verdict::Ask if person_allowed => ShellCheck::Pass,
+            Verdict::Ask => ShellCheck::Refused(
+                "shell commands need approval in this session and nobody approved this one".into(),
+            ),
         }
     }
 

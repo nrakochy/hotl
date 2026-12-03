@@ -72,6 +72,7 @@ mod set_mode;
 mod set_model;
 mod shell_note;
 mod skill_hints;
+mod spawn_validate_gate;
 mod speculation;
 mod stays_live;
 mod steer_and_queue;

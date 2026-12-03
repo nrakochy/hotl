@@ -730,10 +730,7 @@ impl SpawnTool {
         if background && !read_only && !self.builder.isolates(&def) {
             return ToolOutcome::err(d8_refusal(agent_type));
         }
-        let validate_cmd = input
-            .get("validate_cmd")
-            .and_then(Value::as_str)
-            .filter(|c| !c.trim().is_empty());
+        let validate_cmd = self.shell_command(&input);
         let now_ms = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -947,7 +944,7 @@ impl SpawnTool {
             id: frame_id,
             summary,
             child: built,
-            validate_cmd: validate_cmd.map(str::to_string),
+            validate_cmd,
             forward,
             lead,
             permit,
@@ -2192,6 +2189,14 @@ impl Tool for SpawnTool {
     fn awaits_child_session(&self) -> bool {
         true
     }
+    fn shell_command(&self, input: &Value) -> Option<String> {
+        input
+            .get("validate_cmd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    }
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(self.run_impl(input, cancel))
     }
@@ -3307,6 +3312,20 @@ pub(crate) mod tests {
             panic!()
         };
         assert!(!summary.contains("check with"), "{summary}");
+    }
+
+    #[test]
+    fn spawn_reports_its_validate_cmd_as_a_shell_command() {
+        let tool = tool(Arc::new(ScriptedChild::new()));
+        assert_eq!(
+            tool.shell_command(&json!({"task": "t", "validate_cmd": "  cargo test  "})),
+            Some("cargo test".to_string())
+        );
+        assert_eq!(
+            tool.shell_command(&json!({"task": "t", "validate_cmd": "   "})),
+            None
+        );
+        assert_eq!(tool.shell_command(&json!({"task": "t"})), None);
     }
 
     #[tokio::test]
