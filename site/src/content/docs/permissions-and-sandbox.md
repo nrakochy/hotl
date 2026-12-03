@@ -266,6 +266,12 @@ Child processes used to inherit hotl's whole environment, so `ANTHROPIC_API_KEY`
 
 The scrub is deliberately narrow. The tempting rule — strip anything named like a secret — would also take `GITHUB_TOKEN`, `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`, breaking `gh`, `cargo publish` and `npm publish` in ways that look like unrelated bugs. Add names with `HOTL_SCRUB_ENV=A,B,C`, or take the broad rule knowingly with `HOTL_SCRUB_ENV_STRICT=1`.
 
+### Secrets in the session log
+
+Before a session log line is written, hotl replaces the value of every environment variable whose name looks like a secret with `«masked:NAME»`. A name looks like a secret when it contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`. Some names match that test but hold no secret, and are left alone: `SSH_AUTH_SOCK`, `XAUTHORITY`, `PASSWORD_STORE_DIR`, `GPG_AGENT_INFO`, any name starting with `GIT_AUTHOR_` or `GIT_COMMITTER_`, a name whose only match is `AUTH` in `AUTHOR` or `KEY` in `KEYBOARD`, `KEYMAP` or `MONKEY`, and any name ending in `_SOCK`, `_DIR` or `_PATH`. Values shorter than eight characters are never masked, and neither is a value that is part of a word the log itself uses, such as `tool_use`.
+
+Only text is masked: field names, numbers and the line's own id and time are never changed, so a secret that happens to equal a field name or a run of digits cannot damage the log. Text that starts like a private key (`-----BEGIN`) with no end marker is masked to its end only when a long run of key characters follows; a mention of `-----BEGIN` in prose is kept. Logs written before this change are not rewritten.
+
 ### External agents run under the same floor
 
 An external sub-agent (`backend: acp`, see [agents.md](../agents/#external-agents-over-acp-backend-acp)) is started the way `bash` runs a command: under the same floor, in the child's working directory, with hotl's provider keys stripped from its environment like any other sub-process. Its def's `state_dirs:` is the only widening — the agent's own home state, such as `~/.gemini` — and a credential directory is refused there. hotl's rules answer what the agent asks permission for; the floor bounds what it does without asking.

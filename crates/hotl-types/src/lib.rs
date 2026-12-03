@@ -19,6 +19,88 @@ pub mod sanitize;
 /// Bumped only on breaking changes to the persisted entry format.
 pub const FORMAT_VERSION: u32 = 1;
 
+pub const LOG_WORDS: &[&str] = &[
+    "header",
+    "item",
+    "usage",
+    "cancelled",
+    "compaction",
+    "branch_move",
+    "supersede",
+    "pending_ask",
+    "ask_resolved",
+    "rename",
+    "title",
+    "mode_set",
+    "plan_set",
+    "effort_set",
+    "model_set",
+    "pending_question",
+    "question_resolved",
+    "todos",
+    "goal_set",
+    "cleared",
+    "memory_appended",
+    "worktree_set",
+    "color_set",
+    "cwd_set",
+    "system",
+    "user",
+    "assistant",
+    "developer",
+    "tool",
+    "tool_results",
+    "project_instructions",
+    "system_reminder",
+    "steer",
+    "compaction_summary",
+    "subagent_result",
+    "doom_loop_nudge",
+    "retry_feedback",
+    "moim",
+    "memory",
+    "subdir_instructions",
+    "environment",
+    "goal_guidance",
+    "misprediction",
+    "skill_hint",
+    "background_job",
+    "shell_command",
+    "pending",
+    "in_progress",
+    "completed",
+    "failed",
+    "needs_more_steps",
+    "achieved",
+    "impossible",
+    "error",
+    "unknown",
+    "text",
+    "tool_use",
+    "tool_result",
+    "server_tool_use",
+    "thinking",
+    "redacted_thinking",
+    "reasoning",
+    "reasoning_text",
+    "summary_text",
+    "message",
+    "function_call",
+    "function_call_output",
+    "web_search_call",
+    "input_text",
+    "output_text",
+    "input_image",
+    "image",
+    "image_url",
+    "base64",
+    "ephemeral",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+];
+
 /// Structural provenance on every injected user item (grok 04):
 /// no consumer ever parses message text to learn where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -816,6 +898,174 @@ pub fn normalize_memory_note(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_log_word_is_listed() {
+        let text = |t: &str| Item::User {
+            text: t.into(),
+            synthetic: None,
+            images: Vec::new(),
+        };
+        let payloads = vec![
+            EntryPayload::Header {
+                header: SessionHeader {
+                    format_version: FORMAT_VERSION,
+                    session_id: "s".into(),
+                    parent_session_id: None,
+                    parent_tip_entry_id: None,
+                    inherited_items: None,
+                    model: "m".into(),
+                    created_at_ms: 1,
+                },
+            },
+            EntryPayload::Item { item: text("x") },
+            EntryPayload::Item {
+                item: Item::System { text: "x".into() },
+            },
+            EntryPayload::Item {
+                item: Item::Assistant {
+                    blocks: Vec::new(),
+                    model: None,
+                },
+            },
+            EntryPayload::Item {
+                item: Item::ToolResults {
+                    results: Vec::new(),
+                },
+            },
+            EntryPayload::Usage {
+                usage: TokenUsage::default(),
+                request_id: None,
+            },
+            EntryPayload::Cancelled { reason: "x".into() },
+            EntryPayload::Compaction {
+                digest: Vec::new(),
+                prefix_end: 0,
+                kept_from: 0,
+                degraded: false,
+                pinned: Vec::new(),
+                source_range: None,
+                focus: None,
+            },
+            EntryPayload::BranchMove { keep_items: 0 },
+            EntryPayload::Supersede { digest: Vec::new() },
+            EntryPayload::PendingAsk {
+                id: "a".into(),
+                summary: "x".into(),
+                protected_why: None,
+            },
+            EntryPayload::AskResolved {
+                id: "a".into(),
+                allowed: true,
+            },
+            EntryPayload::Rename { name: "x".into() },
+            EntryPayload::Title { title: "x".into() },
+            EntryPayload::ModeSet { mode: "x".into() },
+            EntryPayload::PlanSet { on: true },
+            EntryPayload::EffortSet { effort: None },
+            EntryPayload::ModelSet { model: "x".into() },
+            EntryPayload::PendingQuestion {
+                id: "q".into(),
+                question: Question {
+                    header: "h".into(),
+                    prompt: "p".into(),
+                    options: Vec::new(),
+                    multi: false,
+                },
+            },
+            EntryPayload::QuestionResolved {
+                id: "q".into(),
+                answer: "x".into(),
+            },
+            EntryPayload::Todos {
+                items: Vec::new(),
+                decisions: Vec::new(),
+            },
+            EntryPayload::GoalSet {
+                condition: None,
+                outcome: None,
+            },
+            EntryPayload::Cleared { ids: Vec::new() },
+            EntryPayload::MemoryAppended {
+                path: "p".into(),
+                note: "n".into(),
+                date: "d".into(),
+            },
+            EntryPayload::WorktreeSet {
+                path: None,
+                branch: None,
+            },
+            EntryPayload::ColorSet { color: None },
+            EntryPayload::CwdSet { path: "p".into() },
+        ];
+        let mut words: Vec<String> = Vec::new();
+        for payload in &payloads {
+            let value = serde_json::to_value(payload).unwrap();
+            words.push(value["kind"].as_str().unwrap().to_string());
+            if let Some(kind) = value["item"]["type"].as_str() {
+                words.push(kind.to_string());
+            }
+        }
+        let reasons = [
+            SyntheticReason::ProjectInstructions,
+            SyntheticReason::SystemReminder,
+            SyntheticReason::Steer,
+            SyntheticReason::CompactionSummary,
+            SyntheticReason::SubagentResult,
+            SyntheticReason::DoomLoopNudge,
+            SyntheticReason::RetryFeedback,
+            SyntheticReason::Moim,
+            SyntheticReason::Memory,
+            SyntheticReason::SubdirInstructions,
+            SyntheticReason::Todos,
+            SyntheticReason::Environment,
+            SyntheticReason::GoalGuidance,
+            SyntheticReason::Misprediction,
+            SyntheticReason::SkillHint,
+            SyntheticReason::BackgroundJob,
+            SyntheticReason::ShellCommand,
+        ];
+        for reason in reasons {
+            words.push(
+                serde_json::to_value(reason)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            );
+        }
+        let statuses = [
+            TodoStatus::Pending,
+            TodoStatus::InProgress,
+            TodoStatus::Completed,
+            TodoStatus::Failed,
+            TodoStatus::NeedsMoreSteps,
+        ];
+        for status in statuses {
+            words.push(
+                serde_json::to_value(status)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            );
+        }
+        for block in [
+            "text",
+            "tool_use",
+            "tool_result",
+            "thinking",
+            "reasoning_text",
+        ] {
+            words.push(block.into());
+        }
+        for word in &words {
+            assert!(
+                LOG_WORDS.contains(&word.as_str()),
+                "{word} is not in LOG_WORDS"
+            );
+        }
+    }
 
     #[test]
     fn ids_minted_back_to_back_strictly_increase() {

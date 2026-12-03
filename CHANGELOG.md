@@ -300,6 +300,13 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- Masking secrets in the session log now changes only text. A secret that
+  equals a field name, a run of digits, or a word the log uses such as
+  `tool_use` can no longer damage a log line, and a secret's name with a
+  quote in it is written safely. `SSH_AUTH_SOCK`, `XAUTHORITY`,
+  `PASSWORD_STORE_DIR`, `GPG_AGENT_INFO`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`
+  and names ending in `_SOCK`, `_DIR` or `_PATH` are no longer treated as
+  secrets. A `-----BEGIN` in ordinary text no longer blanks the rest of it.
 - A sub-agent's worktree no longer leaves out a nested git repository
   without saying so. A folder inside the project that is its own repository
   is still not copied, and the sub-agent is now told, with

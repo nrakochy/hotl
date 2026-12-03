@@ -31,9 +31,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use bytes::Bytes;
 use hotl_platform::PrivateFs as _;
-use hotl_types::{new_ulid, Entry, EntryPayload, SessionHeader, FORMAT_VERSION};
-use serde::Serialize;
-use serde_json::value::RawValue;
+use hotl_types::{new_ulid, Entry, EntryPayload, SessionHeader, FORMAT_VERSION, LOG_WORDS};
 
 /// Ingestion-time sentinel masking: values of secret-named env vars are
 /// replaced with `«masked:NAME»` in every serialized entry.
@@ -52,14 +50,50 @@ const SECRET_NAME_MARKERS: [&str; 7] = [
 ];
 const MIN_SECRET_LEN: usize = 8;
 
+const NOT_SECRET_NAMES: [&str; 4] = [
+    "SSH_AUTH_SOCK",
+    "XAUTHORITY",
+    "PASSWORD_STORE_DIR",
+    "GPG_AGENT_INFO",
+];
+const NOT_SECRET_PREFIXES: [&str; 2] = ["GIT_AUTHOR_", "GIT_COMMITTER_"];
+const NOT_SECRET_SUFFIXES: [&str; 3] = ["_SOCK", "_DIR", "_PATH"];
+
+pub fn is_secret_name(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    if NOT_SECRET_NAMES.contains(&upper.as_str())
+        || NOT_SECRET_PREFIXES.iter().any(|p| upper.starts_with(p))
+        || NOT_SECRET_SUFFIXES.iter().any(|s| upper.ends_with(s))
+    {
+        return false;
+    }
+    SECRET_NAME_MARKERS.iter().any(|marker| {
+        upper
+            .match_indices(marker)
+            .any(|(at, _)| !inside_harmless_word(&upper, marker, at))
+    })
+}
+
+fn inside_harmless_word(upper: &str, marker: &str, at: usize) -> bool {
+    let after = &upper[at..];
+    match marker {
+        "AUTH" => after.strip_prefix("AUTHOR").is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with('_') || rest == "S" || rest.starts_with("S_")
+        }),
+        "KEY" => {
+            after.starts_with("KEYBOARD")
+                || after.starts_with("KEYMAP")
+                || (at >= 3 && upper.as_bytes()[at - 3..].starts_with(b"MONKEY"))
+        }
+        _ => false,
+    }
+}
+
 impl Masker {
     pub fn from_env() -> Self {
         let mut pairs: Vec<(String, String)> = Vec::new();
         for (name, value) in std::env::vars() {
-            if !SECRET_NAME_MARKERS
-                .iter()
-                .any(|m| name.to_uppercase().contains(m))
-            {
+            if !is_secret_name(&name) {
                 continue;
             }
             push_pair(&mut pairs, &name, &value);
@@ -302,11 +336,13 @@ pub fn mask_token_shapes(text: &str) -> Cow<'_, str> {
                 let end = rest
                     .find("-----END")
                     .and_then(|e| rest[e + 8..].find("-----").map(|k| e + 8 + k + 5))
-                    .unwrap_or(rest.len());
-                out.push_str("«masked:pem»");
-                i += end;
-                changed = true;
-                continue;
+                    .or_else(|| has_base64_run(&rest[10..], 64).then_some(rest.len()));
+                if let Some(end) = end {
+                    out.push_str("«masked:pem»");
+                    i += end;
+                    changed = true;
+                    continue;
+                }
             }
             if rest.starts_with("Bearer ") {
                 let j = run_end(i + 7);
@@ -357,6 +393,21 @@ pub fn mask_token_shapes(text: &str) -> Cow<'_, str> {
     }
 }
 
+fn has_base64_run(text: &str, min: usize) -> bool {
+    let mut run = 0;
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+            run += 1;
+            if run >= min {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod token_shape_tests {
     use super::mask_token_shapes;
@@ -395,7 +446,7 @@ mod token_shape_tests {
         assert_eq!(out, "before\n«masked:pem»\nafter");
         // Unterminated: masked to the end rather than leaked.
         assert_eq!(
-            mask_token_shapes("x -----BEGIN KEY-----\nabc"),
+            mask_token_shapes(&format!("x -----BEGIN KEY-----\n{}", "Ab+/".repeat(20))),
             "x «masked:pem»"
         );
     }
@@ -425,6 +476,17 @@ mod token_shape_tests {
     }
 
     #[test]
+    fn a_begin_marker_in_prose_does_not_blank_the_rest() {
+        let prose = "grep for -----BEGIN in the docs and continue";
+        assert!(matches!(
+            mask_token_shapes(prose),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let cut_key = format!("x -----BEGIN KEY-----\n{}", "A".repeat(64));
+        assert_eq!(mask_token_shapes(&cut_key), "x «masked:pem»");
+    }
+
+    #[test]
     fn token_shapes_are_idempotent() {
         let once = mask_token_shapes(concat!(
             "gh",
@@ -445,17 +507,53 @@ pub fn serialize_payload(payload: &EntryPayload) -> serde_json::Result<String> {
 /// `String`'s buffer moves into `Bytes`). The only producer of
 /// [`MaskedBytes`].
 pub fn mask_json(masker: &Masker, json: String) -> MaskedBytes {
-    // Scoped so the borrow of `json` inside `Cow::Borrowed` ends before
-    // `json` is reused below — `masked_owned` carries no borrowed data out
-    // of this block either way.
-    let masked_owned: Option<String> = match masker.mask_cow(&json) {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(s) => Some(s),
-    };
-    MaskedBytes(match masked_owned {
-        Some(s) => Bytes::from(s.into_bytes()),
+    if !masker.contains_secret(&json) {
+        return MaskedBytes(Bytes::from(json.into_bytes()));
+    }
+    MaskedBytes(match mask_text_values(masker, &json) {
+        Some(masked) => Bytes::from(masked.into_bytes()),
         None => Bytes::from(json.into_bytes()),
     })
+}
+
+fn mask_text_values(masker: &Masker, json: &str) -> Option<String> {
+    let bytes = json.as_bytes();
+    let mut out = String::with_capacity(json.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() && bytes[i] != b'"' {
+            i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        if i >= bytes.len() {
+            return Some(masker.apply(json));
+        }
+        i += 1;
+        let end = i;
+        let next = bytes[end..].iter().find(|b| !b.is_ascii_whitespace());
+        if next == Some(&b':') {
+            continue;
+        }
+        let Ok(text) = serde_json::from_str::<String>(&json[start..end]) else {
+            return Some(masker.apply(json));
+        };
+        if let Cow::Owned(masked) = masker.mask_cow(&text) {
+            out.push_str(&json[copied..start]);
+            out.push_str(&serde_json::Value::String(masked).to_string());
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&json[copied..]);
+    Some(out)
 }
 
 /// Serialize + mask `payload` in one call — the turn-side half of
@@ -480,14 +578,10 @@ pub fn prepare_payload(
 /// filters by name marker before calling this) and `with_value` (which
 /// registers a specific known secret regardless of its name).
 fn push_pair(pairs: &mut Vec<(String, String)>, name: &str, value: &str) {
-    if value.len() < MIN_SECRET_LEN {
+    if value.len() < MIN_SECRET_LEN || LOG_WORDS.iter().any(|word| word.contains(value)) {
         return;
     }
     let replacement = format!("«masked:{name}»");
-    // Masking runs against the *serialized* JSON line, so a secret
-    // containing `"`, `\`, or a newline appears there in its escaped
-    // form. Register both the raw value and its JSON-encoded body so
-    // the substring match can't be evaded by escaping (H-05).
     pairs.push((value.to_string(), replacement.clone()));
     let encoded = json_body(value);
     if encoded != value {
@@ -919,27 +1013,10 @@ impl SessionLog {
         payload: &EntryPayload,
         now_ms: u64,
     ) -> std::io::Result<(String, Vec<u8>)> {
-        /// Borrowed mirror of [`Entry`]: identical field names and order, so
-        /// the wire format is byte-for-byte what `Entry` would serialize.
-        #[derive(Serialize)]
-        struct EntryRef<'a> {
-            id: &'a str,
-            parent_id: Option<&'a str>,
-            ts_ms: u64,
-            payload: &'a EntryPayload,
-        }
-        let id = new_ulid();
-        let entry = EntryRef {
-            id: &id,
-            parent_id: self.last_id.as_deref(),
-            ts_ms: now_ms,
-            payload,
-        };
-        let line = serde_json::to_string(&entry)
+        let json = serialize_payload(payload)
             .map_err(|e| std::io::Error::other(format!("serialize entry: {e}")))?;
-        let mut bytes = self.masker.apply(&line).into_bytes();
-        bytes.push(b'\n');
-        Ok((id, bytes))
+        let masked = mask_json(&self.masker, json);
+        splice_onto(self.last_id.as_deref(), masked.as_bytes(), now_ms)
     }
 
     /// Append one entry (chained via parent_id), masked, durable. Blocking,
@@ -1001,14 +1078,6 @@ impl SessionLog {
         Ok(ack)
     }
 
-    /// Mint the id and splice `prepared`'s already-serialized-and-masked
-    /// bytes into the entry envelope verbatim (commit-protocol.md §Proposal
-    /// payloads): `serde_json::value::RawValue` writes them into the
-    /// `payload` field exactly as `build_line`'s `EntryRef { payload:
-    /// &EntryPayload }` would have — no second JSON pass over the payload, no
-    /// re-masking. Byte-identity with `build_line`'s output for the same
-    /// logical entry is the load-bearing property here (see
-    /// `prepare_payload_matches_legacy_bytes_for_*` in this crate's tests).
     fn splice_prepared(
         &mut self,
         payload_bytes: &Bytes,
@@ -1219,27 +1288,22 @@ fn splice_onto(
     payload_bytes: &Bytes,
     now_ms: u64,
 ) -> std::io::Result<(String, Vec<u8>)> {
-    #[derive(Serialize)]
-    struct PreparedEntryRef<'a> {
-        id: &'a str,
-        parent_id: Option<&'a str>,
-        ts_ms: u64,
-        payload: &'a RawValue,
+    if !(payload_bytes.starts_with(b"{") && payload_bytes.ends_with(b"}")) {
+        return Err(std::io::Error::other(
+            "prepared payload is not a json object",
+        ));
     }
-    let text = std::str::from_utf8(payload_bytes)
-        .map_err(|e| std::io::Error::other(format!("prepared payload is not utf8: {e}")))?;
-    let raw: &RawValue = serde_json::from_str(text)
-        .map_err(|e| std::io::Error::other(format!("prepared payload is not valid json: {e}")))?;
     let id = new_ulid();
-    let entry = PreparedEntryRef {
-        id: &id,
-        parent_id: parent,
-        ts_ms: now_ms,
-        payload: raw,
-    };
-    let mut bytes = serde_json::to_vec(&entry)
-        .map_err(|e| std::io::Error::other(format!("serialize entry: {e}")))?;
-    bytes.push(b'\n');
+    let quoted = |text: &str| serde_json::Value::String(text.to_string()).to_string();
+    let parent = parent.map_or_else(|| "null".to_string(), quoted);
+    let mut bytes = Vec::with_capacity(payload_bytes.len() + 96);
+    bytes.extend_from_slice(b"{\"id\":");
+    bytes.extend_from_slice(quoted(&id).as_bytes());
+    bytes.extend_from_slice(b",\"parent_id\":");
+    bytes.extend_from_slice(parent.as_bytes());
+    bytes.extend_from_slice(format!(",\"ts_ms\":{now_ms},\"payload\":").as_bytes());
+    bytes.extend_from_slice(payload_bytes);
+    bytes.extend_from_slice(b"}\n");
     Ok((id, bytes))
 }
 
@@ -3013,6 +3077,185 @@ mod tests {
             0,
         );
         assert!(log.append_prepared(bogus, 2).await.is_err());
+    }
+
+    fn user_says(text: &str) -> EntryPayload {
+        EntryPayload::Item {
+            item: Item::User {
+                text: text.into(),
+                synthetic: None,
+                images: Vec::new(),
+            },
+        }
+    }
+
+    fn entries_of(path: &Path) -> Vec<Entry> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn assert_chain_is_whole(path: &Path) {
+        let entries = entries_of(path);
+        for pair in entries.windows(2) {
+            assert_eq!(pair[1].parent_id.as_deref(), Some(pair[0].id.as_str()));
+        }
+        let replayed = replay(path).expect("the log replays");
+        assert!(replayed.warnings.is_empty(), "{:?}", replayed.warnings);
+    }
+
+    #[tokio::test]
+    async fn a_secret_equal_to_a_json_key_does_not_break_the_entry() {
+        let masker = Masker::empty().with_value("X", "parent_id");
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
+        log.append(&user_says("the parent_id field"), 2).unwrap();
+        let prepared = prepare_payload(&user_says("again parent_id"), &log.masker_handle(), 0)
+            .expect("prepare");
+        log.append_prepared(prepared, 3).await.unwrap();
+        let content = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(content.matches("\"parent_id\":").count(), 3, "{content}");
+        assert_chain_is_whole(log.path());
+        let replayed = replay(log.path()).unwrap();
+        assert_eq!(replayed.items.len(), 2);
+    }
+
+    #[test]
+    fn a_secret_made_of_digits_does_not_touch_the_timestamp() {
+        let masker = Masker::empty().with_value("X", "17000000");
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1_700_000_000_000).unwrap();
+        log.append(&user_says("code 17000000 here"), 1_700_000_000_000)
+            .unwrap();
+        let entries = entries_of(log.path());
+        assert!(entries.iter().all(|e| e.ts_ms == 1_700_000_000_000));
+        let EntryPayload::Header { header } = &entries[0].payload else {
+            panic!("first line is the header");
+        };
+        assert_eq!(header.created_at_ms, 1_700_000_000_000);
+        let EntryPayload::Item {
+            item: Item::User { text, .. },
+        } = &entries[1].payload
+        else {
+            panic!("second line is the user item");
+        };
+        assert_eq!(text, "code «masked:X» here");
+    }
+
+    #[test]
+    fn a_secret_inside_a_log_word_is_not_registered() {
+        let masker = Masker::empty().with_value("X", "tool_use");
+        assert!(!masker.contains_secret("a tool_use block"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
+        log.append(
+            &EntryPayload::Item {
+                item: Item::Assistant {
+                    blocks: vec![serde_json::json!({"type": "tool_use", "id": "t", "name": "n", "input": {}})],
+                    model: None,
+                },
+            },
+            2,
+        )
+        .unwrap();
+        assert!(!std::fs::read_to_string(log.path())
+            .unwrap()
+            .contains("masked"));
+    }
+
+    #[test]
+    fn a_masked_entry_replays_to_the_same_payload_with_the_secret_replaced_inline() {
+        let masker = Masker::empty().with_value("TOKEN", "hunter2hunter2");
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
+        log.append(
+            &user_says("say \"hunter2hunter2\" twice: hunter2hunter2"),
+            2,
+        )
+        .unwrap();
+        assert_chain_is_whole(log.path());
+        assert_eq!(
+            entries_of(log.path())[1].payload,
+            user_says("say \"«masked:TOKEN»\" twice: «masked:TOKEN»")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_masked_entry_replays_to_the_same_payload_with_the_secret_replaced_prepared() {
+        let masker = Masker::empty().with_value("TOKEN", "hunter2hunter2");
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
+        let prepared = prepare_payload(
+            &user_says("say \"hunter2hunter2\" twice: hunter2hunter2"),
+            &log.masker_handle(),
+            0,
+        )
+        .unwrap();
+        log.append_prepared(prepared, 2).await.unwrap();
+        assert_chain_is_whole(log.path());
+        assert_eq!(
+            entries_of(log.path())[1].payload,
+            user_says("say \"«masked:TOKEN»\" twice: «masked:TOKEN»")
+        );
+    }
+
+    #[test]
+    fn a_secret_name_with_a_quote_cannot_break_the_line() {
+        let masker = Masker::empty().with_value("A\"B", "hunter2hunter2");
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
+        log.append(&user_says("the key is hunter2hunter2"), 2)
+            .unwrap();
+        assert_chain_is_whole(log.path());
+        assert_eq!(
+            entries_of(log.path())[1].payload,
+            user_says("the key is «masked:A\"B»")
+        );
+    }
+
+    #[test]
+    fn git_author_name_and_ssh_auth_sock_are_not_secrets() {
+        for name in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "SSH_AUTH_SOCK",
+            "XAUTHORITY",
+            "PASSWORD_STORE_DIR",
+            "GPG_AGENT_INFO",
+            "BOOK_AUTHOR",
+            "KEYBOARD_LAYOUT",
+            "XKB_KEYMAP",
+            "MONKEY_MODE",
+            "API_KEY_PATH",
+            "AGENT_SOCK",
+            "SECRETS_DIR",
+            "",
+            "PATH",
+        ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn api_key_and_auth_token_still_are() {
+        for name in [
+            "API_KEY",
+            "OPENAI_APIKEY",
+            "AUTH_TOKEN",
+            "MYSECRETVALUE",
+            "DB_PASSWORD",
+            "AWS_CREDENTIALS",
+            "HTTP_AUTHORIZATION",
+            "AUTHOR_KEY",
+            "KEYBOARD_API_KEY",
+            "github_token",
+            "PASSWD",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+        }
     }
 
     #[test]
