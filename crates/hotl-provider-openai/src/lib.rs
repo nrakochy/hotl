@@ -26,24 +26,23 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use hotl_provider::key::KeySource;
+use hotl_provider::openai_wire::{
+    explicit_wanted, tool_result_text, DataUrl, ExplicitMode, MarkedText, PlainMessage,
+};
 use hotl_provider::{
     ArmGuard, Effort, EffortLadder, Provider, ProviderError, SamplingRequest, SseAssembler,
     StreamEvent, ToolDef,
 };
 use hotl_provider_http::{Dialect, HttpTransport, KeyUse};
-use hotl_types::{Item, StopReason, TokenUsage};
+use hotl_types::{Item, StopReason, TokenUsage, ToolResultItem, UserImage};
+use serde::ser::{SerializeMap, SerializeSeq, Serializer};
+use serde::Serialize;
 use serde_json::{json, Value};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+#[cfg(test)]
+use hotl_provider::openai_wire::TOOL_ERROR_PREFIX;
 
-/// Marks a failed tool result in the chat-completions dialect.
-///
-/// Anthropic carries this structurally (`"is_error": true`); this wire has no
-/// equivalent field on a `role: "tool"` message, so the signal is in-band or
-/// it is lost. Without it the model cannot tell a failure from a success and
-/// the errors-are-prompts loop silently stops working (T3-13). Do not remove
-/// as cosmetic.
-const TOOL_ERROR_PREFIX: &str = "[tool_error] ";
+pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub struct OpenAiCompatProvider {
     transport: HttpTransport,
@@ -68,11 +67,11 @@ struct ChatCaps {
 
 impl ChatDialect {
     fn wants_explicit(&self, req: &SamplingRequest) -> bool {
-        req.cache.marks_breakpoints()
-            && !self.breakpoints_rejected.load(Ordering::Relaxed)
-            && self
-                .cache_breakpoints
-                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+        explicit_wanted(
+            req,
+            self.cache_breakpoints,
+            self.breakpoints_rejected.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -108,12 +107,7 @@ impl Dialect for ChatDialect {
     }
 
     fn render(&self, req: &SamplingRequest, caps: &ChatCaps) -> Bytes {
-        to_bytes(&OpenAiCompatProvider::body_with(
-            req,
-            caps.legacy,
-            caps.explicit,
-            caps.reasoning,
-        ))
+        Bytes::from(wire_body(req, caps.legacy, caps.explicit, caps.reasoning))
     }
 
     fn on_reject(
@@ -218,6 +212,7 @@ impl OpenAiCompatProvider {
         Self::body_with(req, legacy, explicit, true)
     }
 
+    #[cfg(test)]
     fn body_with(req: &SamplingRequest, legacy: bool, explicit: bool, reasoning: bool) -> Value {
         // Derived once per request from static catalog data. The compat
         // family is uncatalogued, so this fails open (images always sent) —
@@ -294,6 +289,362 @@ impl OpenAiCompatProvider {
             }
         }
         body
+    }
+}
+
+fn wire_body(req: &SamplingRequest, legacy: bool, explicit: bool, reasoning: bool) -> String {
+    serde_json::to_string(&ChatBody::new(req, legacy, explicit, reasoning))
+        .expect("a request body always serializes")
+}
+
+struct ChatBody<'a> {
+    req: &'a SamplingRequest,
+    legacy: bool,
+    explicit: bool,
+    reasoning: bool,
+    send_images: bool,
+    turn_start: usize,
+}
+
+impl<'a> ChatBody<'a> {
+    fn new(req: &'a SamplingRequest, legacy: bool, explicit: bool, reasoning: bool) -> Self {
+        Self {
+            req,
+            legacy,
+            explicit,
+            reasoning,
+            send_images: hotl_provider::catalog::supports_images(&req.model),
+            turn_start: current_turn_start(&req.items),
+        }
+    }
+
+    fn reasoning_effort(&self) -> Option<&'static str> {
+        let effort = self.req.effort?;
+        if !self.req.thinking {
+            return Some("none");
+        }
+        OpenAiLadder
+            .resolve(&self.req.model, effort)
+            .map(Effort::as_str)
+    }
+}
+
+impl Serialize for ChatBody<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let req = self.req;
+        let mut map = s.serialize_map(None)?;
+        let max_key = if self.legacy {
+            "max_tokens"
+        } else {
+            "max_completion_tokens"
+        };
+        map.serialize_entry(max_key, &req.max_tokens)?;
+        map.serialize_entry("messages", &Messages(self))?;
+        map.serialize_entry("model", &req.model)?;
+        if let Some(key) = &req.cache_key {
+            map.serialize_entry("prompt_cache_key", key.as_ref())?;
+        }
+        if self.explicit {
+            map.serialize_entry("prompt_cache_options", &ExplicitMode)?;
+        }
+        if let Some(level) = self.reasoning_effort() {
+            map.serialize_entry("reasoning_effort", level)?;
+        }
+        map.serialize_entry("stream", &true)?;
+        map.serialize_entry("stream_options", &IncludeUsage)?;
+        if !req.tools.is_empty() {
+            map.serialize_entry("tools", &Tools(&req.tools))?;
+        }
+        map.end()
+    }
+}
+
+struct IncludeUsage;
+
+impl Serialize for IncludeUsage {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(1))?;
+        map.serialize_entry("include_usage", &true)?;
+        map.end()
+    }
+}
+
+struct Tools<'a>(&'a [ToolDef]);
+
+impl Serialize for Tools<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        struct Function<'a>(&'a ToolDef);
+        impl Serialize for Function<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let mut map = s.serialize_map(Some(3))?;
+                map.serialize_entry("description", &self.0.description)?;
+                map.serialize_entry("name", &self.0.name)?;
+                map.serialize_entry("parameters", &self.0.input_schema)?;
+                map.end()
+            }
+        }
+        struct Tool<'a>(&'a ToolDef);
+        impl Serialize for Tool<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let mut map = s.serialize_map(Some(2))?;
+                map.serialize_entry("function", &Function(self.0))?;
+                map.serialize_entry("type", "function")?;
+                map.end()
+            }
+        }
+        s.collect_seq(self.0.iter().map(Tool))
+    }
+}
+
+struct Messages<'a>(&'a ChatBody<'a>);
+
+impl Serialize for Messages<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let body = self.0;
+        let req = body.req;
+        let mut seq = s.serialize_seq(None)?;
+        if !req.system.is_empty() {
+            seq.serialize_element(&PlainMessage {
+                role: "system",
+                content: &req.system,
+            })?;
+        }
+        for (i, item) in req.items.iter().enumerate() {
+            chat_item(
+                &mut seq,
+                item,
+                body.send_images,
+                body.explicit,
+                body.reasoning && i >= body.turn_start,
+            )?;
+        }
+        for item in req.ephemeral_tail.iter() {
+            chat_item(&mut seq, item, body.send_images, false, body.reasoning)?;
+        }
+        if let Some(tc) = &req.turn_context {
+            seq.serialize_element(&PlainMessage {
+                role: "user",
+                content: tc,
+            })?;
+        }
+        seq.end()
+    }
+}
+
+fn chat_item<S: SerializeSeq>(
+    seq: &mut S,
+    item: &Item,
+    send_images: bool,
+    mark: bool,
+    keep_reasoning: bool,
+) -> Result<(), S::Error> {
+    match item {
+        Item::System { .. } | Item::Unknown => {}
+        Item::User { text, images, .. } => seq.serialize_element(&UserMessage {
+            text,
+            images,
+            with_images: send_images && !images.is_empty(),
+            mark,
+        })?,
+        Item::Assistant { blocks, .. } => seq.serialize_element(&AssistantMessage {
+            blocks,
+            reasoning: if keep_reasoning {
+                kept_reasoning(blocks)
+            } else {
+                None
+            },
+        })?,
+        Item::ToolResults { results } => {
+            let last = results.len().saturating_sub(1);
+            for (i, result) in results.iter().enumerate() {
+                seq.serialize_element(&ToolMessage {
+                    result,
+                    mark: mark && i == last,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct UserMessage<'a> {
+    text: &'a str,
+    images: &'a [UserImage],
+    with_images: bool,
+    mark: bool,
+}
+
+impl Serialize for UserMessage<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(2))?;
+        if !self.with_images && !self.mark {
+            let rendered =
+                hotl_provider::transform::text_with_omitted_images(self.text, self.images.len());
+            map.serialize_entry("content", rendered.as_ref())?;
+        } else {
+            map.serialize_entry("content", &UserParts(self))?;
+        }
+        map.serialize_entry("role", "user")?;
+        map.end()
+    }
+}
+
+struct UserParts<'a>(&'a UserMessage<'a>);
+
+impl Serialize for UserParts<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let user = self.0;
+        let mut seq = s.serialize_seq(None)?;
+        let text = if user.with_images {
+            for img in user.images {
+                seq.serialize_element(&ImagePart(img))?;
+            }
+            std::borrow::Cow::Borrowed(user.text)
+        } else {
+            hotl_provider::transform::text_with_omitted_images(user.text, user.images.len())
+        };
+        seq.serialize_element(&MarkedText {
+            kind: "text",
+            text: &text,
+            mark: user.mark,
+        })?;
+        seq.end()
+    }
+}
+
+struct ImagePart<'a>(&'a UserImage);
+
+impl Serialize for ImagePart<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        struct Url<'a>(&'a UserImage);
+        impl Serialize for Url<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let mut map = s.serialize_map(Some(1))?;
+                map.serialize_entry("url", &DataUrl(self.0))?;
+                map.end()
+            }
+        }
+        let mut map = s.serialize_map(Some(2))?;
+        map.serialize_entry("image_url", &Url(self.0))?;
+        map.serialize_entry("type", "image_url")?;
+        map.end()
+    }
+}
+
+fn text_blocks(blocks: &[Value]) -> impl Iterator<Item = &str> {
+    blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+}
+
+fn tool_use_blocks(blocks: &[Value]) -> impl Iterator<Item = (&str, &str, &Value)> {
+    blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|b| {
+            Some((
+                b.get("id")?.as_str()?,
+                b.get("name")?.as_str()?,
+                b.get("input").unwrap_or(&Value::Null),
+            ))
+        })
+}
+
+struct JoinedText<'a>(&'a [Value]);
+
+impl std::fmt::Display for JoinedText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        text_blocks(self.0).try_for_each(|t| f.write_str(t))
+    }
+}
+
+impl Serialize for JoinedText<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+struct AssistantMessage<'a> {
+    blocks: &'a [Value],
+    reasoning: Option<(&'static str, String)>,
+}
+
+impl Serialize for AssistantMessage<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        if text_blocks(self.blocks).any(|t| !t.is_empty()) {
+            map.serialize_entry("content", &JoinedText(self.blocks))?;
+        } else {
+            map.serialize_entry("content", &())?;
+        }
+        if let Some((field, text)) = &self.reasoning {
+            map.serialize_entry(field, text)?;
+        }
+        map.serialize_entry("role", "assistant")?;
+        if tool_use_blocks(self.blocks).next().is_some() {
+            map.serialize_entry("tool_calls", &ToolCalls(self.blocks))?;
+        }
+        map.end()
+    }
+}
+
+struct ToolCalls<'a>(&'a [Value]);
+
+impl Serialize for ToolCalls<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        struct Function<'a> {
+            name: &'a str,
+            input: &'a Value,
+        }
+        impl Serialize for Function<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let arguments = serde_json::to_string(self.input).unwrap_or_else(|_| "{}".into());
+                let mut map = s.serialize_map(Some(2))?;
+                map.serialize_entry("arguments", &arguments)?;
+                map.serialize_entry("name", self.name)?;
+                map.end()
+            }
+        }
+        struct Call<'a>((&'a str, &'a str, &'a Value));
+        impl Serialize for Call<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let (id, name, input) = self.0;
+                let mut map = s.serialize_map(Some(3))?;
+                map.serialize_entry("function", &Function { name, input })?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("type", "function")?;
+                map.end()
+            }
+        }
+        s.collect_seq(tool_use_blocks(self.0).map(Call))
+    }
+}
+
+struct ToolMessage<'a> {
+    result: &'a ToolResultItem,
+    mark: bool,
+}
+
+impl Serialize for ToolMessage<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let content = tool_result_text(self.result);
+        let mut map = s.serialize_map(Some(3))?;
+        if self.mark {
+            map.serialize_entry(
+                "content",
+                &[MarkedText {
+                    kind: "text",
+                    text: &content,
+                    mark: true,
+                }],
+            )?;
+        } else {
+            map.serialize_entry("content", content.as_ref())?;
+        }
+        map.serialize_entry("role", "tool")?;
+        map.serialize_entry("tool_call_id", &self.result.tool_use_id)?;
+        map.end()
     }
 }
 
@@ -379,6 +730,7 @@ fn with_responses_hint(err: ProviderError) -> ProviderError {
     }
 }
 
+#[cfg(test)]
 fn tool_json(t: &ToolDef) -> Value {
     json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}})
 }
@@ -419,6 +771,7 @@ fn kept_reasoning(blocks: &[Value]) -> Option<(&'static str, String)> {
     (!text.is_empty()).then(|| (field.unwrap_or(REASONING_FIELDS[0]), text))
 }
 
+#[cfg(test)]
 fn convert_item(
     item: &Item,
     out: &mut Vec<Value>,
@@ -873,10 +1226,6 @@ impl SseAssembler for Assembler {
             blocks,
         })
     }
-}
-
-fn to_bytes(body: &Value) -> Bytes {
-    Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
 }
 
 impl Provider for OpenAiCompatProvider {
@@ -2382,8 +2731,7 @@ mod tests {
                 Arc::new(hotl_provider::key::StaticKey(None)),
             );
             let explicit = provider.wants_explicit(req);
-            serde_json::to_string(&OpenAiCompatProvider::body_with(req, false, explicit, true))
-                .unwrap()
+            wire_body(req, false, explicit, true)
         }
 
         fn user(text: &str, images: usize) -> Item {
@@ -2525,6 +2873,145 @@ mod tests {
                 ("effort-without-thinking", effort),
                 ("static-cache-with-markers", cached),
             ]
+        }
+
+        fn odd_corners() -> Vec<SamplingRequest> {
+            let mut out = Vec::new();
+            let mut mixed = request(vec![
+                Item::System {
+                    text: "ignored".into(),
+                },
+                Item::Unknown,
+                user("start", 0),
+                assistant(vec![
+                    json!({"type": "reasoning_text", "text": "first ", "field": "reasoning"}),
+                    json!({"type": "reasoning_text", "text": "second"}),
+                    json!({"type": "thinking", "thinking": "secret", "signature": "sig=="}),
+                    json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAA=="}),
+                    json!({"type": "tool_use", "id": "c1", "name": "read", "input": {"path": "a\"b.rs", "n": [1, 2.5, null]}}),
+                    json!({"type": "tool_use", "id": "c2", "name": "bash"}),
+                    json!({"type": "tool_use"}),
+                    json!({"type": "text"}),
+                    json!({"type": "text", "text": ""}),
+                    json!({"no_type": true}),
+                ]),
+                Item::ToolResults {
+                    results: vec![
+                        ToolResultItem {
+                            tool_use_id: "c1".into(),
+                            content: "[tool_error] already marked".into(),
+                            is_error: true,
+                        },
+                        ToolResultItem {
+                            tool_use_id: "c2".into(),
+                            content: "".into(),
+                            is_error: true,
+                        },
+                    ],
+                },
+                Item::ToolResults {
+                    results: Vec::new(),
+                },
+                assistant(vec![
+                    json!({"type": "reasoning_text", "text": "empty answer", "field": "reasoning_content"}),
+                ]),
+                user("unicode \u{1F600} \t tab", 2),
+                assistant(vec![
+                    json!({"type": "reasoning_text", "text": "kept", "field": "reasoning_content"}),
+                    json!({"type": "text", "text": "a "}),
+                    json!({"type": "text", "text": "b"}),
+                ]),
+                Item::User {
+                    text: "<todos/>".into(),
+                    synthetic: Some(SyntheticReason::Todos),
+                    images: Vec::new(),
+                },
+                assistant(vec![
+                    json!({"type": "reasoning_text", "text": "after synthetic"}),
+                ]),
+            ]);
+            mixed.cache = CachePolicy::Static {
+                prefix_ttl: CacheTtl::OneHour,
+            };
+            mixed.cache_key = Some("01J0SESSION".into());
+            mixed.ephemeral_tail = hotl_provider::arc_items(vec![
+                user("tail with an image", 1),
+                assistant(vec![
+                    json!({"type": "reasoning_text", "text": "tail thought"}),
+                ]),
+                results(&[("t9", true), ("t10", false)]),
+            ]);
+            mixed.turn_context = Some("<turn-context \"q\"/>".into());
+            out.push(mixed.clone());
+            let mut bare = mixed.clone();
+            bare.system = "".into();
+            bare.tools = Vec::new().into();
+            bare.cache_key = None;
+            bare.turn_context = None;
+            out.push(bare);
+            for &effort in hotl_provider::ALL_EFFORTS {
+                for thinking in [false, true] {
+                    let mut r = request(tool_turn(false));
+                    r.effort = Some(effort);
+                    r.thinking = thinking;
+                    out.push(r);
+                }
+            }
+            let mut thinking_only = request(tool_turn(true));
+            thinking_only.thinking = true;
+            out.push(thinking_only);
+            out
+        }
+
+        #[test]
+        fn rendered_bytes_match_the_value_tree_reference() {
+            let corpus = pinned_requests()
+                .into_iter()
+                .map(|(_, req)| req)
+                .chain(odd_corners());
+            let mut checked = 0;
+            for req in corpus {
+                for legacy in [false, true] {
+                    for explicit in [false, true] {
+                        for reasoning in [false, true] {
+                            let want = serde_json::to_string(&OpenAiCompatProvider::body_with(
+                                &req, legacy, explicit, reasoning,
+                            ))
+                            .unwrap();
+                            assert_eq!(wire_body(&req, legacy, explicit, reasoning), want);
+                            let mut body = ChatBody::new(&req, legacy, explicit, reasoning);
+                            body.send_images = false;
+                            let mut reference = Vec::new();
+                            if !req.system.is_empty() {
+                                reference.push(
+                                    json!({"role": "system", "content": req.system.as_ref()}),
+                                );
+                            }
+                            for (i, item) in req.items.iter().enumerate() {
+                                convert_item(
+                                    item,
+                                    &mut reference,
+                                    false,
+                                    explicit,
+                                    reasoning && i >= body.turn_start,
+                                );
+                            }
+                            for item in req.ephemeral_tail.iter() {
+                                convert_item(item, &mut reference, false, false, reasoning);
+                            }
+                            if let Some(tc) = &req.turn_context {
+                                reference.push(json!({"role": "user", "content": tc}));
+                            }
+                            assert_eq!(
+                                serde_json::to_string(&Messages(&body)).unwrap(),
+                                serde_json::to_string(&reference).unwrap()
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+            assert!(checked > 100, "the corpus covers {checked} renders");
         }
 
         fn golden_dir() -> PathBuf {

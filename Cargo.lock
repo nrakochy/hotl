@@ -1165,6 +1165,7 @@ dependencies = [
  "hotl-provider-http",
  "hotl-types",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]
