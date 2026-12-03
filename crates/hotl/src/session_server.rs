@@ -922,15 +922,11 @@ mod tests {
         first.allow(&ask["id"]).await;
         drop(first);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !log_has(&log_path, "done in the background") {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the turn never finished"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        hotl_platform::testing::wait::until("the turn to finish", || {
+            log_has(&log_path, "done in the background")
+        })
+        .await;
+        state_becomes(&id, crate::run_status::RunState::Idle).await;
 
         let mut second = Client::attach(&id, hotl_caps()).await;
         let quiet = tokio::time::timeout(
@@ -1249,7 +1245,7 @@ mod tests {
             })
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
 
         let mut client = Client::attach(
             &id,
@@ -1280,7 +1276,7 @@ mod tests {
             })
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
         let mut client = Client::attach(&id, hotl_caps()).await;
         let asked = client.request_of("session/request_permission").await;
         assert_eq!(
@@ -1481,7 +1477,7 @@ mod tests {
         drop(Client::attach(&id, plain_caps()).await);
         settle().await;
         let mut answer = inject_question(&events).await;
-        settle().await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
         assert!(answer.try_recv().is_err(), "parked, not answered by nobody");
         let mut hotl = Client::attach(
             &id,
@@ -1499,7 +1495,7 @@ mod tests {
         drop(Client::attach(&id, plain_caps()).await);
         settle().await;
         let _egress = inject_egress(&events).await;
-        settle().await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
         let mut hotl = Client::attach(&id, hotl_caps()).await;
         let asked = hotl.request_of("session/request_permission").await;
         assert!(
@@ -1519,7 +1515,7 @@ mod tests {
         let init = client.initialize(Some("tok"), hotl_caps()).await;
         client.reply_to(init).await;
         let _ask = inject_ask(&events).await;
-        settle().await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
         client
             .request(
                 "session/resume",
@@ -1539,7 +1535,7 @@ mod tests {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
         let _ask = inject_ask(&events).await;
-        settle().await;
+        state_becomes(&id, crate::run_status::RunState::Waiting).await;
         let mut client = Client::attach(&id, hotl_caps()).await;
         assert_eq!(
             drained(&mut client).await.len(),
@@ -1877,20 +1873,13 @@ mod tests {
     }
 
     async fn state_becomes(id: &str, want: crate::run_status::RunState) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let got = status_text(id)
+        hotl_platform::testing::wait::until(&format!("the status to read {want:?}"), || {
+            status_text(id)
                 .and_then(|t| serde_json::from_str::<crate::run_status::RunStatus>(&t).ok())
-                .map(|s| s.state);
-            if got == Some(want) {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the status never read {want:?}, last {got:?}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+                .map(|s| s.state)
+                == Some(want)
+        })
+        .await;
     }
 
     fn turn_done() -> EngineEvent {

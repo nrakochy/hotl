@@ -2176,7 +2176,11 @@ pub(crate) mod tests {
 
     /// Every sample waits `delay` before streaming: a child that takes a
     /// while, so a `wait` can park before it finishes (0072).
-    struct Slow(Arc<dyn hotl_provider::Provider>, std::time::Duration);
+    struct Slow(
+        Arc<dyn hotl_provider::Provider>,
+        std::time::Duration,
+        Arc<std::sync::atomic::AtomicUsize>,
+    );
 
     impl hotl_provider::Provider for Slow {
         fn stream(
@@ -2187,6 +2191,7 @@ pub(crate) mod tests {
             Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>,
         > {
             use futures_util::FutureExt;
+            self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let inner = self.0.clone();
             let delay = self.1;
             Box::pin(
@@ -2226,6 +2231,7 @@ pub(crate) mod tests {
         hangs: bool,
         /// Delay before every sample.
         delay: std::time::Duration,
+        samples_started: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl TypedChild {
@@ -2237,7 +2243,12 @@ pub(crate) mod tests {
                 max_turns: 8,
                 hangs: false,
                 delay: std::time::Duration::ZERO,
+                samples_started: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
+        }
+        pub(crate) fn samples_started(&self) -> usize {
+            self.samples_started
+                .load(std::sync::atomic::Ordering::SeqCst)
         }
         /// After the scripts are spent, stall forever rather than erroring.
         pub(crate) fn hanging(mut self) -> Self {
@@ -2303,7 +2314,11 @@ pub(crate) mod tests {
             };
             let provider: Arc<dyn hotl_provider::Provider> = match self.delay.is_zero() {
                 true => provider,
-                false => Arc::new(Slow(provider, self.delay)),
+                false => Arc::new(Slow(
+                    provider,
+                    self.delay,
+                    Arc::clone(&self.samples_started),
+                )),
             };
             let mut registry = Registry::builtin();
             if let Some(d) = report {
@@ -3822,9 +3837,10 @@ pub(crate) mod tests {
     async fn a_cancelled_isolated_child_leaves_no_worktree() {
         use std::sync::atomic::AtomicUsize;
         let Some(repo) = scratch_repo() else { return };
+        let running = Arc::new(AtomicUsize::new(0));
         let tool = SpawnTool::new(
             Arc::new(ProbeChild {
-                running: Arc::new(AtomicUsize::new(0)),
+                running: Arc::clone(&running),
                 max_seen: Arc::new(AtomicUsize::new(0)),
                 delay_ms: 5_000,
                 isolate_in: Some(repo.path().to_path_buf()),
@@ -3838,7 +3854,10 @@ pub(crate) mod tests {
         let cancel = CancellationToken::new();
         let c = cancel.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            hotl_platform::testing::wait::until("the child to start its work", || {
+                running.load(std::sync::atomic::Ordering::SeqCst) == 1
+            })
+            .await;
             c.cancel();
         });
         let out = tool
@@ -4038,13 +4057,7 @@ mod background_tests {
     }
 
     async fn until<F: Fn() -> bool>(what: &str, f: F) {
-        for _ in 0..200 {
-            if f() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("timed out waiting for {what}");
+        hotl_platform::testing::wait::until(what, f).await;
     }
 
     /// The old string golden: the factor-out changed nothing the parent reads.
@@ -4908,18 +4921,24 @@ mod acp_tests {
         let tool = acp_tool(builder.clone());
         let cancel = CancellationToken::new();
         let c2 = cancel.clone();
+        let prompted = Arc::clone(&builder);
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            hotl_platform::testing::wait::until("the child to get its prompt", || {
+                prompted
+                    .seen()
+                    .iter()
+                    .any(|m| method(m) == "session/prompt")
+            })
+            .await;
             c2.cancel();
         });
         let out = run(&tool, json!({"agent_type": "ext", "task": "t"}), cancel).await;
         assert!(out.is_error);
         assert!(out.content.contains("cancelled"), "{}", out.content);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !builder.seen().iter().any(|m| method(m) == "session/cancel") {
-            assert!(std::time::Instant::now() < deadline, "no session/cancel");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        hotl_platform::testing::wait::until("the child to get session/cancel", || {
+            builder.seen().iter().any(|m| method(m) == "session/cancel")
+        })
+        .await;
     }
 
     #[tokio::test]

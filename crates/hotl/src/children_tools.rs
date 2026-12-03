@@ -497,13 +497,10 @@ mod tests {
             ResumeTool::new(Some(self.tx.downgrade()))
         }
         async fn until_done(&self, id: &str) {
-            for _ in 0..400 {
-                if matches!(self.reg.record(id).unwrap().state, ChildState::Done { .. }) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            panic!("child {id} never finished");
+            hotl_platform::testing::wait::until(&format!("child {id} to finish"), || {
+                matches!(self.reg.record(id).unwrap().state, ChildState::Done { .. })
+            })
+            .await;
         }
         async fn next_cmd(&mut self) -> Option<SessionCmd> {
             tokio::time::timeout(Duration::from_millis(600), self.rx.recv())
@@ -645,7 +642,10 @@ mod tests {
             async move { in_session(&reg, tool.run(json!({"child": id}), cancel)).await }
         };
         let canceller = async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            hotl_platform::testing::wait::until("the child to sample", || {
+                f.builder.requests() >= 1
+            })
+            .await;
             cancel.cancel();
         };
         let (out, ()) = tokio::join!(waiter, canceller);
@@ -698,7 +698,10 @@ mod tests {
             300,
         );
         let id = f.start(true).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        hotl_platform::testing::wait::until("the child to start its first sample", || {
+            f.builder.samples_started() >= 1
+        })
+        .await;
         let out = in_session(
             &f.reg,
             SendTool.run(

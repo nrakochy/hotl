@@ -1232,7 +1232,10 @@ mod tests {
             .collect()
     }
 
-    async fn drive_until_interrupt(lines: &[&str], wait_ms: u64) -> (i32, Vec<Value>) {
+    async fn drive_until_interrupt(
+        lines: &[&str],
+        ready: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (i32, Vec<Value>) {
         use tokio::io::AsyncReadExt;
         let (client_w, mut observe) = tokio::io::duplex(1 << 20);
         let (_server_far, server_near) = tokio::io::duplex(1 << 16);
@@ -1245,7 +1248,7 @@ mod tests {
         }
         let (itx, mut irx) = mpsc::channel::<()>(4);
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            ready.await;
             let _ = itx.send(()).await;
             std::future::pending::<()>().await;
         });
@@ -1268,7 +1271,7 @@ mod tests {
 
     #[tokio::test]
     async fn ctrl_c_with_nothing_running_detaches() {
-        let (code, sent) = drive_until_interrupt(&[], 100).await;
+        let (code, sent) = drive_until_interrupt(&[], async {}).await;
         assert_eq!(code, 130);
         assert!(methods(&sent).contains(&"session/close"), "{sent:?}");
     }
@@ -1278,9 +1281,23 @@ mod tests {
     async fn ctrl_c_while_a_bang_runs_kills_it_and_shares_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("survived");
-        let line = format!("!sleep 2; touch {}", marker.display());
+        let pid_file = dir.path().join("pid");
+        let line = format!(
+            "!echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 2; touch '{m}'",
+            p = pid_file.display(),
+            m = marker.display()
+        );
         let started = std::time::Instant::now();
-        let (code, sent) = drive_until_interrupt(&[&line], 400).await;
+        let ready = {
+            let pid_file = pid_file.clone();
+            async move {
+                hotl_platform::testing::wait::value("the ! command to start", || {
+                    hotl_platform::testing::wait::pid_in(&pid_file)
+                })
+                .await;
+            }
+        };
+        let (code, sent) = drive_until_interrupt(&[&line], ready).await;
         assert_eq!(code, 130);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
@@ -1291,7 +1308,11 @@ mod tests {
             !methods(&sent).contains(&"_hotl/session/shell_note"),
             "{sent:?}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let pgid = hotl_platform::testing::wait::pid_in(&pid_file).unwrap();
+        hotl_platform::testing::wait::until("the ! command's process group to end", || {
+            hotl_platform::testing::wait::group_is_gone(pgid)
+        })
+        .await;
         assert!(!marker.exists(), "the ! command outlived Ctrl-C");
     }
 

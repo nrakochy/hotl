@@ -1701,7 +1701,10 @@ pub(crate) mod tests {
         started.unwrap();
         lock(&c.shared.stderr).push("codex-acp: not logged in");
         c.prompt("go".into());
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        hotl_platform::testing::wait::until("the agent to get the prompt", || {
+            fake.seen().iter().any(|m| m["method"] == "session/prompt")
+        })
+        .await;
         fake.hang_up();
         match outcome(&turn(&mut c).await) {
             Outcome::Error { message } => {
@@ -1720,7 +1723,10 @@ pub(crate) mod tests {
         let (mut c, fake, started) = connect(handler, spec(dir.path(), None)).await;
         started.unwrap();
         c.prompt("go".into());
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        hotl_platform::testing::wait::until("the agent to get the prompt", || {
+            fake.seen().iter().any(|m| m["method"] == "session/prompt")
+        })
+        .await;
         let t0 = std::time::Instant::now();
         c.interrupt();
         assert_eq!(outcome(&turn(&mut c).await), Outcome::Cancelled);
@@ -1804,7 +1810,14 @@ pub(crate) mod tests {
         started.unwrap();
         c.prompt("go".into());
         turn(&mut c).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        hotl_platform::testing::wait::until("both refusals to reach the agent", || {
+            fake.seen()
+                .iter()
+                .filter(|m| m.get("error").is_some())
+                .count()
+                >= 2
+        })
+        .await;
         let errs: Vec<Value> = fake
             .seen()
             .into_iter()
@@ -1848,11 +1861,10 @@ pub(crate) mod tests {
                 .filter(|m| m.get("method").is_none())
                 .count()
         };
-        let t0 = std::time::Instant::now();
-        while answered(&fake) < 4 {
-            assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", fake.raw());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        hotl_platform::testing::wait::until("four answers to reach the agent", || {
+            answered(&fake) >= 4
+        })
+        .await;
         c.interrupt();
         assert_eq!(outcome(&turn(&mut c).await), Outcome::Cancelled);
         c.finish(Duration::from_millis(50)).await;
@@ -1870,9 +1882,10 @@ pub(crate) mod tests {
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}"#.to_string(),
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}"#.to_string(),
         ];
-        while fake.raw().len() < want.len() && t0.elapsed() < Duration::from_secs(10) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        hotl_platform::testing::wait::until("every line to reach the agent", || {
+            fake.raw().len() >= want.len()
+        })
+        .await;
         let mut got = fake.raw();
         want.sort();
         got.sort();
@@ -1927,17 +1940,14 @@ pub(crate) mod tests {
         started.unwrap();
         c.prompt("go".into());
         let mut events = turn(&mut c).await;
-        let t0 = std::time::Instant::now();
-        while fake
-            .seen()
-            .iter()
-            .filter(|m| m.get("method").is_none())
-            .count()
-            < 4
-        {
-            assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", fake.raw());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        hotl_platform::testing::wait::until("four answers to reach the agent", || {
+            fake.seen()
+                .iter()
+                .filter(|m| m.get("method").is_none())
+                .count()
+                >= 4
+        })
+        .await;
         let done = events.pop().unwrap();
         while let Ok(e) = c.events().try_recv() {
             events.push(e);

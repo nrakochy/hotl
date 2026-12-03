@@ -5713,7 +5713,12 @@ async fn an_ask_nobody_answers_is_denied_when_its_turn_ends_without_a_cancel() {
         json!({"jsonrpc":"2.0","id":ask["id"].clone(),"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}),
     )
     .await;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    send(
+        &mut w,
+        json!({"jsonrpc":"2.0","id":5,"method":"session/new","params":new_params()}),
+    )
+    .await;
+    read_until_id(&mut lines, 5).await;
     assert_eq!(
         provider.request_count(),
         1,
@@ -6570,7 +6575,12 @@ async fn cancel_during_a_goal_evaluation_answers_at_once() {
         hanging(),
     ]));
     let (mut w, mut lines) = connect_caps(
-        factory_with(provider, "m", Vec::new(), Some("ship it".into())),
+        factory_with(
+            Arc::clone(&provider),
+            "m",
+            Vec::new(),
+            Some("ship it".into()),
+        ),
         init_params(),
     )
     .await;
@@ -6592,7 +6602,10 @@ async fn cancel_during_a_goal_evaluation_answers_at_once() {
             break;
         }
     }
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    hotl_platform::testing::wait::until("the goal evaluation to reach the provider", || {
+        provider.request_count() == 2
+    })
+    .await;
     let started = std::time::Instant::now();
     send(
         &mut w,
@@ -7054,7 +7067,7 @@ async fn replacing_a_session_never_cuts_a_line_in_half() {
     tokio::spawn(acp::serve(
         sread,
         Trickle(swrite),
-        provider_factory(provider, "m"),
+        provider_factory(Arc::clone(&provider), "m"),
         server_info(),
         None,
         None,
@@ -7079,7 +7092,10 @@ async fn replacing_a_session_never_cuts_a_line_in_half() {
         prompt_msg(3, &sid, json!([{"type": "text", "text": "go"}])),
     )
     .await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    hotl_platform::testing::wait::until("the prompt to reach the provider", || {
+        provider.request_count() == 1
+    })
+    .await;
     send(
         &mut cwrite,
         json!({"jsonrpc":"2.0","id":4,"method":"session/new","params":new_params()}),
