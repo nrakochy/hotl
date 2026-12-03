@@ -35,3 +35,4 @@ bytes = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }

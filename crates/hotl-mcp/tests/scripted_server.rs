@@ -338,6 +338,8 @@ async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
     // waiting out the 600s `tools/call` leash.
     let cancelled_id: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&cancelled_id);
+    let call_arrived = Arc::new(tokio::sync::Notify::new());
+    let arrived = Arc::clone(&call_arrived);
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let (read, mut write) = tokio::io::split(server_end);
@@ -347,7 +349,10 @@ async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
             let id = msg.get("id").cloned().unwrap_or(Value::Null);
             match msg.get("method").and_then(Value::as_str) {
                 // Never answered: the caller must cancel.
-                Some("tools/call") => continue,
+                Some("tools/call") => {
+                    arrived.notify_one();
+                    continue;
+                }
                 Some("notifications/cancelled") => {
                     *seen.lock().unwrap() = msg.pointer("/params/requestId").cloned();
                     continue;
@@ -373,7 +378,7 @@ async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        call_arrived.notified().await;
         c.cancel();
     });
     let err = tokio::time::timeout(
@@ -386,18 +391,11 @@ async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
     assert!(err.contains("cancel"), "{err}");
 
     // The server was told to stop the work, carrying the request's id.
-    let mut saw = None;
-    for _ in 0..50 {
-        if let Some(id) = cancelled_id.lock().unwrap().clone() {
-            saw = Some(id);
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(
-        saw.is_some(),
-        "a cancelled call must tell the server to stop, or it keeps computing"
-    );
+    hotl_platform::testing::wait::until(
+        "the cancel notification: a cancelled call must tell the server to stop, or it keeps computing",
+        || cancelled_id.lock().unwrap().is_some(),
+    )
+    .await;
 
     // And the connection is still usable — cancellation is not a death.
     assert!(!client.is_dead());

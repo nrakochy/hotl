@@ -865,10 +865,6 @@ mod tests {
         client
     }
 
-    async fn settle() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
     #[tokio::test]
     async fn json_reply_round_trips() {
         let f = fake(standard_handler()).await;
@@ -943,7 +939,11 @@ mod tests {
     async fn a_notification_gets_202_and_nothing_is_written_back() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
-        settle().await;
+        hotl_platform::testing::wait::until(
+            "the initialized notification to reach the server",
+            || f.requests().len() >= 2,
+        )
+        .await;
         assert_eq!(
             f.rpc_methods(),
             vec!["initialize", "notifications/initialized"]
@@ -980,7 +980,10 @@ mod tests {
         let started = std::time::Instant::now();
         let slow = client.call_tool("slow", json!({}));
         let fast = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            hotl_platform::testing::wait::until("the slow call to reach the server", || {
+                f.rpc_methods().iter().any(|m| m == "tools/call")
+            })
+            .await;
             let r = client.call_tool("fast", json!({})).await;
             (r, started.elapsed())
         };
@@ -1065,7 +1068,6 @@ mod tests {
         let client = connect_http(&cfg(&f.url), None).unwrap();
         let err = client.initialize().await.unwrap_err();
         assert!(err.contains("redirected to https://evil.example"), "{err}");
-        settle().await;
         assert_eq!(f.requests().len(), 1, "no second request was made");
         assert_eq!(f.connections.load(Ordering::SeqCst), 1);
     }
@@ -1097,12 +1099,10 @@ mod tests {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
         drop(client);
-        for _ in 0..20 {
-            settle().await;
-            if f.requests().iter().any(|r| r.method == "DELETE") {
-                break;
-            }
-        }
+        hotl_platform::testing::wait::until("the DELETE to reach the server", || {
+            f.requests().iter().any(|r| r.method == "DELETE")
+        })
+        .await;
         let del = f
             .requests()
             .into_iter()
@@ -1129,23 +1129,31 @@ mod tests {
         let f = fake(handler).await;
         let client = connected(&f, None).await;
         let cancel = tokio_util::sync::CancellationToken::new();
-        let c2 = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            c2.cancel();
-        });
         let started = std::time::Instant::now();
-        let err = client
-            .call_tool_cancellable("echo", json!({}), &cancel)
-            .await
-            .unwrap_err();
+        let cancel_once_sent = async {
+            hotl_platform::testing::wait::until("the call to reach the server", || {
+                f.rpc_methods().iter().any(|m| m == "tools/call")
+            })
+            .await;
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(
+            client.call_tool_cancellable("echo", json!({}), &cancel),
+            cancel_once_sent
+        );
+        let err = result.unwrap_err();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
         );
         assert!(err.contains("cancelled"), "{err}");
-        settle().await;
+        hotl_platform::testing::wait::until("the cancel notification to reach the server", || {
+            f.rpc_methods()
+                .iter()
+                .any(|m| m == "notifications/cancelled")
+        })
+        .await;
         assert!(
             f.rpc_methods()
                 .iter()
