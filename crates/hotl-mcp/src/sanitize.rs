@@ -45,8 +45,13 @@ pub fn wrap(source: &str, trailer: &str, text: &str) -> String {
 
 /// Session-budgeted variant: the per-call cap shrinks as the budget drains.
 pub fn wrap_budgeted(source: &str, trailer: &str, text: &str, budget: &Budget) -> String {
-    let allowed = budget.take(MAX_RESULT_BYTES);
-    if allowed == 0 {
+    let cleaned = defang(&strip_control(text));
+    let body = cap(&cleaned, MAX_RESULT_BYTES);
+    if body.is_empty() {
+        return envelope(source, trailer, &body);
+    }
+    let granted = budget.take(body.len());
+    if granted == 0 {
         return format!(
             "<tool-result source=\"{}\" trust=\"untrusted\">\n\
              [this session's external-content budget ({SESSION_BUDGET_BYTES} bytes) is \
@@ -56,11 +61,17 @@ pub fn wrap_budgeted(source: &str, trailer: &str, text: &str, budget: &Budget) -
             attr_safe(source)
         );
     }
-    wrap_capped(source, trailer, text, allowed)
+    if granted < body.len() {
+        return envelope(source, trailer, &cap(&cleaned, granted));
+    }
+    envelope(source, trailer, &body)
 }
 
 fn wrap_capped(source: &str, trailer: &str, text: &str, max: usize) -> String {
-    let body = cap(&defang(&strip_control(text)), max);
+    envelope(source, trailer, &cap(&defang(&strip_control(text)), max))
+}
+
+fn envelope(source: &str, trailer: &str, body: &str) -> String {
     format!(
         "<tool-result source=\"{}\" trust=\"untrusted\">\n{body}\n</tool-result>\n{trailer}",
         attr_safe(source)
@@ -341,5 +352,57 @@ mod tests {
             last.contains("budget"),
             "exhaustion must be an errors-as-prompt: {last}"
         );
+    }
+
+    #[test]
+    fn a_thousand_small_results_all_come_through() {
+        let budget = Budget::new(SESSION_BUDGET_BYTES);
+        let text = "0123456789";
+        for i in 0..1000 {
+            let out = wrap_budgeted("mcp:s/t", MCP_TRAILER, text, &budget);
+            assert!(!out.contains("exhausted"), "call {i} was dropped: {out}");
+            assert!(out.contains(text), "call {i} lost its text: {out}");
+        }
+    }
+
+    #[test]
+    fn the_budget_is_charged_by_bytes_used() {
+        let budget = Budget::new(MAX_RESULT_BYTES + 10);
+        let small = wrap_budgeted("mcp:s/t", MCP_TRAILER, "0123456789", &budget);
+        assert!(small.contains("0123456789"));
+        let big = "x".repeat(MAX_RESULT_BYTES);
+        let out = wrap_budgeted("mcp:s/t", MCP_TRAILER, &big, &budget);
+        assert!(out.contains(&big), "the later result was cut");
+        assert!(
+            !out.contains("[truncated"),
+            "the later result was cut: {out}"
+        );
+        assert!(!out.contains("exhausted"));
+    }
+
+    #[test]
+    fn a_result_larger_than_what_is_left_is_cut_not_dropped() {
+        let budget = Budget::new(1000);
+        let text = "x".repeat(5000);
+        let out = wrap_budgeted("mcp:s/t", MCP_TRAILER, &text, &budget);
+        assert!(!out.contains("exhausted"), "was dropped: {out}");
+        assert!(out.contains(&format!(
+            ">\n{}\n[truncated 4000 bytes]\n<",
+            "x".repeat(1000)
+        )));
+        let next = wrap_budgeted("mcp:s/t", MCP_TRAILER, "more", &budget);
+        assert!(next.contains("exhausted"), "was: {next}");
+    }
+
+    #[test]
+    fn an_empty_result_costs_nothing_and_is_not_dropped() {
+        let budget = Budget::new(0);
+        let out = wrap_budgeted("mcp:s/t", MCP_TRAILER, "", &budget);
+        assert!(!out.contains("exhausted"), "was: {out}");
+        assert!(out.contains("trust=\"untrusted\">\n\n</tool-result>"));
+        let budget = Budget::new(10);
+        wrap_budgeted("mcp:s/t", MCP_TRAILER, "", &budget);
+        let out = wrap_budgeted("mcp:s/t", MCP_TRAILER, "0123456789", &budget);
+        assert!(out.contains("0123456789") && !out.contains("[truncated"));
     }
 }

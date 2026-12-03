@@ -409,6 +409,12 @@ semver promise of their own.
   dropped with a warning and everything before it is kept, as for any other
   cut-off last line. Before this, that session and every session resumed
   from it failed to load with `stream did not contain valid UTF-8`.
+- A long session that uses MCP tools or `recall` no longer starts dropping
+  every result with "budget exhausted" after about 80 calls. Each result now
+  counts only its own size against the session's 4 MiB limit for outside
+  content. Before this, every call counted as 50 KiB however small it was.
+  A result larger than what is left is cut to fit, and an empty result
+  costs nothing.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
