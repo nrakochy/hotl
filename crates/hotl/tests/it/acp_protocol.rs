@@ -5614,7 +5614,7 @@ async fn wait_for_text(lines: &mut tokio::io::Lines<BufReader<impl tokio::io::As
 }
 
 #[tokio::test]
-async fn cancel_gets_no_reply_and_the_prompt_answers_cancelled() {
+async fn cancel_is_answered_only_when_sent_with_an_id_and_the_prompt_answers_cancelled() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
             ScriptedProvider::hang_after(ScriptedProvider::partial_text("thinking")),
@@ -5662,12 +5662,15 @@ async fn cancel_gets_no_reply_and_the_prompt_answers_cancelled() {
     )
     .await;
     let (after, _) = frames_through_reply(&mut lines, 51).await;
-    assert!(
-        before
-            .iter()
-            .chain(after.iter())
-            .all(|m| m["id"] != json!(50)),
-        "a cancel sent with an id is still a notification: {before:?} {after:?}"
+    let answers: Vec<&Value> = before
+        .iter()
+        .chain(after.iter())
+        .filter(|m| m["id"] == json!(50))
+        .collect();
+    assert_eq!(
+        answers,
+        vec![&json!({"jsonrpc": "2.0", "id": 50, "result": null})],
+        "a cancel sent with an id is answered once, with null: {before:?} {after:?}"
     );
 }
 

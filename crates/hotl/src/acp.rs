@@ -16,7 +16,7 @@ use hotl_engine::{AskReply, EngineEvent, Outcome, SessionHandle};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use crate::acp_ext::codes;
@@ -746,13 +746,51 @@ pub async fn serve(
 ) {
     let writer = Writer::new(write);
     let mut connection = Connection::new(writer, factory, info, reload);
-    let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue; // unparseable frame, no id to reply to
-        };
-        connection.on_message(&msg).await;
+    let mut reader = hotl_rpc::LineReader::new(read, hotl_rpc::SERVER_LINE_MAX);
+    loop {
+        match incoming(reader.next().await) {
+            Incoming::Message(msg) => connection.on_message(&msg).await,
+            Incoming::Refused(reply) => send(&connection.writer, &reply).await,
+            Incoming::End => break,
+        }
     }
+}
+
+pub(crate) enum Incoming {
+    Message(Value),
+    Refused(Value),
+    End,
+}
+
+pub(crate) fn incoming(line: std::io::Result<hotl_rpc::Line>) -> Incoming {
+    let bytes = match line {
+        Ok(hotl_rpc::Line::Message(bytes)) => bytes,
+        Ok(hotl_rpc::Line::TooLong { .. }) => {
+            return refused(
+                codes::INVALID_REQUEST,
+                &format!(
+                    "message too large: over {} bytes on one line",
+                    hotl_rpc::SERVER_LINE_MAX
+                ),
+            )
+        }
+        Ok(hotl_rpc::Line::Eof) | Err(_) => return Incoming::End,
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(msg @ Value::Object(_)) => Incoming::Message(msg),
+        Ok(Value::Array(_)) => refused(codes::INVALID_REQUEST, "batch requests are not supported"),
+        Ok(_) => refused(codes::INVALID_REQUEST, "invalid request: not a JSON object"),
+        Err(_) => refused(
+            codes::PARSE_ERROR,
+            "parse error: the line is not valid JSON",
+        ),
+    }
+}
+
+fn refused(code: i64, message: &str) -> Incoming {
+    Incoming::Refused(
+        json!({"jsonrpc": "2.0", "id": null, "error": ErrorObject::new(code, message)}),
+    )
 }
 
 pub(crate) struct Connection {
@@ -2127,41 +2165,46 @@ async fn handle_request(
                 .get("params")
                 .and_then(|p| serde_json::from_value(p.clone()).ok())
                 .unwrap_or_default();
-            let Some(state) = session.as_ref() else {
-                return;
-            };
-            if request.session_id.is_some_and(|s| s != state.id) {
-                return;
+            'cancel: {
+                let Some(state) = session.as_ref() else {
+                    break 'cancel;
+                };
+                if request.session_id.is_some_and(|s| s != state.id) {
+                    break 'cancel;
+                }
+                {
+                    let mut book = lock_prompts(&state.book);
+                    let running = book.current.clone();
+                    book.cancelled.extend(running);
+                }
+                state.handle.interrupt();
+                let dropped = state.handle.drop_queued();
+                for (_, slot) in pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain()
+                {
+                    let _ = slot.reply.send(AskReply::Deny { message: None });
+                }
+                for (_, slot) in pending_questions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain()
+                {
+                    let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
+                }
+                for (_, slot) in pending_egress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain()
+                {
+                    let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+                }
+                tokio::spawn(answer_dropped(writer, state.book.clone(), dropped));
             }
-            {
-                let mut book = lock_prompts(&state.book);
-                let running = book.current.clone();
-                book.cancelled.extend(running);
+            if msg.get("id").is_some() {
+                reply_ok(writer, id, Value::Null).await;
             }
-            state.handle.interrupt();
-            let dropped = state.handle.drop_queued();
-            for (_, slot) in pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain()
-            {
-                let _ = slot.reply.send(AskReply::Deny { message: None });
-            }
-            for (_, slot) in pending_questions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain()
-            {
-                let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
-            }
-            for (_, slot) in pending_egress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain()
-            {
-                let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
-            }
-            tokio::spawn(answer_dropped(writer, state.book.clone(), dropped));
         }
         // Re-read `config.toml` and rebuild the engine behind this connection,
         // then re-open the live session through the ordinary resume path so its
@@ -4707,4 +4750,152 @@ pub enum QuestionReply {
 
 fn to_json<T: Serialize>(payload: &T) -> Value {
     serde_json::to_value(payload).expect("an ACP payload always serializes")
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    fn info() -> ServerInfo {
+        ServerInfo {
+            skills: Vec::new(),
+            workflows: Vec::new(),
+            workflows_report: || json!({"runs": []}),
+            default_mode: "ask".into(),
+            default_plan: false,
+            context_window: 200_000,
+            stream_idle_secs: 90,
+            model_resolver: None,
+            key_available: true,
+            sessions_dir: None,
+            fallback_models: Vec::new(),
+            model: "m".into(),
+        }
+    }
+
+    struct Peer {
+        write: WriteHalf<DuplexStream>,
+        lines: tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>,
+    }
+
+    impl Peer {
+        fn start() -> Peer {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let (read, write) = tokio::io::split(server);
+            tokio::spawn(serve(
+                read,
+                write,
+                Box::new(|_| Err("no".into())),
+                info(),
+                None,
+            ));
+            let (read, write) = tokio::io::split(client);
+            Peer {
+                write,
+                lines: BufReader::new(read).lines(),
+            }
+        }
+
+        async fn raw(&mut self, bytes: &[u8]) {
+            tokio::time::timeout(LIMIT, self.write.write_all(bytes))
+                .await
+                .expect("the server keeps reading")
+                .unwrap();
+        }
+
+        async fn initialize(&mut self, id: u64) {
+            let line = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"protocolVersion": 1}});
+            self.raw(format!("{line}\n").as_bytes()).await;
+        }
+
+        async fn next(&mut self) -> Value {
+            let line = tokio::time::timeout(LIMIT, self.lines.next_line())
+                .await
+                .expect("a reply in time")
+                .unwrap()
+                .expect("the server is still there");
+            serde_json::from_str(&line).unwrap()
+        }
+
+        async fn served(&mut self, id: u64) {
+            self.initialize(id).await;
+            let reply = self.next().await;
+            assert_eq!(reply["id"], json!(id), "{reply}");
+            assert!(reply.get("result").is_some(), "{reply}");
+        }
+    }
+
+    fn refusal(code: i64, message: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}})
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_next_request_is_served() {
+        let mut peer = Peer::start();
+        peer.raw(b"\xff\xfe\n").await;
+        assert_eq!(
+            peer.next().await,
+            refusal(-32700, "parse error: the line is not valid JSON")
+        );
+        peer.raw(b"{not json\n").await;
+        assert_eq!(
+            peer.next().await,
+            refusal(-32700, "parse error: the line is not valid JSON")
+        );
+        peer.served(7).await;
+    }
+
+    #[tokio::test]
+    async fn an_over_long_line_gets_an_error_and_the_connection_stays_open() {
+        let mut peer = Peer::start();
+        let mut big = vec![b'x'; hotl_rpc::SERVER_LINE_MAX + 1];
+        big.push(b'\n');
+        peer.raw(&big).await;
+        drop(big);
+        assert_eq!(
+            peer.next().await,
+            refusal(-32600, "message too large: over 67108864 bytes on one line")
+        );
+        peer.served(8).await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_refused_by_name() {
+        let mut peer = Peer::start();
+        peer.raw(b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}]\n")
+            .await;
+        assert_eq!(
+            peer.next().await,
+            refusal(-32600, "batch requests are not supported")
+        );
+        peer.raw(b"42\n").await;
+        assert_eq!(
+            peer.next().await,
+            refusal(-32600, "invalid request: not a JSON object")
+        );
+        peer.served(9).await;
+    }
+
+    #[tokio::test]
+    async fn a_cancel_with_an_id_is_answered_with_null() {
+        let mut peer = Peer::start();
+        peer.raw(b"{\"jsonrpc\":\"2.0\",\"id\":\"c1\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n")
+            .await;
+        assert_eq!(
+            peer.next().await,
+            json!({"jsonrpc": "2.0", "id": "c1", "result": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_without_an_id_is_not_answered() {
+        let mut peer = Peer::start();
+        peer.raw(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n")
+            .await;
+        peer.served(10).await;
+    }
 }

@@ -539,7 +539,16 @@ runs `hotl setup` for it.
   its open prompt ends as `cancelled`. If the editor runs a second thread on
   the same process (Zed may), the first thread ends this way.
 - **Cancel** ends the turn as `cancelled`, denies any ask still open, and drops
-  prompts the editor queued behind it.
+  prompts the editor queued behind it. A cancel sent as a notification gets no
+  answer. A cancel sent with an `id` is answered with `"result": null` once the
+  cancel is done.
+- **A line hotl cannot read** gets an error with `"id": null`, and the
+  connection stays open for the next line. A line that is not valid JSON
+  (including bytes that are not UTF-8) gets code `-32700`. A JSON value that
+  is not an object gets `-32600`, and a list of requests (a batch) gets
+  `-32600` with `batch requests are not supported`. One line may be at most
+  64 MiB (67108864 bytes); a longer line is skipped and answered with
+  `-32600` and `message too large`.
 - **A prompt sent while a turn runs** waits and runs next, the same as typing
   ahead in the console.
 

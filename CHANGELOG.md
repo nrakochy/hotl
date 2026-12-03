@@ -409,6 +409,18 @@ semver promise of their own.
   dropped with a warning and everything before it is kept, as for any other
   cut-off last line. Before this, that session and every session resumed
   from it failed to load with `stream did not contain valid UTF-8`.
+- `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
+  this, it quietly exited with code 0. A line hotl cannot read is now
+  answered with a JSON-RPC error with `"id": null` (`-32700` for a line that
+  is not JSON, `-32600` for a batch, for a value that is not an object, or
+  for a line over 64 MiB), and the next line is read as usual.
+- `session/cancel` sent with an `id` is now answered with `"result": null`
+  after the cancel. Sent as a notification, as editors do, it still gets no
+  answer.
+- An MCP server or an external agent that writes a byte that is not UTF-8 to
+  its error output no longer stalls. Before this, hotl stopped reading that
+  output, the pipe filled, and the server hung until hotl gave up on the call
+  30 s or 10 minutes later.
 - A long session that uses MCP tools or `recall` no longer starts dropping
   every result with "budget exhausted" after about 80 calls. Each result now
   counts only its own size against the session's 4 MiB limit for outside
