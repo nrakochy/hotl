@@ -317,6 +317,7 @@ pub struct FileRefPolicy {
     pub rules: std::sync::Arc<hotl_tools::rules::Rules>,
     pub read_deny: hotl_tools::sandbox::ReadDeny,
     pub typed: bool,
+    rules_unread: bool,
 }
 
 impl FileRefPolicy {
@@ -325,6 +326,7 @@ impl FileRefPolicy {
             rules: Default::default(),
             read_deny: Default::default(),
             typed: false,
+            rules_unread: false,
         }
     }
 
@@ -346,6 +348,7 @@ impl FileRefPolicy {
             rules,
             read_deny,
             typed: true,
+            rules_unread: false,
         }
     }
 
@@ -360,11 +363,10 @@ impl FileRefPolicy {
     pub fn typed_from_config() -> Self {
         let config_dir = crate::agent::config_dir();
         let rules = crate::config::Config::load(&config_dir)
-            .ok()
-            .and_then(|cfg| crate::agent::load_rules_reporting(&cfg).ok())
-            .map(|(rules, _)| rules)
-            .unwrap_or_default();
-        Self::typed(
+            .map_err(|e| e.to_string())
+            .and_then(|cfg| crate::agent::load_rules_reporting(&cfg))
+            .map(|(rules, _)| rules);
+        Self::typed_from_loaded(
             rules,
             &config_dir,
             &crate::agent::data_dir(),
@@ -372,8 +374,24 @@ impl FileRefPolicy {
         )
     }
 
+    pub fn typed_from_loaded(
+        rules: Result<std::sync::Arc<hotl_tools::rules::Rules>, String>,
+        config_dir: &Path,
+        data_dir: &Path,
+        home: Option<&Path>,
+    ) -> Self {
+        let rules_unread = rules.is_err();
+        Self {
+            rules_unread,
+            ..Self::typed(rules.unwrap_or_default(), config_dir, data_dir, home)
+        }
+    }
+
     fn refusal(&self, path: &str) -> Option<&'static str> {
         use hotl_tools::sandbox::ReadTier;
+        if self.rules_unread {
+            return Some("hotl could not load your config, so it cannot check your deny rules");
+        }
         match self.read_deny.tier_of(Path::new(path)) {
             Some(ReadTier::HotlOwn) => {
                 return Some("hotl's own files are never read into a prompt")
@@ -545,6 +563,30 @@ mod tests {
         assert!(!FileRefPolicy::typed_for("hello there").typed);
         assert!(!FileRefPolicy::typed_for("mail me @ home [later]").typed);
         assert!(FileRefPolicy::typed_for("see @[src/a.rs]").typed);
+    }
+
+    #[test]
+    fn a_typed_file_ref_is_not_read_when_the_rules_could_not_be_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "secret-canary\n").unwrap();
+        let policy = FileRefPolicy::typed_from_loaded(
+            Err("config.toml line 3: expected a table".into()),
+            &dir.path().join("config"),
+            &dir.path().join("data"),
+            None,
+        );
+        let text = format!("see @[{}]", file.display());
+        let out = expand_file_refs(&text, &policy);
+        assert!(!out.contains("secret-canary"), "{out}");
+        assert!(out.contains("not read"), "{out}");
+        let policy = FileRefPolicy::typed_from_loaded(
+            Ok(Default::default()),
+            &dir.path().join("config"),
+            &dir.path().join("data"),
+            None,
+        );
+        assert!(expand_file_refs(&text, &policy).contains("secret-canary"));
     }
 
     #[test]

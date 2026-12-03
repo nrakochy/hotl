@@ -1117,7 +1117,8 @@ semver promise of their own.
   A typed token that names hotl's own folders, a credential file, or a path
   a `[[deny]] read` rule covers is not read and reads
   `@[path] (not read: <reason>)` instead; a symlink is checked at both ends.
-  Before this, every `@[…]` token was read, wherever it came from and
+  When hotl cannot load your config or its rules at that moment, no token is
+  read, since the deny rules cannot be checked. Before this, every `@[…]` token was read, wherever it came from and
   whatever it named.
 
 - The network prompt now belongs to a session. Before this, the first
