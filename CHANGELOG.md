@@ -150,6 +150,13 @@ semver promise of their own.
   your working directory. `git --version` is now asked once per run, and
   the debug log records each `git` call with its arguments, time and
   exit code.
+- `read`, `write` and `edit` no longer freeze the console while the disk is
+  slow, and `recall` no longer freezes it while it searches a long session
+  log: that work now runs beside the console. Esc stops a `read`, `write` or
+  `edit` at once. If the disk has not answered in 30 seconds the tool ends
+  with ``Could not read `X`: the disk did not answer in 30 s.`` (or
+  `write`); a `write` or `edit` stopped this way may still land when the
+  disk answers. Results are otherwise unchanged.
 - An MCP call no longer freezes the console while hotl checks the
   server's program. hotl used to read the whole program (and every script
   named in its arguments) twice on every call; it now reads a file again

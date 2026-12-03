@@ -292,28 +292,38 @@ impl Retriever for SessionLogRetriever {
             if needle.trim().is_empty() {
                 return Err("`query` cannot be empty for the session log.".into());
             }
-            let mut hits: Vec<Hit> = Vec::new();
-            for (session, path) in self.lineage() {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let found = scan_log(&path, &needle, query.k - hits.len(), Some(&cancel))
-                    .map_err(|e| format!("read {}: {e}", path.display()))?;
-                hits.extend(found.into_iter().map(|(entry, ts_ms, excerpt)| Hit {
-                    source: SourceRef::Session {
-                        session: session.clone(),
-                        entry,
-                    },
-                    excerpt,
-                    score: None,
-                    indexed_at_unix: Some(ts_ms / 1000),
-                }));
-                if hits.len() >= query.k {
-                    break;
-                }
-            }
-            Ok(hits)
+            let me = SessionLogRetriever::new(self.dir.clone(), self.session_id.clone());
+            let k = query.k;
+            tokio::task::spawn_blocking(move || me.scan(&needle, k, &cancel))
+                .await
+                .map_err(|e| format!("the session log search stopped: {e}"))?
         })
+    }
+}
+
+impl SessionLogRetriever {
+    fn scan(&self, needle: &str, k: usize, cancel: &CancellationToken) -> Result<Vec<Hit>, String> {
+        let mut hits: Vec<Hit> = Vec::new();
+        for (session, path) in self.lineage() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let found = scan_log(&path, needle, k - hits.len(), Some(cancel))
+                .map_err(|e| format!("read {}: {e}", path.display()))?;
+            hits.extend(found.into_iter().map(|(entry, ts_ms, excerpt)| Hit {
+                source: SourceRef::Session {
+                    session: session.clone(),
+                    entry,
+                },
+                excerpt,
+                score: None,
+                indexed_at_unix: Some(ts_ms / 1000),
+            }));
+            if hits.len() >= k {
+                break;
+            }
+        }
+        Ok(hits)
     }
 }
 
@@ -724,6 +734,70 @@ mod tests {
         assert_eq!(capped.len(), 2, "k caps the hits");
         // Newest first: the child's newest line comes back before the rest.
         assert!(capped[0].excerpt.contains("child session 4"), "{capped:?}");
+    }
+
+    fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        runtime.block_on(async {
+            let wakes = Arc::new(Mutex::new((Instant::now(), Duration::ZERO)));
+            let ticker = tokio::spawn({
+                let wakes = Arc::clone(&wakes);
+                async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        let mut wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+                        let gap = wakes.0.elapsed();
+                        *wakes = (Instant::now(), wakes.1.max(gap));
+                    }
+                }
+            });
+            tokio::task::yield_now().await;
+            future.await;
+            ticker.abort();
+            let wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+            wakes.1.max(wakes.0.elapsed())
+        })
+    }
+
+    #[test]
+    fn a_log_scan_stays_live() {
+        use std::io::Write;
+        let mut log = Log::new("S1", None);
+        log.user("the one line that matches");
+        let line = std::fs::read_to_string(log.path())
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .replace("the one line that matches", &"nothing to see ".repeat(20));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(log.path())
+            .unwrap();
+        let mut body = String::new();
+        for _ in 0..100_000 {
+            body.push_str(&line);
+            body.push('\n');
+        }
+        file.write_all(body.as_bytes()).unwrap();
+        drop(file);
+        let r = log.retriever();
+        let mut hits = Vec::new();
+        let start = std::time::Instant::now();
+        let gap = stays_live(async {
+            hits = search(&r, "the one line that matches").await;
+        });
+        let took = start.elapsed();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            gap < std::time::Duration::from_millis(250),
+            "held for {gap:?} of {took:?}"
+        );
     }
 
     #[tokio::test]

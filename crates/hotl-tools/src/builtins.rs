@@ -528,7 +528,7 @@ impl Tool for ReadTool {
             done(if wants_minified(&input) {
                 crate::minified::read_minified_in(root, &input, &self.minify, &cancel).await
             } else {
-                read_in(root, &input, self.minify.line_numbers, &cancel).await
+                read_in_with(root, &input, self.minify.line_numbers, &cancel, DISK_WAIT).await
             })
         })
     }
@@ -647,9 +647,54 @@ pub(crate) async fn read_in(
     format: LineNumbers,
     cancel: &CancellationToken,
 ) -> ToolResult {
-    let path = str_arg(input, "path")?;
-    let file = open_for_read(root, path)?;
-    read_stream(tokio::fs::File::from_std(file), path, input, format, cancel).await
+    read_in_with(root, input, format, cancel, DISK_WAIT).await
+}
+
+async fn read_in_with(
+    root: &std::path::Path,
+    input: &Value,
+    format: LineNumbers,
+    cancel: &CancellationToken,
+    wait: std::time::Duration,
+) -> ToolResult {
+    let path = str_arg(input, "path")?.to_string();
+    let root = root.to_path_buf();
+    let input = input.clone();
+    let job_path = path.clone();
+    let job_cancel = cancel.clone();
+    disk_job("read", &path, cancel, wait, move || {
+        let file = open_for_read(&root, &job_path)?;
+        read_stream(file, &job_path, &input, format, &job_cancel)
+    })
+    .await
+}
+
+const DISK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn disk_job<T: Send + 'static>(
+    verb: &str,
+    path: &str,
+    cancel: &CancellationToken,
+    wait: std::time::Duration,
+    job: impl FnOnce() -> Result<T, ToolOutcome> + Send + 'static,
+) -> Result<T, ToolOutcome> {
+    let handle = tokio::task::spawn_blocking(job);
+    tokio::select! {
+        joined = handle => joined.unwrap_or_else(|e| {
+            Err(ToolOutcome::err(format!("Could not {verb} `{path}`: {e}.")))
+        }),
+        () = cancel.cancelled() => Err(ToolOutcome::err(match verb {
+            "read" => "Read cancelled by the user.".to_string(),
+            _ => format!(
+                "Cancelled by the user. The disk had not answered yet, so `{path}` may still \
+                 change when it does; read it before trying again."
+            ),
+        })),
+        () = tokio::time::sleep(wait) => Err(ToolOutcome::err(format!(
+            "Could not {verb} `{path}`: the disk did not answer in {} s.",
+            wait.as_secs()
+        ))),
+    }
 }
 
 /// The read door, shared by the plain and minified modes so the two can never
@@ -759,14 +804,14 @@ fn stage_line(line: &mut Vec<u8>, clipped: &mut bool, bytes: &[u8]) {
 ///
 /// The handle arrives already validated by the guard — this never re-opens by
 /// name, which is the whole point of the containment layer.
-async fn read_stream(
-    file: tokio::fs::File,
+fn read_stream(
+    file: std::fs::File,
     path: &str,
     input: &Value,
     format: LineNumbers,
     cancel: &CancellationToken,
 ) -> ToolResult {
-    use tokio::io::AsyncReadExt;
+    use std::io::Read;
     let offset = input
         .get("offset")
         .and_then(Value::as_u64)
@@ -805,7 +850,7 @@ async fn read_stream(
         if cancel.is_cancelled() {
             return Err(ToolOutcome::err("Read cancelled by the user."));
         }
-        let n = file.read(&mut chunk).await.map_err(read_err)?;
+        let n = file.read(&mut chunk).map_err(read_err)?;
         if n == 0 {
             eof = true;
             break;
@@ -813,7 +858,7 @@ async fn read_stream(
         if first {
             first = false;
             if chunk[..n.min(READ_BINARY_SNIFF)].contains(&0) {
-                let size = file.metadata().await.map_err(read_err)?.len();
+                let size = file.metadata().map_err(read_err)?.len();
                 return Err(ToolOutcome::err(format!(
                     "`{path}` is a binary file ({size} bytes), so `read` does not show it. \
                      Use `bash` (`file`, `xxd | head`, `strings`) to inspect it."
@@ -830,7 +875,7 @@ async fn read_stream(
             line_len = 0;
             clipped = false;
             if w.next.is_some() {
-                if rest.is_empty() && file.read(&mut chunk).await.map_err(read_err)? == 0 {
+                if rest.is_empty() && file.read(&mut chunk).map_err(read_err)? == 0 {
                     eof = true;
                 }
                 break 'read;
@@ -925,7 +970,15 @@ impl Tool for WriteTool {
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move {
             let root = &*self.root;
-            let result = write_in(root, granted_extras(), &input).await;
+            let result = write_in_with(
+                root,
+                granted_extras(),
+                &input,
+                sandbox::read_deny(),
+                &cancel,
+                DISK_WAIT,
+            )
+            .await;
             let written = result.map(|head| Edited {
                 head,
                 result_lines: String::new(),
@@ -943,15 +996,45 @@ impl Tool for WriteTool {
 /// ask, so it is written plainly. Enforced by
 /// `write_through_a_symlink_does_not_touch_the_target` and
 /// `write_into_an_extra_root_goes_through_the_guard`.
+#[cfg(test)]
 async fn write_in(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
 ) -> ToolResult {
-    write_in_with(root, extras, input, sandbox::read_deny()).await
+    write_in_with(
+        root,
+        extras,
+        input,
+        sandbox::read_deny(),
+        &CancellationToken::new(),
+        DISK_WAIT,
+    )
+    .await
 }
 
 async fn write_in_with(
+    root: &std::path::Path,
+    extras: &[std::path::PathBuf],
+    input: &Value,
+    deny: &sandbox::ReadDeny,
+    cancel: &CancellationToken,
+    wait: std::time::Duration,
+) -> ToolResult {
+    let path = str_arg(input, "path")?.to_string();
+    let (root, extras, input, deny) = (
+        root.to_path_buf(),
+        extras.to_vec(),
+        input.clone(),
+        deny.clone(),
+    );
+    disk_job("write", &path, cancel, wait, move || {
+        write_now(&root, &extras, &input, &deny)
+    })
+    .await
+}
+
+fn write_now(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
@@ -1112,7 +1195,16 @@ impl Tool for EditTool {
             let result = if wants_minified(&input) {
                 crate::minified::edit_minified_in(root, extras, &input, &self.minify).await
             } else {
-                edit_in(root, extras, &input, self.minify.line_numbers).await
+                edit_with_hook(
+                    root,
+                    extras,
+                    &input,
+                    self.minify.line_numbers,
+                    &cancel,
+                    DISK_WAIT,
+                    || {},
+                )
+                .await
             };
             with_post_mutation(root, &self.fmt, &self.diag, &input, result, &cancel).await
         })
@@ -1185,13 +1277,23 @@ pub(crate) async fn with_post_mutation(
 /// write that applies it — go through the guard, so an in-workspace name that
 /// is a symlink out of the tree is refused rather than silently rewriting the
 /// link's target. Enforced by `edit_through_a_symlink_does_not_touch_the_target`.
+#[cfg(test)]
 async fn edit_in(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
     format: LineNumbers,
 ) -> EditResult {
-    edit_with_hook(root, extras, input, format, || {}).await
+    edit_with_hook(
+        root,
+        extras,
+        input,
+        format,
+        &CancellationToken::new(),
+        DISK_WAIT,
+        || {},
+    )
+    .await
 }
 
 /// Show the edited region in its new form (±3 lines, capped) so the model can
@@ -1252,6 +1354,23 @@ pub(crate) fn not_found(path: &str, content: &str, old: &str, format: LineNumber
 /// external writer would land in. Production passes a no-op; the test seam
 /// passes a real mutation.
 async fn edit_with_hook(
+    root: &std::path::Path,
+    extras: &[std::path::PathBuf],
+    input: &Value,
+    format: LineNumbers,
+    cancel: &CancellationToken,
+    wait: std::time::Duration,
+    between: impl FnOnce() + Send + 'static,
+) -> EditResult {
+    let path = str_arg(input, "path")?.to_string();
+    let (root, extras, input) = (root.to_path_buf(), extras.to_vec(), input.clone());
+    disk_job("write", &path, cancel, wait, move || {
+        edit_now(&root, &extras, &input, format, between)
+    })
+    .await
+}
+
+fn edit_now(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
@@ -3532,6 +3651,8 @@ mod tests {
                     &[],
                     &json!({"path": path, "content": "new\n"}),
                     &deny,
+                    &CancellationToken::new(),
+                    DISK_WAIT,
                 )
                 .await,
             );
@@ -4088,7 +4209,12 @@ mod tests {
                 &[],
                 &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
                 LineNumbers::Padded,
-                || std::fs::write(&p, external).unwrap(),
+                &CancellationToken::new(),
+                DISK_WAIT,
+                {
+                    let p = p.clone();
+                    move || std::fs::write(&p, external).unwrap()
+                },
             )
             .await,
         );
@@ -4100,6 +4226,160 @@ mod tests {
         );
         // The external change survives intact — the edit did not clobber it.
         assert_eq!(std::fs::read_to_string(&p).unwrap(), external);
+    }
+
+    fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
+        use std::time::{Duration, Instant};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        runtime.block_on(async {
+            let wakes = Arc::new(std::sync::Mutex::new((Instant::now(), Duration::ZERO)));
+            let ticker = tokio::spawn({
+                let wakes = Arc::clone(&wakes);
+                async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        let mut wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+                        let gap = wakes.0.elapsed();
+                        *wakes = (Instant::now(), wakes.1.max(gap));
+                    }
+                }
+            });
+            tokio::task::yield_now().await;
+            future.await;
+            ticker.abort();
+            let wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+            wakes.1.max(wakes.0.elapsed())
+        })
+    }
+
+    #[test]
+    fn a_disk_job_that_does_not_answer_stays_live_and_gives_up_at_its_limit() {
+        let mut out = None;
+        let gap = stays_live(async {
+            out = Some(
+                disk_job(
+                    "read",
+                    "slow.txt",
+                    &CancellationToken::new(),
+                    std::time::Duration::from_secs(1),
+                    || -> Result<(), ToolOutcome> {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        Ok(())
+                    },
+                )
+                .await,
+            );
+        });
+        assert!(
+            gap < std::time::Duration::from_millis(250),
+            "held for {gap:?}"
+        );
+        let Some(Err(out)) = out else {
+            panic!("the job should have run out of time");
+        };
+        assert_eq!(
+            out.content,
+            "Could not read `slow.txt`: the disk did not answer in 1 s."
+        );
+    }
+
+    #[test]
+    fn a_read_can_be_cancelled_while_the_disk_is_silent() {
+        let cancel = CancellationToken::new();
+        let mut out = None;
+        let mut took = std::time::Duration::ZERO;
+        let gap = stays_live(async {
+            let start = std::time::Instant::now();
+            tokio::spawn({
+                let cancel = cancel.clone();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    cancel.cancel();
+                }
+            });
+            out = Some(
+                disk_job(
+                    "read",
+                    "slow.txt",
+                    &cancel,
+                    DISK_WAIT,
+                    || -> Result<(), ToolOutcome> {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        Ok(())
+                    },
+                )
+                .await,
+            );
+            took = start.elapsed();
+        });
+        assert!(
+            gap < std::time::Duration::from_millis(250),
+            "held for {gap:?}"
+        );
+        assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+        let Some(Err(out)) = out else {
+            panic!("the job should have been cancelled");
+        };
+        assert_eq!(out.content, "Read cancelled by the user.");
+    }
+
+    #[test]
+    fn read_stays_live_and_reads_through_the_blocking_pool() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("f.txt"), "one\ntwo\n").unwrap();
+        let mut out = None;
+        let gap = stays_live(async {
+            out = Some(done(
+                read_in(
+                    &root,
+                    &json!({"path": "f.txt"}),
+                    LineNumbers::Compact,
+                    &CancellationToken::new(),
+                )
+                .await,
+            ));
+        });
+        let out = out.unwrap();
+        assert!(
+            gap < std::time::Duration::from_millis(250),
+            "held for {gap:?}"
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.content, "1\tone\n2\ttwo\n");
+    }
+
+    #[test]
+    fn edit_stays_live_while_the_write_is_slow() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("f.txt"), "aaa\nbbb\n").unwrap();
+        let mut out = None;
+        let gap = stays_live(async {
+            out = Some(joined(
+                edit_with_hook(
+                    &root,
+                    &[],
+                    &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
+                    LineNumbers::Padded,
+                    &CancellationToken::new(),
+                    DISK_WAIT,
+                    || std::thread::sleep(std::time::Duration::from_secs(1)),
+                )
+                .await,
+            ));
+        });
+        let out = out.unwrap();
+        assert!(
+            gap < std::time::Duration::from_millis(250),
+            "held for {gap:?}"
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("f.txt")).unwrap(),
+            "aaa\nBBB\n"
+        );
     }
 
     #[test]
