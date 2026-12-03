@@ -485,6 +485,7 @@ pub const INTERNAL_NAMES: &[&str] = &[
     "HOTL_BLOB_SECRET",
     "HOTL_UPDATE_LOOP_BASELINE",
     "HOTL_TMUX_SMOKE",
+    "HOTL_GIT_TESTS",
     "HOTL_T8_",
     "HOTL_TEST_",
     "HOTL_CONCURRENCY_",

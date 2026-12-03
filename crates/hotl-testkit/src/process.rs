@@ -58,13 +58,13 @@ mod tests {
             module_path!(),
             "the_caller_adds_its_own_environment_to_the_rerun",
             |command| {
-                command.env("HOTL_TESTKIT_RERUN_PROBE", "set by the caller");
+                command.env("HOTL_TEST_RERUN_PROBE", "set by the caller");
             },
         ) {
             return;
         }
         assert_eq!(
-            std::env::var("HOTL_TESTKIT_RERUN_PROBE").as_deref(),
+            std::env::var("HOTL_TEST_RERUN_PROBE").as_deref(),
             Ok("set by the caller")
         );
     }
