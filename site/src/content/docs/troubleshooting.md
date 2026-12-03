@@ -129,6 +129,9 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | Message or symptom | Cause | Fix |
 |---|---|---|
 | `no session starts with \`X\`` | No session id has that prefix. | Run bare `hotl resume` to list ids, then use a longer prefix. |
+| `…: line N is damaged and could not be read. Everything before it was loaded; …` on resume | A line in the middle of the session's log cannot be read (the file was edited, or the disk damaged it). | The session loads up to that line; that line and every line after it in the file are left out. Copy the file aside if you need the rest, and tell the model anything recent it is missing. hotl never writes to that file again: the resumed session writes a new one. |
+| `an earlier session in this conversation is damaged (…, line N)` on resume | The log of a session this one was resumed from cannot be read at that line. | That session and every session before it are left out; the newer ones load. Tell the model anything older that matters. |
+| `an earlier session in this conversation is missing (…)` on resume | The log of a session this one was resumed from no longer exists. | That session and every session before it are left out; the newer ones load. Tell the model anything older that matters. |
 | `WARNING — … broken parent_id chain …` on resume | The session log was edited or truncated after it was written. | The context is still loaded, but treat it as untrusted — a broken chain means tampering or corruption. |
 
 **Report a bug hotl mislabels or a fix that's wrong:** the harness treats a repeated failure as a docs/behavior bug — file it against the repo. **Not covered here:** live-provider quirks — no real model has driven hotl end to end yet, so novel model behavior is expected and worth reporting.

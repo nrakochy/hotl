@@ -338,6 +338,10 @@ What is lost or paid for twice:
   and everything before it loads, with a warning that the final log line is
   incomplete. This holds even when the cut fell inside an accented letter or
   an emoji.
+- If a line in the middle of the log cannot be read, everything before it
+  loads and that line and the lines after it are left out, with a warning that
+  names the line. If the damaged log belongs to an earlier session this one was
+  resumed from, that session and everything older are left out instead.
 
 Refusals:
 

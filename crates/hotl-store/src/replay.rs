@@ -62,7 +62,37 @@ pub struct Replayed {
 pub fn replay(path: &Path) -> Result<Replayed, String> {
     let mut state = Projection::default();
     let applied = apply_log(path, &mut state, None)?;
+    if let Some(damaged) = applied.damaged {
+        state.warnings.push(damaged.warning(path));
+    }
     Ok(state.into_replayed(applied.header, applied.last_entry_id))
+}
+
+struct DamagedLine {
+    line: usize,
+    after: usize,
+}
+
+impl DamagedLine {
+    fn warning(&self, path: &Path) -> String {
+        format!(
+            "{}: line {} is damaged and could not be read. Everything before it was loaded; \
+             that line and the {} line(s) after it in this file were left out. Copy the file \
+             aside if you need them. Ask the user to restate anything recent that is missing.",
+            path.display(),
+            self.line,
+            self.after
+        )
+    }
+}
+
+fn damaged_ancestor_warning(path: &Path, line: usize) -> String {
+    format!(
+        "an earlier session in this conversation is damaged ({}, line {line}) — everything \
+         from that session back is not in context; ask the user to restate anything older \
+         that matters.",
+        path.display()
+    )
 }
 
 #[derive(Default)]
@@ -110,20 +140,48 @@ impl Projection {
 
 /// Read just a log's header entry — the first line, never the whole file.
 /// Shared by the lineage walk and by retention's ancestor closure.
-fn read_header(path: &Path) -> Result<hotl_types::SessionHeader, String> {
-    let file = File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut first_line = String::new();
-    BufReader::new(file)
-        .read_line(&mut first_line)
-        .map_err(|e| format!("read {}: {e}", path.display()))?;
-    if first_line.is_empty() {
-        return Err(format!("{}: empty log", path.display()));
-    }
-    let first: Entry = serde_json::from_str(first_line.trim_end_matches(['\n', '\r']))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+fn read_header(path: &Path) -> Result<hotl_types::SessionHeader, HeaderError> {
+    let file = File::open(path).map_err(|e| {
+        let message = format!("read {}: {e}", path.display());
+        if e.kind() == std::io::ErrorKind::NotFound {
+            HeaderError::Missing(message)
+        } else {
+            HeaderError::Damaged(message)
+        }
+    })?;
+    let first_line = match byte_lines(BufReader::new(file)).next() {
+        None => {
+            return Err(HeaderError::Damaged(format!(
+                "{}: empty log",
+                path.display()
+            )))
+        }
+        Some(line) => {
+            line.map_err(|e| HeaderError::Damaged(format!("read {}: {e}", path.display())))?
+        }
+    };
+    let first: Entry = serde_json::from_slice(&first_line)
+        .map_err(|e| HeaderError::Damaged(format!("{}: {e}", path.display())))?;
     match first.payload {
         EntryPayload::Header { header } => Ok(header),
-        _ => Err(format!("{}: first entry is not a header", path.display())),
+        _ => Err(HeaderError::NoHeader(format!(
+            "{}: first entry is not a header",
+            path.display()
+        ))),
+    }
+}
+
+enum HeaderError {
+    Missing(String),
+    Damaged(String),
+    NoHeader(String),
+}
+
+impl HeaderError {
+    fn into_message(self) -> String {
+        match self {
+            HeaderError::Missing(m) | HeaderError::Damaged(m) | HeaderError::NoHeader(m) => m,
+        }
     }
 }
 
@@ -176,10 +234,11 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
         let path = dir.join(format!("{current}.jsonl"));
         let header = match read_header(&path) {
             Ok(header) => header,
+            Err(e) if depth == 0 => return Err(e.into_message()),
             // The *requested* session must exist — there is nothing to show
             // without it. An **ancestor** that is gone (pruned by `hotl gc`,
             // or hand-deleted) costs older history, not this session (T2-5).
-            Err(e) if depth > 0 => {
+            Err(HeaderError::Missing(e)) => {
                 warnings.push(format!(
                     "an earlier session in this conversation is missing ({e}) — it was most \
                      likely removed by `hotl gc`. Everything from that point back is not in \
@@ -188,7 +247,11 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
                 terminated = true;
                 break;
             }
-            Err(e) => return Err(e),
+            Err(HeaderError::Damaged(_) | HeaderError::NoHeader(_)) => {
+                warnings.push(damaged_ancestor_warning(&path, 1));
+                terminated = true;
+                break;
+            }
         };
         let parent = header.parent_session_id.clone();
         lineage.push((path, header));
@@ -208,25 +271,35 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
         ));
     }
     let (_, newest_header) = lineage.first().cloned().ok_or("empty lineage")?;
-    // Parent-first, so a child's rename/mode-set/todos naturally overwrites
-    // the parent's.
-    let mut state = Projection {
-        warnings,
-        ..Projection::default()
-    };
-    let mut tip_entry_id = None;
-    for (depth, (path, _)) in lineage.iter().enumerate().rev() {
-        // Each ancestor is capped by the pin *its own child* recorded. The
-        // requested session (depth 0) has no child here and is never capped.
-        let stop_after = depth
-            .checked_sub(1)
-            .and_then(|child| lineage[child].1.parent_tip_entry_id.as_deref());
-        let applied = apply_log(path, &mut state, stop_after)?;
-        if depth == 0 {
-            tip_entry_id = applied.last_entry_id;
+    'apply: loop {
+        // Parent-first, so a child's rename/mode-set/todos naturally overwrites
+        // the parent's.
+        let mut state = Projection {
+            warnings: warnings.clone(),
+            ..Projection::default()
+        };
+        let mut tip_entry_id = None;
+        for (depth, (path, _)) in lineage.iter().enumerate().rev() {
+            // Each ancestor is capped by the pin *its own child* recorded. The
+            // requested session (depth 0) has no child here and is never capped.
+            let stop_after = depth
+                .checked_sub(1)
+                .and_then(|child| lineage[child].1.parent_tip_entry_id.as_deref());
+            let applied = apply_log(path, &mut state, stop_after)?;
+            if let Some(damaged) = applied.damaged {
+                if depth > 0 {
+                    warnings = vec![damaged_ancestor_warning(path, damaged.line)];
+                    lineage.truncate(depth);
+                    continue 'apply;
+                }
+                state.warnings.push(damaged.warning(path));
+            }
+            if depth == 0 {
+                tip_entry_id = applied.last_entry_id;
+            }
         }
+        return Ok(state.into_replayed(newest_header, tip_entry_id));
     }
-    Ok(state.into_replayed(newest_header, tip_entry_id))
 }
 
 /// What applying one log yielded beyond its effect on the projection.
@@ -235,6 +308,7 @@ struct Applied {
     /// Id of the last entry actually applied — the log's tip, or the fork-point
     /// pin when `stop_after` cut the read short.
     last_entry_id: Option<String>,
+    damaged: Option<DamagedLine>,
 }
 
 /// Apply one log's entries onto an existing projection; returns its header.
@@ -247,11 +321,6 @@ struct Applied {
 /// that id, so a child never sees what its parent logged post-fork. A pin the
 /// log does not contain applies everything and warns (the same defensive
 /// posture as the chain-break warning — a truncated or edited parent).
-///
-/// INVARIANT: an unparseable *final* line is recovered as a warning (the crash
-/// signature of a non-atomic append); an unparseable line anywhere else is a
-/// hard error. Enforced by `replay_recovers_the_prefix_of_a_torn_final_line`
-/// and `replay_still_rejects_corruption_in_the_middle_of_a_log`.
 fn apply_log(
     path: &Path,
     state: &mut Projection,
@@ -263,6 +332,7 @@ fn apply_log(
     let mut horizon_reached = false;
     let mut chain_ok = true;
     let mut unknown_kinds = 0usize;
+    let mut damaged = None;
     // §2b: an unresolved pending_ask at end-of-log means the session stopped
     // mid-ask — surface it on resume (id → summary).
     let mut pending_asks: std::collections::HashMap<String, String> =
@@ -290,14 +360,12 @@ fn apply_log(
                 break;
             }
             // Anything else is corruption *inside* the log, not a torn tail.
-            Err(e) => {
-                return Err(format!(
-                    "{}:{} unparseable entry: {e}. This is damage in the middle of the log, \
-                     not a truncated tail, so the projection cannot be trusted. Copy the file \
-                     aside before doing anything else, then start a fresh session.",
-                    path.display(),
-                    n + 1
-                ))
+            Err(_) => {
+                damaged = Some(DamagedLine {
+                    line: n + 1,
+                    after: lines.count(),
+                });
+                break;
             }
         };
         if chain_ok && entry.parent_id != prev_id {
@@ -449,6 +517,7 @@ fn apply_log(
     Ok(Applied {
         header,
         last_entry_id: prev_id,
+        damaged,
     })
 }
 
@@ -1084,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_still_rejects_corruption_in_the_middle_of_a_log() {
+    fn replay_stops_at_corruption_in_the_middle_of_a_log() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("01MIDBAD.jsonl");
         let header = r#"{"id":"h1","parent_id":null,"ts_ms":0,"payload":{"kind":"header","header":{"format_version":1,"session_id":"01MIDBAD","parent_session_id":null,"model":"m","created_at_ms":0}}}"#;
@@ -1092,8 +1161,154 @@ mod tests {
         // Garbage in the middle, a well-formed line after it: not a torn tail.
         std::fs::write(&path, format!("{header}\n{{not json\n{good}\n")).unwrap();
 
-        let err = replay(&path).expect_err("mid-file corruption is not recoverable");
-        assert!(err.contains("unparseable entry"), "got {err}");
+        let replayed = replay(&path).expect("a damaged middle line keeps what came before it");
+        assert!(replayed.items.is_empty());
+        assert_eq!(replayed.tip_entry_id.as_deref(), Some("h1"));
+        assert_eq!(
+            replayed.warnings,
+            [format!(
+                "{}: line 2 is damaged and could not be read. Everything before it was loaded; \
+                 that line and the 1 line(s) after it in this file were left out. Copy the file \
+                 aside if you need them. Ask the user to restate anything recent that is missing.",
+                path.display()
+            )]
+        );
+    }
+
+    fn log_with_a_damaged_third_line(dir: &Path, damaged: &[u8]) -> (String, PathBuf, String) {
+        let mut log = SessionLog::create(dir, "m", None, Masker::empty(), 1).unwrap();
+        let a_id = push_user(&mut log, "A", 2);
+        push_user(&mut log, "B", 3);
+        let path = log.path().to_path_buf();
+        let id = log.session_id.clone();
+        drop(log);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+        assert_eq!(lines.len(), 3);
+        lines.insert(2, damaged);
+        std::fs::write(&path, lines.concat()).unwrap();
+        (id, path, a_id)
+    }
+
+    fn assert_kept_the_prefix_before_line_3(replayed: &Replayed, path: &Path, a_id: &str) {
+        assert_eq!(user_texts(&replayed.items), ["A"]);
+        assert_eq!(replayed.tip_entry_id.as_deref(), Some(a_id));
+        let damaged: Vec<_> = replayed
+            .warnings
+            .iter()
+            .filter(|w| {
+                w.starts_with(&format!("{}: line 3 is damaged", path.display()))
+                    && w.contains("the 1 line(s) after it")
+            })
+            .collect();
+        assert_eq!(damaged.len(), 1, "got {:?}", replayed.warnings);
+    }
+
+    #[test]
+    fn replay_keeps_the_prefix_before_a_damaged_middle_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path, a_id) = log_with_a_damaged_third_line(dir.path(), b"{\"id\":\n");
+        let replayed = replay(&path).expect("a damaged middle line keeps what came before it");
+        assert_kept_the_prefix_before_line_3(&replayed, &path, &a_id);
+    }
+
+    #[test]
+    fn replay_treats_invalid_utf8_in_the_middle_as_a_damaged_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path, a_id) = log_with_a_damaged_third_line(dir.path(), &[0xFF, 0xFE, b'\n']);
+        let replayed = replay(&path).expect("invalid bytes in the middle keep what came before");
+        assert_kept_the_prefix_before_line_3(&replayed, &path, &a_id);
+    }
+
+    #[test]
+    fn replay_chain_keeps_the_prefix_of_the_requested_session_before_a_damaged_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (id, path, a_id) = log_with_a_damaged_third_line(dir.path(), b"{\"id\":\n");
+        let replayed = replay_chain(dir.path(), &id).expect("loads");
+        assert_kept_the_prefix_before_line_3(&replayed, &path, &a_id);
+    }
+
+    fn child_of(dir: &Path, parent_id: &str) -> SessionLog {
+        let mut child = SessionLog::create(
+            dir,
+            "m",
+            Some(ParentRef::unpinned(parent_id.to_string())),
+            Masker::empty(),
+            4,
+        )
+        .unwrap();
+        push_user(&mut child, "child", 5);
+        child
+    }
+
+    #[test]
+    fn a_damaged_ancestor_is_reported_as_damaged_not_as_removed_by_gc() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grandparent =
+            SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        push_user(&mut grandparent, "grandparent", 2);
+        let grandparent_id = grandparent.session_id.clone();
+        drop(grandparent);
+        let mut parent = child_of(dir.path(), &grandparent_id);
+        push_user(&mut parent, "parent", 6);
+        let parent_path = parent.path().to_path_buf();
+        let parent_id = parent.session_id.clone();
+        drop(parent);
+        let child = child_of(dir.path(), &parent_id);
+        std::fs::write(&parent_path, b"{\"id\":\n").unwrap();
+
+        let replayed = replay_chain(dir.path(), &child.session_id).expect("the child loads");
+        assert_eq!(user_texts(&replayed.items), ["child"]);
+        assert_eq!(
+            replayed.warnings,
+            [format!(
+                "an earlier session in this conversation is damaged ({}, line 1) — everything \
+                 from that session back is not in context; ask the user to restate anything \
+                 older that matters.",
+                parent_path.display()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_damaged_middle_line_in_an_ancestor_drops_that_ancestor_and_everything_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grandparent =
+            SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        push_user(&mut grandparent, "grandparent", 2);
+        let grandparent_id = grandparent.session_id.clone();
+        drop(grandparent);
+        let parent = child_of(dir.path(), &grandparent_id);
+        let parent_id = parent.session_id.clone();
+        let parent_path = parent.path().to_path_buf();
+        drop(parent);
+        let bytes = std::fs::read(&parent_path).unwrap();
+        let mut lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+        lines.insert(1, b"{\"id\":\n");
+        std::fs::write(&parent_path, lines.concat()).unwrap();
+        let mut child = child_of(dir.path(), &parent_id);
+        push_user(&mut child, "child again", 6);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).expect("the child loads");
+        assert_eq!(user_texts(&replayed.items), ["child", "child again"]);
+        assert_eq!(
+            replayed.warnings,
+            [format!(
+                "an earlier session in this conversation is damaged ({}, line 2) — everything \
+                 from that session back is not in context; ask the user to restate anything \
+                 older that matters.",
+                parent_path.display()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_damaged_requested_session_header_is_still_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (id, path, _) = log_with_a_damaged_third_line(dir.path(), b"{\"id\":\n");
+        std::fs::write(&path, b"{\"id\":\n").unwrap();
+        let err = replay_chain(dir.path(), &id).expect_err("nothing to show without a header");
+        assert!(err.starts_with(&path.display().to_string()), "got {err}");
     }
 
     #[test]

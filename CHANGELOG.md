@@ -300,6 +300,13 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A session whose log has a line in the middle that cannot be read now loads
+  everything before that line, with a warning that names the line and how many
+  lines after it were left out. Before this, that session and every session
+  resumed from it failed to load. When the damaged log belongs to an earlier
+  session the conversation was resumed from, that session and everything
+  older are left out with a warning that says the session is damaged; before
+  this, a damaged first line was reported as `most likely removed by hotl gc`.
 - A session whose log was cut off in the middle of an accented letter or an
   emoji, because hotl was killed while writing, now loads. The cut line is
   dropped with a warning and everything before it is kept, as for any other
