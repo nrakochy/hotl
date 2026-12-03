@@ -5,6 +5,8 @@
 //! files load inside the untrusted-content envelope from the milestone that
 //! first loads them — this one.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod breakdown;
 pub mod compaction;
 pub mod goal;

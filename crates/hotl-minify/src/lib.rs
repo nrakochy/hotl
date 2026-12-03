@@ -11,6 +11,8 @@
 //! `Segment` per emitted token so a range of the minified text can be mapped
 //! back to the range of source bytes it came from.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 mod join;
 mod lang;
 mod tokens;

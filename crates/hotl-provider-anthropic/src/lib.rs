@@ -5,6 +5,8 @@
 //! `message_stop`. Blocks are assembled verbatim from the wire (including
 //! thinking signatures) so the next request can echo them byte-faithfully.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 mod cache_plan;
 mod sse;
 

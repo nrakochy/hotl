@@ -9,6 +9,8 @@
 //! Native (Send) variants are authoritative for M0; the `?Send` browser twins
 //! are derived at the gated milestone (rust-implementation §Key trait signatures).
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use std::sync::Arc;
 
 use futures_util::stream::BoxStream;

@@ -5,6 +5,8 @@
 //! message is a prompt: it tells the model what to do next. Erasure happens
 //! once: tools are `dyn Tool` in the registry.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod agents;
 pub mod ask;
 pub mod b64;

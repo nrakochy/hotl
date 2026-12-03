@@ -1,3 +1,5 @@
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod app;
 pub mod view;
 

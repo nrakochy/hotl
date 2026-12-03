@@ -18,6 +18,8 @@
 //! warns on a newer `format_version` instead of refusing the log, enforced by
 //! `replay_warns_when_the_log_is_from_a_newer_format`.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 mod audit;
 pub mod catalog;
 pub mod project;

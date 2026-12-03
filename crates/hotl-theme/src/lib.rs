@@ -2,6 +2,8 @@
 //! resolved terminal palette. One crate owns the pipeline from config string
 //! to Color; both the watch dashboard and the execute TUI consume it.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use serde::Deserialize;
 
 pub mod text;

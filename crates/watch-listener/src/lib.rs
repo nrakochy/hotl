@@ -1,3 +1,5 @@
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use watch_types::{AgentObservation, Surface, SurfaceError};
 
 /// Result of polling every surface: the observations that succeeded, plus a

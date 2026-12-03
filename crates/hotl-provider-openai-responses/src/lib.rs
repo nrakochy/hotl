@@ -20,6 +20,8 @@
 //! `reasoning` in turn (`hotl_provider::transform::strip_foreign_reasoning`
 //! and the Anthropic converter's own filter).
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

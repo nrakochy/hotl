@@ -10,6 +10,8 @@
 //! block types survive a round-trip losslessly. Typed *views* are provided for
 //! the engine (`assistant_text`, `assistant_tool_uses`).
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;

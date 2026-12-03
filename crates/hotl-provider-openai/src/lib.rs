@@ -20,6 +20,8 @@
 //! - responses map back to canonical blocks (tool_calls → `tool_use` blocks),
 //!   so a session can cross dialects mid-conversation in either direction.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

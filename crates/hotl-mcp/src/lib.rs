@@ -25,6 +25,8 @@
 //! `a_crashed_server_is_reconnected_not_waited_on`, and
 //! `escape_cancels_an_in_flight_call`.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod client;
 pub mod config;
 pub mod http;

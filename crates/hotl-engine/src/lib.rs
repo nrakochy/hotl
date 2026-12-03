@@ -7,6 +7,8 @@
 //! rebase row); interrupts travel out-of-band via a shared token; permission
 //! asks are events carrying a oneshot reply.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 mod actor;
 pub mod clearing;
 mod expect;

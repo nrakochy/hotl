@@ -37,6 +37,8 @@
 //!     sites.** If a future WASM or arm64-Windows port has to touch anything
 //!     outside `src/*/`, the seam leaked. That is the acceptance test.
 
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod console;

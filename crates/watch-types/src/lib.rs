@@ -1,3 +1,5 @@
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod agent;
 pub mod config;
 pub mod nav;
