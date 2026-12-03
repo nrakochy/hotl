@@ -958,6 +958,11 @@ semver promise of their own.
   `hotl_provider::openai_wire` holds the pieces both OpenAI dialects share:
   the `[tool_error] ` prefix, the image data URL, the cache marker and the
   check for whether to send cache markers.
+- `hotl_provider::ScriptedProvider`, the fake provider that plays back
+  scripted replies in tests, is no longer in the shipped binary or the
+  default `hotl-provider` library. Turn on the new `testing` feature
+  (`hotl-provider = { …, features = ["testing"] }`, usually as a
+  dev-dependency) to use it; `hotl-testkit` turns it on for you.
 
 ## [0.36.0] - 2026-12-02
 

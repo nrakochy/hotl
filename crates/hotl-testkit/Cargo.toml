@@ -20,7 +20,7 @@ minify = ["hotl-engine/minify", "hotl-tools/minify"]
 [dependencies]
 hotl-types = { path = "../hotl-types", version = "0.36.0" }
 hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
-hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
+hotl-provider = { path = "../hotl-provider", version = "0.36.0", features = ["testing"] }
 hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = false }
 # The roster scenario prices the two per-session tools the binary registers.
 hotl-retrieval = { path = "../hotl-retrieval", version = "0.36.0" }
