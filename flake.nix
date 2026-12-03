@@ -343,6 +343,12 @@
             rustfmt
             rust-analyzer
             tmux
+            ripgrep
+            git
+            cargo-nextest
+            cargo-audit
+            jq
+            gh
           ];
         };
       });
