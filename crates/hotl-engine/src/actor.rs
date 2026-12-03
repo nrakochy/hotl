@@ -1112,6 +1112,18 @@ impl SharedDeps {
             })
     }
 
+    pub(crate) fn tell_unpriced(&self, events: &mpsc::Sender<EngineEvent>, model: &str) {
+        let Some(notice) = self.unpriced_notice(model) else {
+            return;
+        };
+        if events.try_send(notice).is_err() {
+            self.unpriced_told
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(model);
+        }
+    }
+
     /// Session spend so far, in USD.
     pub(crate) fn spent_usd(&self) -> f64 {
         self.meter.spent_usd()
@@ -1624,9 +1636,7 @@ pub(crate) async fn run(
                 // A child's bill is spend the moment it is known (0072 D11),
                 // whether the text lands now or at the next boundary.
                 if let Some(c) = charge {
-                    if let Some(notice) = shared.unpriced_notice(&c.model) {
-                        let _ = events.try_send(notice);
-                    }
+                    shared.tell_unpriced(&events, &c.model);
                     if let Some(pct) = shared.charge_child(&c) {
                         let _ = events.try_send(EngineEvent::BudgetNotice {
                             pct,
@@ -5425,6 +5435,43 @@ pub(crate) mod tests {
     /// rejects a payload whose epoch predates the current masking rules" —
     /// tested directly against `commit_prepared`, the actor's real commit
     /// path for prepared entries, not just a hand-extracted predicate.
+    #[tokio::test]
+    async fn an_unpriced_notice_that_finds_the_buffer_full_is_sent_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let log =
+            SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 0).expect("log");
+        let mut deps = test_deps(dir.path(), log);
+        deps.config.max_cost_usd = 5.0;
+        let (head_tx, head_rx) = super::head_channel();
+        let _head = super::Head::new(
+            head_tx,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            hotl_context::TokenProfile::CONSERVATIVE,
+        );
+        let (shared, _log) = SharedDeps::new(
+            deps,
+            crate::hooks::NotificationDrain::new(),
+            head_rx,
+            hotl_tools::jobs::JobContext::new(dir.path().join("s.jobs"), 8, Arc::new(|_| {})),
+            Arc::new(hotl_tools::children::Children::default()),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(crate::EngineEvent::PromptQueued).unwrap();
+        shared.tell_unpriced(&tx, "no-price-model");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::EngineEvent::PromptQueued)
+        ));
+        shared.tell_unpriced(&tx, "no-price-model");
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::EngineEvent::UnpricedModel { model }) if model == "no-price-model")
+        );
+        shared.tell_unpriced(&tx, "no-price-model");
+        assert!(rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn commit_prepared_rejects_an_entry_whose_epoch_predates_current_and_commits_nothing() {
         let dir = tempfile::tempdir().unwrap();
