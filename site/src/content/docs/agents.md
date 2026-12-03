@@ -419,7 +419,9 @@ forced `dontask` a native child runs under. A shell command is judged as
 `bash`, an edit as `edit`/`write`, a read or search as `read`/`grep`, a fetch
 as `web_fetch`, each against the child's working directory; your allow rules
 and hooks apply, and anything else is rejected once. hotl never picks the
-agent's "always" options, so no grant outlives the call. What the agent does
+agent's "always" options, so no grant outlives the call. hotl works on at
+most 16 of the agent's requests at a time; the rest wait their turn, and the
+agent's text keeps arriving meanwhile. What the agent does
 without asking is not seen by hotl's rules: writes outside the child's root
 and non-allowlisted egress fail at the OS, not at the protocol, because the
 agent runs under the same sandbox floor as `bash`. Pick the agent's

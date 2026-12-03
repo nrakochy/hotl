@@ -34,6 +34,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// before its process group is killed (D8).
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const PERMISSION_ASKS_AT_ONCE: usize = 16;
 /// The engine's own event channel width.
 const EVENTS_CAP: usize = 256;
 
@@ -163,6 +164,7 @@ struct Link {
 /// What the reader, the prompt task and the handle share.
 struct Shared {
     link: OnceLock<Link>,
+    asks: Arc<tokio::sync::Semaphore>,
     stderr: Mutex<hotl_rpc::StderrTail>,
     events: mpsc::Sender<EngineEvent>,
     session_id: Mutex<Option<String>>,
@@ -302,6 +304,7 @@ impl AcpChild {
         let (tx, rx) = mpsc::channel(EVENTS_CAP);
         let shared = Arc::new(Shared {
             link: OnceLock::new(),
+            asks: Arc::new(tokio::sync::Semaphore::new(PERMISSION_ASKS_AT_ONCE)),
             stderr: Mutex::new(hotl_rpc::StderrTail::new()),
             events: tx,
             session_id: Mutex::new(None),
@@ -828,6 +831,9 @@ async fn dispatch(shared: &Arc<Shared>, msg: Inbound) {
                 _ => RequestPermissionRequest::default(),
             };
             tokio::spawn(async move {
+                let Ok(_turn) = shared.asks.clone().acquire_owned().await else {
+                    return;
+                };
                 let d = gate::decide(
                     &shared.rules,
                     shared.hooks.as_deref(),
@@ -2332,6 +2338,100 @@ pub(crate) mod tests {
         let d = gate::decide(&Rules::default(), None, &ask(r), &root, true).await;
         assert_eq!((d.allowed, d.option_id.clone()), (false, None));
         assert_eq!(answer(&d), json!({"outcome": {"outcome": "cancelled"}}));
+    }
+
+    struct Holding {
+        now: std::sync::atomic::AtomicUsize,
+        most: std::sync::atomic::AtomicUsize,
+        gate: tokio::sync::Semaphore,
+    }
+
+    impl hotl_engine::hooks::Hooks for Holding {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a Value,
+        ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+            Box::pin(async move {
+                let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most.fetch_max(now, Ordering::SeqCst);
+                let _ = self.gate.acquire().await;
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                hotl_engine::hooks::PreToolDecision::Continue
+            })
+        }
+
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_permission_requests_runs_at_most_sixteen_at_a_time() {
+        let (_d, root) = root();
+        let inside = root.join("a.rs");
+        let handler: Handler = Box::new(move |m| {
+            handshake(m).unwrap_or_else(|| match method(m) {
+                "session/prompt" => {
+                    let mut out: Vec<Value> = (0..40)
+                        .map(|n| {
+                            json!({"jsonrpc": "2.0", "id": 1000 + n, "method": "session/request_permission", "params": req(json!({"toolCallId": format!("t{n}"), "kind": "read", "locations": [{"path": inside}]}))})
+                        })
+                        .collect();
+                    out.push(chunk("still reading"));
+                    out
+                }
+                _ => Vec::new(),
+            })
+        });
+        let holding = Arc::new(Holding {
+            now: Default::default(),
+            most: Default::default(),
+            gate: tokio::sync::Semaphore::new(0),
+        });
+        let mut s = spec(&root, None);
+        s.hooks = Some(holding.clone());
+        let (mut c, fake, started) = connect(handler, s).await;
+        started.unwrap();
+        c.prompt("go".into());
+        let text = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(EngineEvent::TextDelta(t)) = c.events().recv().await {
+                    return t;
+                }
+            }
+        })
+        .await
+        .expect("the agent's text arrives while the asks wait");
+        assert_eq!(text, "still reading");
+        let t0 = std::time::Instant::now();
+        while holding.now.load(Ordering::SeqCst) < 16 {
+            assert!(t0.elapsed() < Duration::from_secs(10), "16 asks start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(holding.most.load(Ordering::SeqCst), 16);
+        holding.gate.add_permits(1000);
+        let answered = |f: &Fake| {
+            f.seen()
+                .iter()
+                .filter(|m| m.get("result").is_some())
+                .count()
+        };
+        while answered(&fake) < 40 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "every ask is answered"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(holding.most.load(Ordering::SeqCst), 16);
     }
 
     #[cfg(unix)]
