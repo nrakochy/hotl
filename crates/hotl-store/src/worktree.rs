@@ -1647,6 +1647,63 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_slow_git_version_fails_the_spawn_and_is_asked_again() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let bin = tempfile::tempdir().unwrap();
+        let slow = bin.path().join("slow");
+        std::fs::write(&slow, "").unwrap();
+        let fake = fake_git(
+            bin.path(),
+            &format!(
+                "if [ \"$3\" = \"--version\" ] && [ -e '{}' ]; then exec sleep 30; fi\nexec git \"$@\"",
+                slow.display()
+            ),
+        );
+        let git = Git::at(
+            &fake,
+            Limits {
+                quick: Duration::from_millis(500),
+                ..Limits::default()
+            },
+        );
+        let err = Worktree::create_with(&git, root, "01JVSLOW", "01JPARENT")
+            .err()
+            .unwrap();
+        assert_eq!(err, "git --version did not finish in 500 ms");
+        assert_eq!(worktree_count(root), 1);
+        std::fs::remove_file(&slow).unwrap();
+        let wt = Worktree::create_with(&git, root, "01JVFAST", "01JPARENT").unwrap();
+        assert!(
+            wt.is_ok(),
+            "a git that answered late was remembered as missing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_runs_and_fails_is_remembered_as_missing() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let bin = tempfile::tempdir().unwrap();
+        let count = bin.path().join("count");
+        let fake = fake_git(
+            bin.path(),
+            &format!("echo x >> '{}'\nexit 1", count.display()),
+        );
+        let git = Git::at(&fake, Limits::default());
+        assert!(Worktree::create_with(&git, root, "01JVFAIL", "01JPARENT")
+            .unwrap()
+            .is_err());
+        assert!(Worktree::create_with(&git, root, "01JVFAIL2", "01JPARENT")
+            .unwrap()
+            .is_err());
+        let asked = std::fs::read_to_string(&count).unwrap();
+        assert_eq!(asked.lines().count(), 1, "{asked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_timed_out_create_leaves_no_worktree_behind() {
         let tmp = repo_or_skip!();
         let root = tmp.path();

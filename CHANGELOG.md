@@ -216,8 +216,10 @@ semver promise of their own.
   that cannot be made, in time or at all, now fails the `spawn` call with
   `Could not start sub-agent:` and the reason, for example `git worktree
   add did not finish in 120 s`, instead of quietly running the child in
-  your working directory. `git --version` is now asked once per run, and
-  the debug log records each `git` call with its arguments, time and
+  your working directory. `git --version` is now asked once per run; an
+  answer that does not come in 5 s fails that `spawn` the same way and is
+  asked again next time, and only a `git` that is missing or answers with
+  an error is remembered as no git. The debug log records each `git` call with its arguments, time and
   exit code.
 - `read`, `write` and `edit` no longer freeze the console while the disk is
   slow, and `recall` no longer freezes it while it searches a long session
