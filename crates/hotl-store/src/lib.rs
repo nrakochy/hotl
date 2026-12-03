@@ -992,6 +992,50 @@ impl SessionLog {
         Ok(id)
     }
 
+    pub fn append_all(
+        &mut self,
+        payloads: &[EntryPayload],
+        now_ms: u64,
+    ) -> std::io::Result<Vec<String>> {
+        if payloads.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(reason) = self.seal_reason() {
+            return Err(sealed_error(&reason));
+        }
+        let previous = self.last_id.clone();
+        let mut ids = Vec::with_capacity(payloads.len());
+        let mut bytes = Vec::new();
+        for payload in payloads {
+            match self.build_line(payload, now_ms) {
+                Ok((id, line)) => {
+                    bytes.extend_from_slice(&line);
+                    self.last_id = Some(id.clone());
+                    ids.push(id);
+                }
+                Err(e) => {
+                    self.last_id = previous;
+                    return Err(e);
+                }
+            }
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let committed = self
+            .tx
+            .send(WriterCmd::Append {
+                line: bytes,
+                tier: AckTier::Durable,
+                ack: AckSink::Blocking(tx),
+            })
+            .map_err(|_| self.writer_gone())
+            .and_then(|()| rx.recv().map_err(|_| self.writer_gone())?);
+        if let Err(e) = committed {
+            self.last_id = previous;
+            return Err(e);
+        }
+        Ok(ids)
+    }
+
     /// The actor's path: "Actor forwards to the writer at an acking tier …
     /// Writer fsyncs, acks with the byte offset" (commit-protocol.md).
     /// The caller advances its projection only after this resolves `Ok`.
@@ -2190,6 +2234,95 @@ mod tests {
         // ...and the bytes are already readable, i.e. the ack came after the write.
         let content = std::fs::read_to_string(log.path()).unwrap();
         assert_eq!(content.lines().count(), 2);
+    }
+
+    fn seed_payloads() -> Vec<EntryPayload> {
+        vec![
+            EntryPayload::Rename {
+                name: "first".into(),
+            },
+            EntryPayload::Item {
+                item: Item::User {
+                    text: "second \"quoted\" line".into(),
+                    synthetic: None,
+                    images: Vec::new(),
+                },
+            },
+            EntryPayload::Rename {
+                name: "third".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn append_all_costs_one_fsync_and_keeps_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        let header_id = log.last_id().unwrap().to_string();
+        let before = log.fsync_count();
+
+        let ids = log.append_all(&seed_payloads(), 2).expect("append_all");
+
+        assert_eq!(log.fsync_count(), before + 1);
+        assert_eq!(ids.len(), 3);
+        assert_eq!(log.last_id(), Some(ids[2].as_str()));
+        let entries: Vec<Entry> = std::fs::read_to_string(log.path())
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let on_disk: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(on_disk, ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let parents: Vec<Option<&str>> = entries.iter().map(|e| e.parent_id.as_deref()).collect();
+        assert_eq!(
+            parents,
+            vec![
+                Some(header_id.as_str()),
+                Some(ids[0].as_str()),
+                Some(ids[1].as_str())
+            ]
+        );
+        let payloads: Vec<EntryPayload> = entries.into_iter().map(|e| e.payload).collect();
+        assert_eq!(payloads, seed_payloads());
+
+        assert!(log.append_all(&[], 3).unwrap().is_empty());
+        assert_eq!(log.fsync_count(), before + 1);
+    }
+
+    fn with_ids_numbered(content: &str) -> String {
+        let mut out = content.to_string();
+        for (n, line) in content.lines().enumerate() {
+            let entry: Entry = serde_json::from_str(line).unwrap();
+            out = out.replace(&entry.id, &format!("#{n}"));
+            if let EntryPayload::Header { header } = &entry.payload {
+                out = out.replace(&header.session_id, "#session");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn append_all_bytes_equal_the_same_appends_one_by_one() {
+        let masker = || Masker::empty().with_value("HOTL_APPEND_ALL_TOKEN", "tok-append-all-1234");
+        let mut payloads = seed_payloads();
+        payloads.push(EntryPayload::Rename {
+            name: "has tok-append-all-1234 inside".into(),
+        });
+
+        let one_dir = tempfile::tempdir().unwrap();
+        let mut one = SessionLog::create(one_dir.path(), "m", None, masker(), 1).unwrap();
+        for payload in &payloads {
+            one.append(payload, 2).unwrap();
+        }
+        let all_dir = tempfile::tempdir().unwrap();
+        let mut all = SessionLog::create(all_dir.path(), "m", None, masker(), 1).unwrap();
+        all.append_all(&payloads, 2).unwrap();
+
+        let one_bytes = std::fs::read_to_string(one.path()).unwrap();
+        let all_bytes = std::fs::read_to_string(all.path()).unwrap();
+        assert!(!all_bytes.contains("tok-append-all-1234"));
+        assert_eq!(with_ids_numbered(&all_bytes), with_ids_numbered(&one_bytes));
     }
 
     #[tokio::test]
