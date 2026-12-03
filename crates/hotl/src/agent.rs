@@ -12490,6 +12490,55 @@ mod tests {
     }
 
     #[test]
+    fn no_shell_command_starts_outside_run_shell() {
+        let found = production_matches(|file, code| {
+            code.contains("build_command(")
+                && !code.contains(".build_command(")
+                && !code.contains("fn build_command(")
+                && !file.ends_with("hotl-tools/src/sandbox.rs")
+        });
+        assert!(
+            found.is_empty(),
+            "a shell command built outside sandbox::run_shell:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn only_the_gate_the_hook_runner_and_the_opt_in_paths_build_an_approval() {
+        let allowed: [(&str, &[&str]); 3] = [
+            (
+                "Approval::by_the_gate(",
+                &["hotl-tools/src/builtins.rs", "hotl-tools/src/jobs.rs"],
+            ),
+            (
+                "Approval::by_the_hook_runner(",
+                &["hotl/src/shell_hooks.rs"],
+            ),
+            (
+                "Approval::owner_opted_in(",
+                &[
+                    "hotl-tools/src/diagnostics.rs",
+                    "hotl-tools/src/formatters.rs",
+                ],
+            ),
+        ];
+        let found = production_matches(|file, code| {
+            allowed.iter().any(|(call, files)| {
+                code.contains(call) && !files.iter().any(|f| file.ends_with(f))
+            })
+        });
+        assert!(
+            found.is_empty(),
+            "an approval to start a shell command built somewhere else:\n{}",
+            found.join("\n")
+        );
+        let used =
+            production_matches(|_, code| allowed.iter().any(|(call, _)| code.contains(call)));
+        assert!(used.len() >= 5, "{used:?}");
+    }
+
+    #[test]
     fn a_launch_flag_wins_over_the_environment() {
         assert_eq!(plan_request(true, Some("0".into())).as_deref(), Some("1"));
         assert_eq!(plan_request(false, Some("0".into())).as_deref(), Some("0"));

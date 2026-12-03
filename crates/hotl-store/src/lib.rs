@@ -65,11 +65,13 @@ pub fn is_secret_name(name: &str) -> bool {
     {
         return false;
     }
-    hotl_types::sanitize::SECRET_NAME_MARKERS.iter().any(|marker| {
-        upper
-            .match_indices(marker)
-            .any(|(at, _)| !inside_harmless_word(&upper, marker, at))
-    })
+    hotl_types::sanitize::SECRET_NAME_MARKERS
+        .iter()
+        .any(|marker| {
+            upper
+                .match_indices(marker)
+                .any(|(at, _)| !inside_harmless_word(&upper, marker, at))
+        })
 }
 
 fn inside_harmless_word(upper: &str, marker: &str, at: usize) -> bool {

@@ -897,6 +897,64 @@ pub fn build_command(
     apply_child_env(cmd, egress)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellReason {
+    Bash,
+    BackgroundJob,
+    Check,
+    Format,
+    Hook,
+}
+
+#[derive(Debug)]
+pub struct Approval {
+    status: SandboxStatus,
+}
+
+impl Approval {
+    pub fn by_the_gate() -> Self {
+        Self {
+            status: crate::builtins::sandbox_status().clone(),
+        }
+    }
+
+    pub fn by_the_hook_runner() -> Self {
+        Self { status: probe() }
+    }
+
+    pub fn owner_opted_in(status: &SandboxStatus, run_unsandboxed: bool) -> Option<Self> {
+        crate::diagnostics::may_run(status, run_unsandboxed).then(|| Self {
+            status: status.clone(),
+        })
+    }
+}
+
+pub(crate) fn shell_for(
+    command: &str,
+    reason: ShellReason,
+    approval: &Approval,
+    egress: &EgressState,
+) -> tokio::process::Command {
+    let mut cmd = build_command(command, &approval.status, egress);
+    cmd.stdin(std::process::Stdio::null());
+    if reason != ShellReason::Hook {
+        detach_session(&mut cmd);
+    }
+    cmd
+}
+
+pub async fn run_shell(
+    command: &str,
+    reason: ShellReason,
+    approval: Approval,
+    setup: impl FnOnce(&mut tokio::process::Command),
+) -> std::io::Result<tokio::process::Child> {
+    let egress = crate::net::egress_state().await;
+    let mut cmd = shell_for(command, reason, &approval, &egress);
+    setup(&mut cmd);
+    cmd.spawn()
+}
+
 /// `<resolved sh> -c <command>`.
 ///
 /// Resolved by absolute path where the platform needs one — see

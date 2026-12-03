@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::{ext_commands, may_run, ExtCommands};
-use crate::sandbox::SandboxStatus;
+use crate::sandbox::{Approval, SandboxStatus, ShellReason};
 
 use crate::capture::{run_check, CheckOutcome, CHECK_DEADLINE_SECS, CHECK_REPORT_LINES};
 
@@ -108,16 +108,16 @@ impl Formatters {
         cancel: &CancellationToken,
     ) -> Option<Formatted> {
         let command = self.command_for(abs)?;
-        if !may_run(&self.sandbox, self.run_unsandboxed) {
+        let Some(approval) = Approval::owner_opted_in(&self.sandbox, self.run_unsandboxed) else {
             if self.skip_noted.swap(true, Ordering::Relaxed) {
                 return None;
             }
             return Some(Formatted::Skipped(format!(
                 "\n(format `{command}` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [formatters] to run it anyway.)"
             )));
-        }
+        };
         let before = std::fs::read(abs).ok();
-        let report = match run_check(&command, root, cancel).await {
+        let report = match run_check(&command, root, ShellReason::Format, approval, cancel).await {
             CheckOutcome::Cancelled => return Some(Formatted::Cancelled { command }),
             CheckOutcome::TimedOut => Some(format!(
                 "FAILED — `{command}` timed out after {CHECK_DEADLINE_SECS}s"

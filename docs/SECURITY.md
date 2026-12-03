@@ -102,7 +102,12 @@ does not cover on this system, built from one list in the code: protected
 sub-paths outside macOS, a reachable container socket, UDP without the Linux
 system call filter, any host on the proxy's port under a Linux allowlist, and
 hard links where they are untested. The first `bash` ask of a session repeats
-the list in one line.
+the list in one line. Every shell command hotl starts (`bash`, background
+jobs, post-edit checks and formatters, hooks, and a spawn's `validate_cmd`,
+which runs through `bash`) goes through one function, `sandbox::run_shell`.
+It takes an approval that only the gate's `bash` path, the hook runner and
+the post-edit opt-in can build; a test fails if any other file builds one or
+builds a shell command itself.
 
 ## The permission gate
 

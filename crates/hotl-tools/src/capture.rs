@@ -307,18 +307,22 @@ pub(crate) enum CheckOutcome {
 pub(crate) async fn run_check(
     command: &str,
     root: &std::path::Path,
+    reason: crate::sandbox::ShellReason,
+    approval: crate::sandbox::Approval,
     cancel: &CancellationToken,
 ) -> CheckOutcome {
     if cancel.is_cancelled() {
         return CheckOutcome::Cancelled;
     }
-    let egress = crate::net::egress_state().await;
-    let mut cmd = crate::builtins::prepare_command(command, root, &egress);
-    cmd.stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
     let reaper = crate::builtins::new_reaper();
-    let child = match cmd.spawn() {
+    let started = crate::sandbox::run_shell(command, reason, approval, |cmd| {
+        cmd.current_dir(root)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+    })
+    .await;
+    let child = match started {
         Ok(c) => c,
         Err(e) => return CheckOutcome::Failed(e.to_string()),
     };

@@ -2401,27 +2401,6 @@ impl Tool for BashTool {
     }
 }
 
-/// The one shell builder the foreground call and a background job share
-/// (0064 T1): the sandbox floor and the egress state resolved at start,
-/// `cwd` = the tool's root, stdin closed, detached from our terminal (Vuln
-/// 2). Output wiring is the caller's: a pipe for the foreground, the job's
-/// log file for the background. Pinned by
-/// `background_and_foreground_share_one_command_builder`.
-pub(crate) fn prepare_command(
-    command: &str,
-    root: &Path,
-    egress: &crate::net::EgressState,
-) -> tokio::process::Command {
-    let mut cmd = sandbox::build_command(command, sandbox_status(), egress);
-    // `build_command` itself stays root-agnostic — the sandbox floor is
-    // process-wide and this is only where the shell starts, not where it is
-    // confined.
-    cmd.current_dir(root);
-    cmd.stdin(std::process::Stdio::null());
-    sandbox::detach_session(&mut cmd);
-    cmd
-}
-
 /// `(background, detach)`; `detach` implies `background`.
 fn job_flags(input: &Value) -> (bool, bool) {
     let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -2590,27 +2569,28 @@ async fn bash_foreground(
         .unwrap_or(BASH_DEFAULT_TIMEOUT_MS)
         .clamp(BASH_MIN_TIMEOUT_MS, BASH_MAX_TIMEOUT_MS);
 
-    let egress = crate::net::egress_state().await;
-    let mut cmd = prepare_command(command, root, &egress);
     let (child_out, child_err, pipe) = merged_pipe()
         .map_err(|e| ToolOutcome::err(format!("Could not create the output pipe: {e}.")))?;
-    cmd.stdout(child_out).stderr(child_err).kill_on_drop(true);
     // Adopted by a reaper that reaches descendants rather than just the
     // direct child.
     let reaper = new_reaper();
-    let child = cmd
-        .spawn()
-        .map_err(|e| ToolOutcome::err(format!("Could not start shell: {e}.")))?;
+    let child = sandbox::run_shell(
+        command,
+        sandbox::ShellReason::Bash,
+        sandbox::Approval::by_the_gate(),
+        |cmd| {
+            cmd.current_dir(root)
+                .stdout(child_out)
+                .stderr(child_err)
+                .kill_on_drop(true);
+        },
+    )
+    .await
+    .map_err(|e| ToolOutcome::err(format!("Could not start shell: {e}.")))?;
     hotl_types::debug_log::spawned("bash", child.id(), || {
         hotl_types::debug_log::shell_command(command)
     });
     adopt(&reaper, &child);
-    // `Command::spawn` takes `&mut self`, so `cmd` still owns the `Stdio`
-    // values — i.e. the parent's own copies of the write ends. Until they are
-    // dropped there is a writer left on the pipe and the drain below never
-    // sees EOF. `Stdio::piped()` hides this because std keeps the parent end
-    // on the `Child`; handing in our own fds makes it ours to release.
-    drop(cmd);
     // The sink is read here, on the async task: task-locals are invisible on
     // the `spawn_blocking` thread the drain runs on.
     let sink = crate::progress_sink();

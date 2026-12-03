@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::sandbox::SandboxStatus;
+use crate::sandbox::{Approval, SandboxStatus, ShellReason};
 
 use crate::capture::{run_check, CheckOutcome, CHECK_DEADLINE_SECS, CHECK_REPORT_LINES};
 
@@ -145,15 +145,15 @@ impl Diagnostics {
     ) -> Option<String> {
         let ext = Path::new(path).extension()?.to_str()?;
         let command = self.commands.get(ext)?;
-        if !may_run(&self.sandbox, self.run_unsandboxed) {
+        let Some(approval) = Approval::owner_opted_in(&self.sandbox, self.run_unsandboxed) else {
             if self.skip_noted.swap(true, Ordering::Relaxed) {
                 return None;
             }
             return Some(format!(
                 "\n(check `{command}` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)"
             ));
-        }
-        let report = match run_check(command, root, cancel).await {
+        };
+        let report = match run_check(command, root, ShellReason::Check, approval, cancel).await {
             CheckOutcome::Cancelled => {
                 return Some(format!(
                     "\n(check `{command}` was cancelled; the edit itself was applied)"

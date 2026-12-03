@@ -335,11 +335,9 @@ impl JobContext {
     /// Start a job: files first, then the spawn, then the waiter. Every error
     /// is the message the model reads; nothing is left half-started.
     pub async fn start(&self, spec: JobSpec) -> Result<JobRecord, String> {
-        let egress = crate::net::egress_state().await;
-        let cmd = crate::builtins::prepare_command(&spec.command, &spec.root, &egress);
         let stop = CancellationToken::new();
         let record = self.reserve(&spec, stop.clone())?;
-        match self.launch(cmd, &spec, &record) {
+        match self.launch(&spec, &record).await {
             Ok((child, reaper, pid)) => {
                 self.jobs.set_pid(&record.id, pid);
                 let record = JobRecord { pid, ..record };
@@ -406,9 +404,8 @@ impl JobContext {
         Ok(record)
     }
 
-    fn launch(
+    async fn launch(
         &self,
-        mut cmd: tokio::process::Command,
         spec: &JobSpec,
         record: &JobRecord,
     ) -> Result<(tokio::process::Child, crate::builtins::Reaper, u32), String> {
@@ -437,10 +434,19 @@ impl JobContext {
         } else {
             crate::builtins::new_reaper()
         };
-        cmd.stdout(std::process::Stdio::from(log))
-            .stderr(std::process::Stdio::from(log_err))
-            .kill_on_drop(!spec.detach);
-        let child = cmd.spawn().map_err(|e| {
+        let child = crate::sandbox::run_shell(
+            &spec.command,
+            crate::sandbox::ShellReason::BackgroundJob,
+            crate::sandbox::Approval::by_the_gate(),
+            |cmd| {
+                cmd.current_dir(&spec.root)
+                    .stdout(std::process::Stdio::from(log))
+                    .stderr(std::process::Stdio::from(log_err))
+                    .kill_on_drop(!spec.detach);
+            },
+        )
+        .await
+        .map_err(|e| {
             let _ = std::fs::remove_dir_all(dir);
             format!("Could not start shell: {e}.")
         })?;
@@ -860,18 +866,17 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
+            use crate::sandbox::{shell_for, Approval, ShellReason};
             let egress = crate::net::egress_state().await;
-            let root = std::env::temp_dir();
-            let fg = crate::builtins::prepare_command("echo hi", &root, &egress);
-            let bg = crate::builtins::prepare_command("echo hi", &root, &egress);
+            let approval = Approval::by_the_gate();
+            let fg = shell_for("echo hi", ShellReason::Bash, &approval, &egress);
+            let bg = shell_for("echo hi", ShellReason::BackgroundJob, &approval, &egress);
             let (fg, bg) = (fg.as_std(), bg.as_std());
             assert_eq!(fg.get_program(), bg.get_program());
             assert_eq!(
                 fg.get_args().collect::<Vec<_>>(),
                 bg.get_args().collect::<Vec<_>>()
             );
-            assert_eq!(fg.get_current_dir(), bg.get_current_dir());
-            assert_eq!(fg.get_current_dir(), Some(root.as_path()));
         });
     }
 

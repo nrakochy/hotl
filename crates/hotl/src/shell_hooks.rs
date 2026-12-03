@@ -32,7 +32,7 @@ use hotl_engine::hooks::{
     StopDecision,
 };
 use hotl_tools::concurrency::SessionConcurrency;
-use hotl_tools::{net, sandbox};
+use hotl_tools::sandbox;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -333,20 +333,26 @@ impl ShellHook {
         // the same shared pool bash/grep use — held for this call's whole
         // lifetime, released on drop when the function returns.
         let _permit = concurrency.subproc().await;
-        let egress = net::egress_state().await;
-        let mut cmd = sandbox::build_command(&self.command, &sandbox::probe(), &egress);
-        for (key, value) in &self.env {
-            cmd.env(key, value);
-        }
-        // Identity env applied LAST: whatever the hook's own `env` table set
-        // for this key is overwritten here — it cannot spoof the real event.
-        cmd.env("HOTL_HOOK_EVENT", event);
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
         let clock = hotl_types::debug_log::clock();
-        let Ok(mut child) = cmd.spawn() else {
+        let started = sandbox::run_shell(
+            &self.command,
+            sandbox::ShellReason::Hook,
+            sandbox::Approval::by_the_hook_runner(),
+            |cmd| {
+                for (key, value) in &self.env {
+                    cmd.env(key, value);
+                }
+                // Identity env applied LAST: whatever the hook's own `env` table set
+                // for this key is overwritten here — it cannot spoof the real event.
+                cmd.env("HOTL_HOOK_EVENT", event);
+                cmd.stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true);
+            },
+        )
+        .await;
+        let Ok(mut child) = started else {
             hotl_types::debug_log::record(hotl_types::debug_log::Kind::Hook, event, || {
                 hotl_types::debug_log::Fields {
                     ok: Some(false),
