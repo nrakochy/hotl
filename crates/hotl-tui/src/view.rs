@@ -7,7 +7,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use hotl_theme::text::{expand_tabs, expand_tabs_from, TAB_STOP};
+use hotl_theme::text::{self, expand_tabs, expand_tabs_from, TAB_STOP};
 use hotl_theme::{Density, Palette};
 use hotl_types::ContextKind;
 use ratatui::prelude::*;
@@ -24,10 +24,7 @@ use crate::wrap::{self, Join};
 /// the common case and should read as a quiet hand-off to the next thing.
 const SETTLED_OK_GLYPH: &str = "→";
 
-// Twin of watch-tui's WORKING_FRAMES — keep in sync.
-pub const WORKING_FRAMES: [&str; 16] = [
-    "⠑", "⠔", "⣄", "⣠", "⡠", "⠢", "⠚", "⠜", "⠔", "⠤", "⣠", "⣄", "⢄", "⠆", "⠃", "⠑",
-];
+pub use hotl_theme::WORKING_FRAMES;
 
 /// How fast the running-tool card's wanderer steps, in frames per second.
 ///
@@ -2493,7 +2490,7 @@ fn render_selector(
             text.push_str(&format!(" · {}", call_count(children.len())));
         }
         lines.push(styled(
-            text.chars().take(area.width as usize).collect::<String>(),
+            text::cut(&text, area.width as usize).to_string(),
             on,
             i + 1,
         ));
@@ -2834,7 +2831,7 @@ fn fit_strip(
     // have produced from the old single string.
     let room = width.saturating_sub(snake_w + 1 + chips_w(&chips));
     let full = join(&segs);
-    if full.chars().count() > room {
+    if text::width(&full) > room {
         let want: Vec<char> = elide_at_separator(&full, room).chars().collect();
         let mut out: Vec<anim::Segment> = Vec::new();
         let mut used = 0usize;
@@ -2875,23 +2872,22 @@ fn fit_strip(
 
 /// Cut at the last ` · ` that leaves room for `…`; a single overlong token
 /// is cut hard.
-fn elide_at_separator(text: &str, room: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= room {
-        return text.to_string();
+fn elide_at_separator(line: &str, room: usize) -> String {
+    if text::width(line) <= room {
+        return line.to_string();
     }
     if room == 0 {
         return String::new();
     }
     // `head …` — the head ends where a separator began.
-    let cut = text
+    let cut = line
         .match_indices(" · ")
-        .map(|(at, _)| text[..at].chars().count())
-        .filter(|&n| n + 2 <= room)
+        .map(|(at, _)| at)
+        .filter(|&at| text::width(&line[..at]) + 2 <= room)
         .last();
     match cut {
-        Some(n) => format!("{} …", chars[..n].iter().collect::<String>()),
-        None => format!("{}…", chars[..room - 1].iter().collect::<String>()),
+        Some(at) => format!("{} …", &line[..at]),
+        None => format!("{}…", text::cut(line, room - 1)),
     }
 }
 
@@ -3064,18 +3060,18 @@ fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
 
 /// Cut a hint at the last ` · ` that fits `width`, so a narrow terminal
 /// drops whole keys rather than half of one.
-fn fit_hint(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
+fn fit_hint(hint: &str, width: usize) -> String {
+    if text::width(hint) <= width {
+        return hint.to_string();
     }
-    let cut = text
+    let cut = hint
         .match_indices(" · ")
         .map(|(at, _)| at)
-        .filter(|&at| text[..at].chars().count() <= width)
+        .filter(|&at| text::width(&hint[..at]) <= width)
         .last();
     match cut {
-        Some(at) => text[..at].to_string(),
-        None => text.chars().take(width).collect(),
+        Some(at) => hint[..at].to_string(),
+        None => text::cut(hint, width).to_string(),
     }
 }
 
@@ -3145,20 +3141,11 @@ fn clip_line<'a>(line: &Line<'a>, w: usize) -> Line<'a> {
     if line.width() <= w {
         return line.clone();
     }
-    use unicode_width::UnicodeWidthChar;
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > w.saturating_sub(1) {
-            break;
-        }
-        out.push(c);
-        used += cw;
-    }
-    out.push('…');
-    Line::styled(out, line.style)
+    let whole: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    Line::styled(
+        format!("{}…", text::cut(&whole, w.saturating_sub(1))),
+        line.style,
+    )
 }
 
 /// Draw a bordered modal (0049 T6): one cell of padding each side, prose
@@ -7592,8 +7579,6 @@ mod tests {
 
     #[test]
     fn running_marker_walks_the_watch_wanderer() {
-        // Twin of watch-tui's WORKING_FRAMES; a drifted copy shows two
-        // different organisms for the same work.
         assert_eq!(WORKING_FRAMES.len(), 16);
         assert_eq!(WORKING_FRAMES[0], "⠑");
         assert_eq!(WORKING_FRAMES[8], "⠔");

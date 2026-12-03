@@ -6,6 +6,10 @@ use serde::Deserialize;
 
 pub mod text;
 
+pub const WORKING_FRAMES: [&str; 16] = [
+    "⠑", "⠔", "⣄", "⣠", "⡠", "⠢", "⠚", "⠜", "⠔", "⠤", "⣠", "⣄", "⢄", "⠆", "⠃", "⠑",
+];
+
 mod depth;
 #[cfg(feature = "ratatui")]
 pub use depth::downgrade;
@@ -381,6 +385,14 @@ pub use palette::{blend, ramp, session_color_rgb, Palette};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_working_frames_keep_their_order_and_count() {
+        assert_eq!(WORKING_FRAMES.len(), 16);
+        assert_eq!(WORKING_FRAMES[0], "⠑");
+        assert_eq!(WORKING_FRAMES[8], "⠔");
+        assert_eq!(WORKING_FRAMES[15], "⠑");
+    }
 
     #[test]
     fn session_colors_are_the_eight_names_and_all_parse() {

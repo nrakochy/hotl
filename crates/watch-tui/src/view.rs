@@ -1,5 +1,6 @@
 use crate::app::AppState;
-use hotl_theme::Palette;
+use hotl_theme::text;
+use hotl_theme::{Palette, WORKING_FRAMES};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use watch_types::{AgentObservation, Status};
@@ -35,13 +36,6 @@ fn project_name(p: &str) -> String {
         .unwrap_or(p)
         .to_string()
 }
-
-// Working animation: a braille "snake" that wanders the cell, its body
-// breathing between 2 and 3 dots. Deterministic (indexed by tick).
-// Twin of hotl-tui's WORKING_FRAMES — keep in sync.
-const WORKING_FRAMES: [&str; 16] = [
-    "⠑", "⠔", "⣄", "⣠", "⡠", "⠢", "⠚", "⠜", "⠔", "⠤", "⣠", "⣄", "⢄", "⠆", "⠃", "⠑",
-];
 
 fn glyph_for(status: Status, tick: u32) -> String {
     match status {
@@ -165,14 +159,13 @@ pub fn view(state: &AppState, p: &Palette, frame: &mut Frame) {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if text::width(s) <= max {
         return s.to_string();
     }
     if max <= 1 {
         return "…".into();
     }
-    let kept: String = s.chars().take(max - 1).collect();
-    format!("{kept}…")
+    text::clip(s, max).into_owned()
 }
 
 fn row_line(row: &Row, p: &Palette, width: u16) -> Line<'static> {
@@ -193,10 +186,15 @@ fn row_line(row: &Row, p: &Palette, width: u16) -> Line<'static> {
                 Style::default()
             };
             let dot = color.as_deref().and_then(hotl_theme::session_color_rgb);
-            let head = 1 + 1 + 1 + name.chars().count() + 3 + if dot.is_some() { 2 } else { 0 };
+            let head = 1
+                + text::width(glyph)
+                + 1
+                + text::width(name)
+                + 3
+                + if dot.is_some() { 2 } else { 0 };
             let avail = (width as usize).saturating_sub(head);
             let sub = truncate(subtitle, avail);
-            let pad = avail.saturating_sub(sub.chars().count());
+            let pad = avail.saturating_sub(text::width(&sub));
             let mut spans = vec![
                 Span::styled(" ", base),
                 Span::styled(glyph.clone(), base.fg(gcolor).add_modifier(Modifier::BOLD)),
