@@ -859,17 +859,6 @@ pub(crate) async fn build_acp_with(
     let info = acp_server_info(&scaffold, key_available, &mut warnings);
     let factory: crate::acp::SessionFactory = Box::new(move |spec| {
         let current_cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
-        // §S3.2 (TUI/ACP handshake trigger): the provider is process-wide
-        // and shared for the ACP connection's lifetime, so every
-        // session/new or session/load re-arms it. `Warmable`'s own
-        // in-flight guard makes this idempotent (a session switch shortly
-        // after another is a cheap no-op, not a duplicate handshake), and
-        // `detach` is correct here: no session-scoped value exists yet to
-        // hold the guard across (`SessionOpen` is built below and returned
-        // out of this closure), and the warm task is short-lived and
-        // bounded by its own internal timeout regardless. The true
-        // typing-time trigger (first composer keystroke) has no ACP signal
-        // to hang off today — see the task report for that deferral.
         scaffold.provider.arm().detach();
         scaffold.use_sessions_dir(sessions_dir());
         let ephemeral = matches!(
@@ -7182,13 +7171,6 @@ mod tests {
         );
     }
 
-    /// §S3.2 (TUI/ACP): every session open (`session/new`/`session/load`)
-    /// re-arms the shared process-wide provider — cheap and idempotent
-    /// (`Warmable`'s own in-flight guard coalesces back-to-back opens), and
-    /// the only "handshake" moment available to `acp_factory` without
-    /// threading the provider through `acp::serve`'s per-request path (see
-    /// the task report for the deferred typing-time/prompt-admission
-    /// trigger).
     #[test]
     fn acp_factory_arms_the_provider_on_every_session_open() {
         let src = include_str!("agent.rs");

@@ -423,9 +423,6 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         }
     };
     let head = String::from_utf8_lossy(&buf[..body_at]).to_string();
-    // The provider warms its connection with a bare GET (`Warmable::arm`);
-    // only a POST is a sample — anything else gets an empty 204 and is never
-    // recorded, so it cannot eat the queue's next reply.
     if !head.starts_with("POST ") {
         let _ = sock
             .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")

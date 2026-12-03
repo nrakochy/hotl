@@ -820,7 +820,10 @@ semver promise of their own.
   exists to measure what the column costs in tokens.
 - New crate `hotl-provider-http` holds the HTTP code the three provider crates
   had each copied: the client builder, the sorting of a failed send into retry
-  or fail, and the connection warm-up. Nothing it does changed.
+  or fail, and the connection warm-up. Nothing it does changed. The `Warmable`
+  trait is gone from `hotl-provider`; call `Provider::arm` instead, which every
+  provider already had. A library user who named `Warmable` must change that
+  line.
 
 ## [0.36.0] - 2026-12-02
 

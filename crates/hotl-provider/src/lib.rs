@@ -241,25 +241,9 @@ pub trait Provider: Send + Sync {
         req: SamplingRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>>;
 
-    /// Pre-warm the connection pool ahead of the first real sample (§S3.2:
-    /// typing-time connection arming). No-op by default — only a provider
-    /// with a real pooled connection to warm overrides it (via
-    /// [`Warmable`]); a scripted/test provider has nothing to arm.
     fn arm(&self) -> ArmGuard {
         ArmGuard::noop()
     }
-}
-
-/// A provider whose connection pool can be pre-warmed. Implemented by the
-/// HTTP dialect crates (`hotl-provider-anthropic`, `hotl-provider-openai`).
-/// `Provider::arm` is the dynamic-dispatch entry point call sites use
-/// (`Arc<dyn Provider>` erases the concrete type long before a trigger
-/// fires); this trait names the capability and lets each dialect crate
-/// implement it against its own `reqwest::Client` without this crate having
-/// to depend on `reqwest` itself (this crate stays wasm32-buildable — see
-/// the `tokio` dependency comment above).
-pub trait Warmable {
-    fn arm(&self) -> ArmGuard;
 }
 
 /// RAII handle for a connection warm-up. Dropping it cancels any warm
