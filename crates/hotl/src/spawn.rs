@@ -279,7 +279,7 @@ pub trait ChildBuilder: Send + Sync {
 pub enum Isolation {
     Shared,
     Unavailable(String),
-    Worktree(hotl_store::worktree::Worktree),
+    Worktree(Box<hotl_store::worktree::Worktree>),
 }
 
 impl Isolation {
@@ -287,7 +287,7 @@ impl Isolation {
         created: Result<Result<hotl_store::worktree::Worktree, String>, String>,
     ) -> Result<Self, String> {
         match created? {
-            Ok(wt) => Ok(Self::Worktree(wt)),
+            Ok(wt) => Ok(Self::Worktree(Box::new(wt))),
             Err(why) => Ok(Self::Unavailable(why)),
         }
     }
@@ -296,7 +296,7 @@ impl Isolation {
         match self {
             Self::Shared => (None, None),
             Self::Unavailable(why) => (None, Some(why)),
-            Self::Worktree(wt) => (Some(wt), None),
+            Self::Worktree(wt) => (Some(*wt), None),
         }
     }
 }
@@ -326,7 +326,7 @@ pub(crate) async fn prepare_isolation(
         _ = cancel.cancelled() => {
             tokio::spawn(async move {
                 if let Ok(Ok(Isolation::Worktree(wt))) = task.await {
-                    remove_worktree(wt).await;
+                    remove_worktree(*wt).await;
                 }
             });
             Prepared::Cancelled

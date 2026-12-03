@@ -1824,6 +1824,7 @@ mod session_tests {
         (bin, git)
     }
 
+    #[cfg(unix)]
     fn has_branch(dir: &Path, branch: &str) -> bool {
         git_ok(
             dir,
@@ -1837,6 +1838,7 @@ mod session_tests {
         .is_some()
     }
 
+    #[cfg(unix)]
     fn worktree_lines(dir: &Path) -> usize {
         let out = git_ok(dir, &["worktree", "list"]).unwrap();
         String::from_utf8_lossy(&out.stdout).lines().count()
