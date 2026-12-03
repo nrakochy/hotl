@@ -108,6 +108,7 @@ jobs:
         env:
           HOTL_TMUX_SMOKE: required
           HOTL_SANDBOX_TESTS: required
+          HOTL_GIT_TESTS: required
         run: cargo test ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
       - name: ACP conformance (official SDK client)
         run: |
@@ -210,6 +211,8 @@ jobs:
       - name: Clippy (harness crates + binary)
         run: cargo clippy ${{ env.HARNESS_EXCLUDE }} --all-targets -- -D warnings
       - name: Test (harness crates + binary)
+        env:
+          HOTL_GIT_TESTS: required
         run: cargo nextest run ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
       # Git for Windows puts `sh.exe` on the runner, so the leg above exercises
       # the bash tool for real. This one removes it from PATH and asserts the
@@ -251,6 +254,7 @@ jobs:
         env:
           HOTL_TMUX_SMOKE: required
           HOTL_SANDBOX_TESTS: required
+          HOTL_GIT_TESTS: required
         run: cargo nextest run ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
 
   # MSRV floor gate.

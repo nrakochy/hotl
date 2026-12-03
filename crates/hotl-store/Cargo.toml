@@ -31,4 +31,5 @@ tempfile = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
 

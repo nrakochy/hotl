@@ -1106,6 +1106,7 @@ dependencies = [
  "dirs",
  "getrandom 0.3.4",
  "libc",
+ "tempfile",
  "tokio",
  "windows-sys 0.61.2",
 ]

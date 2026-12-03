@@ -7617,29 +7617,11 @@ mod tests {
     /// the model.
     #[tokio::test]
     async fn spawn_child_isolates_into_a_worktree_seeded_from_the_live_tree() {
-        if !hotl_store::worktree::git_available() {
+        let Some(repo) = hotl_platform::testing::git::scratch_repo() else {
             return;
-        }
-        let repo = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(args)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .unwrap_or_else(|| panic!("git {args:?}"))
         };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["config", "user.name", "t"]);
-        // Git for Windows defaults autocrlf on, which would rewrite the
-        // checked-out worktree to CRLF and fail the byte-exact comparison below.
-        git(&["config", "core.autocrlf", "false"]);
         std::fs::write(repo.path().join("NOTES.md"), "committed\n").unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-qm", "init"]);
+        hotl_platform::testing::git::commit_all(repo.path(), "seed");
         // The state that makes this the real case: the parent is dirty and
         // has an untracked file, exactly as a hotl session always is.
         std::fs::write(repo.path().join("NOTES.md"), "committed\nPARENT EDIT\n").unwrap();
@@ -11978,20 +11960,7 @@ mod worktree_session_tests {
             .filter(|o| o.status.success())
     }
 
-    fn repo() -> Option<tempfile::TempDir> {
-        if !hotl_store::worktree::git_available() {
-            return None;
-        }
-        let tmp = tempfile::tempdir().ok()?;
-        let d = tmp.path();
-        git(d, &["init", "-q", "-b", "main"])?;
-        git(d, &["config", "user.email", "t@example.com"])?;
-        git(d, &["config", "user.name", "t"])?;
-        std::fs::write(d.join("a.txt"), "a\n").unwrap();
-        git(d, &["add", "-A"])?;
-        git(d, &["commit", "-qm", "init"])?;
-        Some(tmp)
-    }
+    use hotl_platform::testing::git::scratch_repo as repo;
 
     fn log_in(store: &std::path::Path) -> SessionLog {
         SessionLog::create(store, "m", None, Masker::empty(), 1).unwrap()

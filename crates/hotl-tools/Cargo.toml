@@ -39,6 +39,7 @@ ignore = { workspace = true }
 globset = { workspace = true }
 
 [dev-dependencies]
+hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
 tempfile = { workspace = true }
 hotl-context = { path = "../hotl-context", version = "0.36.0" }
 

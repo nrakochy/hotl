@@ -98,6 +98,7 @@ ulid = { workspace = true }
 
 [dev-dependencies]
 hotl-provider = { path = "../hotl-provider", version = "0.36.0", features = ["testing"] }
+hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
 tempfile = { workspace = true }
 # The tmux smoke (tests/tmux_smoke.rs) drives the real binary against the
 # testkit's scripted Anthropic server under a private tmux.

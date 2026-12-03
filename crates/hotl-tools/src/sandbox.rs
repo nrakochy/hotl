@@ -1954,35 +1954,10 @@ mod tests {
     /// A tempdir repo with one commit plus a linked worktree under `.git/`,
     /// exactly where `hotl_store::worktree` puts one. `None` without git.
     fn worktree_repo() -> Option<(tempfile::TempDir, PathBuf)> {
-        let dir = tempfile::tempdir().ok()?;
-        let git = |args: &[&str], at: &std::path::Path| {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(at)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        };
-        git(&["init", "-q"], dir.path())?;
-        std::fs::write(dir.path().join("seed.txt"), "seed").ok()?;
-        git(&["add", "."], dir.path())?;
-        git(
-            &[
-                "-c",
-                "user.email=t@e",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "-m",
-                "seed",
-            ],
-            dir.path(),
-        )?;
+        let dir = hotl_platform::testing::git::scratch_repo()?;
         let wt = dir.path().join(".git/hotl-worktrees/w1");
-        git(
+        hotl_platform::testing::git::git(
+            dir.path(),
             &[
                 "worktree",
                 "add",
@@ -1991,8 +1966,7 @@ mod tests {
                 &wt.to_string_lossy(),
                 "HEAD",
             ],
-            dir.path(),
-        )?;
+        );
         let wt = canon(wt);
         Some((dir, wt))
     }

@@ -3634,32 +3634,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A scratch git repo with one commit, or `None` when git is missing.
-    pub(crate) fn scratch_repo() -> Option<tempfile::TempDir> {
-        if !hotl_store::worktree::git_available() {
-            return None;
-        }
-        let tmp = tempfile::tempdir().ok()?;
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(tmp.path())
-                .args(args)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        };
-        git(&["init", "-q", "-b", "main"])?;
-        git(&["config", "user.email", "t@example.com"])?;
-        git(&["config", "user.name", "t"])?;
-        // Git for Windows defaults autocrlf on; without this the seeded
-        // worktree and the merged-back files come back CRLF.
-        git(&["config", "core.autocrlf", "false"])?;
-        std::fs::write(tmp.path().join("a.txt"), "a1\na2\na3\n").ok()?;
-        git(&["add", "-A"])?;
-        git(&["commit", "-qm", "init"])?;
-        Some(tmp)
-    }
+    pub(crate) use hotl_platform::testing::git::scratch_repo;
 
     fn worktree_count(dir: &std::path::Path) -> usize {
         let out = std::process::Command::new("git")

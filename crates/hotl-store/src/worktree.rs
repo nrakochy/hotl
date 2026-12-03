@@ -908,25 +908,12 @@ fn apply_reason(stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// A scratch repo with one commit. Returns `None` when git is missing, so
-    /// every test here skips rather than fails on a host without it.
     fn repo() -> Option<tempfile::TempDir> {
-        if !git_available() {
-            return None;
-        }
-        let tmp = tempfile::tempdir().ok()?;
+        let tmp = hotl_platform::testing::git::scratch_repo()?;
         let dir = tmp.path();
-        git_ok(dir, &["init", "-q", "-b", "main"])?;
-        git_ok(dir, &["config", "user.email", "t@example.com"])?;
-        git_ok(dir, &["config", "user.name", "t"])?;
-        // Git for Windows defaults core.autocrlf on, which rewrites seeded and
-        // merged-back files to CRLF and breaks the byte-exact compares below.
-        git_ok(dir, &["config", "core.autocrlf", "false"])?;
-        std::fs::write(dir.join("a.txt"), "a1\na2\na3\n").unwrap();
         std::fs::write(dir.join("b.txt"), "b1\n").unwrap();
         std::fs::write(dir.join(".gitignore"), "ignored.txt\n").unwrap();
-        git_ok(dir, &["add", "-A"])?;
-        git_ok(dir, &["commit", "-qm", "init"])?;
+        hotl_platform::testing::git::commit_all(dir, "seed");
         Some(tmp)
     }
 
@@ -1198,18 +1185,9 @@ mod session_tests {
     use super::*;
 
     fn repo() -> Option<tempfile::TempDir> {
-        if !git_available() {
-            return None;
-        }
-        let tmp = tempfile::tempdir().ok()?;
-        let dir = tmp.path();
-        git_ok(dir, &["init", "-q", "-b", "main"])?;
-        git_ok(dir, &["config", "user.email", "t@example.com"])?;
-        git_ok(dir, &["config", "user.name", "t"])?;
-        git_ok(dir, &["config", "core.autocrlf", "false"])?;
-        std::fs::write(dir.join("a.txt"), "a1\n").unwrap();
-        git_ok(dir, &["add", "-A"])?;
-        git_ok(dir, &["commit", "-qm", "init"])?;
+        let tmp = hotl_platform::testing::git::scratch_repo()?;
+        std::fs::write(tmp.path().join("a.txt"), "a1\n").unwrap();
+        hotl_platform::testing::git::commit_all(tmp.path(), "seed");
         Some(tmp)
     }
 
@@ -1602,17 +1580,10 @@ mod lease_tests {
 
     #[test]
     fn a_lease_unlocks_on_drop_and_precheck_refuses_before_a_log_exists() {
-        if !git_available() {
+        let Some(tmp) = hotl_platform::testing::git::scratch_repo() else {
             return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
+        };
         let root = tmp.path();
-        git_ok(root, &["init", "-q", "-b", "main"]).unwrap();
-        git_ok(root, &["config", "user.email", "t@example.com"]).unwrap();
-        git_ok(root, &["config", "user.name", "t"]).unwrap();
-        std::fs::write(root.join("a.txt"), "a\n").unwrap();
-        git_ok(root, &["add", "-A"]).unwrap();
-        git_ok(root, &["commit", "-qm", "init"]).unwrap();
         assert!(SessionWorktree::precheck(root, Some("ok-name")).is_ok());
         assert!(SessionWorktree::precheck(root, None).is_ok());
         assert!(SessionWorktree::precheck(root, Some("a..b"))
@@ -1839,17 +1810,9 @@ mod sweep_tests {
     use super::*;
 
     fn repo() -> Option<tempfile::TempDir> {
-        if !git_available() {
-            return None;
-        }
-        let tmp = tempfile::tempdir().ok()?;
-        let dir = tmp.path();
-        git_ok(dir, &["init", "-q", "-b", "main"])?;
-        git_ok(dir, &["config", "user.email", "t@example.com"])?;
-        git_ok(dir, &["config", "user.name", "t"])?;
-        std::fs::write(dir.join("a.txt"), "a1\n").unwrap();
-        git_ok(dir, &["add", "-A"])?;
-        git_ok(dir, &["commit", "-qm", "init"])?;
+        let tmp = hotl_platform::testing::git::scratch_repo()?;
+        std::fs::write(tmp.path().join("a.txt"), "a1\n").unwrap();
+        hotl_platform::testing::git::commit_all(tmp.path(), "seed");
         Some(tmp)
     }
 

@@ -14,7 +14,7 @@ homepage.workspace = true
 # Fake adapters for contract tests. Never in the default build: a fake
 # `PrivateFs` reaching production is a worse bug than the one it was written
 # to catch.
-testing = []
+testing = ["dep:tempfile"]
 
 [dependencies]
 getrandom = { workspace = true }
@@ -22,6 +22,10 @@ dirs = { workspace = true }
 # `process` for Command/Child in the ProcessControl seam; no runtime is started
 # here, only commands shaped and handles adopted.
 tokio = { workspace = true, features = ["process", "net", "io-util", "rt", "time"] }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

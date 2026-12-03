@@ -48,6 +48,8 @@ pub mod paths;
 pub mod privatefs;
 pub mod process;
 pub mod sealed;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use console::{ActiveConsoleControl, ConsoleControl, HandlerContract};
 pub use entropy::{ActiveEntropy, Entropy};
