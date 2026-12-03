@@ -417,6 +417,18 @@ pub const FEATURES: &[Feature] = &[
         replacement: None,
     },
     Feature {
+        name: "debug log",
+        stage: Experimental,
+        switch: Switch::EnvOrConfig {
+            env: "HOTL_LOG",
+            config: "debug.log",
+        },
+        since: "0.37.0",
+        doc: "troubleshooting/#the-debug-log",
+        summary: "`1` or a file path writes a private JSON-lines log of waits, retries and stalls",
+        replacement: None,
+    },
+    Feature {
         name: "OpenAI base URL (legacy)",
         stage: Deprecated,
         switch: Switch::Env("HOTL_OPENAI_BASE_URL"),

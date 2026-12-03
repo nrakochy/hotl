@@ -1661,6 +1661,7 @@ async fn scaffold(
     }
     crate::timing::mark("key_helper");
     let mut warnings: Vec<String> = cfg.warnings().to_vec();
+    warnings.extend(crate::debug_log::take_start_warning());
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
     let sandbox_off =

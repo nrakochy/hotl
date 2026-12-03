@@ -30,6 +30,7 @@ mod bg;
 mod children_tools;
 mod clipboard;
 mod config;
+mod debug_log;
 mod diffgen;
 mod doctor;
 mod export;
@@ -677,8 +678,14 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
     });
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all();
-    let blocking_threads = resolve_blocking_threads();
+    let cfg = crate::config::Config::load(&agent::config_dir()).unwrap_or_default();
+    let blocking_threads = resolve_blocking_threads(&cfg);
     timing::mark("config");
+    debug_log::start(
+        std::env::var("HOTL_LOG").ok().as_deref(),
+        &cfg,
+        &agent::data_dir(),
+    );
     if let Some(n) = blocking_threads {
         builder.max_blocking_threads(n);
     }
@@ -696,6 +703,9 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
     // abandoned, and `main` exits the process right after.
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));
     timing::report();
+    if let Some(warning) = debug_log::take_start_warning() {
+        eprintln!("hotl: {warning}");
+    }
     code
 }
 
@@ -707,9 +717,8 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
 /// every `spawn_blocking` caller forever, which is worse than ignoring a
 /// nonsensical value — the same "never deadlock the budget" stance
 /// `SessionConcurrency` takes for its own zero-limit case.
-fn resolve_blocking_threads() -> Option<usize> {
+fn resolve_blocking_threads(cfg: &crate::config::Config) -> Option<usize> {
     let secrets = hotl_platform::EnvSecrets;
-    let cfg = crate::config::Config::load(&agent::config_dir()).unwrap_or_default();
     let (_worker_threads, blocking_threads) =
         agent::layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
     blocking_threads.map(|n| n.max(1))

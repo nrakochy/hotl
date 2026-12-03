@@ -378,6 +378,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_MOUSE` | `[behavior].mouse` | `0` disables console mouse capture, keeping your terminal's own drag-select and middle-click paste. Anything else leaves the wheel scrolling the transcript and drags copying. |
 | `HOTL_THINKING` | *(pending `[behavior].thinking`)* | `0` turns off extended thinking. It is billed whether or not you read it, so this is the switch that matters if you don't. |
 | `HOTL_READ_LINE_NUMBERS` | — | The line-number column on a plain `read` and on `edit`'s result lines: `padded` (default, `     12\t`), `compact` (`12\t`) or `off` (no number; `read`'s description then drops the sentence about the prefix, and a cut-off read still names the lines shown and the `offset` to continue from). Read once at start; any other value stops hotl before it starts. Experimental, for measuring what the column costs. |
+| `HOTL_LOG` | `[debug].log` | `1` writes a debug log for each run under `<data dir>/logs/`; a path writes to that file; `0` turns it off even when `[debug] log = true`. See [the debug log](../troubleshooting/#the-debug-log). |
 | `HOTL_TIMING` | — | `1` prints, on stderr when the run ends, how long each start-up step took. See [slow start](../troubleshooting/#slow-start). |
 | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` | — | Bases for the config dir and the session store. |
 
@@ -911,6 +912,15 @@ repo_dir = "docs/exec-plans/active"
 ### Retention (`[retention]`)
 
 Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
+
+### Debug log (`[debug]`)
+
+`log = true` writes a debug log for every run, the same as `HOTL_LOG=1`; the variable wins when both are set. Off by default. What the log holds, and what it never holds, is in [the debug log](../troubleshooting/#the-debug-log).
+
+```toml
+[debug]
+log = true
+```
 
 ### History (`[history]`)
 

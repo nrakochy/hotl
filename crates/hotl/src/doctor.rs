@@ -128,6 +128,11 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     ]);
     checks.extend(features_check(&config_dir));
     checks.extend(color_checks(&crate::term::color_env()));
+    checks.push(debug_log_check(
+        std::env::var("HOTL_LOG").ok().as_deref(),
+        cfg,
+        &crate::agent::data_dir(),
+    ));
     let (report, failed) = render(&checks);
     print!(
         "hotl {} \u{2014} doctor\n{report}",
@@ -840,6 +845,12 @@ fn memory_check(config_dir: &Path, cwd: &Path, cfg: &crate::config::Config) -> C
     ))
 }
 
+fn debug_log_check(env: Option<&str>, cfg: &crate::config::Config, data_dir: &Path) -> Check {
+    ok(crate::debug_log::describe(
+        &cfg.debug.log_setting(env, data_dir),
+    ))
+}
+
 fn audit_check(sessions_dir: &Path) -> Check {
     let hits = hotl_store::audit_secrets(sessions_dir, &Masker::from_env());
     if hits.is_empty() {
@@ -1284,6 +1295,25 @@ mod tests {
             &crate::config::Config::load(dir.path()).unwrap_or_default(),
         ));
         assert!(out.contains("hotl mcp untrust ghost"), "{out}");
+    }
+
+    #[test]
+    fn doctor_names_the_debug_log_path() {
+        let data = Path::new("/data/hotl");
+        let off = crate::config::Config::default();
+        let row = debug_log_check(None, &off, data);
+        assert_eq!(row.status, Status::Ok);
+        assert_eq!(row.line, "debug log: off");
+        let row = debug_log_check(Some("1"), &off, data);
+        assert_eq!(
+            row.line,
+            format!(
+                "debug log: on \u{2192} {}",
+                data.join("logs").join("hotl-<time>-<pid>.jsonl").display()
+            )
+        );
+        let row = debug_log_check(Some("/tmp/shared.jsonl"), &off, data);
+        assert_eq!(row.line, "debug log: on \u{2192} /tmp/shared.jsonl");
     }
 
     #[test]

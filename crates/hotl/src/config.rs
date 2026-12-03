@@ -47,6 +47,8 @@ pub struct Config {
     pub plan: PlanCfg,
     #[serde(default)]
     pub memory: MemoryCfg,
+    #[serde(default)]
+    pub debug: DebugCfg,
     /// Raw document, for reserializing the domain sections to their loaders.
     #[serde(skip)]
     raw: Option<toml::Value>,
@@ -127,6 +129,7 @@ fn known_keys(section: &str) -> &'static [&'static str] {
         "sandbox" => fields_of::<SandboxCfg>(),
         "plan" => fields_of::<PlanCfg>(),
         "memory" => fields_of::<MemoryCfg>(),
+        "debug" => fields_of::<DebugCfg>(),
         _ => &[],
     }
 }
@@ -220,6 +223,28 @@ impl MemoryCfg {
                 "[memory] mode = \"{other}\" is not one of \"read-only\", \"read-write\", \"off\"; \
                  using read-only"
             )),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DebugCfg {
+    pub log: Option<bool>,
+}
+
+impl DebugCfg {
+    pub fn log_setting(&self, env: Option<&str>, data_dir: &Path) -> crate::debug_log::Setting {
+        use crate::debug_log::Setting;
+        let logs = || Setting::InDir(data_dir.join("logs"));
+        let env = env.map(str::trim).filter(|v| !v.is_empty());
+        match env.map(|v| (v, v.to_ascii_lowercase())) {
+            Some((_, word)) if matches!(word.as_str(), "0" | "false" | "off" | "no") => {
+                Setting::Off
+            }
+            Some((_, word)) if matches!(word.as_str(), "1" | "true" | "on" | "yes") => logs(),
+            Some((path, _)) => Setting::At(PathBuf::from(path)),
+            None if self.log == Some(true) => logs(),
+            None => Setting::Off,
         }
     }
 }
@@ -1741,6 +1766,43 @@ mod tests {
         assert!(cfg_with("[behavior]\nmouse = false\n")
             .hooks_toml()
             .is_none());
+    }
+
+    #[test]
+    fn debug_log_key_turns_the_log_on_and_env_wins() {
+        use crate::debug_log::Setting;
+        let data = Path::new("/data/hotl");
+        let logs = data.join("logs");
+        let on = cfg_with("[debug]\nlog = true\n");
+        assert!(on.warnings().is_empty(), "{:?}", on.warnings());
+        assert_eq!(
+            on.debug.log_setting(None, data),
+            Setting::InDir(logs.clone())
+        );
+        assert_eq!(on.debug.log_setting(Some("0"), data), Setting::Off);
+        assert_eq!(on.debug.log_setting(Some("off"), data), Setting::Off);
+        assert_eq!(
+            on.debug.log_setting(Some(""), data),
+            Setting::InDir(logs.clone())
+        );
+        let off = cfg_with("[debug]\nlog = false\n");
+        assert_eq!(off.debug.log_setting(None, data), Setting::Off);
+        assert_eq!(
+            off.debug.log_setting(Some("1"), data),
+            Setting::InDir(logs.clone())
+        );
+        assert_eq!(
+            off.debug.log_setting(Some("/tmp/x.jsonl"), data),
+            Setting::At(PathBuf::from("/tmp/x.jsonl"))
+        );
+        let unset = cfg_with("");
+        assert_eq!(unset.debug.log_setting(None, data), Setting::Off);
+        assert_eq!(
+            unset.debug.log_setting(Some("TRUE"), data),
+            Setting::InDir(logs)
+        );
+        let typo = cfg_with("[debug]\nlogs = true\n");
+        assert!(typo.warnings()[0].contains("did you mean debug.log?"));
     }
 
     fn cfg_with(toml: &str) -> Config {

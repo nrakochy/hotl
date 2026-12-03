@@ -62,6 +62,7 @@ next release.
 | `HOTL_PROMPT_LINES` | experimental | 0.29.0 | zsh plugin: rows your prompt takes |
 | `HOTL_READ_LINE_NUMBERS` | experimental | 0.37.0 | line-number column on `read`: `padded` (default), `compact` or `off` |
 | `HOTL_TIMING` | experimental | 0.37.0 | `1` prints where start-up time went, on stderr, when the run ends |
+| `HOTL_LOG / [debug.log]` | experimental | 0.37.0 | `1` or a file path writes a private JSON-lines log of waits, retries and stalls |
 | `HOTL_OPENAI_BASE_URL` | deprecated | 0.2.0 | alias of the provider base URL — use `HOTL_PROVIDER_BASE_URL` |
 | `HOTL_ANTHROPIC_BASE_URL` | deprecated | 0.4.0 | alias of the provider base URL — use `HOTL_PROVIDER_BASE_URL` |
 | `HOTL_CACHE_WARMING / [provider.cache_warming]` | experimental | 0.29.0 | keep the 5-minute prompt cache alive while a tool runs |

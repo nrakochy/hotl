@@ -12,6 +12,14 @@ semver promise of their own.
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the
   standard ACP copy beside it.
+- A debug log, off by default. `HOTL_LOG=1` or `[debug] log = true` writes
+  one file per run under `<data dir>/logs/`, readable only by you;
+  `HOTL_LOG=<path>` writes to that file. Each line is one JSON record of a
+  wait, retry, started program, hook run, stall, set-aside error or note.
+  Prompts, model text, tool input and output, file contents, headers and
+  environment values are never written, and secret values are masked.
+  Files older than 14 days are removed when a new log opens, and
+  `hotl doctor` says whether the log is on and where it goes.
 - `HOTL_TIMING=1` prints, on stderr when the run ends, how many milliseconds
   after start each start-up step finished, and how often `config.toml` was
   read, programs were started and the session log was synced to disk on the

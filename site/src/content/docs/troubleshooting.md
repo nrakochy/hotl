@@ -44,6 +44,26 @@ The number in brackets is the time since the line above, so the biggest one is t
 
 `hotl -p` prints the whole list. The console prints it after you quit and the screen is back, and covers start-up up to the session opening. With the variable unset, nothing is printed.
 
+## The debug log
+
+When hotl stops answering, or something went wrong and you want to know why afterwards, turn on the debug log and run hotl again. It is off unless you turn it on:
+
+- `HOTL_LOG=1` writes a new file for each run, `<data dir>/logs/hotl-<date>-<time>-<pid>.jsonl` (the date and time are UTC; the data dir is `~/.local/share/hotl` on Linux and macOS).
+- `HOTL_LOG=<path>` writes to that file, adding to it if it is already there. Two hotl runs can share one file.
+- `[debug] log = true` in `config.toml` does what `HOTL_LOG=1` does. The variable wins: `HOTL_LOG=0` turns the log off for one run even when the config turns it on.
+
+`hotl doctor` shows whether the log is on and where it goes: `debug log: off`, or `debug log: on → <path>`. The console, `hotl -p`, `hotl acp`, `hotl bg`, `hotl attach`, `hotl approve` and `hotl update` write the log; other subcommands do not.
+
+Each line is one JSON object: `t` (milliseconds since 1970), `pid`, `kind`, `name`, and, when they apply, `ms` (how long it took), `ok`, `session` and `detail`. The kinds are `wait` (hotl waited on the network or another program), `retry`, `spawn` (hotl started a program), `hook`, `stall` (hotl itself was held up), `ignored_error` (an error hotl set aside and carried on) and `note`.
+
+The log never holds what you or the model wrote, tool input or output, file contents, environment values, request or response headers, or your key helper's command. A shell command the model runs is recorded only as its first word and its length. Programs hotl runs for itself (`git`, `tmux`, `ps`, the sandbox check) are recorded with their arguments. Any text that matches the value of a secret in your environment is replaced with `«masked:NAME»` before it is written.
+
+The file is readable only by you (mode `0600`; on Windows, only your account). Log files in `<data dir>/logs/` older than 14 days are removed when hotl opens a new one.
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `debug log not started: <path>: <error>` | hotl could not create or open the log file, for example because the folder in `HOTL_LOG=<path>` does not exist. hotl runs without the log. | Create the folder, or point `HOTL_LOG` somewhere you can write. |
+
 ## Settings in `config.toml` and the environment
 
 | Message or symptom | Cause | Fix |
