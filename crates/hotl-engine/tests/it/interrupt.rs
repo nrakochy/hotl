@@ -128,8 +128,10 @@ async fn a_cancelled_sample_adds_its_reported_input_tokens() {
 #[tokio::test]
 async fn an_abandoned_speculative_digest_is_counted() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
+    let reported = Arc::new(tokio::sync::Notify::new());
     let provider = Arc::new(ReportingHungSummarize {
         main: Arc::clone(&main),
+        reported: Arc::clone(&reported),
     });
     let mut s = session(
         provider,
@@ -164,7 +166,9 @@ async fn an_abandoned_speculative_digest_is_counted() {
             _ => {}
         }
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(30), reported.notified())
+        .await
+        .expect("the digest never reported its usage");
     s.handle.interrupt();
     let (outcome, usage) = loop {
         if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
@@ -189,6 +193,7 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
     });
     let open = Arc::clone(&provider.open);
     open.notify_one();
+    let hook = Arc::new(HungPreCompact::default());
     let mut s = session_with_hooks(
         provider,
         EngineConfig {
@@ -196,7 +201,7 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
             max_turns: 10,
             ..Default::default()
         },
-        Some(Arc::new(HungPreCompact)),
+        Some(Arc::clone(&hook) as Arc<dyn hotl_engine::hooks::Hooks>),
     );
     let file = s.dir.path().join("f.txt");
     std::fs::write(&file, "small file body").expect("fixture");
@@ -223,7 +228,9 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
             _ => {}
         }
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(30), hook.called.notified())
+        .await
+        .expect("the fold never reached the pre-compact hook");
     s.handle.interrupt();
     let (outcome, usage) = loop {
         if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
@@ -236,6 +243,7 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
 
 struct ReportingHungSummarize {
     main: Arc<ScriptedProvider>,
+    reported: Arc<tokio::sync::Notify>,
 }
 
 impl Provider for ReportingHungSummarize {
@@ -245,6 +253,7 @@ impl Provider for ReportingHungSummarize {
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
         use futures_util::StreamExt;
         if req.system.contains("compress") {
+            let reported = Arc::clone(&self.reported);
             Box::pin(
                 futures_util::stream::iter(vec![Ok(StreamEvent::UsageSoFar {
                     usage: hotl_types::TokenUsage {
@@ -252,7 +261,13 @@ impl Provider for ReportingHungSummarize {
                         ..Default::default()
                     },
                 })])
-                .chain(futures_util::stream::pending()),
+                .chain(
+                    futures_util::stream::once(async move {
+                        reported.notify_one();
+                        std::future::pending::<()>().await
+                    })
+                    .filter_map(|()| std::future::ready(None)),
+                ),
             )
         } else {
             self.main.stream(req)
@@ -449,7 +464,10 @@ impl Provider for GatedDigest {
     }
 }
 
-struct HungPreCompact;
+#[derive(Default)]
+struct HungPreCompact {
+    called: Arc<tokio::sync::Notify>,
+}
 
 impl hotl_engine::hooks::Hooks for HungPreCompact {
     fn pre_tool<'a>(
@@ -476,6 +494,7 @@ impl hotl_engine::hooks::Hooks for HungPreCompact {
         _actor: &'a str,
         _info: &'a hotl_engine::hooks::CompactInfo,
     ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreCompactDecision> {
+        self.called.notify_one();
         Box::pin(std::future::pending())
     }
 }
@@ -705,7 +724,7 @@ async fn a_hung_pre_compact_hook_ends_on_esc() {
         digest: Arc::clone(&digest),
         open: Arc::new(tokio::sync::Notify::new()),
     });
-    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact)));
+    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact::default())));
     assert_eq!(
         s.handle.fold(None).await,
         Some(hotl_engine::FoldAdmission::Started)
@@ -1117,7 +1136,7 @@ async fn an_idle_compact_stopped_by_esc_leaves_a_fresh_stop_signal() {
         digest: Arc::clone(&digest),
         open: Arc::new(tokio::sync::Notify::new()),
     });
-    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact)));
+    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact::default())));
     assert_eq!(
         s.handle.fold(None).await,
         Some(hotl_engine::FoldAdmission::Started)
