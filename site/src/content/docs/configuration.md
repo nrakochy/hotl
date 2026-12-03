@@ -103,8 +103,9 @@ max_tool_calls = 0         # tool calls one SESSION may run; 0 = no cap
 max_cost_usd = 0.0         # USD one SESSION may spend; 0 = no cap. Needs a
                            # price for the model: the catalog or a
                            # [[provider.prices]] entry — hotl never guesses one
-ask_expiry_secs = 3600     # a parked permission ask nobody answers is denied
-                           # after this many seconds; 0 = wait forever
+ask_expiry_secs = 3600     # a parked ask nobody answers is denied, and a parked
+                           # question left unanswered, after this many seconds;
+                           # 0 = wait forever
 max_jobs = 8               # background bash jobs one SESSION may run at once
 
 [permissions]
@@ -833,7 +834,7 @@ An endpoint that rejects the one-token request is tried once and left alone.
 
 ### Ask expiry (`[behavior] ask_expiry_secs`)
 
-A permission ask raised while no client is attached (`hotl bg`, `hotl serve`) is **parked**: its reply channel is held and the ask is re-issued the moment you attach. Without a deadline, a session nobody returns to holds that turn open forever. After `ask_expiry_secs` — one hour by default — a parked ask is **denied**, the denial is recorded in the session log like any other, and the turn carries on. `0` restores the old wait-forever behavior. Headless (`dontask`) sessions are unaffected: they already deny immediately.
+A permission ask raised while no client is attached (`hotl bg`, `hotl serve`) is **parked**: its reply channel is held and the ask is re-issued the moment you attach. Without a deadline, a session nobody returns to holds that turn open forever. After `ask_expiry_secs` — one hour by default — a parked ask is **denied**, the denial is recorded in the session log like any other, and the turn carries on. A parked question (`ask_user`, a workflow's `human_input` step) is left unanswered after the same time, as in a headless run. `0` restores the old wait-forever behavior. Headless (`dontask`) sessions are unaffected: they already deny immediately.
 
 ### Denial spirals
 

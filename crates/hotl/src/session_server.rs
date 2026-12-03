@@ -165,6 +165,54 @@ pub fn list_live() -> Vec<String> {
     ids
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotLive {
+    Missing,
+    Ambiguous(Vec<String>),
+}
+
+impl NotLive {
+    pub(crate) fn message(&self, asked: &str) -> String {
+        match self {
+            NotLive::Missing => {
+                format!("no live session `{asked}` (bare `hotl attach` lists them)")
+            }
+            NotLive::Ambiguous(matches) => format!(
+                "`{asked}` matches {} live sessions: {} — type more of the id",
+                matches.len(),
+                matches.join(", ")
+            ),
+        }
+    }
+
+    pub(crate) fn code(&self) -> i32 {
+        match self {
+            NotLive::Missing => 1,
+            NotLive::Ambiguous(_) => 2,
+        }
+    }
+}
+
+pub(crate) fn resolve_live(asked: &str) -> Result<String, NotLive> {
+    let exact = hotl_platform::IPC.liveness(asked) == hotl_platform::Liveness::Live;
+    pick_live(asked, exact, list_live())
+}
+
+fn pick_live(asked: &str, exact: bool, live: Vec<String>) -> Result<String, NotLive> {
+    if exact || live.iter().any(|id| id == asked) {
+        return Ok(asked.to_string());
+    }
+    let mut matches: Vec<String> = live
+        .into_iter()
+        .filter(|id| id.starts_with(asked))
+        .collect();
+    match matches.len() {
+        0 => Err(NotLive::Missing),
+        1 => Ok(matches.remove(0)),
+        _ => Err(NotLive::Ambiguous(matches)),
+    }
+}
+
 /// Run a detached session bound to `run_dir/<session_id>.sock`.
 pub async fn serve(served: Served) -> i32 {
     let session_id = served.session_id.clone();
@@ -499,7 +547,7 @@ async fn accept_loop(
                 if n > 0 {
                     connection
                         .notice(format!(
-                            "{n} parked ask(s) expired after {} s with no human and were denied",
+                            "{n} parked item(s) expired after {} s with no human: asks were denied, questions were left unanswered",
                             ask_expiry.as_secs()
                         ))
                         .await;
@@ -651,6 +699,40 @@ mod tests {
     use hotl_provider::ScriptedProvider;
     use hotl_store::{Masker, SessionLog};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn an_ambiguous_live_prefix_lists_the_matches() {
+        let live = || {
+            vec![
+                "bg-k3x9q2".to_string(),
+                "bg-k3zz01".to_string(),
+                "bg-m00000".to_string(),
+            ]
+        };
+        let ambiguous = pick_live("bg-k3", false, live()).unwrap_err();
+        assert_eq!(
+            ambiguous,
+            NotLive::Ambiguous(vec!["bg-k3x9q2".into(), "bg-k3zz01".into()])
+        );
+        assert_eq!(
+            format!("hotl attach: {}", ambiguous.message("bg-k3")),
+            "hotl attach: `bg-k3` matches 2 live sessions: bg-k3x9q2, bg-k3zz01 — type more of the id"
+        );
+        assert_eq!(ambiguous.code(), 2);
+        assert_eq!(pick_live("bg-k3x", false, live()), Ok("bg-k3x9q2".into()));
+        assert_eq!(
+            pick_live("bg-m00000", false, live()),
+            Ok("bg-m00000".into())
+        );
+        assert_eq!(pick_live("bg-m", true, live()), Ok("bg-m".into()));
+        let missing = pick_live("zz", false, live()).unwrap_err();
+        assert_eq!(missing, NotLive::Missing);
+        assert_eq!(missing.code(), 1);
+        assert_eq!(
+            missing.message("zz"),
+            "no live session `zz` (bare `hotl attach` lists them)"
+        );
+    }
 
     fn endpoint_id(tag: &str) -> String {
         use std::sync::atomic::{AtomicU32, Ordering};

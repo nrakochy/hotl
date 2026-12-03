@@ -6,6 +6,7 @@
 
 use hotl_tui::client::{AcpClient, ServerMsg};
 use serde_json::{json, Value};
+use std::io::Write as _;
 use tokio::sync::mpsc;
 
 use crate::session_server::list_live;
@@ -45,17 +46,13 @@ pub async fn attach_main(args: AttachArgs) -> i32 {
     let Some(id) = args.id.as_deref() else {
         return list_sessions();
     };
-    if hotl_platform::IPC.liveness(id) != hotl_platform::Liveness::Live {
-        // Allow a prefix, like `hotl resume`.
-        match list_live().into_iter().find(|s| s.starts_with(id)) {
-            Some(full) => return connect(&full).await,
-            None => {
-                eprintln!("hotl attach: no live session `{id}` (bare `hotl attach` lists them)");
-                return 1;
-            }
+    match crate::session_server::resolve_live(id) {
+        Ok(full) => connect(&full).await,
+        Err(not_live) => {
+            eprintln!("hotl attach: {}", not_live.message(id));
+            not_live.code()
         }
     }
-    connect(id).await
 }
 
 fn list_sessions() -> i32 {
@@ -162,6 +159,14 @@ async fn connect(id: &str) -> i32 {
             return 1;
         }
     };
+    let mut interrupt = match crate::signals::Interrupt::new() {
+        Ok(interrupt) => interrupt,
+        Err(e) => {
+            eprintln!("hotl attach: cannot listen for Ctrl-C: {e}");
+            return 1;
+        }
+    };
+    let mut state = Attached::default();
     let mut client = AcpClient::new(write);
     let mut server = line_reader(read);
     match open(&mut client, &mut server, id, token.trim()).await {
@@ -171,11 +176,11 @@ async fn connect(id: &str) -> i32 {
             return 1;
         }
         Opened::Closed => {
-            println!("\n(session closed)");
+            state.say("\n(session closed)");
             return 0;
         }
     }
-    println!("attached to {id} — type to prompt · Ctrl-D or Ctrl-C detaches (Ctrl-C stops a running !) · /stop ends the session");
+    state.say(&format!("attached to {id} — type to prompt · Ctrl-D or Ctrl-C detaches (Ctrl-C stops a running !) · /stop ends the session"));
 
     // Terminal stdin on a blocking thread → channel (same shape as the REPL).
     let (tx, mut stdin_rx) = mpsc::channel::<String>(8);
@@ -197,13 +202,20 @@ async fn connect(id: &str) -> i32 {
 
     let (interrupt_tx, mut interrupts) = mpsc::channel::<()>(4);
     tokio::spawn(async move {
-        while tokio::signal::ctrl_c().await.is_ok() {
+        while interrupt.recv().await.is_some() {
             if interrupt_tx.send(()).await.is_err() {
                 break;
             }
         }
     });
-    drive(&mut client, &mut server, &mut stdin_rx, &mut interrupts).await
+    drive(
+        &mut client,
+        &mut server,
+        &mut stdin_rx,
+        &mut interrupts,
+        &mut state,
+    )
+    .await
 }
 
 async fn drive<R>(
@@ -211,11 +223,11 @@ async fn drive<R>(
     server: &mut hotl_rpc::LineReader<R>,
     stdin_rx: &mut mpsc::Receiver<String>,
     interrupts: &mut mpsc::Receiver<()>,
+    state: &mut Attached,
 ) -> i32
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut state = Attached::default();
     let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellDone>();
     let mut stdin_open = true;
     let mut interrupted = false;
@@ -227,56 +239,65 @@ where
                 }
                 interrupted = true;
                 stdin_open = false;
-                if let Some(command) = &state.shell_running {
-                    fresh_line();
-                    eprintln!("[Ctrl-C — stopping !{command}]");
+                if let Some(command) = state.shell_running.clone() {
+                    state.fresh_line();
+                    state.say(&format!("[Ctrl-C — stopping !{command}]"));
                     if let Some(cancel) = &state.shell_cancel {
                         cancel.cancel();
                     }
                     continue;
                 }
-                fresh_line();
-                if let Some(note) = held_not_sent(&mut state) {
-                    eprintln!("{note}");
+                state.fresh_line();
+                if let Some(note) = held_not_sent(state) {
+                    state.say(&note);
                 }
-                detach(client).await;
+                detach(client, state).await;
                 return 130;
             }
             msg = next_message(server) => match msg {
-                Some(Some(msg)) => state.on_server(&msg),
+                Some(Some(msg)) => {
+                    if let Some(decoded) = hotl_tui::client::decode(&msg) {
+                        client.note_server_msg(&decoded);
+                    }
+                    state.on_server(&msg);
+                }
                 Some(None) => {}
-                None => { println!("{}", closed_message(&state)); return 0; }
+                None => {
+                    let closed = closed_message(state);
+                    state.say(&closed);
+                    return 0;
+                }
             },
             line = stdin_rx.recv(), if stdin_open => {
                 let Some(line) = line else {
-                    let Some(command) = &state.shell_running else {
-                        return detach(client).await;
+                    let Some(command) = state.shell_running.clone() else {
+                        return detach(client, state).await;
                     };
-                    fresh_line();
-                    eprintln!("[input closed — detaching once !{command} finishes]");
+                    state.fresh_line();
+                    state.say(&format!("[input closed — detaching once !{command} finishes]"));
                     stdin_open = false;
                     continue;
                 };
-                set_mid_line(false);
-                if on_input(line.trim(), client, &mut state, &shell_tx).await {
+                state.mid_line = false;
+                if on_input(line.trim(), client, state, &shell_tx).await {
                     return 0;
                 }
             }
             done = shell_rx.recv() => {
                 if interrupted {
-                    if let Some(note) = held_not_sent(&mut state) {
-                        eprintln!("{note}");
+                    if let Some(note) = held_not_sent(state) {
+                        state.say(&note);
                     }
                 }
                 if let Some(done) = done {
-                    on_shell_done(done, client, &mut state).await;
+                    on_shell_done(done, client, state).await;
                 }
                 if interrupted {
-                    detach(client).await;
+                    detach(client, state).await;
                     return 130;
                 }
                 if !stdin_open {
-                    return detach(client).await;
+                    return detach(client, state).await;
                 }
             }
         }
@@ -311,7 +332,8 @@ fn closed_message(state: &Attached) -> String {
     }
 }
 
-#[derive(Default)]
+type Sink = Box<dyn std::io::Write + Send>;
+
 struct Attached {
     pending_ask: Option<Parked>,
     turn_running: bool,
@@ -319,19 +341,52 @@ struct Attached {
     shell_running: Option<String>,
     shell_cancel: Option<tokio_util::sync::CancellationToken>,
     held: Option<String>,
+    mid_line: bool,
+    out: Sink,
+    err: Sink,
+}
+
+impl Default for Attached {
+    fn default() -> Self {
+        Attached {
+            pending_ask: None,
+            turn_running: false,
+            prompts: Vec::new(),
+            shell_running: None,
+            shell_cancel: None,
+            held: None,
+            mid_line: false,
+            out: Box::new(std::io::stdout()),
+            err: Box::new(std::io::stderr()),
+        }
+    }
 }
 
 type ShellDone = (String, String, Value);
 
-static MID_LINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+impl Attached {
+    fn say(&mut self, line: &str) {
+        let _ = writeln!(self.err, "{line}");
+        let _ = self.err.flush();
+    }
 
-fn set_mid_line(on: bool) {
-    MID_LINE.store(on, std::sync::atomic::Ordering::Relaxed);
-}
+    fn ask(&mut self, prompt: &str) {
+        let _ = write!(self.err, "{prompt}");
+        let _ = self.err.flush();
+        self.mid_line = true;
+    }
 
-fn fresh_line() {
-    if MID_LINE.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        println!();
+    fn fresh_line(&mut self) {
+        if std::mem::take(&mut self.mid_line) {
+            let _ = writeln!(self.out);
+            let _ = self.out.flush();
+        }
+    }
+
+    fn show_prompt(&mut self) {
+        let _ = write!(self.err, "\n❯ ");
+        let _ = self.err.flush();
+        self.mid_line = true;
     }
 }
 
@@ -369,14 +424,14 @@ impl Attached {
         {
             if self.prompts.is_empty() && self.turn_running {
                 self.turn_running = false;
-                show_prompt();
+                self.show_prompt();
             }
             return;
         }
         let Some(msg) = hotl_tui::client::decode(msg) else {
             return;
         };
-        if let Some(running) = render(msg, &mut self.pending_ask, &mut self.prompts) {
+        if let Some(running) = self.render(msg) {
             self.turn_running = running;
         }
     }
@@ -390,6 +445,8 @@ enum Action {
     Stop,
     Nothing,
     AnswerAsk { parked: Parked, allow: bool },
+    AnswerQuestion { id: u64, reply: QuestionReply },
+    AskAgain,
     Steer(String),
     Prompt(String),
     Shell(String),
@@ -403,10 +460,60 @@ enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Parked {
     id: u64,
-    /// `Some(host)` for an egress ask, `None` for a tool ask. The host rides
-    /// along so the paste-able config line can name it after a `y`.
-    egress: Option<String>,
+    kind: ParkedKind,
     prompt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParkedKind {
+    ToolAsk,
+    NetworkAsk { host: String },
+    Question { options: Vec<String>, multi: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum QuestionReply {
+    Picked(Vec<String>),
+    Own(String),
+}
+
+fn question_reply(text: &str, options: &[String], multi: bool) -> QuestionReply {
+    let picks: Option<Vec<usize>> = text
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=options.len()).contains(n))
+        })
+        .collect();
+    match picks {
+        Some(picks) if multi || picks.len() == 1 => {
+            let mut labels: Vec<String> = Vec::new();
+            for n in picks {
+                let label = &options[n - 1];
+                if !labels.contains(label) {
+                    labels.push(label.clone());
+                }
+            }
+            QuestionReply::Picked(labels)
+        }
+        _ => QuestionReply::Own(text.to_string()),
+    }
+}
+
+fn question_text(id: u64, question: &hotl_types::Question) -> String {
+    let mut text = format!("\nquestion #{id}: ");
+    if !question.header.is_empty() {
+        text.push_str(&format!("{}: ", question.header));
+    }
+    text.push_str(&question.prompt);
+    text.push('\n');
+    for (n, option) in question.options.iter().enumerate() {
+        text.push_str(&format!("  {}. {}\n", n + 1, option.label));
+    }
+    text.push_str("answer with a number, or type your own answer: ");
+    text
 }
 
 /// Classify a typed line. A parked ask consumes the next line as its answer —
@@ -415,8 +522,15 @@ fn route(text: &str, turn_running: bool, pending_ask: Option<&Parked>) -> Action
     if text == "/stop" {
         return Action::Stop;
     }
+    let question = pending_ask.and_then(|parked| match &parked.kind {
+        ParkedKind::Question { options, multi } => Some((parked.id, options, *multi)),
+        _ => None,
+    });
     if text.is_empty() {
-        return Action::Nothing;
+        return match question {
+            Some(_) => Action::AskAgain,
+            None => Action::Nothing,
+        };
     }
     if let Some(rest) = text.trim_start().strip_prefix('!') {
         let command = rest.trim();
@@ -424,6 +538,12 @@ fn route(text: &str, turn_running: bool, pending_ask: Option<&Parked>) -> Action
             return Action::ShellUsage;
         }
         return Action::Shell(command.to_string());
+    }
+    if let Some((id, options, multi)) = question {
+        return Action::AnswerQuestion {
+            id,
+            reply: question_reply(text, options, multi),
+        };
     }
     if let Some(parked) = pending_ask {
         return Action::AnswerAsk {
@@ -489,18 +609,18 @@ async fn on_input(
         }
         Action::Nothing => false,
         Action::ShellUsage => {
-            eprintln!("usage: !<command> — runs it here and shares the output with the model");
+            state.say("usage: !<command> — runs it here and shares the output with the model");
             false
         }
         Action::Shell(command) => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             if state.shell_running.is_some() {
-                eprintln!("a ! command is already running");
+                state.say("a ! command is already running");
                 return false;
             }
             state.shell_running = Some(command.clone());
-            fresh_line();
-            println!("[running !{command}…]");
+            state.fresh_line();
+            state.say(&format!("[running !{command}…]"));
             let cancel = tokio_util::sync::CancellationToken::new();
             state.shell_cancel = Some(cancel.clone());
             spawn_bang(command, cwd, cancel, shell_tx.clone());
@@ -508,18 +628,34 @@ async fn on_input(
         }
         Action::AnswerAsk { parked, allow } => {
             state.pending_ask = None;
-            set_mid_line(false);
-            let _ = match &parked.egress {
-                Some(_) => client.reply_egress(parked.id, allow),
-                None => client.reply_permission(parked.id, allow, false, None),
+            state.mid_line = false;
+            let _ = match &parked.kind {
+                ParkedKind::NetworkAsk { .. } => client.reply_egress(parked.id, allow),
+                _ => client.reply_permission(parked.id, allow, false, None),
             };
-            if let (Some(host), true) = (&parked.egress, allow) {
-                eprintln!("{}", crate::session_server::paste_hint(host));
+            if let (ParkedKind::NetworkAsk { host }, true) = (&parked.kind, allow) {
+                state.say(&crate::session_server::paste_hint(host));
+            }
+            false
+        }
+        Action::AnswerQuestion { id, reply } => {
+            state.pending_ask = None;
+            state.mid_line = false;
+            let _ = match reply {
+                QuestionReply::Picked(labels) => client.reply_question(id, labels, None),
+                QuestionReply::Own(text) => client.reply_question(id, Vec::new(), Some(text)),
+            };
+            false
+        }
+        Action::AskAgain => {
+            if let Some(prompt) = state.pending_ask.as_ref().map(|p| p.prompt.clone()) {
+                state.ask(&prompt);
             }
             false
         }
         Action::Steer(text) | Action::Prompt(text) if state.shell_running.is_some() => {
-            eprintln!("{}", hold(state, text));
+            let note = hold(state, text);
+            state.say(&note);
             false
         }
         // Expansion happens here, not in `route`: reading files is I/O, and
@@ -567,9 +703,9 @@ async fn send_typed(text: String, client: &mut AcpClient, state: &mut Attached) 
 
 async fn on_shell_done(done: ShellDone, client: &mut AcpClient, state: &mut Attached) {
     let (command, shown, params) = done;
-    let mid = MID_LINE.swap(false, std::sync::atomic::Ordering::Relaxed);
-    print!("{}", shell_text(&command, &shown, mid));
-    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mid = std::mem::take(&mut state.mid_line);
+    let _ = write!(state.out, "{}", shell_text(&command, &shown, mid));
+    let _ = state.out.flush();
     if params.get("end").and_then(Value::as_str) != Some("cancelled") {
         let _ = client.request("_hotl/session/shell_note", params);
     }
@@ -578,23 +714,11 @@ async fn on_shell_done(done: ShellDone, client: &mut AcpClient, state: &mut Atta
     if let Some(text) = state.held.take() {
         send_typed(text, client, state).await;
     }
-    if let Some(parked) = &state.pending_ask {
-        eprint!("{}", parked.prompt);
-        let _ = std::io::Write::flush(&mut std::io::stderr());
-        set_mid_line(true);
+    if let Some(prompt) = state.pending_ask.as_ref().map(|p| p.prompt.clone()) {
+        state.ask(&prompt);
     } else if !state.turn_running {
-        show_prompt();
+        state.show_prompt();
     }
-}
-
-fn show_prompt() {
-    show_prompt_to(&mut std::io::stderr(), &MID_LINE);
-}
-
-fn show_prompt_to(out: &mut impl std::io::Write, mid_line: &std::sync::atomic::AtomicBool) {
-    let _ = write!(out, "\n❯ ");
-    let _ = out.flush();
-    mid_line.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn turn_end_kind(result: &Result<Value, String>) -> &str {
@@ -618,68 +742,92 @@ fn turn_end_kind(result: &Result<Value, String>) -> &str {
 
 /// Render a server message; returns whether it says a turn is running, or
 /// `None` when it says nothing either way.
-fn render(
-    msg: ServerMsg,
-    pending_ask: &mut Option<Parked>,
-    prompts: &mut Vec<u64>,
-) -> Option<bool> {
-    match msg {
-        ServerMsg::PermissionRequest {
-            req_id,
-            summary,
-            protected_why,
-            ..
-        } => {
-            if let Some(why) = protected_why {
-                eprintln!("⚠ PROTECTED PATH — {why}");
-            }
-            let prompt = format!("allow {summary}? [y/N] ");
-            eprint!("{prompt}");
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-            set_mid_line(true);
-            *pending_ask = Some(Parked {
-                id: req_id,
-                egress: None,
-                prompt,
-            });
-            Some(true)
-        }
-        // Deliberately different wording and framing from the tool ask above:
-        // a human who just approved `npm install` must not read this as a
-        // duplicate and reflex-key it.
-        ServerMsg::EgressRequest { req_id, host } => {
-            eprintln!("\nnetwork: reaching \"{host}\" was not in the approved command");
-            eprintln!("this host is not in [network].allow");
-            let prompt = "allow for this session? [y/N] ".to_string();
-            eprint!("{prompt}");
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-            set_mid_line(true);
-            *pending_ask = Some(Parked {
-                id: req_id,
-                egress: Some(host),
-                prompt,
-            });
-            Some(true)
-        }
-        ServerMsg::QuestionRequest { .. } => Some(true),
-        ServerMsg::Update(update) => {
-            render_update(&update);
-            Some(true)
-        }
-        ServerMsg::Response { id, result } => {
-            let Some(pos) = prompts.iter().position(|p| *p == id) else {
-                if let Err(e) = result {
-                    eprintln!("\n[{e}]");
+impl Attached {
+    fn render(&mut self, msg: ServerMsg) -> Option<bool> {
+        match msg {
+            ServerMsg::PermissionRequest {
+                req_id,
+                summary,
+                protected_why,
+                ..
+            } => {
+                if let Some(why) = protected_why {
+                    self.say(&format!("⚠ PROTECTED PATH — {why}"));
                 }
-                return None;
-            };
-            prompts.remove(pos);
-            let kind = turn_end_kind(&result);
-            if kind != "done" {
-                eprintln!("\n[turn ended: {kind}]");
+                let prompt = format!("allow {summary}? [y/N] ");
+                self.ask(&prompt);
+                self.pending_ask = Some(Parked {
+                    id: req_id,
+                    kind: ParkedKind::ToolAsk,
+                    prompt,
+                });
+                Some(true)
             }
-            show_prompt();
-            Some(!prompts.is_empty())
+            // Deliberately different wording and framing from the tool ask above:
+            // a human who just approved `npm install` must not read this as a
+            // duplicate and reflex-key it.
+            ServerMsg::EgressRequest { req_id, host } => {
+                self.say(&format!(
+                    "\nnetwork: reaching \"{host}\" was not in the approved command"
+                ));
+                self.say("this host is not in [network].allow");
+                let prompt = "allow for this session? [y/N] ".to_string();
+                self.ask(&prompt);
+                self.pending_ask = Some(Parked {
+                    id: req_id,
+                    kind: ParkedKind::NetworkAsk { host },
+                    prompt,
+                });
+                Some(true)
+            }
+            ServerMsg::QuestionRequest { req_id, question } => {
+                let prompt = question_text(req_id, &question);
+                self.ask(&prompt);
+                self.pending_ask = Some(Parked {
+                    id: req_id,
+                    kind: ParkedKind::Question {
+                        options: question.options.into_iter().map(|o| o.label).collect(),
+                        multi: question.multi,
+                    },
+                    prompt,
+                });
+                Some(true)
+            }
+            ServerMsg::Update(update) => {
+                self.render_update(&update);
+                Some(true)
+            }
+            ServerMsg::Response { id, result } => {
+                let Some(pos) = self.prompts.iter().position(|p| *p == id) else {
+                    if let Err(e) = result {
+                        self.say(&format!("\n[{e}]"));
+                    }
+                    return None;
+                };
+                self.prompts.remove(pos);
+                let kind = turn_end_kind(&result);
+                if kind != "done" {
+                    self.say(&format!("\n[turn ended: {kind}]"));
+                }
+                self.show_prompt();
+                Some(!self.prompts.is_empty())
+            }
+        }
+    }
+
+    fn render_update(&mut self, update: &Value) {
+        if update.get("type").and_then(Value::as_str) == Some("text_delta") {
+            let text = update.get("text").and_then(Value::as_str).unwrap_or("");
+            let _ = write!(self.out, "{text}");
+            let _ = self.out.flush();
+            if !text.is_empty() {
+                self.mid_line = !text.ends_with('\n');
+            }
+            return;
+        }
+        if let Some(line) = update_line(update) {
+            self.say(&line);
+            self.mid_line = false;
         }
     }
 }
@@ -779,19 +927,23 @@ fn update_line(update: &Value) -> Option<String> {
                     .map(|f| format!(" — focus: {f}"))
                     .unwrap_or_default();
                 if update.get("degraded").and_then(Value::as_bool) == Some(true) {
-                    format!("(context compacted — degraded{focus})")
+                    format!("(context compacted — summary failed, earlier history dropped{focus})")
                 } else {
-                    format!("(context compacted{focus})")
+                    format!("(context compacted — earlier history summarized{focus})")
                 }
             }
             "cleared" => format!("(cleared {} old tool results)", n("count")),
             "todos_changed" => {
-                let n = update
+                let items = update
                     .get("items")
                     .and_then(Value::as_array)
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                format!("· todos: {n} item(s)")
+                    .cloned()
+                    .unwrap_or_default();
+                let done = items
+                    .iter()
+                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
+                    .count();
+                format!("· todos: {done}/{} done", items.len())
             }
             "goal_changed" => match update.get("goal").and_then(Value::as_str) {
                 Some(goal) => format!("· goal set: {goal}"),
@@ -855,26 +1007,10 @@ fn update_line(update: &Value) -> Option<String> {
     )
 }
 
-fn render_update(update: &Value) {
-    if update.get("type").and_then(Value::as_str) == Some("text_delta") {
-        let text = update.get("text").and_then(Value::as_str).unwrap_or("");
-        print!("{text}");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        if !text.is_empty() {
-            set_mid_line(!text.ends_with('\n'));
-        }
-        return;
-    }
-    if let Some(line) = update_line(update) {
-        eprintln!("{line}");
-        set_mid_line(false);
-    }
-}
-
-async fn detach(client: &mut AcpClient) -> i32 {
+async fn detach(client: &mut AcpClient, state: &mut Attached) -> i32 {
     let _ = client.request("session/close", json!({}));
     let _ = client.flushed().await;
-    println!("\n(detached — session still running; `hotl attach` to return)");
+    state.say("\n(detached — session still running; `hotl attach` to return)");
     0
 }
 
@@ -1132,7 +1268,7 @@ mod tests {
     fn typed_lines_route_correctly() {
         let ask = Parked {
             id: 4,
-            egress: None,
+            kind: ParkedKind::ToolAsk,
             prompt: String::new(),
         };
         assert_eq!(route("/stop", false, None), Action::Stop);
@@ -1154,7 +1290,9 @@ mod tests {
         // the kind travels with the id so it can never be mis-routed.
         let egress = Parked {
             id: 5,
-            egress: Some("registry.npmjs.org".into()),
+            kind: ParkedKind::NetworkAsk {
+                host: "registry.npmjs.org".into(),
+            },
             prompt: String::new(),
         };
         assert_eq!(
@@ -1187,7 +1325,7 @@ mod tests {
     fn a_bang_line_with_an_ask_parked_leaves_the_ask_parked() {
         let ask = Parked {
             id: 4,
-            egress: None,
+            kind: ParkedKind::ToolAsk,
             prompt: "allow x? [y/N] ".into(),
         };
         assert_eq!(route("!ls", false, Some(&ask)), Action::Shell("ls".into()));
@@ -1199,6 +1337,10 @@ mod tests {
     }
 
     async fn drive_lines(lines: &[&str]) -> Vec<Value> {
+        drive_lines_into(lines, &mut Attached::default()).await
+    }
+
+    async fn drive_lines_into(lines: &[&str], state: &mut Attached) -> Vec<Value> {
         use tokio::io::AsyncReadExt;
         let (client_w, mut observe) = tokio::io::duplex(1 << 20);
         let (_server_far, server_near) = tokio::io::duplex(1 << 16);
@@ -1213,7 +1355,7 @@ mod tests {
         let (_itx, mut irx) = mpsc::channel::<()>(1);
         let code = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            drive(&mut client, &mut server, &mut rx, &mut irx),
+            drive(&mut client, &mut server, &mut rx, &mut irx, state),
         )
         .await
         .expect("attach never detached");
@@ -1254,7 +1396,13 @@ mod tests {
         });
         let code = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            drive(&mut client, &mut server, &mut rx, &mut irx),
+            drive(
+                &mut client,
+                &mut server,
+                &mut rx,
+                &mut irx,
+                &mut Attached::default(),
+            ),
         )
         .await
         .expect("Ctrl-C did not end attach");
@@ -1365,11 +1513,10 @@ mod tests {
 
     #[test]
     fn a_shell_result_after_the_prompt_marker_starts_on_a_fresh_line() {
-        let mid_line = std::sync::atomic::AtomicBool::new(false);
-        let mut shown = Vec::new();
-        show_prompt_to(&mut shown, &mid_line);
-        assert_eq!(String::from_utf8(shown).unwrap(), "\n❯ ");
-        let mid = mid_line.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let (mut state, _out, err) = captured();
+        state.show_prompt();
+        assert_eq!(err.text(), "\n❯ ");
+        let mid = std::mem::take(&mut state.mid_line);
         assert_eq!(shell_text("ls", "a", mid), "\n$ ls\na\n");
     }
 
@@ -1610,5 +1757,191 @@ mod tests {
             .collect();
         assert_eq!(ours, statuses, "{lines:?}");
         assert!(lines.iter().all(|line| !line.contains('\n')), "{lines:?}");
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn captured() -> (Attached, Captured, Captured) {
+        let out = Captured::default();
+        let err = Captured::default();
+        let state = Attached {
+            out: Box::new(out.clone()),
+            err: Box::new(err.clone()),
+            ..Attached::default()
+        };
+        (state, out, err)
+    }
+
+    fn question_frame(id: u64, multi: bool) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": {
+            "sessionId": "s", "mode": "form", "message": "Scope: How far?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"hotl.dev/question": {"header": "Scope", "prompt": "How far?",
+                "options": [{"label": "MVP"}, {"label": "Full"}, {"label": "Docs only"}],
+                "multi": multi}}}})
+    }
+
+    async fn answer(lines: &[&str], multi: bool) -> (Vec<Value>, String) {
+        use tokio::io::AsyncReadExt;
+        let (client_w, mut observe) = tokio::io::duplex(1 << 16);
+        let mut client = AcpClient::new(client_w);
+        let (mut state, _out, err) = captured();
+        let frame = question_frame(7, multi);
+        if let Some(msg) = hotl_tui::client::decode(&frame) {
+            client.note_server_msg(&msg);
+        }
+        state.on_server(&frame);
+        let (shell_tx, _shell_rx) = mpsc::unbounded_channel::<ShellDone>();
+        for line in lines {
+            assert!(!on_input(line, &mut client, &mut state, &shell_tx).await);
+        }
+        drop(client);
+        let mut sent = String::new();
+        observe.read_to_string(&mut sent).await.unwrap();
+        let sent = sent
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (sent, err.text())
+    }
+
+    const QUESTION_TEXT: &str = "\nquestion #7: Scope: How far?\n  1. MVP\n  2. Full\n  3. Docs only\nanswer with a number, or type your own answer: ";
+
+    #[test]
+    fn a_question_is_printed_with_numbered_options_and_parked() {
+        let (mut state, out, err) = captured();
+        state.on_server(&question_frame(7, false));
+        assert_eq!(err.text(), QUESTION_TEXT);
+        assert_eq!(out.text(), "");
+        assert_eq!(
+            state.pending_ask,
+            Some(Parked {
+                id: 7,
+                kind: ParkedKind::Question {
+                    options: vec!["MVP".into(), "Full".into(), "Docs only".into()],
+                    multi: false,
+                },
+                prompt: QUESTION_TEXT.into(),
+            })
+        );
+        assert!(state.turn_running);
+        assert!(state.mid_line);
+    }
+
+    #[tokio::test]
+    async fn a_number_answers_a_parked_question_with_that_option() {
+        let (sent, _) = answer(&["2"], false).await;
+        assert_eq!(
+            sent,
+            vec![
+                json!({"jsonrpc": "2.0", "id": 7, "result": {"action": "accept", "content": {"answer": "Full"}}})
+            ]
+        );
+        let (sent, _) = answer(&["3, 1,3"], true).await;
+        assert_eq!(
+            sent[0]["result"],
+            json!({"action": "accept", "content": {"answer": ["Docs only", "MVP"]}})
+        );
+        let (sent, _) = answer(&["1,2"], false).await;
+        assert_eq!(
+            sent[0]["result"],
+            json!({"action": "accept", "content": {"other": "1,2"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn free_text_answers_a_parked_question() {
+        let (sent, err) = answer(&["", "only the parser"], false).await;
+        assert_eq!(err, format!("{QUESTION_TEXT}{QUESTION_TEXT}"));
+        assert_eq!(
+            sent,
+            vec![
+                json!({"jsonrpc": "2.0", "id": 7, "result": {"action": "accept", "content": {"other": "only the parser"}}})
+            ]
+        );
+        let (sent, _) = answer(&["9"], false).await;
+        assert_eq!(
+            sent[0]["result"],
+            json!({"action": "accept", "content": {"other": "9"}})
+        );
+        let (sent, _) = answer(&["only the parser", "y"], false).await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["method"], "_hotl/session/steer");
+    }
+
+    #[tokio::test]
+    async fn status_lines_go_to_stderr() {
+        let (mut state, out, err) = captured();
+        drive_lines_into(&["!echo shown-0100"], &mut state).await;
+        let err = err.text();
+        let out = out.text();
+        assert!(err.contains("[running !echo shown-0100…]"), "{err}");
+        assert!(
+            err.contains("(detached — session still running; `hotl attach` to return)"),
+            "{err}"
+        );
+        assert!(out.contains("$ echo shown-0100\nshown-0100\n"), "{out}");
+        assert!(
+            !out.contains("running") && !out.contains("detached"),
+            "{out}"
+        );
+
+        let (mut state, out, err) = captured();
+        let (client_w, _observe) = tokio::io::duplex(1 << 16);
+        let mut client = AcpClient::new(client_w);
+        let (server_far, server_near) = tokio::io::duplex(1 << 16);
+        drop(server_far);
+        let mut server = line_reader(server_near);
+        let (_tx, mut rx) = mpsc::channel::<String>(1);
+        let (_itx, mut irx) = mpsc::channel::<()>(1);
+        let code = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            drive(&mut client, &mut server, &mut rx, &mut irx, &mut state),
+        )
+        .await
+        .expect("a closed server ends attach");
+        assert_eq!(code, 0);
+        assert_eq!(err.text(), "\n(session closed)\n");
+        assert_eq!(out.text(), "");
+    }
+
+    #[test]
+    fn the_compacted_and_todos_lines_read_as_headless_does() {
+        assert_eq!(
+            update_line(&json!({"type": "compacted"})).as_deref(),
+            Some("(context compacted — earlier history summarized)")
+        );
+        assert_eq!(
+            update_line(&json!({"type": "compacted", "degraded": true, "focus": "tests"}))
+                .as_deref(),
+            Some("(context compacted — summary failed, earlier history dropped — focus: tests)")
+        );
+        assert_eq!(
+            update_line(&json!({"type": "todos_changed", "items": [
+                {"content": "a", "status": "completed"},
+                {"content": "b", "status": "in_progress"},
+                {"content": "c", "status": "pending"}
+            ]}))
+            .as_deref(),
+            Some("· todos: 1/3 done")
+        );
     }
 }

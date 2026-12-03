@@ -70,6 +70,13 @@ hotl attach bg-k3x9q2  # connect to one (an id prefix works)
 hotl attach --json     # one JSON line per live session, for scripts
 ```
 
+The start of an id works when it matches one live session. When it matches
+more than one, `hotl attach` and `hotl approve` list them and exit 2:
+
+```
+hotl attach: `bg-k3` matches 2 live sessions: bg-k3x9q2, bg-k3zz01 — type more of the id
+```
+
 `--json` prints each live session's run id, stored session id, process
 number, folder, name, hotl version, start time and state (`idle`, `running`
 or `waiting`). The fields are described in
@@ -77,10 +84,29 @@ or `waiting`). The fields are described in
 
 Once attached, it behaves like a line console: type to prompt, type mid-turn to steer, answer `y`/`N` when it asks. Anything that happened while you were detached is in the session log (the live view starts from when you attach).
 
+The model's answer prints on stdout. Everything else (`attached to …`,
+`[running !…]`, `(detached …)`, `(session closed)`, tool lines and asks)
+prints on stderr, so `hotl attach <id> > answer.txt` keeps only the answer.
+
+When the agent asks you a question, it shows on stderr with numbered
+choices:
+
+```
+question #4: Scope: How far should this go?
+  1. MVP
+  2. Full
+answer with a number, or type your own answer:
+```
+
+The next line you type answers it. A number picks that choice; when the
+question allows several choices, type numbers separated by commas (`1,3`).
+Any other text is sent as your own answer, and an empty line shows the
+question again.
+
 ## Detach, reattach, stop
 
 - **Detach:** `Ctrl-D` — the session keeps running; reattach anytime with `hotl attach <id>`.
-- **Reattach:** `hotl attach <id>` — any parked permission ask is re-presented immediately.
+- **Reattach:** `hotl attach <id>` — any parked permission ask or question is shown again immediately.
 - **Stop the session:** type `/stop` while attached — ends the background process and removes its socket.
 
 ## Attaching from another ACP client
@@ -89,7 +115,7 @@ The socket speaks ACP v1, the same JSON-RPC lines `hotl acp` speaks on stdio, so
 
 ## Answering asks without staying attached
 
-A backgrounded session parks asks indefinitely, so you can `hotl bg` a task, walk away, and approve its steps when you next attach. (The console's ask modal also waits until you answer; only headless `-p` default-denies.)
+A backgrounded session parks asks and questions while nobody is attached, so you can `hotl bg` a task, walk away, and answer when you next attach. A parked item waits up to `[behavior] ask_expiry_secs` (one hour by default; `0` waits forever). After that, an ask is denied and a question is left unanswered, the way a headless `-p` run treats them, and an attached client sees `<n> parked item(s) expired after <s> s with no human: asks were denied, questions were left unanswered`. (The console's ask modal waits until you answer.)
 
 ## Limits
 

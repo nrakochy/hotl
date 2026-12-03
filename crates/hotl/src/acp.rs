@@ -1160,7 +1160,7 @@ impl Connection {
         let mut n = 0;
         let gone = self
             .parked
-            .retain(|_, slot| matches!(slot, Parked::Question(_)) || !expired(slot.sent()));
+            .retain(|_, slot| !expired(slot.sent()));
         for (_, slot) in gone {
             match slot {
                 Parked::Ask(slot) => {
@@ -1171,7 +1171,9 @@ impl Connection {
                 Parked::Egress(slot) => {
                     let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
                 }
-                Parked::Question(_) => continue,
+                Parked::Question(slot) => {
+                    let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
+                }
             }
             n += 1;
         }
@@ -4623,32 +4625,46 @@ mod parked_tests {
     }
 
     #[tokio::test]
-    async fn the_ask_expiry_never_touches_a_parked_question() {
+    async fn a_parked_question_expires_like_an_ask() {
         let connection = connection();
         let (ask_slot, ask_rx) = ask(two_hours_ago());
-        let (q_tx, q_rx) = oneshot::channel();
+        let (old_tx, old_rx) = oneshot::channel();
+        let (fresh_tx, fresh_rx) = oneshot::channel();
         park(&connection.parked, |_| Parked::Ask(ask_slot));
         park(&connection.parked, |_| {
             Parked::Question(QuestionSlot {
-                reply: q_tx,
+                reply: old_tx,
                 form: None,
                 sent: sent_at(question_request(&[]), two_hours_ago()),
             })
         });
-        assert_eq!(
-            connection.expire_parked(std::time::Duration::from_secs(3600)),
-            1
-        );
-        assert!(matches!(ask_rx.await, Ok(AskReply::Deny { .. })));
-        let parked = parked_values(&connection);
-        assert_eq!(parked.len(), 1);
-        assert_eq!(parked[0]["method"], "elicitation/create");
+        let fresh = park(&connection.parked, |_| {
+            Parked::Question(QuestionSlot {
+                reply: fresh_tx,
+                form: None,
+                sent: sent_at(question_request(&[]), std::time::Instant::now()),
+            })
+        })
+        .expect("the fresh question is parked");
         assert_eq!(
             connection.expire_parked(std::time::Duration::ZERO),
             0,
-            "a zero expiry never denies"
+            "a zero expiry never expires anything"
         );
-        drop(q_rx);
+        assert_eq!(
+            connection.expire_parked(std::time::Duration::from_secs(3600)),
+            2
+        );
+        assert!(matches!(ask_rx.await, Ok(AskReply::Deny { .. })));
+        assert_eq!(
+            old_rx.await.expect("the expired question was answered"),
+            hotl_types::QuestionAnswer::NoHuman
+        );
+        let parked = parked_values(&connection);
+        assert_eq!(parked.len(), 1);
+        assert_eq!(parked[0]["method"], "elicitation/create");
+        assert_eq!(parked[0]["id"], fresh);
+        drop(fresh_rx);
     }
 
     fn line_values(buf: &[u8]) -> Vec<Value> {

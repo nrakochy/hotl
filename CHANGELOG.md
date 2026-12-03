@@ -259,6 +259,18 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl attach` shows the agent's questions. A question prints on stderr
+  with numbered choices; type a number to pick one (numbers separated by
+  commas when several are allowed), any other text to send your own
+  answer, or an empty line to see it again. Before, attach dropped
+  questions and the turn waited. A question parked in a background session
+  now expires after `[behavior] ask_expiry_secs` like an ask, and is left
+  unanswered the way a headless run leaves it; the notice reads
+  `<n> parked item(s) expired after <s> s with no human: asks were denied,
+  questions were left unanswered`. When the start of an id matches more
+  than one live session, `hotl attach` and `hotl approve` list the matches
+  and exit 2 instead of picking the first. Attach's compacted and todo
+  lines now read as headless ones do.
 - `hotl bg` waits up to 10 s for the background session to come up before
   it reports. When the session starts it prints the stored session id and
   how to attach, answer asks and stop. When it fails (no API key, a bad
@@ -1148,6 +1160,10 @@ semver promise of their own.
 - A paste longer than 2,048 bytes becomes a `[Pasted text #1 +N lines]`
   token even when it has only one or two lines, the same as a paste of
   three or more lines. Before, it went into the input box as text.
+- `hotl attach` prints its status lines (`attached to …`, `[running !…]`,
+  `(detached …)`, `(session closed)`) on stderr instead of stdout, so stdout
+  holds only the model's answer and `!` command output. A script that reads
+  attach's stdout for `attached to` should read stderr.
 - For programs that use hotl's library crates: `Hooks::post_tool` takes a
   fourth argument, `truncated`, true when the result the hook is shown was
   cut short. `hotl_context::project_instructions` returns the loaded files

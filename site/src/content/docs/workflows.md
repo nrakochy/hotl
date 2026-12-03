@@ -144,11 +144,12 @@ hotl approve <session> --ask 2 allow        # a permission ask, same way
 `hotl approve` connects, answers, and detaches — it does not take over the
 session the way `hotl attach` does.
 
-A parked question is **not** subject to `[behavior] ask_expiry_secs`, which
-denies an unanswered *permission* ask after an hour. A question authorizes
-nothing, so leaving one parked risks nothing, and a `human_input` step's
-deadline is the `timeout_secs` the recipe itself names — a global hour would
-override that behind the author's back. Give a step that should not wait
+In a background session (`hotl bg`, `hotl serve`), a parked question is
+subject to `[behavior] ask_expiry_secs` (one hour by default), like a
+permission ask: when nobody answers in time it is left unanswered, which a
+`human_input` step reads as no answer, the same as its own `timeout_secs`
+running out. A step that should wait longer than that needs a larger
+`ask_expiry_secs`, or `0` to wait forever. Give a step that should not wait
 forever its own `timeout_secs` and `on_timeout`.
 
 Every agent (or stage) spec:

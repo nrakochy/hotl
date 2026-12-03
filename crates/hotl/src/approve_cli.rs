@@ -33,9 +33,16 @@ pub async fn approve_main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let Some(id) = resolve(id) else {
-        eprintln!("hotl approve: no live session `{id}` (`hotl attach` lists them)");
-        return 1;
+    let id = match crate::session_server::resolve_live(id) {
+        Ok(full) => full,
+        Err(crate::session_server::NotLive::Missing) => {
+            eprintln!("hotl approve: no live session `{id}` (`hotl attach` lists them)");
+            return 1;
+        }
+        Err(not_live) => {
+            eprintln!("hotl approve: {}", not_live.message(id));
+            return not_live.code();
+        }
     };
     connect(&id, answer).await
 }
@@ -104,16 +111,6 @@ fn num(raw: Option<&String>, flag: &str) -> Result<u64, String> {
     raw.ok_or_else(|| format!("`{flag}` needs the id from the listing"))?
         .parse()
         .map_err(|_| format!("`{flag}` takes a number — the id from the listing"))
-}
-
-/// A full session id, accepting a prefix the way `hotl attach` does.
-fn resolve(id: &str) -> Option<String> {
-    if hotl_platform::IPC.liveness(id) == hotl_platform::Liveness::Live {
-        return Some(id.to_string());
-    }
-    crate::session_server::list_live()
-        .into_iter()
-        .find(|s| s.starts_with(id))
 }
 
 async fn connect(id: &str, answer: Option<Answer>) -> i32 {

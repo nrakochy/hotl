@@ -97,14 +97,15 @@ the connection with no answer.
 | `--resume <session-id>` | Reopen a stored session (see [Restart after a crash](#restart-after-a-crash)). With no id after it, hotl exits with code 2. |
 
 A served session waits for a program to connect. When it needs a permission
-answer or approval for outgoing network access, it holds the ask for a program
-to answer, connected or not. A held ask is denied after one hour by default.
+answer, approval for outgoing network access or the answer to a question, it
+holds the item for a program to answer, connected or not. A held ask is denied,
+and a held question left unanswered, after one hour by default.
 The clock starts when hotl first asks. It is not reset when a program
 connects, and it runs while a program is connected too. Set
 `[behavior] ask_expiry_secs` in `config.toml` to change the limit, or to `0` to
-turn it off. When asks expire, a connected program that offered notices gets
-one titled `<N> parked ask(s) expired after <seconds> s with no human and were
-denied`.
+turn it off. When held items expire, a connected program that offered notices
+gets one titled `<N> parked item(s) expired after <seconds> s with no human:
+asks were denied, questions were left unanswered`.
 
 ## Find running sessions
 
