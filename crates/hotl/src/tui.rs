@@ -2872,7 +2872,7 @@ mod tests {
         keys: &mut tokio::sync::mpsc::Receiver<Event>,
     ) -> (usize, Vec<hotl_tui::app::Cmd>) {
         let mut draws = 0;
-        let mut queue = VecDeque::new();
+        let mut queue = std::collections::VecDeque::new();
         let mut pastes = super::Pastes::new(super::PasteDir::new(std::env::temp_dir()));
         while let Ok(first) = keys.try_recv() {
             super::key_burst(first, keys, |ev| {
@@ -2942,7 +2942,7 @@ mod tests {
         let ctrl_g = Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
         let mut keys = filled([char_key('a'), ctrl_g, char_key('b')]);
         let mut state = State::new(false, String::new());
-        let mut queue = VecDeque::new();
+        let mut queue = std::collections::VecDeque::new();
         let mut pastes = super::Pastes::new(super::PasteDir::new(std::env::temp_dir()));
         let first = keys.try_recv().unwrap();
         super::key_burst(first, &mut keys, |ev| {

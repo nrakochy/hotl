@@ -133,6 +133,9 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- `hotl watch` no longer freezes while it looks at tmux. The look runs
+  beside the dashboard, only one runs at a time, and a key is handled
+  within a tenth of a second even when tmux is slow to answer.
 - `@[path]` in a prompt now reads only regular files, at most 256 KB each
   and 1 MB per prompt. A folder, pipe or device, a file over the limit, or
   a file past the prompt's total stays in the prompt with a note saying
