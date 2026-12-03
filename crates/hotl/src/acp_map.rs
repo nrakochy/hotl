@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use hotl_engine::{AskReply, EngineEvent, Outcome};
 use hotl_types::{Item, SyntheticReason, TodoStatus, UserImage};
@@ -41,6 +42,8 @@ pub const OPTION_SECRET_READS: &str = "allow-secret-reads";
 
 const CHILD_TEXT_MAX: usize = 8 * 1024;
 
+const CHILD_TEXT_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outgoing {
     Update(SessionUpdate),
@@ -48,11 +51,18 @@ pub enum Outgoing {
 }
 
 #[derive(Debug, Default)]
+struct ChildText {
+    text: String,
+    sent_at: Option<Instant>,
+    unsent: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct ToolCalls {
     root: PathBuf,
     open: HashMap<String, Value>,
     settled: std::collections::HashSet<String>,
-    child_text: HashMap<String, String>,
+    child_text: HashMap<String, ChildText>,
     fold: Option<String>,
     folds: u64,
 }
@@ -95,28 +105,49 @@ impl ToolCalls {
         diff_content(name, input, before, || self.path(input))
     }
 
+    fn note(&mut self, id: &str, settles: bool) {
+        if settles {
+            self.open.remove(id);
+            self.child_text.remove(id);
+            self.settled.insert(id.to_string());
+        } else if !self.settled.contains(id) {
+            self.open.entry(id.to_string()).or_insert(Value::Null);
+        }
+    }
+
+    fn track(&mut self, event: &EngineEvent) {
+        match event {
+            EngineEvent::ToolQueued { id, .. }
+            | EngineEvent::ToolStart { id, .. }
+            | EngineEvent::ToolAutoAllowed { id, .. } => self.note(id, false),
+            EngineEvent::ToolDone { id, .. } | EngineEvent::ToolDenied { id, .. } => {
+                self.note(id, true)
+            }
+            EngineEvent::ToolFlagged { id, denied, .. } => self.note(id, *denied),
+            _ => {}
+        }
+    }
+
     fn touch(
         &mut self,
         id: &str,
         name: &str,
-        fields: ToolCallUpdateFields,
+        mut fields: ToolCallUpdateFields,
         meta: Option<Meta>,
     ) -> SessionUpdate {
         let settled = matches!(
             fields.status,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
         );
-        let known = self.open.contains_key(id) || self.settled.contains(id);
-        if settled {
-            self.open.remove(id);
-            self.child_text.remove(id);
-            self.settled.insert(id.to_string());
-        } else if !self.settled.contains(id) {
-            let input = fields.raw_input.clone();
-            let slot = self.open.entry(id.to_string()).or_insert(Value::Null);
-            if let Some(input) = input {
-                *slot = input;
+        let known = self.announced(id);
+        if settled && fields.content.is_none() {
+            if let Some(child) = self.child_text.get(id).filter(|c| c.unsent) {
+                fields.content = Some(vec![text_content(&child.text)]);
             }
+        }
+        self.note(id, settled);
+        if let (Some(input), Some(slot)) = (&fields.raw_input, self.open.get_mut(id)) {
+            *slot = input.clone();
         }
         if known {
             return SessionUpdate::ToolCallUpdate(ToolCallUpdate {
@@ -138,11 +169,12 @@ impl ToolCalls {
         })
     }
 
-    fn child_text(&mut self, parent: &str, text: &str) -> Option<SessionUpdate> {
+    fn child_text(&mut self, parent: &str, text: &str, now: Instant) -> Option<SessionUpdate> {
         if !self.open.contains_key(parent) {
             return None;
         }
-        let all = self.child_text.entry(parent.to_string()).or_default();
+        let child = self.child_text.entry(parent.to_string()).or_default();
+        let all = &mut child.text;
         all.push_str(text);
         if all.len() > CHILD_TEXT_MAX {
             let mut cut = all.len() - CHILD_TEXT_MAX;
@@ -151,10 +183,19 @@ impl ToolCalls {
             }
             all.drain(..cut);
         }
+        if child
+            .sent_at
+            .is_some_and(|at| now.saturating_duration_since(at) < CHILD_TEXT_INTERVAL)
+        {
+            child.unsent = true;
+            return None;
+        }
+        child.sent_at = Some(now);
+        child.unsent = false;
         Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
             tool_call_id: wire_id(parent),
             fields: ToolCallUpdateFields {
-                content: Some(vec![text_content(all)]),
+                content: Some(vec![text_content(&child.text)]),
                 ..ToolCallUpdateFields::default()
             },
             meta: None,
@@ -592,12 +633,29 @@ fn add_meta(update: &mut SessionUpdate, key: &str, value: Value) {
         .insert(key.to_string(), value);
 }
 
+#[cfg(test)]
 pub fn outgoing(event: &EngineEvent, caps: &ClientCaps, calls: &mut ToolCalls) -> Option<Outgoing> {
-    if matches!(event, EngineEvent::ModelChanged { .. }) {
+    outgoing_at(event, caps, calls, Instant::now())
+}
+
+pub fn outgoing_at(
+    event: &EngineEvent,
+    caps: &ClientCaps,
+    calls: &mut ToolCalls,
+    now: Instant,
+) -> Option<Outgoing> {
+    if matches!(event, EngineEvent::ModelChanged { .. }) || !crate::wire::has_frame(event) {
         return None;
     }
+    if !caps.ext {
+        return standard(event, caps, calls, now).map(Outgoing::Update);
+    }
     let frame = wire_frame(crate::wire::update_frame(event)?);
-    match standard(event, caps, calls) {
+    if caps.frames_only {
+        calls.track(event);
+        return Some(Outgoing::Ext(frame));
+    }
+    match standard(event, caps, calls, now) {
         Some(mut update) => {
             if caps.ext {
                 add_meta(&mut update, META_FRAME, frame);
@@ -629,6 +687,7 @@ fn standard(
     event: &EngineEvent,
     caps: &ClientCaps,
     calls: &mut ToolCalls,
+    now: Instant,
 ) -> Option<SessionUpdate> {
     let ext_meta = |key: &str, value: Value| caps.ext.then(|| meta_of(key, value));
     Some(match event {
@@ -749,7 +808,7 @@ fn standard(
                 Some(meta),
             )
         }
-        EngineEvent::ChildText { parent_id, text } => calls.child_text(parent_id, text)?,
+        EngineEvent::ChildText { parent_id, text } => calls.child_text(parent_id, text, now)?,
         EngineEvent::ChildTool { parent_id, .. } => {
             if !calls.open.contains_key(parent_id) {
                 return None;
@@ -2297,8 +2356,14 @@ mod tests {
             parent_id: "s1".into(),
             text: t.into(),
         };
-        outgoing(&text("one "), &plain(), &mut calls);
-        let second = update_json(outgoing(&text("two"), &plain(), &mut calls));
+        let t0 = Instant::now();
+        outgoing_at(&text("one "), &plain(), &mut calls, t0);
+        let second = update_json(outgoing_at(
+            &text("two"),
+            &plain(),
+            &mut calls,
+            t0 + CHILD_TEXT_INTERVAL,
+        ));
         assert_eq!(second["toolCallId"], "s1");
         assert_eq!(second["content"][0]["content"]["text"], "one two");
         let child_tool = EngineEvent::ChildTool {
@@ -2897,6 +2962,289 @@ mod tests {
             };
             assert_eq!(Some(carried), frame, "{name}");
         }
+    }
+
+    fn frames_only() -> ClientCaps {
+        ClientCaps {
+            ext: true,
+            frames_only: true,
+            notices: true,
+            compaction: true,
+            ..ClientCaps::default()
+        }
+    }
+
+    fn child(parent: &str, text: &str) -> EngineEvent {
+        EngineEvent::ChildText {
+            parent_id: parent.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn has_frame_agrees_with_update_frame() {
+        for event in every_event() {
+            assert_eq!(
+                crate::wire::has_frame(&event),
+                crate::wire::update_frame(&event).is_some(),
+                "{}",
+                variant(&event)
+            );
+        }
+    }
+
+    #[test]
+    fn a_frames_only_client_gets_the_frame_alone() {
+        let mut calls = ToolCalls::rooted(root());
+        for event in every_event() {
+            let name = variant(&event);
+            let frame = crate::wire::update_frame(&event).map(wire_frame);
+            let out = outgoing(&event, &frames_only(), &mut calls);
+            if name == "ModelChanged" {
+                assert_eq!(out, None, "{name}");
+                continue;
+            }
+            assert_eq!(out, frame.map(Outgoing::Ext), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_frames_only_tool_done_carries_no_output_or_file_text() {
+        let mut calls = ToolCalls::rooted(root());
+        let input = json!({"path": "w.txt", "content": "NEW-FILE-TEXT"});
+        let started = outgoing(&start("w1", "write", input), &frames_only(), &mut calls);
+        let finished = outgoing(
+            &EngineEvent::ToolDone {
+                id: "w1".into(),
+                name: "write".into(),
+                ok: true,
+                lines: 1,
+                bytes: 11,
+                output: "TOOL-OUTPUT".into(),
+                before: Some(hotl_tools::Before::Text("OLD-FILE-TEXT".into())),
+            },
+            &frames_only(),
+            &mut calls,
+        );
+        let progress = outgoing(
+            &EngineEvent::ToolProgress {
+                id: "w1".into(),
+                name: "write".into(),
+                tail: "TAIL".into(),
+                lines: 1,
+                bytes: 4,
+            },
+            &frames_only(),
+            &mut calls,
+        );
+        for out in [&started, &finished] {
+            let Some(Outgoing::Ext(frame)) = out else {
+                panic!("expected a frame alone, got {out:?}");
+            };
+            let text = frame.to_string();
+            for body in ["NEW-FILE-TEXT", "OLD-FILE-TEXT", "TOOL-OUTPUT", "rawInput"] {
+                assert!(!text.contains(body), "{body} in {text}");
+            }
+        }
+        let Some(Outgoing::Ext(done)) = finished else {
+            unreachable!()
+        };
+        assert_eq!(done["type"], "tool_done");
+        assert_eq!(done["ok"], true);
+        let Some(Outgoing::Ext(progress)) = progress else {
+            panic!("expected a frame alone, got {progress:?}");
+        };
+        assert_eq!(progress["type"], "tool_progress");
+    }
+
+    #[test]
+    fn a_frames_only_client_still_has_its_calls_tracked_for_asks() {
+        let mut calls = ToolCalls::rooted(root());
+        let caps = frames_only();
+        outgoing(
+            &EngineEvent::ToolQueued {
+                id: "q1".into(),
+                name: "bash".into(),
+                summary: "bash".into(),
+                ahead: 1,
+            },
+            &caps,
+            &mut calls,
+        );
+        assert!(calls.announced("q1"));
+        outgoing(
+            &start("s1", "spawn", json!({"prompt": "look"})),
+            &caps,
+            &mut calls,
+        );
+        assert!(calls.announced("s1"));
+        outgoing(&child("s1", "words"), &caps, &mut calls);
+        assert!(calls.child_text.is_empty(), "{:?}", calls.child_text);
+        assert_eq!(calls.open.get("s1"), Some(&Value::Null));
+        outgoing(&done("s1", "spawn", true, "x"), &caps, &mut calls);
+        assert!(calls.announced("s1"));
+        assert!(!calls.open.contains_key("s1"));
+        outgoing(
+            &EngineEvent::ToolDenied {
+                id: "q1".into(),
+                name: "bash".into(),
+            },
+            &caps,
+            &mut calls,
+        );
+        assert!(calls.settled.contains("q1"));
+        outgoing(
+            &EngineEvent::ToolFlagged {
+                id: "f1".into(),
+                name: "bash".into(),
+                summary: "rm".into(),
+                why: "w".into(),
+                denied: true,
+            },
+            &caps,
+            &mut calls,
+        );
+        assert!(calls.settled.contains("f1"));
+        outgoing(
+            &EngineEvent::ToolAutoAllowed {
+                id: "a1".into(),
+                name: "bash".into(),
+                rule: "bash *".into(),
+            },
+            &caps,
+            &mut calls,
+        );
+        assert!(calls.open.contains_key("a1"));
+    }
+
+    #[test]
+    fn a_plain_client_gets_the_standard_body_and_no_frame() {
+        let mut calls = ToolCalls::rooted(root());
+        let started = update_json(outgoing(
+            &start(
+                "e1",
+                "edit",
+                json!({"path": "a.rs", "old_string": "x", "new_string": "y"}),
+            ),
+            &plain(),
+            &mut calls,
+        ));
+        assert_eq!(started["sessionUpdate"], "tool_call");
+        assert_eq!(started["rawInput"]["new_string"], "y");
+        assert!(started.get("_meta").is_none(), "{started}");
+        let text = update_json(outgoing(
+            &EngineEvent::TextDelta("hi".into()),
+            &plain(),
+            &mut calls,
+        ));
+        assert!(text.get("_meta").is_none(), "{text}");
+        assert_eq!(
+            outgoing(
+                &EngineEvent::TurnStarted { tags: vec![1] },
+                &plain(),
+                &mut calls
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn child_text_content_is_refreshed_at_most_once_per_interval() {
+        let mut calls = ToolCalls::rooted(root());
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        for id in ["s1", "s2"] {
+            outgoing_at(
+                &start(id, "spawn", json!({"prompt": "p"})),
+                &plain(),
+                &mut calls,
+                t0,
+            );
+        }
+        let shown =
+            |out: Option<Outgoing>| update_json(out)["content"][0]["content"]["text"].clone();
+        assert_eq!(
+            shown(outgoing_at(&child("s1", "a"), &plain(), &mut calls, ms(0))),
+            "a"
+        );
+        assert_eq!(
+            outgoing_at(&child("s1", "b"), &plain(), &mut calls, ms(50)),
+            None
+        );
+        assert_eq!(
+            shown(outgoing_at(&child("s2", "z"), &plain(), &mut calls, ms(50))),
+            "z"
+        );
+        assert_eq!(
+            outgoing_at(&child("s1", "c"), &plain(), &mut calls, ms(99)),
+            None
+        );
+        assert_eq!(
+            shown(outgoing_at(
+                &child("s1", "d"),
+                &plain(),
+                &mut calls,
+                ms(100)
+            )),
+            "abcd"
+        );
+        assert_eq!(
+            outgoing_at(&child("s1", "e"), &plain(), &mut calls, ms(150)),
+            None
+        );
+        assert_eq!(
+            shown(outgoing_at(
+                &child("s1", "f"),
+                &plain(),
+                &mut calls,
+                ms(250)
+            )),
+            "abcdef"
+        );
+        let ext = outgoing_at(&child("s1", "g"), &opted_in(), &mut calls, ms(260));
+        assert_eq!(
+            ext,
+            Some(Outgoing::Ext(
+                json!({"type": "child_text", "parent_id": "s1", "text": "g"})
+            ))
+        );
+    }
+
+    #[test]
+    fn the_settle_update_carries_unsent_child_text() {
+        let mut calls = ToolCalls::rooted(root());
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        for id in ["s1", "s2"] {
+            outgoing_at(
+                &start(id, "spawn", json!({"prompt": "p"})),
+                &plain(),
+                &mut calls,
+                t0,
+            );
+        }
+        outgoing_at(&child("s1", "a"), &plain(), &mut calls, ms(0));
+        assert_eq!(
+            outgoing_at(&child("s1", "b"), &plain(), &mut calls, ms(10)),
+            None
+        );
+        let settled = update_json(outgoing_at(
+            &done("s1", "spawn", true, "x"),
+            &plain(),
+            &mut calls,
+            ms(20),
+        ));
+        assert_eq!(settled["status"], "completed");
+        assert_eq!(settled["content"][0]["content"]["text"], "ab");
+        outgoing_at(&child("s2", "y"), &plain(), &mut calls, ms(0));
+        let settled = update_json(outgoing_at(
+            &done("s2", "spawn", true, "x"),
+            &plain(),
+            &mut calls,
+            ms(500),
+        ));
+        assert_eq!(settled["status"], "completed");
+        assert!(settled.get("content").is_none(), "{settled}");
     }
 
     #[test]

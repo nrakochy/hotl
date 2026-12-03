@@ -328,6 +328,7 @@ async fn open_and_collect(init: Value, method: &str, meta: Value) -> (Vec<Value>
         replay_history_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -4201,7 +4202,8 @@ fn client_caps_read_what_the_client_announced() {
             notices: true,
             compaction: true,
             elicitation_form: true,
-            auth_terminal: true
+            auth_terminal: true,
+            frames_only: false
         }
     );
     assert_eq!(

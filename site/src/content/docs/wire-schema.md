@@ -44,6 +44,23 @@ is an answer rather than an extra: a client that sends
 `hotl.dev/outputSchema` on a prompt gets `hotl.dev/output` back whether or not
 it opted in.
 
+A client that opted in and reads only hotl's own event frames can also send
+`clientCapabilities._meta["hotl.dev/frames"]: "only"`. hotl then sends each
+event that has a frame as one `_hotl/session/update` holding the frame and
+nothing else, in place of a standard `session/update` with the frame in its
+`_meta`. The standard half, with each tool's input, its whole output and the
+old and new text of an edited file, is not sent. Permission requests,
+questions, mode and config changes and the prompt reply still come as
+standard messages. The console sends this key. A server that does not know
+the key ignores it and sends both halves; a client that does not send it gets
+both halves.
+
+A sub-agent's text on its spawn call's `tool_call_update` content is
+refreshed at most once every 100 ms per call. When the call ends, its
+`completed` or `failed` update carries the last text if some was not sent yet.
+A client that opted in still gets every piece of that text as a `child_text`
+frame.
+
 `acp-hotl-extensions.schema.json` describes only the extras:
 
 | Part of the file | What it holds |

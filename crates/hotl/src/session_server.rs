@@ -79,6 +79,7 @@ pub fn detached_caps() -> ClientCaps {
         compaction: true,
         elicitation_form: true,
         auth_terminal: false,
+        frames_only: false,
     }
 }
 

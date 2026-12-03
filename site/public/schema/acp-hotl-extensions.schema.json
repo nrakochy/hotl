@@ -3063,6 +3063,15 @@
         }
       }
     ],
+    "hotl.dev/frames": [
+      {
+        "on": "initialize params: clientCapabilities._meta (with hotl.dev/extensions)",
+        "schema": {
+          "const": "only",
+          "description": "Send each event that has a frame as a _hotl/session/update holding the frame alone, not as a standard session/update"
+        }
+      }
+    ],
     "hotl.dev/init": [
       {
         "on": "initialize result: agentCapabilities._meta",

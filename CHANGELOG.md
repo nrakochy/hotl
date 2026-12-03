@@ -8,6 +8,10 @@ semver promise of their own.
 
 ### Added
 
+- An ACP client that opted in to hotl's extras can send
+  `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
+  as one `_hotl/session/update` holding hotl's frame alone, without the
+  standard ACP copy beside it.
 - A `notice` event carries a plain message for things hotl must tell you
   that belong to no tool call and no turn end. The console shows it as a
   notice line, `hotl attach` prints `· ` and the message, headless prints it
@@ -908,6 +912,10 @@ semver promise of their own.
 
 ### Changed
 
+- For ACP clients, a sub-agent's text on its spawn call is refreshed at most
+  once every 100 ms instead of on every piece, and the call's final update
+  carries the last text when some was not sent yet. Before, each piece
+  re-sent up to 8 KiB.
 - A paste longer than 2,048 bytes becomes a `[Pasted text #1 +N lines]`
   token even when it has only one or two lines, the same as a paste of
   three or more lines. Before, it went into the input box as text.

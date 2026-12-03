@@ -351,6 +351,17 @@ pub fn update_frame(event: &EngineEvent) -> Option<Value> {
     Frame::stream(event).map(|f| serde_json::to_value(f).expect("a frame always serializes"))
 }
 
+pub fn has_frame(event: &EngineEvent) -> bool {
+    !matches!(
+        event,
+        EngineEvent::Ask { .. }
+            | EngineEvent::Question { .. }
+            | EngineEvent::EgressAsk { .. }
+            | EngineEvent::TurnStarted { .. }
+            | EngineEvent::TurnDone { .. }
+    )
+}
+
 impl Frame {
     /// The stream frame for an event; `None` for the round-trips and the
     /// turn result (see [`json_frame`]).

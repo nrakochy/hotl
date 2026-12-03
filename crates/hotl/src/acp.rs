@@ -3555,7 +3555,12 @@ async fn drain_events(
                     signal.turn(true);
                 }
             }
-            other => match crate::acp_map::outgoing(&other, &caps, &mut calls) {
+            other => match crate::acp_map::outgoing_at(
+                &other,
+                &caps,
+                &mut calls,
+                std::time::Instant::now(),
+            ) {
                 Some(crate::acp_map::Outgoing::Update(update)) => {
                     send_update(&out, &session_id, update).await
                 }
@@ -3775,6 +3780,19 @@ mod drain_tests {
         queue: PendingPrompt,
         config: SharedConfig,
     ) -> Vec<String> {
+        let caps = ClientCaps {
+            ext: true,
+            ..ClientCaps::default()
+        };
+        drain_for(rx, queue, config, caps).await
+    }
+
+    async fn drain_for(
+        rx: mpsc::Receiver<EngineEvent>,
+        queue: PendingPrompt,
+        config: SharedConfig,
+        caps: ClientCaps,
+    ) -> Vec<String> {
         let (write, mut read) = tokio::io::duplex(1 << 20);
         let writer = Writer::new(write);
         drain_events(
@@ -3790,10 +3808,7 @@ mod drain_tests {
                 meter: hotl_engine::Meter::default(),
                 engine: std::sync::Weak::new(),
             },
-            Arc::new(std::sync::Mutex::new(ClientCaps {
-                ext: true,
-                ..ClientCaps::default()
-            })),
+            Arc::new(std::sync::Mutex::new(caps)),
             crate::acp_map::ToolCalls::default(),
             None,
         )
@@ -4374,32 +4389,61 @@ mod drain_tests {
     /// from a different child ends the fold, in order.
     #[tokio::test]
     async fn queued_child_text_coalesces_per_parent() {
-        let (tx, rx) = mpsc::channel(64);
-        for (p, t) in [("s1", "a"), ("s1", "b"), ("s2", "c"), ("s1", "d")] {
-            tx.send(EngineEvent::ChildText {
-                parent_id: p.into(),
-                text: t.into(),
-            })
-            .await
-            .unwrap();
+        let standard = ClientCaps {
+            ext: true,
+            ..ClientCaps::default()
+        };
+        let frames_only = ClientCaps {
+            frames_only: true,
+            ..standard
+        };
+        for caps in [standard, frames_only] {
+            let (tx, rx) = mpsc::channel(64);
+            for id in ["s1", "s2"] {
+                tx.send(EngineEvent::ToolStart {
+                    id: id.into(),
+                    name: "spawn".into(),
+                    summary: "spawn".into(),
+                    input: json!({"prompt": "look"}),
+                })
+                .await
+                .unwrap();
+            }
+            for (p, t) in [("s1", "a"), ("s1", "b"), ("s2", "c"), ("s1", "d")] {
+                tx.send(EngineEvent::ChildText {
+                    parent_id: p.into(),
+                    text: t.into(),
+                })
+                .await
+                .unwrap();
+            }
+            tx.send(turn_done()).await.unwrap();
+            drop(tx);
+            let lines = drain_for(rx, PendingPrompt::default(), test_config(), caps).await;
+            let frames: Vec<_> = lines.iter().filter(|l| l.contains("child_text")).collect();
+            assert_eq!(frames.len(), 3, "s1 burst folds, s2 splits it: {lines:?}");
+            assert!(
+                frames[0].contains("\"parent_id\":\"s1\"") && frames[0].contains("\"text\":\"ab\""),
+                "{frames:?}"
+            );
+            assert!(
+                frames[1].contains("\"parent_id\":\"s2\"") && frames[1].contains("\"text\":\"c\""),
+                "{frames:?}"
+            );
+            assert!(
+                frames[2].contains("\"parent_id\":\"s1\"") && frames[2].contains("\"text\":\"d\""),
+                "{frames:?}"
+            );
+            if caps.frames_only {
+                for line in lines
+                    .iter()
+                    .filter(|l| l.contains("\"s1\"") || l.contains("\"s2\""))
+                {
+                    assert!(line.contains("\"_hotl/session/update\""), "{line}");
+                    assert!(!line.contains("\"content\""), "{line}");
+                }
+            }
         }
-        tx.send(turn_done()).await.unwrap();
-        drop(tx);
-        let lines = run_drain_events_capturing_writer(rx).await;
-        let frames: Vec<_> = lines.iter().filter(|l| l.contains("child_text")).collect();
-        assert_eq!(frames.len(), 3, "s1 burst folds, s2 splits it: {lines:?}");
-        assert!(
-            frames[0].contains("\"parent_id\":\"s1\"") && frames[0].contains("\"text\":\"ab\""),
-            "{frames:?}"
-        );
-        assert!(
-            frames[1].contains("\"parent_id\":\"s2\"") && frames[1].contains("\"text\":\"c\""),
-            "{frames:?}"
-        );
-        assert!(
-            frames[2].contains("\"parent_id\":\"s1\"") && frames[2].contains("\"text\":\"d\""),
-            "{frames:?}"
-        );
     }
 
     /// Only *adjacent same-kind* deltas merge — a cross-kind event ends the
@@ -4948,6 +4992,7 @@ pub struct ClientCaps {
     pub compaction: bool,
     pub elicitation_form: bool,
     pub auth_terminal: bool,
+    pub frames_only: bool,
 }
 
 pub fn caps_of_initialize(msg: &Value) -> ClientCaps {
@@ -4961,17 +5006,16 @@ pub fn caps_of_initialize(msg: &Value) -> ClientCaps {
 pub fn client_caps_of(req: &InitializeRequest) -> ClientCaps {
     let caps = &req.client_capabilities;
     let session = caps.session.as_ref();
+    let meta = |key: &str| caps.meta.as_ref().and_then(|m| m.get(key));
+    let ext = meta(crate::acp_ext::META_EXT).and_then(Value::as_u64) == Some(1);
     ClientCaps {
-        ext: caps
-            .meta
-            .as_ref()
-            .and_then(|m| m.get(crate::acp_ext::META_EXT))
-            .and_then(Value::as_u64)
-            == Some(1),
+        ext,
         notices: session.is_some_and(|s| s.notices.is_some()),
         compaction: session.is_some_and(|s| s.compaction.is_some()),
         elicitation_form: caps.elicitation.as_ref().is_some_and(|e| e.form.is_some()),
         auth_terminal: caps.auth.terminal,
+        frames_only: ext
+            && meta(crate::acp_ext::META_FRAMES).and_then(Value::as_str) == Some("only"),
     }
 }
 
@@ -5774,5 +5818,27 @@ mod stall_tests {
         }
         let replies = out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count();
         assert_eq!(replies, 400);
+    }
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::*;
+
+    fn caps(meta: Value) -> ClientCaps {
+        caps_of_initialize(&json!({
+            "method": "initialize",
+            "params": {"protocolVersion": 1, "clientCapabilities": {"_meta": meta}}
+        }))
+    }
+
+    #[test]
+    fn the_frames_only_key_is_read_from_initialize() {
+        let asked = caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": "only"}));
+        assert!(asked.ext && asked.frames_only, "{asked:?}");
+        assert!(!caps(json!({"hotl.dev/extensions": 1})).frames_only);
+        assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": "all"})).frames_only);
+        assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": true})).frames_only);
+        assert!(!caps(json!({"hotl.dev/frames": "only"})).frames_only);
     }
 }

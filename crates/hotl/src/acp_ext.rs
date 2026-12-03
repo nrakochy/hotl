@@ -14,6 +14,8 @@ pub const EXT_PREFIX: &str = "_hotl/";
 
 pub const META_EXT: &str = "hotl.dev/extensions";
 
+pub const META_FRAMES: &str = "hotl.dev/frames";
+
 pub const META_SOCKET_TOKEN: &str = "hotl.dev/socketToken";
 
 pub fn ext(method: &str) -> String {
@@ -325,6 +327,7 @@ pub fn schema() -> Value {
     let frame = sub::<crate::wire::Frame>(g);
     let meta = json!({
         (META_EXT): [at("initialize params: clientCapabilities._meta", json!({"const": 1}))],
+        (META_FRAMES): [at("initialize params: clientCapabilities._meta (with hotl.dev/extensions)", json!({"const": "only", "description": "Send each event that has a frame as a _hotl/session/update holding the frame alone, not as a standard session/update"}))],
         (META_SOCKET_TOKEN): [at("initialize params: _meta (hotl serve socket only)", json!({"type": "string"}))],
         (crate::acp::META_INIT): [at("initialize result: agentCapabilities._meta", sub::<HotlInit>(g))],
         (crate::acp::META_METHODS): [at("initialize result: agentCapabilities._meta", json!({"type": "array", "items": {"type": "string"}}))],
