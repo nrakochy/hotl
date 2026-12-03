@@ -8,6 +8,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A todo list or presented plan that could not be saved to the session log
+  is no longer shown or used. Before this, the new list replaced the old
+  one in the session, its plan file was written and the screen updated,
+  even though the log never recorded it. Now the old list stays.
 - The reminder "the last two calls failed the same way" now needs the same
   error twice. Before this, the same call failing twice with two different
   errors, for example a missing file and then a permission error, was

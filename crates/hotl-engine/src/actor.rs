@@ -401,6 +401,18 @@ impl Head {
         self.todos = Arc::new(todos);
     }
 
+    fn plan_snapshot(&self) -> (Arc<Vec<Todo>>, Arc<Vec<hotl_types::Decision>>) {
+        (Arc::clone(&self.todos), Arc::clone(&self.decisions))
+    }
+
+    fn restore_plan(
+        &mut self,
+        (todos, decisions): (Arc<Vec<Todo>>, Arc<Vec<hotl_types::Decision>>),
+    ) {
+        self.todos = todos;
+        self.decisions = decisions;
+    }
+
     /// Append decisions, stamping each with the session clock — the model
     /// supplies `what`/`why` and never the time.
     fn append_decisions(&mut self, new: Vec<hotl_types::Decision>, now_ms: u64) {
@@ -1802,10 +1814,11 @@ pub(crate) async fn run(
                 // The same durable path a `todo_write` takes — a presented
                 // plan IS the plan, not a proposal held somewhere else — plus
                 // the event that puts it in front of the human.
+                let previous = head.plan_snapshot();
                 head.set_todos(nodes);
                 let items = (**head.todos()).clone();
                 let decisions = (**head.decisions()).clone();
-                let _ = shared
+                if shared
                     .append(
                         &mut log,
                         &mut pipeline,
@@ -1815,23 +1828,27 @@ pub(crate) async fn run(
                             decisions: decisions.clone(),
                         },
                     )
-                    .await;
-                shared.write_plan_artifact(&crate::plan_state::PlanState {
-                    todos: items.clone(),
-                    decisions,
-                });
-                let _ = events
-                    .send(EngineEvent::TodosChanged {
-                        items: items.clone(),
-                    })
-                    .await;
-                let _ = events
-                    .send(EngineEvent::PlanPresented {
-                        summary,
-                        nodes: items,
-                        path: shared.plan_artifact_path(),
-                    })
-                    .await;
+                    .await
+                {
+                    shared.write_plan_artifact(&crate::plan_state::PlanState {
+                        todos: items.clone(),
+                        decisions,
+                    });
+                    let _ = events
+                        .send(EngineEvent::TodosChanged {
+                            items: items.clone(),
+                        })
+                        .await;
+                    let _ = events
+                        .send(EngineEvent::PlanPresented {
+                            summary,
+                            nodes: items,
+                            path: shared.plan_artifact_path(),
+                        })
+                        .await;
+                } else {
+                    head.restore_plan(previous);
+                }
             }
             SessionCmd::SetTodos {
                 todos: new_todos,
@@ -1841,11 +1858,12 @@ pub(crate) async fn run(
                 // whole list every call, but "why we chose this" is a fact
                 // that happened — a rewrite must not be able to erase one.
                 let now_ms = shared.clock.now_ms();
+                let previous = head.plan_snapshot();
                 head.set_todos(new_todos);
                 head.append_decisions(new_decisions, now_ms);
                 let items = (**head.todos()).clone();
                 let decisions = (**head.decisions()).clone();
-                let _ = shared
+                if shared
                     .append(
                         &mut log,
                         &mut pipeline,
@@ -1855,15 +1873,19 @@ pub(crate) async fn run(
                             decisions: decisions.clone(),
                         },
                     )
-                    .await;
-                // After the durable append, never before: the artifact is a
-                // convenience view of the log, and a file that leads it would
-                // be a second source of truth for the plan.
-                shared.write_plan_artifact(&crate::plan_state::PlanState {
-                    todos: items.clone(),
-                    decisions,
-                });
-                let _ = events.send(EngineEvent::TodosChanged { items }).await;
+                    .await
+                {
+                    // After the durable append, never before: the artifact is a
+                    // convenience view of the log, and a file that leads it would
+                    // be a second source of truth for the plan.
+                    shared.write_plan_artifact(&crate::plan_state::PlanState {
+                        todos: items.clone(),
+                        decisions,
+                    });
+                    let _ = events.send(EngineEvent::TodosChanged { items }).await;
+                } else {
+                    head.restore_plan(previous);
+                }
             }
             SessionCmd::SetGoal(condition) => {
                 // The `SetTodos` append+emit shape. Clearing when no goal is

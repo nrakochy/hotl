@@ -279,3 +279,54 @@ async fn a_resumed_actor_seeds_its_live_todos_from_the_replayed_log() {
         "seeding initial_todos must not append a duplicate durable Todos entry: {logged:?}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_todo_append_leaves_the_old_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+    let old = vec![todo("keep me", TodoStatus::InProgress)];
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: Arc::new(ScriptedProvider::new(Vec::new())),
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "sys".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: None,
+        initial_items: Vec::new(),
+        initial_todos: old.clone(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+
+    handle
+        .set_todos(vec![todo("never saved", TodoStatus::Pending)])
+        .await;
+    handle
+        .present_plan(
+            "plan".into(),
+            vec![todo("never shown", TodoStatus::Pending)],
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), handle.context_breakdown())
+        .await
+        .expect("breakdown timeout");
+
+    while let Ok(ev) = handle.events.try_recv() {
+        assert!(
+            !matches!(
+                ev,
+                EngineEvent::TodosChanged { .. } | EngineEvent::PlanPresented { .. }
+            ),
+            "a list that was not saved was announced: {ev:?}"
+        );
+    }
+    assert_eq!(handle.head().borrow().plan_state().todos, old);
+}
