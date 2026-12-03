@@ -559,7 +559,10 @@ async fn accept_loop(
                         reader = None;
                         switch_client(&mut connection, &slot, Some(None), detached_caps()).await;
                     }
-                    ClientAction::Shutdown => break,
+                    ClientAction::Shutdown => {
+                        connection.writer().drained(crate::acp::CLOSE_GRACE).await;
+                        break;
+                    }
                 }
             }
         }
@@ -1155,6 +1158,41 @@ mod tests {
             .expect("the server exits on stop")
             .unwrap();
         assert!(client.hung_up().await);
+    }
+
+    #[tokio::test]
+    async fn the_stop_reply_is_written_before_the_server_process_ends() {
+        let id = endpoint_id("stop-written");
+        let handle = scripted_session();
+        let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+        let server_id = id.clone();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let listener = bind_run(&server_id).unwrap();
+                bound_tx.send(()).unwrap();
+                serve_on(
+                    listener,
+                    served(&server_id, handle, std::time::Duration::ZERO),
+                    "tok".into(),
+                )
+                .await;
+            });
+        });
+        bound_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the server bound its socket");
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        let stop = client.request("_hotl/session/stop", json!({})).await;
+        assert_eq!(client.reply_to(stop).await["result"]["ok"], true);
+        assert!(client.hung_up().await);
+        tokio::task::spawn_blocking(move || server.join())
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

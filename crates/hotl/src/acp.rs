@@ -161,6 +161,10 @@ impl Writer {
             .await;
     }
 
+    pub(crate) async fn drained(&self, limit: std::time::Duration) {
+        let _ = tokio::time::timeout(limit, self.outbox.flushed()).await;
+    }
+
     fn reinitialized(&self) {
         self.client
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -846,10 +850,13 @@ pub async fn serve(
         }
     };
     connection.close(CLOSE_GRACE).await;
+    if end == ServeEnd::InputClosed {
+        connection.writer.drained(CLOSE_GRACE).await;
+    }
     end
 }
 
-const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 const INPUT_CLOSED: &str = "the other side closed its input";
 
@@ -5667,5 +5674,42 @@ mod stall_tests {
             .unwrap();
         assert_eq!(end, ServeEnd::ClientNotReading);
         drop(lines);
+    }
+
+    #[tokio::test]
+    async fn every_reply_is_written_before_serve_returns_on_end_of_input() {
+        use futures_util::FutureExt;
+        use tokio::io::AsyncReadExt;
+        let mut input = Vec::new();
+        for id in 1..=400 {
+            input.extend_from_slice(
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"nope\"}}\n").as_bytes(),
+            );
+        }
+        let (mut client, server) = tokio::io::duplex(8 * 1024 * 1024);
+        let end = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            serve(
+                std::io::Cursor::new(input),
+                server,
+                factory(),
+                info(),
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("serve ends when its input ends");
+        assert_eq!(end, ServeEnd::InputClosed);
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        while let Some(Ok(n)) = client.read(&mut buf).now_or_never() {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        let replies = out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count();
+        assert_eq!(replies, 400);
     }
 }
