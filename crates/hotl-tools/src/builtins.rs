@@ -2056,7 +2056,7 @@ async fn grep_in(
         }
     };
     let note = filtering && deny_reaches(rules, &TOOLS, root, &rel, target.is_dir());
-    grep_search(pattern, root, &rel, input, cancel, &covered)
+    grep_search(pattern, root, &rel, input, cancel, &covered, note)
         .await
         .map(|outcome| with_deny_note(outcome, note))
 }
@@ -2065,6 +2065,21 @@ struct GrepView<'a> {
     files_only: bool,
     target: &'a Path,
     covered: &'a (dyn Fn(&Path) -> bool + Sync),
+    shown_cap: bool,
+}
+
+const GREP_RAW_CEILING: usize = 64 * 1024 * 1024;
+
+fn cut_at_the_cap(body: &mut String) -> bool {
+    if body.len() < GREP_MAX_OUTPUT {
+        return false;
+    }
+    let end = body.as_bytes()[..GREP_MAX_OUTPUT]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    body.truncate(end);
+    true
 }
 
 fn drop_covered(
@@ -2157,6 +2172,7 @@ async fn grep_search(
     input: &Value,
     cancel: CancellationToken,
     covered: &(dyn Fn(&Path) -> bool + Sync),
+    shown_cap: bool,
 ) -> ToolResult {
     // Fixed argv — the model's pattern is a value, never spliced into a shell.
     let mut args = vec![
@@ -2203,23 +2219,30 @@ async fn grep_search(
     })?;
     hotl_types::debug_log::spawned("grep", child.id(), || "rg".into());
     adopt(&reaper, &child);
-    let captured = crate::capture::run_captured(
-        child,
-        &reaper,
-        crate::capture::CaptureLimits {
-            cap: GREP_MAX_OUTPUT,
-            stop_at_cap: true,
-            deadline: GREP_DEADLINE,
-        },
-        &cancel,
-    )
-    .await;
     let target = root.join(rel);
     let view = GrepView {
         files_only,
         target: &target,
         covered,
+        shown_cap,
     };
+    let enough = |raw: &[u8]| grep_lines(raw, true, &view).len() >= GREP_MAX_OUTPUT;
+    let captured = crate::capture::run_captured_until(
+        child,
+        &reaper,
+        crate::capture::CaptureLimits {
+            cap: if shown_cap {
+                GREP_RAW_CEILING
+            } else {
+                GREP_MAX_OUTPUT
+            },
+            stop_at_cap: true,
+            deadline: GREP_DEADLINE,
+        },
+        shown_cap.then_some(&enough as &crate::capture::Enough<'_>),
+        &cancel,
+    )
+    .await;
     grep_outcome(pattern, &captured, &view)
 }
 
@@ -2229,6 +2252,12 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
         Some(Stop::Cancelled) => return Err(ToolOutcome::err("Search cancelled by the user.")),
         Some(stop) => {
             let mut body = grep_lines(&captured.stdout, true, view);
+            let stop = match (view.shown_cap, cut_at_the_cap(&mut body)) {
+                (false, _) => stop,
+                (true, true) => Stop::CapReached,
+                (true, false) if stop == Stop::CapReached => Stop::Deadline,
+                (true, false) => stop,
+            };
             if body.is_empty() {
                 return Err(ToolOutcome::err(if stop == Stop::CapReached {
                     "Search stopped at 50KB with no matches it can show. Narrow `path` or add a \
@@ -2260,6 +2289,10 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
     let code = status.code();
     if !captured.stdout.is_empty() {
         let mut body = grep_lines(&captured.stdout, false, view);
+        if view.shown_cap && cut_at_the_cap(&mut body) {
+            body.push_str("\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]");
+            return Ok(grep_found(body));
+        }
         if !body.is_empty() {
             if code == Some(2) {
                 body.push_str(&format!(
@@ -3303,6 +3336,7 @@ mod tests {
             &json!({}),
             CancellationToken::new(),
             &|_| false,
+            false,
         ));
         let hit = match hit {
             Ok(o) | Err(o) => o,
@@ -3315,6 +3349,7 @@ mod tests {
             &json!({}),
             CancellationToken::new(),
             &|_| false,
+            false,
         ));
         let miss = match miss {
             Ok(o) | Err(o) => o,
@@ -5543,6 +5578,7 @@ mod tests {
                 &json!({}),
                 CancellationToken::new(),
                 &|_| false,
+                false,
             )
             .await,
         );
@@ -5554,6 +5590,7 @@ mod tests {
                 &json!({}),
                 CancellationToken::new(),
                 &|_| false,
+                false,
             )
             .await,
         );
@@ -5601,6 +5638,7 @@ mod tests {
             files_only: false,
             target: Path::new("."),
             covered: &|p: &Path| p.starts_with("secrets"),
+            shown_cap: false,
         };
         for stop in [Stop::Deadline, Stop::CapReached] {
             let denied = grep_outcome(
@@ -5629,6 +5667,7 @@ mod tests {
             files_only: false,
             target: Path::new("."),
             covered: &|_| false,
+            shown_cap: false,
         };
         let outcome = |c: crate::capture::Captured| match grep_outcome("pat", &c, &view) {
             Ok(o) | Err(o) => o,
@@ -6127,6 +6166,76 @@ mod tests {
 
     fn without(text: &str, pattern: &str) -> String {
         text.replace(pattern, "<pattern>")
+    }
+
+    #[tokio::test]
+    async fn the_output_cap_does_not_tell_whether_a_denied_file_matches() {
+        let target = GREP_MAX_OUTPUT - 10;
+        let mut pad = String::new();
+        let mut raw = 0usize;
+        let mut line = 1usize;
+        loop {
+            let head = format!("d/pad.txt:{line}:");
+            let left = target - raw;
+            let fill = if left > head.len() + 200 {
+                60
+            } else {
+                left - head.len() - 4
+            };
+            let text = format!("PAD{}", "x".repeat(fill));
+            raw += head.len() + text.len() + 1;
+            pad.push_str(&text);
+            pad.push('\n');
+            line += 1;
+            if raw == target {
+                break;
+            }
+        }
+        let (_dir, root) = deny_tree(&[("d/secret.txt", "API_KEY=abc\n"), ("d/pad.txt", &pad)]);
+        let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \"secret.txt\"\n";
+        let mut seen = Vec::new();
+        for pattern in ["^PAD|^API_KEY=[a-m]", "^PAD|^API_KEY=[n-z]"] {
+            let out = grep_under(&root, rule, json!({"pattern": pattern, "path": "d"})).await;
+            assert!(!out.content.contains("abc"), "{}", out.content);
+            seen.push((without(&out.content, pattern), out.is_error));
+        }
+        assert!(
+            !seen[1].0.contains("[stopped"),
+            "the padding must stay under the cap"
+        );
+        assert_eq!(seen[0], seen[1]);
+    }
+
+    #[tokio::test]
+    async fn a_search_a_deny_rule_reaches_still_stops_at_the_output_cap() {
+        let body: String = (0..2000)
+            .map(|i| format!("needle number {i} with some padding to make the line longer\n"))
+            .collect();
+        let files: Vec<(String, String)> = (0..20)
+            .map(|f| (format!("f{f}.txt"), body.clone()))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_dir, root) = deny_tree(&refs);
+        let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
+        let out = grep_under(&root, rule, json!({"pattern": "needle"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        let tail =
+            format!("\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]\n{DENY_NOTE}");
+        assert!(
+            out.content.ends_with(&tail),
+            "{}",
+            &out.content[out.content.len() - 200..]
+        );
+        let body = &out.content[..out.content.len() - tail.len()];
+        assert!(body.len() <= GREP_MAX_OUTPUT);
+        assert!(
+            body.ends_with("make the line longer\n"),
+            "{}",
+            &body[body.len() - 100..]
+        );
     }
 
     #[tokio::test]

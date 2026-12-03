@@ -234,9 +234,19 @@ pub(crate) struct Captured {
 }
 
 pub(crate) async fn run_captured(
+    child: tokio::process::Child,
+    reaper: &Reaper,
+    limits: CaptureLimits,
+    cancel: &CancellationToken,
+) -> Captured {
+    run_captured_until(child, reaper, limits, None, cancel).await
+}
+
+pub(crate) async fn run_captured_until(
     mut child: tokio::process::Child,
     reaper: &Reaper,
     limits: CaptureLimits,
+    enough: Option<&Enough<'_>>,
     cancel: &CancellationToken,
 ) -> Captured {
     let mut stdout = Vec::new();
@@ -245,8 +255,14 @@ pub(crate) async fn run_captured(
     let err_pipe = child.stderr.take();
     let (stop, status) = {
         let work = async {
-            let out = read_pipe(out_pipe, &mut stdout, limits.cap, limits.stop_at_cap);
-            let err = read_pipe(err_pipe, &mut stderr, limits.cap, false);
+            let out = read_pipe(
+                out_pipe,
+                &mut stdout,
+                limits.cap,
+                limits.stop_at_cap,
+                enough,
+            );
+            let err = read_pipe(err_pipe, &mut stderr, limits.cap, false, None);
             tokio::pin!(out, err);
             let cap_reached = tokio::select! {
                 hit = &mut out => {
@@ -359,12 +375,14 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
     buf: &mut Vec<u8>,
     cap: usize,
     stop_at_cap: bool,
+    enough: Option<&Enough<'_>>,
 ) -> bool {
     use tokio::io::AsyncReadExt;
     let Some(mut reader) = reader else {
         return false;
     };
     let mut chunk = [0u8; 8192];
+    let mut next_check = ENOUGH_FIRST_CHECK;
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => return false,
@@ -374,10 +392,22 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
                 if stop_at_cap && buf.len() >= cap {
                     return true;
                 }
+                if let Some(enough) = enough {
+                    if buf.len() >= next_check {
+                        if enough(buf) {
+                            return true;
+                        }
+                        next_check = buf.len().saturating_mul(2);
+                    }
+                }
             }
         }
     }
 }
+
+const ENOUGH_FIRST_CHECK: usize = 64 * 1024;
+
+pub(crate) type Enough<'a> = dyn Fn(&[u8]) -> bool + Sync + 'a;
 
 fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
     std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
