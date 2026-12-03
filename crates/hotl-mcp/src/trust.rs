@@ -84,18 +84,7 @@ fn env_value_is_secret(name: &str) -> bool {
             .iter()
             .any(|p| upper.starts_with(p))
         || upper.ends_with("_OPTIONS");
-    !runs_code
-        && [
-            "TOKEN",
-            "KEY",
-            "SECRET",
-            "PASSWORD",
-            "PASSWD",
-            "AUTH",
-            "CREDENTIAL",
-        ]
-        .iter()
-        .any(|s| upper.contains(s))
+    !runs_code && hotl_types::sanitize::names_a_secret(&upper)
 }
 
 fn launcher_name<'a>(command: &'a str, args: &[String]) -> Option<&'a str> {

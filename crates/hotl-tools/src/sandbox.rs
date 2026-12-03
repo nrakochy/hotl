@@ -1021,22 +1021,8 @@ const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
 
 const PASSED_BY_DEFAULT: &[&str] = &["SSH_AUTH_SOCK"];
 
-/// Same markers as `hotl_store::Masker` — duplicated rather than depended on
-/// (hotl-tools does not link hotl-store). R7 owns consolidating the sanitizer
-/// copies; this list joins that queue.
-const SECRET_NAME_MARKERS: [&str; 7] = [
-    "KEY",
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "CREDENTIAL",
-    "AUTH",
-];
-
 fn looks_secret(name: &str, value: &str) -> bool {
-    let upper = name.to_uppercase();
-    value.len() >= 8 && SECRET_NAME_MARKERS.iter().any(|m| upper.contains(m))
+    value.len() >= 8 && hotl_types::sanitize::names_a_secret(name)
 }
 
 fn secret_looking_names(vars: &[(String, String)], pass_env: &[String]) -> Vec<String> {

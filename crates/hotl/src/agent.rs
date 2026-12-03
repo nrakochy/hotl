@@ -12452,6 +12452,41 @@ mod tests {
         );
     }
 
+    fn production_matches(hit: impl Fn(&std::path::Path, &str) -> bool) -> Vec<String> {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates folder");
+        let mut files = Vec::new();
+        rust_sources(crates, &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
+            "the scan must see this crate's sources"
+        );
+        let mut found = Vec::new();
+        for file in &files {
+            let src = std::fs::read_to_string(file).expect("read source");
+            for (n, line) in production_lines(&src) {
+                let code = line.trim_start();
+                if !code.starts_with("//") && hit(file, code) {
+                    found.push(format!("{}:{n}: {code}", file.display()));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_secret_name_markers_live_in_one_place() {
+        let found = production_matches(|file, code| {
+            code.contains("\"PASSWD\"") && !file.ends_with("hotl-types/src/sanitize.rs")
+        });
+        assert!(
+            found.is_empty(),
+            "a copy of the secret-name marker list; use hotl_types::sanitize::SECRET_NAME_MARKERS:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn a_launch_flag_wins_over_the_environment() {
         assert_eq!(plan_request(true, Some("0".into())).as_deref(), Some("1"));

@@ -105,9 +105,39 @@ fn is_format_char(c: char) -> bool {
         | 0xE0001 | 0xE0020..=0xE007F)
 }
 
+pub const SECRET_NAME_MARKERS: [&str; 7] = [
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+];
+
+pub fn names_a_secret(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    SECRET_NAME_MARKERS.iter().any(|m| upper.contains(m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_name_is_found_in_any_case() {
+        for name in [
+            "GITHUB_TOKEN",
+            "npm_auth",
+            "Db_Passwd",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(names_a_secret(name), "{name}");
+        }
+        for name in ["HOME", "PATH", "EDITOR"] {
+            assert!(!names_a_secret(name), "{name}");
+        }
+    }
 
     #[test]
     fn safe_summary_is_single_line_control_free_and_capped() {

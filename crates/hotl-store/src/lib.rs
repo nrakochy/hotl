@@ -46,15 +46,6 @@ pub struct Masker {
     pairs: Vec<(String, String)>, // (secret value, replacement)
 }
 
-const SECRET_NAME_MARKERS: [&str; 7] = [
-    "KEY",
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "CREDENTIAL",
-    "AUTH",
-];
 const MIN_SECRET_LEN: usize = 8;
 
 const NOT_SECRET_NAMES: [&str; 4] = [
@@ -74,7 +65,7 @@ pub fn is_secret_name(name: &str) -> bool {
     {
         return false;
     }
-    SECRET_NAME_MARKERS.iter().any(|marker| {
+    hotl_types::sanitize::SECRET_NAME_MARKERS.iter().any(|marker| {
         upper
             .match_indices(marker)
             .any(|(at, _)| !inside_harmless_word(&upper, marker, at))
