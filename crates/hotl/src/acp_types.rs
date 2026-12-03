@@ -4,23 +4,7 @@ use serde_json::Value;
 
 pub type Meta = serde_json::Map<String, Value>;
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct ErrorObject {
-    pub code: i64,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-}
-
-impl ErrorObject {
-    pub fn new(code: i64, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            data: None,
-        }
-    }
-}
+pub use hotl_rpc::ErrorObject;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1035,11 +1019,8 @@ pub mod client {
     use serde_json::Value;
 
     use super::{
-        ContentBlock, ErrorObject, Implementation, McpServer, PermissionOptionKind, StopReason,
-        ToolCallStatus,
+        ContentBlock, Implementation, McpServer, PermissionOptionKind, StopReason, ToolCallStatus,
     };
-
-    pub const JSONRPC: &str = "2.0";
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1108,75 +1089,7 @@ pub mod client {
         Value::deserialize(d).map(Some)
     }
 
-    #[derive(Debug, Clone, Serialize)]
-    pub struct Request<'a, P> {
-        pub jsonrpc: &'static str,
-        pub id: u64,
-        pub method: &'a str,
-        pub params: P,
-    }
-
-    impl<'a, P> Request<'a, P> {
-        pub fn new(id: u64, method: &'a str, params: P) -> Self {
-            Self {
-                jsonrpc: JSONRPC,
-                id,
-                method,
-                params,
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    pub struct Notification<'a, P> {
-        pub jsonrpc: &'static str,
-        pub method: &'a str,
-        pub params: P,
-    }
-
-    impl<'a, P> Notification<'a, P> {
-        pub fn new(method: &'a str, params: P) -> Self {
-            Self {
-                jsonrpc: JSONRPC,
-                method,
-                params,
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    pub struct Response<'a, R> {
-        pub jsonrpc: &'static str,
-        pub id: &'a Value,
-        pub result: R,
-    }
-
-    impl<'a, R> Response<'a, R> {
-        pub fn new(id: &'a Value, result: R) -> Self {
-            Self {
-                jsonrpc: JSONRPC,
-                id,
-                result,
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    pub struct ErrorResponse<'a> {
-        pub jsonrpc: &'static str,
-        pub id: &'a Value,
-        pub error: ErrorObject,
-    }
-
-    impl<'a> ErrorResponse<'a> {
-        pub fn new(id: &'a Value, error: ErrorObject) -> Self {
-            Self {
-                jsonrpc: JSONRPC,
-                id,
-                error,
-            }
-        }
-    }
+    pub use hotl_rpc::{ErrorResponse, Notification, Request, Response};
 
     #[derive(Debug, Clone, Default, Deserialize)]
     pub struct Message {
