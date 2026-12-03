@@ -199,8 +199,6 @@ pub enum Excl {
     MustNotExist,
 }
 
-/// Stable identity of an open handle, for the belt-and-braces check that the
-/// handle the guard validated and the path it returns name the same object.
 static FORCE_DESCEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub fn set_force_descend(on: bool) {
@@ -214,6 +212,8 @@ pub(crate) fn force_descend() -> bool {
     })
 }
 
+/// Stable identity of an open handle, for the belt-and-braces check that the
+/// handle the guard validated and the path it returns name the same object.
 pub fn identity_of(file: &File) -> io::Result<NodeId> {
     #[cfg(unix)]
     {

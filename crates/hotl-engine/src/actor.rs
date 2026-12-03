@@ -1166,13 +1166,13 @@ impl SharedDeps {
         None
     }
 
-    /// What the last tool batch was: a verify-class command with no edit
-    /// alongside it. The turn task's half of the phase derivation (0059 T1).
     pub(crate) fn first_bash_ask_note(&self) -> Option<&str> {
         let gaps = self.config.sandbox_gaps.as_deref()?;
         (!self.sandbox_gaps_shown.swap(true, Ordering::Relaxed)).then_some(gaps)
     }
 
+    /// What the last tool batch was: a verify-class command with no edit
+    /// alongside it. The turn task's half of the phase derivation (0059 T1).
     pub(crate) fn note_batch_verified(&self, verified: bool) {
         self.last_batch_verified.store(verified, Ordering::Relaxed);
     }
