@@ -238,6 +238,20 @@ mod enabled {
                  exists nowhere in the file. Include a real token in `old_string`."
             ))
         })?;
+        let new = drop_invented_edges(&m, start, end, old, new);
+        if lang == Lang::Python
+            && new.starts_with([' ', '\t'])
+            && content[..src_start]
+                .rsplit('\n')
+                .next()
+                .is_some_and(|before| before.trim().is_empty())
+        {
+            return Err(ToolOutcome::err(format!(
+                "`new_string` would change the indentation of a python line, which the minified \
+                 view cannot place. Use a plain edit (omit `minified`) for this change to \
+                 `{path}`."
+            )));
+        }
         let updated = format!("{}{new}{}", &content[..src_start], &content[src_end..]);
         // Guard 2: prove the result before writing it. `minify` refused a file
         // that did not parse upstream, so "was clean, is not" is the only
@@ -276,6 +290,24 @@ mod enabled {
                 cfg.line_numbers,
             ),
         })
+    }
+
+    fn drop_invented_edges<'a>(
+        m: &hotl_minify::Minified,
+        start: usize,
+        end: usize,
+        old: &str,
+        new: &'a str,
+    ) -> &'a str {
+        let (lead, trail) = m.invented_edges(start, end);
+        let mut new = new;
+        if let Some(prefix) = old.get(..lead) {
+            new = new.strip_prefix(prefix).unwrap_or(new);
+        }
+        if let Some(suffix) = old.get(old.len().saturating_sub(trail)..) {
+            new = new.strip_suffix(suffix).unwrap_or(new);
+        }
+        new
     }
 
     /// The one match level: exact, exactly once. Error wordings mirror the plain
@@ -792,6 +824,74 @@ mod enabled {
                 std::fs::read_to_string(root.join("src/m.py")).unwrap(),
                 "def f(a):\n    return a\n",
                 "refused before any IO"
+            );
+        }
+
+        const K_PY: &str = "def f(a):\n    if a:\n        x = 1\n    y = 2\n    return y\n";
+
+        async fn edit_one(root: &Path, rel: &str, old: &str, new: &str) -> ToolResult {
+            edit_minified_in(
+                root,
+                &[],
+                &json!({
+                    "path": rel, "minified": true,
+                    "old_string": old, "new_string": new
+                }),
+                &on(),
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn a_python_line_replaced_with_its_view_indent_keeps_the_file_s_indent() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/k.py", K_PY);
+            edit_one(&root, "src/k.py", " y=2", " y=3").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/k.py")).unwrap(),
+                K_PY.replace("    y = 2\n", "    y=3\n")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_python_line_two_levels_deep_stays_in_its_block() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "def f(a, b):\n  z = 0\n  if a:\n    x = 1\n    if b:\n      y = 1\n    z = 2\n  return z\n";
+            write(&root, "src/l.py", src);
+            edit_one(&root, "src/l.py", "  z=2", "  z=3").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/l.py")).unwrap(),
+                src.replace("    z = 2\n", "    z=3\n")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_python_edit_that_adds_indentation_is_refused_and_the_file_is_untouched() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/k.py", K_PY);
+            let err = edit_one(&root, "src/k.py", "y=2", " y=3")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.content,
+                "`new_string` would change the indentation of a python line, which the minified \
+                 view cannot place. Use a plain edit (omit `minified`) for this change to \
+                 `src/k.py`."
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/k.py")).unwrap(),
+                K_PY
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rust_edit_that_starts_on_an_invented_space_adds_no_space() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/r.rs", "fn f() -> u32 { let a = 1; a }\n");
+            edit_one(&root, "src/r.rs", " a=1", " a=2").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/r.rs")).unwrap(),
+                "fn f() -> u32 { let a=2; a }\n"
             );
         }
 

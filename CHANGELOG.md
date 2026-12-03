@@ -544,6 +544,14 @@ semver promise of their own.
   characters, regular expressions and template strings are now shown exactly
   as they are in the file. Code inside a template string or an f-string is
   shown as it is too, not minified.
+- A minified edit no longer writes the view's made-up spacing into the file.
+  In Python, an edit that copied a line with its one-space view indent added
+  that space on top of the file's own indent, which broke the file or moved
+  the line into the block above it. Now spacing the view made up at the start
+  or end of `old_string` is left out of `new_string` when both have it, and a
+  Python edit whose `new_string` would change a line's indentation is refused
+  with nothing written. The same applies in every language, so `let a=2`
+  copied from the view no longer becomes `let  a=2`.
 
 ### Changed
 
@@ -608,8 +616,7 @@ semver promise of their own.
   longer claims a percentage. The configuration page now gives savings
   measured with three named tokenizers (none of them one a current Claude
   model uses) and lists the known problems that let a minified edit change
-  a file unasked: Python indentation, and hidden comments deleted when
-  `keep_comments = false`.
+  a file unasked: hidden comments deleted when `keep_comments = false`.
 - The reminder about repeated edits to one file now counts failed edits only,
   and fires at three. It no longer fires on a run of successful edits, which
   is ordinary work in a long headless turn.

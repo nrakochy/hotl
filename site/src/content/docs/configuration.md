@@ -571,12 +571,9 @@ as they are in the file. Code written inside a template string or an f-string
 
 #### Known problems
 
-Read these before you turn it on. Each one lets a minified edit change a file in
-a way nobody asked for, and the edit still reports success.
+Read this before you turn it on. It lets a minified edit change a file in a way
+nobody asked for, and the edit still reports success.
 
-- **Python indentation.** When `old_string` starts with the view's one-space
-  indent, the file keeps its own indent and the spaces in `new_string` are added
-  on top, so the new line ends up indented too far.
 - **Comments deleted with `keep_comments = false`.** The view leaves comments
   out, but the bytes an edit replaces still include them. An edit across a
   hidden comment deletes it without a word.
@@ -625,10 +622,15 @@ the extension, a file that does not parse, a view that failed its own check,
 **Editing through the view.** Text copied from a minified read will not match a
 plain `edit`, because the whitespace differs. Pass `minified: true` to `edit` as
 well: `old_string` is matched in the view, the match is mapped back to a byte
-range in the file, and only that range is replaced with `new_string` as written.
-Matching is exact and must be unique in the view. Two refusals to expect: a
-`new_string` with a line break in a Python file, and any edit that would leave
-the file no longer parsing, checked before anything is written.
+range in the file, and only that range is replaced with `new_string`. Spacing
+the view made up is not copied into the file: when `old_string` and
+`new_string` both start (or both end) with the same made-up spacing, such as a
+Python line's one-space indent or the space after `let`, that spacing is left
+out of what is written, and the file keeps its own. Matching is exact and must
+be unique in the view. Three refusals to expect: a `new_string` with a line
+break in a Python file, a `new_string` that would change a Python line's
+indentation, and any edit that would leave the file no longer parsing, checked
+before anything is written.
 
 **Build footprint.** The tree-sitter grammars compile C. They sit behind a
 default-on `minify` cargo feature, so `cargo install hotl --no-default-features`
