@@ -1351,8 +1351,17 @@ async fn scaffold(
     // enforced AND any configured egress restriction kernel-backed (a policy
     // the kernel can't enforce drops bash rules back to asks, mirroring the
     // UNSANDBOXED carve-out).
-    let sandbox_enforced = matches!(sandbox_status, sandbox::SandboxStatus::Enforced(_))
-        && hotl_tools::net::auto_allow_permitted(&sandbox_status);
+    let daemon_socket = matches!(sandbox_status, sandbox::SandboxStatus::Enforced(_))
+        .then(sandbox::reachable_daemon_socket)
+        .flatten();
+    if let Some(socket) = daemon_socket {
+        warnings.push(daemon_socket_warning(socket));
+    }
+    let sandbox_enforced = bash_may_auto_approve(
+        &sandbox_status,
+        hotl_tools::net::auto_allow_permitted(&sandbox_status),
+        daemon_socket,
+    );
     warnings.extend(
         config_warnings
             .into_iter()
@@ -1658,6 +1667,25 @@ fn container_sandbox_warnings(
     out
 }
 
+fn bash_may_auto_approve(
+    status: &sandbox::SandboxStatus,
+    egress_backed: bool,
+    daemon_socket: Option<&std::path::Path>,
+) -> bool {
+    matches!(status, sandbox::SandboxStatus::Enforced(_))
+        && egress_backed
+        && daemon_socket.is_none()
+}
+
+fn daemon_socket_warning(socket: &std::path::Path) -> String {
+    format!(
+        "WARNING — {} is open to this user and the Linux sandbox cannot block it; a shell \
+         command could use it to act as root. Shell commands will ask first. Leave the \
+         socket's group, or set HOTL_UNIX_SOCKETS=open to accept this.",
+        socket.display()
+    )
+}
+
 fn unsandboxed(status: &sandbox::SandboxStatus) -> bool {
     matches!(
         status,
@@ -1681,8 +1709,9 @@ fn headless_sandbox_warning(status: &sandbox::SandboxStatus) -> Vec<String> {
 pub(crate) fn headless_bash_denial(
     summary: &str,
     status: &sandbox::SandboxStatus,
+    daemon_reachable: bool,
 ) -> Option<String> {
-    (summary.starts_with("bash") && unsandboxed(status)).then(|| {
+    (summary.starts_with("bash") && (unsandboxed(status) || daemon_reachable)).then(|| {
         "shell commands are unavailable in this run: there is no kernel sandbox on this host \
          and nobody to approve them. Do not retry bash. Use the file tools, or stop and say \
          what you need."
@@ -4478,7 +4507,11 @@ impl Surface {
 
     fn deny_ask(&mut self, call_id: &str, summary: &str) -> Option<String> {
         self.last_denied = Some((call_id.to_string(), summary.to_string()));
-        let message = headless_bash_denial(summary, &(self.probe)());
+        let message = headless_bash_denial(
+            summary,
+            &(self.probe)(),
+            sandbox::reachable_daemon_socket().is_some(),
+        );
         if message.is_none() && !self.denial_hinted {
             self.denial_hinted = true;
             eprintln!("{FIRST_DENIAL_HINT}");
@@ -11892,17 +11925,74 @@ mod tests {
         for status in [&off, &missing] {
             let warning = headless_sandbox_warning(status).join(" ");
             assert!(warning.contains("container-sandbox"), "{warning}");
-            let denial = headless_bash_denial("bash [UNSANDBOXED]: ls", status).expect("explains");
+            let denial =
+                headless_bash_denial("bash [UNSANDBOXED]: ls", status, false).expect("explains");
             assert!(denial.contains("Do not retry bash"), "{denial}");
-            assert!(headless_bash_denial("write: /etc/x", status).is_none());
+            assert!(headless_bash_denial("write: /etc/x", status, false).is_none());
         }
         for status in [
             sandbox::SandboxStatus::Enforced("landlock"),
             sandbox::SandboxStatus::ContainerSandbox,
         ] {
             assert!(headless_sandbox_warning(&status).is_empty());
-            assert!(headless_bash_denial("bash: ls", &status).is_none());
+            assert!(headless_bash_denial("bash: ls", &status, false).is_none());
         }
+    }
+
+    #[test]
+    fn bash_is_not_auto_approved_on_linux_while_a_daemon_socket_is_reachable() {
+        let landlock = sandbox::SandboxStatus::Enforced("landlock");
+        let socket = std::path::Path::new("/var/run/docker.sock");
+        assert!(bash_may_auto_approve(&landlock, true, None));
+        assert!(!bash_may_auto_approve(&landlock, true, Some(socket)));
+        let enforced = bash_may_auto_approve(&landlock, true, Some(socket));
+        let facts = hotl_tools::rules::CallFacts {
+            sandbox_enforced: enforced,
+            container_sandbox: false,
+            protected: None,
+            read_only: false,
+            edits_files: false,
+        };
+        let ls = serde_json::json!({"command": "ls"});
+        let allow_ls =
+            hotl_tools::rules::Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"ls\"\n")
+                .unwrap();
+        for mode in [
+            hotl_tools::rules::PermissionMode::Ask,
+            hotl_tools::rules::PermissionMode::Bypass,
+        ] {
+            let verdict = allow_ls.evaluate(mode, false, "bash", &ls, facts);
+            assert!(
+                matches!(verdict, hotl_tools::rules::Verdict::Ask),
+                "{mode:?}: {verdict:?}"
+            );
+            let confined = hotl_tools::rules::CallFacts {
+                sandbox_enforced: true,
+                ..facts
+            };
+            let verdict = allow_ls.evaluate(mode, false, "bash", &ls, confined);
+            assert!(
+                matches!(verdict, hotl_tools::rules::Verdict::Auto { .. }),
+                "{mode:?}: {verdict:?}"
+            );
+        }
+        let summary = "bash [sandboxed:landlock unix:daemon-reachable]: ls";
+        let denial = headless_bash_denial(summary, &landlock, true).expect("refused");
+        assert!(denial.contains("Do not retry bash"), "{denial}");
+        assert!(headless_bash_denial("bash [sandboxed:landlock]: ls", &landlock, false).is_none());
+    }
+
+    #[test]
+    fn the_daemon_socket_warning_names_the_socket_and_the_way_out() {
+        let warning =
+            daemon_socket_warning(std::path::Path::new("/run/user/1000/podman/podman.sock"));
+        assert_eq!(
+            warning,
+            "WARNING — /run/user/1000/podman/podman.sock is open to this user and the Linux \
+             sandbox cannot block it; a shell command could use it to act as root. Shell \
+             commands will ask first. Leave the socket's group, or set HOTL_UNIX_SOCKETS=open \
+             to accept this."
+        );
     }
 
     #[test]

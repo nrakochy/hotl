@@ -84,6 +84,74 @@ pub fn container_daemon_socket(exists: impl Fn(&std::path::Path) -> bool) -> Opt
         .find(|p| exists(std::path::Path::new(p)))
 }
 
+pub fn daemon_socket_paths(
+    xdg_runtime_dir: Option<&str>,
+    docker_host: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = CONTAINER_DAEMON_SOCKETS.iter().map(PathBuf::from).collect();
+    if let Some(dir) = xdg_runtime_dir.filter(|d| !d.is_empty()) {
+        let dir = std::path::Path::new(dir);
+        out.push(dir.join("podman/podman.sock"));
+        out.push(dir.join("docker.sock"));
+    }
+    if let Some(path) = docker_host
+        .and_then(|h| h.strip_prefix("unix://"))
+        .filter(|p| !p.is_empty())
+    {
+        out.push(PathBuf::from(path));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+fn exposed_socket(
+    unix: UnixSockets,
+    sockets: &[PathBuf],
+    can_open: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    if unix != UnixSockets::DenyDaemons {
+        return None;
+    }
+    sockets.iter().find(|p| can_open(p)).cloned()
+}
+
+pub fn daemon_socket_exposed(can_open: impl Fn(&std::path::Path) -> bool) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    let docker_host = std::env::var("DOCKER_HOST").ok();
+    exposed_socket(
+        unix_socket_policy(),
+        &daemon_socket_paths(xdg.as_deref(), docker_host.as_deref()),
+        can_open,
+    )
+}
+
+pub fn can_open_for_writing(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+pub fn reachable_daemon_socket() -> Option<&'static std::path::Path> {
+    static SOCKET: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    SOCKET
+        .get_or_init(|| daemon_socket_exposed(can_open_for_writing))
+        .as_deref()
+}
+
 /// Whether the container/orchestrator daemon socket class is reachable from a
 /// confined command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,9 +198,13 @@ pub enum Reads {
 impl SandboxStatus {
     pub fn label(&self) -> String {
         match self {
-            SandboxStatus::Enforced(m) => {
-                label_with(m, unix_socket_policy(), automation_policy(), read_posture())
-            }
+            SandboxStatus::Enforced(m) => label_with(
+                m,
+                unix_socket_policy(),
+                reachable_daemon_socket().is_some(),
+                automation_policy(),
+                read_posture(),
+            ),
             SandboxStatus::Unavailable(_) => "UNSANDBOXED".to_string(),
             SandboxStatus::Disabled => disabled_label(disabled_by_config()).to_string(),
             SandboxStatus::ContainerSandbox => CONTAINER_SANDBOX_VALUE.to_string(),
@@ -171,10 +243,18 @@ fn read_posture() -> Reads {
 /// Pure renderer. Silence is the hardened default; a marker appears only
 /// where the operator opted *out* of a denial — the same convention
 /// `net::label_suffix` uses (no marker under the default Open egress).
-fn label_with(mechanism: &str, unix: UnixSockets, automation: Automation, reads: Reads) -> String {
+fn label_with(
+    mechanism: &str,
+    unix: UnixSockets,
+    daemon_reachable: bool,
+    automation: Automation,
+    reads: Reads,
+) -> String {
     let mut out = format!("sandboxed:{mechanism}");
     if matches!(unix, UnixSockets::Open) {
         out.push_str(" unix:open");
+    } else if daemon_reachable {
+        out.push_str(" unix:daemon-reachable");
     }
     if matches!(automation, Automation::Allow) {
         out.push_str(" automation:allow");
@@ -1657,6 +1737,79 @@ mod env_tests {
     }
 
     #[test]
+    fn the_socket_list_covers_rootless_podman_and_docker_host() {
+        let list = daemon_socket_paths(Some("/run/user/1000"), Some("unix:///srv/d/docker.sock"));
+        for want in [
+            "/run/user/1000/podman/podman.sock",
+            "/run/user/1000/docker.sock",
+            "/var/run/docker.sock",
+            "/srv/d/docker.sock",
+        ] {
+            assert!(
+                list.contains(&PathBuf::from(want)),
+                "{want} missing: {list:?}"
+            );
+        }
+        let plain = daemon_socket_paths(None, Some("tcp://127.0.0.1:2375"));
+        assert!(plain.contains(&PathBuf::from("/var/run/docker.sock")));
+        assert!(!plain.iter().any(|p| p.starts_with("/run/user")));
+        assert!(!plain.iter().any(|p| p.to_string_lossy().contains("2375")));
+    }
+
+    #[test]
+    fn linux_label_marks_a_reachable_daemon_socket() {
+        let sockets = daemon_socket_paths(Some("/run/user/1000"), None);
+        let rootless = std::path::Path::new("/run/user/1000/podman/podman.sock");
+        assert_eq!(
+            exposed_socket(UnixSockets::DenyDaemons, &sockets, |p| p == rootless),
+            Some(rootless.to_path_buf())
+        );
+        assert_eq!(
+            exposed_socket(UnixSockets::DenyDaemons, &sockets, |_| false),
+            None
+        );
+        assert_eq!(
+            label_with(
+                "landlock",
+                UnixSockets::DenyDaemons,
+                true,
+                Automation::Deny,
+                Reads::Carved
+            ),
+            "sandboxed:landlock unix:daemon-reachable"
+        );
+        assert_eq!(
+            label_with(
+                "landlock",
+                UnixSockets::DenyDaemons,
+                false,
+                Automation::Deny,
+                Reads::Carved
+            ),
+            "sandboxed:landlock"
+        );
+        if !cfg!(target_os = "linux") {
+            assert_eq!(daemon_socket_exposed(|_| true), None);
+        }
+    }
+
+    #[test]
+    fn a_reachable_daemon_socket_is_not_exposed_once_the_owner_opted_in() {
+        let sockets = daemon_socket_paths(None, None);
+        assert_eq!(exposed_socket(UnixSockets::Open, &sockets, |_| true), None);
+        assert_eq!(
+            label_with(
+                "landlock",
+                UnixSockets::Open,
+                true,
+                Automation::Deny,
+                Reads::Carved
+            ),
+            "sandboxed:landlock unix:open"
+        );
+    }
+
+    #[test]
     fn proxy_state_injects_proxy_env_and_off_does_not() {
         // Env injection is OS-independent (it rides the Command itself).
         let status = SandboxStatus::Unavailable("test".into());
@@ -2403,6 +2556,7 @@ mod tests {
             label_with(
                 "seatbelt",
                 UnixSockets::Open,
+                false,
                 Automation::Allow,
                 Reads::Open
             ),
@@ -2414,6 +2568,7 @@ mod tests {
             label_with(
                 "seatbelt",
                 UnixSockets::DenyDaemons,
+                false,
                 Automation::Deny,
                 Reads::Carved
             ),

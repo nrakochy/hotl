@@ -1037,6 +1037,18 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- Linux: when you can open a Docker or podman socket, shell commands now ask
+  first in every mode, `bypass` included, and a headless run refuses them.
+  The Linux sandbox cannot block these sockets, and a command that reaches one
+  can start a container that changes any file on the machine. hotl prints a
+  warning at start naming the socket, every ask says `unix:daemon-reachable`,
+  and `hotl doctor` shows a `container socket:` row. Leave the socket's group,
+  or set `HOTL_UNIX_SOCKETS=open` to accept the risk and get the old
+  behaviour back. The sockets checked now include rootless podman and Docker
+  under `$XDG_RUNTIME_DIR` and a `unix://` path in `DOCKER_HOST`. Before this,
+  the label said `sandboxed:landlock` with no mark and `bash` kept
+  auto-approving.
+
 - hotl's own git calls no longer run programs the repo's own config names.
   At start-up, for the plan-mode check, for `remote get-url` and for every
   step of a sub-agent's worktree, hotl turns off the repo's hooks, fsmonitor,

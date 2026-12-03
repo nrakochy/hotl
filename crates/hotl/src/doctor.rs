@@ -464,6 +464,9 @@ fn sandbox_check(
         sandbox::disabled_by_config(),
         &extra_note,
     ));
+    if cfg!(target_os = "linux") {
+        checks.push(daemon_socket_row(sandbox::reachable_daemon_socket()));
+    }
     // The probe tests the read carve in the same spawn; a host that cannot
     // enforce it keeps its `bash` allow-rules and says so instead (plan 0022
     // decision 5).
@@ -486,6 +489,16 @@ fn sandbox_check(
         )));
     }
     checks
+}
+
+fn daemon_socket_row(socket: Option<&Path>) -> Check {
+    match socket {
+        Some(path) => warn(format!(
+            "container socket: {} reachable (not blocked on Linux)",
+            path.display()
+        )),
+        None => ok("container socket: none found".into()),
+    }
 }
 
 fn sandbox_row(status: sandbox::SandboxStatus, by_config: bool, extra_note: &str) -> Check {
@@ -1205,6 +1218,19 @@ mod tests {
             row.line,
             "sandbox: disabled via HOTL_SANDBOX=off — every exec is individually gated"
         );
+    }
+
+    #[test]
+    fn the_container_socket_row_names_a_reachable_socket() {
+        let row = daemon_socket_row(Some(std::path::Path::new("/var/run/docker.sock")));
+        assert!(matches!(row.status, Status::Warn));
+        assert_eq!(
+            row.line,
+            "container socket: /var/run/docker.sock reachable (not blocked on Linux)"
+        );
+        let row = daemon_socket_row(None);
+        assert!(matches!(row.status, Status::Ok));
+        assert_eq!(row.line, "container socket: none found");
     }
 
     fn lines(checks: &[Check]) -> String {
