@@ -251,15 +251,28 @@ impl WriteTarget {
         root: &std::path::Path,
         path: &str,
     ) -> Result<std::fs::File, ToolOutcome> {
+        self.open_with(root, path, &sandbox::read_deny().always)
+    }
+
+    fn open_with(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+        always: &[std::path::PathBuf],
+    ) -> Result<std::fs::File, ToolOutcome> {
         let beneath = |root: &std::path::Path, rel: &std::path::Path| {
             fsguard::open_beneath(root, rel).map_err(|e| ToolOutcome::err(e.prompt("edit", path)))
         };
-        match self {
+        let file = match self {
             WriteTarget::Workspace(rel) => beneath(root, rel),
             WriteTarget::Extra(eroot, rel) => beneath(eroot, rel),
             WriteTarget::OutsideApproved => {
                 std::fs::File::open(path).map_err(|e| not_read(path, e))
             }
+        }?;
+        match opened_file_own_dir_reason(&file, root, path, always, OWN_FOLDER_WALK_CAP) {
+            Some(why) => Err(ToolOutcome::err(why)),
+            None => Ok(file),
         }
     }
 
@@ -1266,6 +1279,18 @@ fn before_beneath(
         return crate::Before::Unshown;
     }
     match fsguard::open_beneath(root, rel) {
+        Ok(file)
+            if opened_file_own_dir_reason(
+                &file,
+                root,
+                &rel.to_string_lossy(),
+                &deny.always,
+                OWN_FOLDER_WALK_CAP,
+            )
+            .is_some() =>
+        {
+            crate::Before::Unshown
+        }
         Ok(file) => before_of(file),
         Err(fsguard::GuardError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             crate::Before::Absent
@@ -1281,6 +1306,18 @@ fn before_plain(path: &std::path::Path, deny: &sandbox::ReadDeny) -> crate::Befo
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::Before::Absent,
         Ok(meta) if meta.is_file() => match std::fs::File::open(path) {
+            Ok(file)
+                if opened_file_own_dir_reason(
+                    &file,
+                    std::path::Path::new("/"),
+                    &path.to_string_lossy(),
+                    &deny.always,
+                    OWN_FOLDER_WALK_CAP,
+                )
+                .is_some() =>
+            {
+                crate::Before::Unshown
+            }
             Ok(file) => before_of(file),
             Err(_) => crate::Before::Unshown,
         },
@@ -3704,6 +3741,21 @@ mod tests {
         }
         let plain = open_for_read_with(&root, "src/lib.rs", &always, open_by_placement);
         assert!(plain.is_ok(), "an ordinary file must still open");
+    }
+
+    #[test]
+    fn edit_refuses_a_hard_link_to_a_file_in_hotls_own_folder() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let (own, token) = own_folder_with_token(&home);
+        let always = vec![own];
+        std::fs::hard_link(&token, root.join("notes.txt")).unwrap();
+        let target = WriteTarget::Workspace(std::path::PathBuf::from("notes.txt"));
+        refused_as_own_folder(target.open_with(&root, "notes.txt", &always), "notes.txt");
+        let plain = WriteTarget::Workspace(std::path::PathBuf::from("src/lib.rs"));
+        assert!(
+            plain.open_with(&root, "src/lib.rs", &always).is_ok(),
+            "an ordinary file must still open"
+        );
     }
 
     #[cfg(unix)]

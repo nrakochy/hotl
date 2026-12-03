@@ -1088,10 +1088,12 @@ semver promise of their own.
   ⚑ notice a protected write gets. The command is not stopped. Background
   jobs are not checked.
 
-- The `read` tool can no longer reach hotl's own folders through a hard
-  link. Before this, a second name for the session token made anywhere,
-  inside the working folder or outside it, was read, because the check
-  looked only at the name. Now `read` opens the file first, checks where
+- The `read` and `edit` tools can no longer reach hotl's own folders through
+  a hard link. Before this, a second name for the session token made
+  anywhere, inside the working folder or outside it, was read, because the
+  check looked only at the name. Now `read`, and `edit` when it reads the file
+  it is about to change (and for the preview in its ask), open the file
+  first, check where
   the opened file really is, and when the file has more than one name,
   looks for another name inside hotl's own folders and refuses on a match,
   and also when a folder in there or the file's own details cannot be read.
