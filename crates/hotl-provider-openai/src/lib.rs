@@ -510,9 +510,22 @@ struct Assembler {
     reasoning: String,
     reasoning_field: Option<&'static str>,
     reasoning_open: bool,
+    cut_off_reported: std::collections::HashSet<usize>,
 }
 
 impl Assembler {
+    fn report_cut_off_tools(&mut self, out: &mut Vec<StreamEvent>) {
+        for (idx, (id, _, args)) in self.tools.iter().enumerate() {
+            if self.cut_off_reported.contains(&idx) || args.trim().is_empty() {
+                continue;
+            }
+            if hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off) {
+                self.cut_off_reported.insert(idx);
+                out.push(StreamEvent::ToolInputCutOff { id: id.clone() });
+            }
+        }
+    }
+
     fn close_reasoning(&mut self, out: &mut Vec<StreamEvent>) {
         if self.reasoning_open {
             self.reasoning_open = false;
@@ -640,6 +653,7 @@ impl SseAssembler for Assembler {
             // `every_block_start_has_a_matching_block_end`.
             self.close_reasoning(&mut out);
             if !self.got_final {
+                self.report_cut_off_tools(&mut out);
                 if self.text_started {
                     out.push(StreamEvent::BlockEnd { index: 0 });
                 }
@@ -669,14 +683,21 @@ impl SseAssembler for Assembler {
         if !self.text.is_empty() {
             blocks.push(json!({"type": "text", "text": self.text}));
         }
-        for (id, name, args) in &self.tools {
+        for (idx, (id, name, args)) in self.tools.iter().enumerate() {
             let input: Value = if args.trim().is_empty() {
                 json!({})
             } else {
                 // Arg healing (M3a): conservative repair before giving up.
-                hotl_provider::repair::parse_or_repair(args).ok_or_else(|| {
+                let parsed = hotl_provider::repair::parse_args(args).ok_or_else(|| {
                     ProviderError::Parse(format!("tool arguments for `{name}` didn't parse"))
-                })?
+                })?;
+                if parsed.cut_off && !self.cut_off_reported.contains(&idx) {
+                    return Err(ProviderError::Parse(format!(
+                        "tool arguments for `{name}` kept arriving after the stream said it \
+                         was finished, and they are cut off"
+                    )));
+                }
+                parsed.value
             };
             blocks.push(json!({"type": "tool_use", "id": id, "name": name, "input": input}));
         }
@@ -2291,6 +2312,45 @@ mod tests {
         assert_eq!(blocks[0], thought("plan A", "reasoning"));
         assert_eq!(blocks[1]["text"], "ok");
         assert_eq!(blocks[2]["type"], "tool_use");
+    }
+
+    #[test]
+    fn a_cut_off_tool_call_is_reported_before_completed() {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for line in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\": \"a.rs\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"write","arguments":"{\"path\": \"b.rs\", \"content\": \"fn ma"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        ] {
+            events.extend(a.handle(line).unwrap());
+        }
+        let cut: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputCutOff { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cut, vec!["c2"]);
+        let StreamEvent::Completed { stop, blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        assert_eq!(stop, StopReason::MaxTokens);
+        assert_eq!(blocks[1]["input"]["content"], "fn ma");
+    }
+
+    #[test]
+    fn arguments_cut_off_after_the_finish_reason_are_a_parse_error() {
+        let mut a = Assembler::default();
+        for line in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\": "}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.rs"}}]}}]}"#,
+        ] {
+            a.handle(line).unwrap();
+        }
+        assert!(matches!(a.finish(), Err(ProviderError::Parse(_))));
     }
 
     #[test]

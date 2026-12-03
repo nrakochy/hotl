@@ -47,14 +47,15 @@ impl SseAssembler for Assembler {
             }
             "content_block_start" => Ok(vec![self.on_block_start(&v)?]),
             "content_block_delta" => self.on_block_delta(&v),
-            "content_block_stop" => self.on_block_stop(&v).map(|ev| vec![ev]),
+            "content_block_stop" => self.on_block_stop(&v),
             "message_delta" => {
                 self.on_message_delta(&v);
                 Ok(vec![])
             }
             "message_stop" => {
+                let cut = self.seal_unfinished_tool_inputs()?;
                 self.seal();
-                Ok(vec![])
+                Ok(cut)
             }
             "error" => {
                 let msg = v
@@ -150,24 +151,59 @@ impl Assembler {
     }
 
     /// Seal accumulated tool input into the block's `input`.
-    fn on_block_stop(&mut self, v: &Value) -> Result<StreamEvent, ProviderError> {
+    fn on_block_stop(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
         let index = index_of(v)?;
+        let mut out = Vec::new();
         if let Some(partial) = self.partial_json.remove(&index) {
-            if !partial.trim().is_empty() {
-                // Arg healing (M3a): conservative repair before giving up.
-                let input = hotl_provider::repair::parse_or_repair(&partial).ok_or_else(|| {
-                    ProviderError::Parse(format!("tool input didn't parse at block {index}"))
-                })?;
-                let block = self.blocks.get_mut(index).ok_or_else(|| {
-                    ProviderError::Parse(format!(
-                        "tool input for block {index} arrived with no content_block_start; \
-                         the stream is malformed"
-                    ))
-                })?;
-                block["input"] = input;
+            if let Some(id) = self.seal_tool_input(index, &partial, false)? {
+                out.push(StreamEvent::ToolInputCutOff { id });
             }
         }
-        Ok(StreamEvent::BlockEnd { index })
+        out.push(StreamEvent::BlockEnd { index });
+        Ok(out)
+    }
+
+    fn seal_tool_input(
+        &mut self,
+        index: usize,
+        partial: &str,
+        unfinished: bool,
+    ) -> Result<Option<String>, ProviderError> {
+        if partial.trim().is_empty() {
+            return Ok(None);
+        }
+        let parsed = hotl_provider::repair::parse_args(partial).ok_or_else(|| {
+            ProviderError::Parse(format!("tool input didn't parse at block {index}"))
+        })?;
+        let block = self.blocks.get_mut(index).ok_or_else(|| {
+            ProviderError::Parse(format!(
+                "tool input for block {index} arrived with no content_block_start; \
+                 the stream is malformed"
+            ))
+        })?;
+        block["input"] = parsed.value;
+        if !(parsed.cut_off || unfinished) {
+            return Ok(None);
+        }
+        Ok(Some(
+            block
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    fn seal_unfinished_tool_inputs(&mut self) -> Result<Vec<StreamEvent>, ProviderError> {
+        let mut pending: Vec<(usize, String)> = self.partial_json.drain().collect();
+        pending.sort_by_key(|(index, _)| *index);
+        let mut out = Vec::new();
+        for (index, partial) in pending {
+            if let Some(id) = self.seal_tool_input(index, &partial, true)? {
+                out.push(StreamEvent::ToolInputCutOff { id });
+            }
+        }
+        Ok(out)
     }
 
     fn on_message_delta(&mut self, v: &Value) {
@@ -286,9 +322,6 @@ mod tests {
     fn an_opened_tool_block_still_seals_its_healed_input() {
         let mut a = Assembler::default();
         a.handle(r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}"#).unwrap();
-        // Cut mid-string, the shape `repair::parse_or_repair` heals (a comma
-        // left dangling at the cut point is a separate, still-unhealed case —
-        // see this plan's decision log).
         a.handle(r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\": \"a.rs"}}"#).unwrap();
         a.handle(r#"{"type":"content_block_stop","index":0}"#)
             .unwrap();
@@ -297,6 +330,73 @@ mod tests {
             panic!("wrong terminal event")
         };
         assert_eq!(blocks[0]["input"]["path"], "a.rs", "repair must still land");
+    }
+
+    fn run_events(lines: &[&str]) -> (Vec<StreamEvent>, StreamEvent) {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for line in lines {
+            events.extend(a.handle(line).unwrap());
+        }
+        (events, a.finish().unwrap())
+    }
+
+    #[test]
+    fn a_cut_off_tool_call_is_reported_before_completed() {
+        let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t9","name":"write","input":{}}}"#;
+        let delta = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\": \"a.rs\", \"content\": \"fn ma"}}"#;
+        let block_stop = r#"{"type":"content_block_stop","index":0}"#;
+        let stop_reason = r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}"#;
+        let message_stop = r#"{"type":"message_stop"}"#;
+        for order in [
+            [start, delta, block_stop, stop_reason, message_stop],
+            [start, delta, stop_reason, block_stop, message_stop],
+        ] {
+            let (events, done) = run_events(&order);
+            let cut: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    StreamEvent::ToolInputCutOff { id } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cut, vec!["t9"]);
+            let StreamEvent::Completed { stop, blocks, .. } = done else {
+                panic!("wrong terminal event")
+            };
+            assert_eq!(stop, StopReason::MaxTokens);
+            assert_eq!(blocks[0]["input"]["content"], "fn ma");
+        }
+    }
+
+    #[test]
+    fn a_complete_tool_call_is_not_reported_as_cut_off() {
+        let (events, _) = run_events(&[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\": \"a.rs\",}"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { .. })));
+    }
+
+    #[test]
+    fn a_tool_block_that_never_stopped_is_reported_as_cut_off() {
+        let (events, done) = run_events(&[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t2","name":"bash","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"rm -rf /tmp/x"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { id } if id == "t2")));
+        let StreamEvent::Completed { blocks, .. } = done else {
+            panic!("wrong terminal event")
+        };
+        assert_eq!(blocks[0]["input"]["command"], "rm -rf /tmp/x");
     }
 
     #[test]

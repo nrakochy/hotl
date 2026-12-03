@@ -366,6 +366,7 @@ pub struct ResponsesAssembler {
     usage: TokenUsage,
     stop: Option<StopReason>,
     done: bool,
+    cut_off_reported: std::collections::HashSet<usize>,
 }
 
 impl SseAssembler for ResponsesAssembler {
@@ -431,15 +432,16 @@ impl SseAssembler for ResponsesAssembler {
         }
         // Opened-block order = wire output order, so a reasoning item stays
         // before the function_call it justified.
-        let mut opened: Vec<&Slot> = self
+        let mut opened: Vec<(usize, &Slot)> = self
             .slots
             .iter()
-            .flatten()
-            .filter(|s| !matches!(s.kind, SlotKind::Ignored))
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|s| (i, s)))
+            .filter(|(_, s)| !matches!(s.kind, SlotKind::Ignored))
             .collect();
-        opened.sort_by_key(|s| s.block);
+        opened.sort_by_key(|(_, s)| s.block);
         let mut blocks = Vec::new();
-        for slot in opened {
+        for (wire_idx, slot) in opened {
             match &slot.kind {
                 SlotKind::Message { text } => {
                     if !text.is_empty() {
@@ -456,9 +458,16 @@ impl SseAssembler for ResponsesAssembler {
                     } else {
                         // Arg healing (M3a): conservative repair before
                         // giving up.
-                        hotl_provider::repair::parse_or_repair(args).ok_or_else(|| {
+                        let parsed = hotl_provider::repair::parse_args(args).ok_or_else(|| {
                             ProviderError::Parse(format!("tool args for `{name}` didn't parse"))
-                        })?
+                        })?;
+                        if parsed.cut_off && !self.cut_off_reported.contains(&wire_idx) {
+                            return Err(ProviderError::Parse(format!(
+                                "tool args for `{name}` kept arriving after the stream said it \
+                                 was finished, and they are cut off"
+                            )));
+                        }
+                        parsed.value
                     };
                     // Exactly {type,id,name,input} with id = call_id:
                     // Anthropic echoes Assistant blocks verbatim and
@@ -674,6 +683,24 @@ impl ResponsesAssembler {
             slot.closed = true;
             if !matches!(slot.kind, SlotKind::Ignored) {
                 out.push(StreamEvent::BlockEnd { index: slot.block });
+            }
+        }
+        for (wire_idx, entry) in self.slots.iter().enumerate() {
+            let Some(Slot {
+                kind: SlotKind::FunctionCall { call_id, args, .. },
+                ..
+            }) = entry
+            else {
+                continue;
+            };
+            if self.cut_off_reported.contains(&wire_idx) || args.trim().is_empty() {
+                continue;
+            }
+            if hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off) {
+                self.cut_off_reported.insert(wire_idx);
+                out.push(StreamEvent::ToolInputCutOff {
+                    id: call_id.clone(),
+                });
             }
         }
         self.stop = Some(stop.unwrap_or_else(|| {
@@ -1790,6 +1817,46 @@ mod tests {
             panic!("wrong terminal event")
         };
         assert_eq!(blocks[0]["input"]["path"], "a.rs");
+    }
+
+    #[test]
+    fn a_cut_off_tool_call_is_reported_before_completed() {
+        let events = [
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\": \"a.rs\"}"}"#,
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read"}}"#,
+            r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c2","name":"write"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\": \"b.rs\", \"content\": \"fn ma"}"#,
+            r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        ];
+        let (streamed, done) = run(&events);
+        let cut: Vec<&str> = streamed
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputCutOff { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cut, vec!["c2"]);
+        let StreamEvent::Completed { stop, blocks, .. } = done else {
+            panic!("wrong terminal event")
+        };
+        assert_eq!(stop, StopReason::MaxTokens);
+        assert_eq!(blocks[1]["input"]["content"], "fn ma");
+    }
+
+    #[test]
+    fn arguments_cut_off_after_the_terminal_event_are_a_parse_error() {
+        let mut a = ResponsesAssembler::default();
+        for e in [
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\": "}"#,
+            r#"{"type":"response.completed","response":{}}"#,
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"\"a.rs"}"#,
+        ] {
+            a.handle(e).unwrap();
+        }
+        assert!(matches!(a.finish(), Err(ProviderError::Parse(_))));
     }
 
     /// A call with no arguments at all ships `input: {}`, not a parse error.

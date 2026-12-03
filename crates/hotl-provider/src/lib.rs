@@ -168,6 +168,9 @@ pub enum StreamEvent {
     BlockEnd {
         index: usize,
     },
+    ToolInputCutOff {
+        id: String,
+    },
     Retrying {
         attempt: u32,
         /// The attempt ceiling this ladder is counting toward, so a surface
@@ -1406,17 +1409,31 @@ pub mod transform {
 pub mod repair {
     use serde_json::Value;
 
-    /// Strict parse, then repairs: strip trailing commas, then close
-    /// truncated strings/objects/arrays (streams cut mid-argument).
-    pub fn parse_or_repair(raw: &str) -> Option<Value> {
-        if let Ok(v) = serde_json::from_str(raw) {
-            return Some(v);
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ParsedArgs {
+        pub value: Value,
+        pub cut_off: bool,
+    }
+
+    pub fn parse_args(raw: &str) -> Option<ParsedArgs> {
+        if let Ok(value) = serde_json::from_str(raw) {
+            return Some(ParsedArgs {
+                value,
+                cut_off: false,
+            });
         }
         let without_commas = strip_trailing_commas(raw);
-        if let Ok(v) = serde_json::from_str(&without_commas) {
-            return Some(v);
+        if let Ok(value) = serde_json::from_str(&without_commas) {
+            return Some(ParsedArgs {
+                value,
+                cut_off: false,
+            });
         }
-        serde_json::from_str(&close_truncation(&without_commas)).ok()
+        let value = serde_json::from_str(&close_truncation(&without_commas)).ok()?;
+        Some(ParsedArgs {
+            value,
+            cut_off: true,
+        })
     }
 
     /// `{"a": 1,}` / `[1, 2,]` → valid. Only commas directly before a closer.
@@ -1500,26 +1517,44 @@ pub mod repair {
         #[test]
         fn repairs_common_damage_and_rejects_garbage() {
             assert_eq!(
-                parse_or_repair(r#"{"path": "a.rs"}"#).unwrap()["path"],
+                parse_args(r#"{"path": "a.rs"}"#).unwrap().value["path"],
                 "a.rs"
             );
             assert_eq!(
-                parse_or_repair(r#"{"path": "a.rs",}"#).unwrap()["path"],
+                parse_args(r#"{"path": "a.rs",}"#).unwrap().value["path"],
                 "a.rs"
             );
             assert_eq!(
-                parse_or_repair(r#"{"items": [1, 2,]}"#).unwrap()["items"][1],
+                parse_args(r#"{"items": [1, 2,]}"#).unwrap().value["items"][1],
                 2
             );
             // Truncated mid-string (stream cut): closed and parsed.
-            let v = parse_or_repair(r#"{"command": "cargo tes"#).unwrap();
+            let v = parse_args(r#"{"command": "cargo tes"#).unwrap().value;
             assert_eq!(v["command"], "cargo tes");
             // A comma inside a string is untouched.
-            assert_eq!(parse_or_repair(r#"{"t": "a,}"}"#).unwrap()["t"], "a,}");
+            assert_eq!(parse_args(r#"{"t": "a,}"}"#).unwrap().value["t"], "a,}");
             // Escaped quotes don't confuse the scanner.
-            let v = parse_or_repair(r#"{"t": "say \"hi\"",}"#).unwrap();
+            let v = parse_args(r#"{"t": "say \"hi\"",}"#).unwrap().value;
             assert_eq!(v["t"], "say \"hi\"");
-            assert!(parse_or_repair("not json at all").is_none());
+            assert!(parse_args("not json at all").is_none());
+        }
+
+        #[test]
+        fn parse_args_marks_closed_up_arguments_as_cut_off() {
+            let parsed = parse_args(r#"{"command": "cargo tes"#).unwrap();
+            assert!(parsed.cut_off);
+            assert_eq!(parsed.value["command"], "cargo tes");
+            let parsed = parse_args(r#"{"items": [1, 2"#).unwrap();
+            assert!(parsed.cut_off);
+        }
+
+        #[test]
+        fn parse_args_does_not_mark_a_trailing_comma() {
+            let parsed = parse_args(r#"{"path": "a.rs",}"#).unwrap();
+            assert!(!parsed.cut_off);
+            assert_eq!(parsed.value["path"], "a.rs");
+            assert!(!parse_args(r#"{"path": "a.rs"}"#).unwrap().cut_off);
+            assert!(parse_args("not json at all").is_none());
         }
     }
 }
