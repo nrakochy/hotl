@@ -1411,15 +1411,24 @@ impl Tool for GlobTool {
     }
 }
 
+fn glob_forward_slashes(text: &str) -> String {
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_string()
+    }
+}
+
 fn glob_relative_pattern(pattern: &str, walk_root: &Path) -> Result<(String, bool), ToolOutcome> {
-    if Path::new(pattern).is_absolute() {
+    if Path::new(pattern).is_absolute() || Path::new(pattern).has_root() {
         let canonical = dunce::canonicalize(walk_root).ok();
+        let slashed = glob_forward_slashes(pattern);
         let under = std::iter::once(walk_root)
             .chain(canonical.as_deref())
             .find_map(|r| {
-                let prefix = r.to_string_lossy();
+                let prefix = glob_forward_slashes(&r.to_string_lossy());
                 let prefix = prefix.trim_end_matches(['/', '\\']);
-                pattern
+                slashed
                     .strip_prefix(prefix)?
                     .strip_prefix(['/', '\\'])
                     .map(str::to_string)
@@ -4450,6 +4459,28 @@ mod tests {
             elsewhere.content,
             "`/etc/*.conf` is an absolute path outside the working directory. `glob` patterns \
              are relative to `path` (default: the working directory)."
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn glob_matches_a_windows_absolute_pattern_and_refuses_a_rooted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+        let pattern = format!("{}\\src\\*.rs", dir.path().display());
+        let out = done(glob_run(dir.path(), &pattern, ".", CancellationToken::new()).await);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("src/a.rs"), "{}", out.content);
+
+        let rooted = done(glob_run(dir.path(), "/src/*.rs", ".", CancellationToken::new()).await);
+        assert!(rooted.is_error, "{}", rooted.content);
+        assert!(
+            rooted
+                .content
+                .contains("is an absolute path outside the working directory"),
+            "{}",
+            rooted.content
         );
     }
 
