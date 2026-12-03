@@ -21,9 +21,10 @@ semver promise of their own.
   Files older than 14 days are removed when a new log opens, and
   `hotl doctor` says whether the log is on and where it goes.
 - The debug log records each request to the model and each retry, each
-  MCP server start, call and restart, and each hook run with its exit code
-  and whether it timed out, with how long each took and why it was retried
-  or restarted.
+  MCP server start, call and restart, each hook run with its exit code and
+  whether it timed out, each program the model runs (as its first word and
+  length) and the sandbox check, with how long each took and why it was
+  retried or restarted.
 - `HOTL_TIMING=1` prints, on stderr when the run ends, how many milliseconds
   after start each start-up step finished, and how often `config.toml` was
   read, programs were started and the session log was synced to disk on the

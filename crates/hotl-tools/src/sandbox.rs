@@ -393,8 +393,20 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 pub fn probe() -> SandboxStatus {
     static STATUS: std::sync::OnceLock<SandboxStatus> = std::sync::OnceLock::new();
     status_with(container_sandbox(), disabled_by_config(), || {
-        STATUS.get_or_init(probe_uncached).clone()
+        STATUS.get_or_init(probe_and_log).clone()
     })
+}
+
+fn probe_and_log() -> SandboxStatus {
+    let clock = hotl_types::debug_log::clock();
+    let status = probe_uncached();
+    hotl_types::debug_log::waited(
+        "sandbox.probe",
+        clock,
+        matches!(status, SandboxStatus::Enforced(_)),
+        || format!("{status:?}"),
+    );
+    status
 }
 
 fn status_with(
@@ -702,6 +714,13 @@ fn run_bounded(mut cmd: tokio::process::Command) -> std::io::Result<i32> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = std_cmd.spawn()?;
+    hotl_types::debug_log::spawned("sandbox.probe", Some(child.id()), || {
+        std::iter::once(std_cmd.get_program())
+            .chain(std_cmd.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     loop {
         match child.try_wait()? {
@@ -1863,6 +1882,20 @@ mod write_set_tests {
                 PathBuf::from("/data/hotl"),
                 PathBuf::from("/Volumes/secrets")
             ]
+        );
+    }
+
+    #[test]
+    fn the_sandbox_probe_is_logged_with_its_result() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let status = probe_and_log();
+        let waits = captured(Kind::Wait, "sandbox.probe");
+        assert!(
+            waits.iter().any(|r| r["detail"] == format!("{status:?}")
+                && r["ok"] == matches!(status, SandboxStatus::Enforced(_))
+                && r["ms"].is_u64()),
+            "{waits:?}"
         );
     }
 

@@ -444,6 +444,9 @@ impl JobContext {
             let _ = std::fs::remove_dir_all(dir);
             format!("Could not start shell: {e}.")
         })?;
+        hotl_types::debug_log::spawned("bash.job", child.id(), || {
+            hotl_types::debug_log::shell_command(&spec.command)
+        });
         crate::builtins::adopt(&reaper, &child);
         let pid = child.id().unwrap_or(0);
         write_private(&dir.join("pid"), &pid.to_string()).map_err(|e| io_err("write `pid`", e))?;

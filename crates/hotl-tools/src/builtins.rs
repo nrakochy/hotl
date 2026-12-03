@@ -1720,6 +1720,7 @@ async fn grep_search(
             "Could not run ripgrep: {e}. Is `rg` installed? Fall back to `bash` with grep/find."
         ))
     })?;
+    hotl_types::debug_log::spawned("grep", child.id(), || "rg".into());
     adopt(&reaper, &child);
     let captured = crate::capture::run_captured(
         child,
@@ -2153,6 +2154,9 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     let child = cmd
         .spawn()
         .map_err(|e| ToolOutcome::err(format!("Could not start shell: {e}.")))?;
+    hotl_types::debug_log::spawned("bash", child.id(), || {
+        hotl_types::debug_log::shell_command(command)
+    });
     adopt(&reaper, &child);
     // `Command::spawn` takes `&mut self`, so `cmd` still owns the `Stdio`
     // values — i.e. the parent's own copies of the write ends. Until they are
@@ -2719,6 +2723,25 @@ mod tests {
         );
         assert!(!out.is_error, "{}", out.content);
         assert_eq!(out.content, "red\n");
+    }
+
+    #[test]
+    fn a_bash_run_is_logged_as_its_first_word_and_length() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let out = run(
+            &BashTool::default(),
+            json!({"command": "printf secret-for-the-bash-log-test"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        let spawns = captured(Kind::Spawn, "bash");
+        assert!(
+            spawns.iter().any(|r| r["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("pid ") && d.ends_with(", printf (35 chars)"))),
+            "{spawns:?}"
+        );
+        assert!(!format!("{spawns:?}").contains("secret-for-the-bash-log-test"));
     }
 
     /// 0050 T5: the `[exit N]` trailer is the model's; this field is the
