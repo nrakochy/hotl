@@ -747,6 +747,13 @@ async fn run_loop(
     );
     let mut program_status = hotl_tui::program_status::Dedup::default();
     'frame: loop {
+        if let Some(text) = crate::term::take_panic() {
+            guard.resume();
+            state.transcript.push(hotl_tui::app::TranscriptItem::Error {
+                text: internal_failure(&text).into(),
+            });
+            needs_draw = true;
+        }
         // 0061 T28: paint before the queue drains, not after. `SendPrompt`
         // goes through `outbound`, which reads and base64-encodes every
         // dropped image — seconds for a 4MB PNG — and until now the echo of
@@ -984,6 +991,7 @@ async fn run_loop(
                 )),
             },
             _ = ticker.tick(), if state.wants_tick() => Some(Msg::Tick),
+            _ = crate::term::panicked() => None,
             Some((id, run)) = shell_rx.recv() => {
                 if is_current_shell_run(shell_current, id) {
                     shell_cancel = None;
@@ -1860,6 +1868,10 @@ fn resume_target(arg: &str, listed: &mut Vec<String>) -> Result<ResumeTarget, St
     }
 }
 
+fn internal_failure(text: &str) -> String {
+    format!("an internal task failed: {text} — this session may not respond; quit and resume it")
+}
+
 fn push_notice(state: &mut State, text: String) {
     state
         .transcript
@@ -2035,6 +2047,28 @@ fn age(t: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lost_task_says_what_failed_and_what_to_do() {
+        assert_eq!(
+            super::internal_failure("the reader lost its pipe"),
+            "an internal task failed: the reader lost its pipe — this session may not respond; quit and resume it"
+        );
+        let src = include_str!("tui.rs");
+        let body = &src[src.find("async fn run_loop(").unwrap()..];
+        let body = &body[..body.find("\nfn stamp_finished").unwrap()];
+        let check = body
+            .find("crate::term::take_panic()")
+            .expect("the loop checks");
+        let resume = body[check..]
+            .find("guard.resume()")
+            .expect("and takes the screen back");
+        assert!(resume < 80, "right after the check");
+        assert!(
+            body.contains("crate::term::panicked() =>"),
+            "and wakes for it"
+        );
+    }
+
     #[test]
     fn a_resume_that_does_not_switch_leaves_the_running_shell_alone() {
         let token = tokio_util::sync::CancellationToken::new();

@@ -63,6 +63,10 @@ semver promise of their own.
   wrapped used to come back as several lines, a long link cut across rows
   came back broken, Chinese, Japanese and emoji came back with a space after
   each character, and tool-card rows came back with a leading space.
+- A crash inside one of hotl's background tasks no longer leaves the console
+  drawing on a broken screen. The console takes the screen back and shows
+  `an internal task failed: <what went wrong> — this session may not
+  respond; quit and resume it`.
 - Quitting the console puts back the window title it had before hotl
   started. It used to keep hotl's last title, such as `hotl — waiting on
   you`, until something else set one.

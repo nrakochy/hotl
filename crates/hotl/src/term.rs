@@ -23,7 +23,7 @@
 
 use std::io::{self, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 use hotl_platform::ConsoleControl;
 
@@ -263,14 +263,52 @@ pub(crate) fn trap_signals() {
     });
 }
 
+static PANIC_TEXT: Mutex<Option<String>> = Mutex::new(None);
+
+static PANIC_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+static PANIC_HOOK: Once = Once::new();
+
 /// Restore before the panic message prints, so it lands on a live screen
 /// instead of the alternate buffer that is about to be thrown away.
 pub(crate) fn restore_on_panic() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore();
-        previous(info);
-    }));
+    PANIC_HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if restore() {
+                record_panic(panic_text(info.payload()));
+            }
+            previous(info);
+        }));
+    });
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a task panicked")
+}
+
+fn record_panic(text: &str) {
+    let mut slot = PANIC_TEXT.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot.is_none() {
+        *slot = Some(text.to_string());
+    }
+    drop(slot);
+    PANIC_WAKE.notify_one();
+}
+
+pub(crate) fn take_panic() -> Option<String> {
+    PANIC_TEXT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+pub(crate) async fn panicked() {
+    PANIC_WAKE.notified().await
 }
 
 #[cfg(test)]
@@ -292,9 +330,14 @@ mod tests {
         }
     }
 
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// These share process-global state, so they run as one test.
     #[test]
     fn only_the_first_teardown_restores() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         disarm();
         assert!(!restore(), "a disarmed terminal needs no restoring");
 
@@ -308,6 +351,57 @@ mod tests {
             !restore(),
             "a guard that restored itself leaves nothing behind"
         );
+    }
+
+    #[test]
+    fn a_panic_in_a_spawned_task_leaves_the_loop_drawing_on_a_restored_terminal() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        restore_on_panic();
+        arm();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _ = take_panic();
+        let carried_on = rt.block_on(async {
+            let task = tokio::spawn(async { panic!("the reader lost its pipe") });
+            let joined = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+                .await
+                .expect("the task ends");
+            assert!(joined.unwrap_err().is_panic());
+            tokio::time::timeout(std::time::Duration::from_secs(5), panicked())
+                .await
+                .expect("the loop is woken");
+            true
+        });
+        assert!(carried_on, "the caller is still running");
+        assert!(
+            !ARMED.load(Ordering::SeqCst),
+            "the hook gave the screen back under the running caller"
+        );
+        assert_eq!(take_panic().as_deref(), Some("the reader lost its pipe"));
+    }
+
+    #[test]
+    fn the_hook_records_the_panic_text_once() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        restore_on_panic();
+        restore_on_panic();
+        let _ = take_panic();
+        arm();
+        let first = std::thread::spawn(|| panic!("first")).join();
+        let second = std::thread::spawn(|| panic!("second")).join();
+        assert!(first.is_err() && second.is_err());
+        assert_eq!(take_panic().as_deref(), Some("first"));
+        assert_eq!(take_panic(), None, "taken once");
+
+        disarm();
+        let _ = std::thread::spawn(|| panic!("while the editor has the screen")).join();
+        assert_eq!(take_panic(), None, "nothing to take back");
     }
 
     /// The signal-path restore must undo everything a guard turns on, not just
