@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use hotl_engine::{
-    spawn_session, EngineConfig, EngineEvent, ModelProfile, ModelSwitch, Outcome, SessionDeps,
-    SessionHandle,
+    spawn_session, EngineConfig, EngineEvent, ModelProfile, ModelSwitch, Outcome, SessionHandle,
 };
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
 use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::next_event;
 use hotl_testkit::{entries, kinds, run_to_done, session_deps};
 use hotl_types::{EntryPayload, Item};
 
@@ -58,17 +58,16 @@ fn session_with(
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        system: "sys".into(),
-        config,
-        ..session_deps(
-            Arc::new(Router {
-                main: Arc::new(gated),
-                summarize: Arc::clone(&summarize),
-            }),
-            log,
-        )
-    });
+    let mut deps = session_deps(
+        Arc::new(Router {
+            main: Arc::new(gated),
+            summarize: Arc::clone(&summarize),
+        }),
+        log,
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         main,
@@ -94,10 +93,6 @@ fn switch(spec: &str, provider: Option<Arc<dyn Provider>>) -> ModelSwitch {
             token_profile: hotl_context::TokenProfile::CONSERVATIVE,
         },
     }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    hotl_testkit::next_event(&mut s.handle.events).await
 }
 
 async fn run_turn(s: &mut Session, prompt: &str) -> (Outcome, Vec<String>) {
@@ -138,7 +133,7 @@ async fn set_model_between_turns_reaches_the_next_request() {
         s.handle.set_model(switch("anthropic/other", None)).await,
         Ok(true)
     );
-    let ev = next_event(&mut s).await;
+    let ev = next_event(&mut s.handle.events).await;
     assert!(
         matches!(&ev, EngineEvent::ModelChanged { model, previous, .. } if model == "anthropic/other" && previous == &EngineConfig::default().model),
         "{ev:?}"
@@ -163,7 +158,10 @@ async fn set_model_during_a_turn_waits_for_the_boundary() {
     s.handle.prompt("go".into()).await;
     // After the first sample's tool call is sealed, the switch arrives.
     loop {
-        if matches!(next_event(&mut s).await, EngineEvent::ToolDone { .. }) {
+        if matches!(
+            next_event(&mut s.handle.events).await,
+            EngineEvent::ToolDone { .. }
+        ) {
             break;
         }
     }
@@ -175,7 +173,7 @@ async fn set_model_during_a_turn_waits_for_the_boundary() {
     // before `TurnDone` — never between sample 1 and sample 2.
     let mut order = Vec::new();
     loop {
-        let ev = next_event(&mut s).await;
+        let ev = next_event(&mut s.handle.events).await;
         order.push(format!("{ev:?}").split('(').next().unwrap().to_string());
         if matches!(ev, EngineEvent::TurnDone { .. }) {
             break;
@@ -234,7 +232,7 @@ async fn a_second_switch_while_parked_replaces_the_first() {
     s.gate.release();
     let mut changed = Vec::new();
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ModelChanged { model, .. } => changed.push(model),
             EngineEvent::TurnDone { .. } => break,
             _ => {}
@@ -255,7 +253,7 @@ async fn set_model_appends_a_model_set_and_nothing_else() {
         s.handle.set_model(switch("anthropic/other", None)).await,
         Ok(true)
     );
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     let mut expected = before;
     expected.push("model_set".into());
     assert_eq!(kinds(&s.log_path), expected);
@@ -285,7 +283,7 @@ async fn assistant_items_record_the_model_that_produced_them() {
         .set_model(switch("anthropic/other", None))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     run_turn(&mut s, "b").await;
     assert_eq!(
         assistant_models(&s.log_path),
@@ -334,7 +332,7 @@ async fn a_cross_dialect_switch_swaps_the_provider() {
         .set_model(switch("openai/gpt-5", Some(as_dyn)))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     let (outcome, _) = run_turn(&mut s, "b").await;
     assert_eq!(
         outcome,
@@ -366,7 +364,7 @@ async fn a_cross_dialect_switch_drops_the_startup_fallback_chain() {
         .set_model(switch("openai/gpt-5", Some(as_dyn)))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     let (outcome, names) = run_turn(&mut s, "b").await;
     assert!(matches!(outcome, Outcome::Error { .. }), "{outcome:?}");
     assert!(
@@ -395,7 +393,7 @@ async fn housekeeping_follows_the_active_dialect() {
     s.handle.fold(None).await;
     loop {
         if matches!(
-            next_event(&mut s).await,
+            next_event(&mut s.handle.events).await,
             EngineEvent::Compacted { .. } | EngineEvent::FoldSkipped { .. }
         ) {
             break;
@@ -412,12 +410,12 @@ async fn housekeeping_follows_the_active_dialect() {
         .set_model(switch("openai/gpt-5", Some(as_dyn)))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     run_turn(&mut s, "b").await;
     s.handle.fold(None).await;
     loop {
         if matches!(
-            next_event(&mut s).await,
+            next_event(&mut s.handle.events).await,
             EngineEvent::Compacted { .. } | EngineEvent::FoldSkipped { .. }
         ) {
             break;
@@ -446,7 +444,10 @@ async fn a_switch_past_the_new_window_is_refused() {
     );
     s.handle.prompt(big).await;
     loop {
-        if matches!(next_event(&mut s).await, EngineEvent::TurnDone { .. }) {
+        if matches!(
+            next_event(&mut s.handle.events).await,
+            EngineEvent::TurnDone { .. }
+        ) {
             break;
         }
     }
@@ -473,7 +474,10 @@ async fn a_parked_switch_applies_on_cancel() {
     );
     s.handle.prompt("go".into()).await;
     loop {
-        if matches!(next_event(&mut s).await, EngineEvent::TextDelta(_)) {
+        if matches!(
+            next_event(&mut s.handle.events).await,
+            EngineEvent::TextDelta(_)
+        ) {
             break;
         }
     }
@@ -484,7 +488,7 @@ async fn a_parked_switch_applies_on_cancel() {
     s.handle.interrupt();
     let mut order = Vec::new();
     loop {
-        let ev = next_event(&mut s).await;
+        let ev = next_event(&mut s.handle.events).await;
         let name = format!("{ev:?}").split('(').next().unwrap().to_string();
         order.push(name.clone());
         if name == "TurnDone" {
@@ -523,7 +527,7 @@ async fn signed_thinking_survives_a_round_trip_in_the_log() {
         .set_model(switch("openai/gpt-5", Some(as_dyn)))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     run_turn(&mut s, "b").await;
     let back: Arc<dyn Provider> = Arc::new(Router {
         main: s.main.clone(),
@@ -533,7 +537,7 @@ async fn signed_thinking_survives_a_round_trip_in_the_log() {
         .set_model(switch(&EngineConfig::default().model, Some(back)))
         .await
         .unwrap();
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     run_turn(&mut s, "c").await;
     // The log still holds the signed block.
     let models = entries(&s.log_path)
@@ -581,7 +585,7 @@ fn small_file(s: &Session) -> String {
 async fn wait_for_tool_done(s: &mut Session) -> Vec<String> {
     let mut names = Vec::new();
     loop {
-        let ev = next_event(s).await;
+        let ev = next_event(&mut s.handle.events).await;
         names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
         match ev {
             EngineEvent::Ask { reply, .. } => {
@@ -596,7 +600,7 @@ async fn wait_for_tool_done(s: &mut Session) -> Vec<String> {
 async fn finish_turn(s: &mut Session) -> (Outcome, Vec<String>) {
     let mut names = Vec::new();
     loop {
-        let ev = next_event(s).await;
+        let ev = next_event(&mut s.handle.events).await;
         names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
         match ev {
             EngineEvent::Ask { reply, .. } => {
@@ -728,10 +732,10 @@ async fn btw_uses_the_switched_model() {
         s.handle.set_model(switch("anthropic/other", None)).await,
         Ok(true)
     );
-    next_event(&mut s).await;
+    next_event(&mut s.handle.events).await;
     s.handle.aside("what now?".into()).await;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::AsideDone { .. } => break,
             EngineEvent::AsideFailed { reason, .. } => panic!("{reason}"),
             _ => {}
@@ -749,7 +753,10 @@ async fn a_refused_switch_is_reported_as_a_model_event() {
     );
     s.handle.prompt("go".into()).await;
     loop {
-        if matches!(next_event(&mut s).await, EngineEvent::TextDelta(_)) {
+        if matches!(
+            next_event(&mut s.handle.events).await,
+            EngineEvent::TextDelta(_)
+        ) {
             break;
         }
     }
@@ -759,7 +766,7 @@ async fn a_refused_switch_is_reported_as_a_model_event() {
     let mut skipped = Vec::new();
     let mut names = Vec::new();
     loop {
-        let ev = next_event(&mut s).await;
+        let ev = next_event(&mut s.handle.events).await;
         names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
         match ev {
             EngineEvent::ModelSwitchSkipped { reason } => skipped.push(reason),

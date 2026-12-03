@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::{next_event, session_deps};
 use hotl_tools::rules::{PermissionMode, Rules};
 use hotl_tools::{Permission, Registry, Tool, ToolOutcome};
 use hotl_types::{EntryPayload, Item};
@@ -21,13 +21,6 @@ use tokio_util::sync::CancellationToken;
 struct Session {
     handle: SessionHandle,
     dir: tempfile::TempDir,
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// One scripted tool call under a given (mode, plan) pair, with an extra tool
@@ -71,32 +64,20 @@ async fn run_one(
         ScriptedProvider::tool_call("t1", tool, input),
         ScriptedProvider::text_reply("done"),
     ]));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default().with_mode(mode).with_plan(plan)),
-        // The bash allow-rule carve-out needs the floor; `Bypass` gates bash on
-        // it too, so a false here would make "bypass runs bash" untestable.
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(Rules::default().with_mode(mode).with_plan(plan));
+    // The bash allow-rule carve-out needs the floor; `Bypass` gates bash on
+    // it too, so a false here would make "bypass runs bash" untestable.
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
 
     let (mut asked, mut auto_allowed, mut denied) = (false, false, false);
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 asked = true;
                 let _ = reply.send(answer.clone());
@@ -344,28 +325,16 @@ async fn run_visible(start_in_plan: bool, toggles: [Option<bool>; 2]) -> Visible
         Arc::new(|_, _| {}),
         None,
     )));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(registry),
-        rules: Arc::new(
-            Rules::default()
-                .with_mode(PermissionMode::Ask)
-                .with_plan(start_in_plan),
-        ),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(
+        Rules::default()
+            .with_mode(PermissionMode::Ask)
+            .with_plan(start_in_plan),
+    );
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
 
     for (round, toggle) in toggles.into_iter().enumerate() {
@@ -374,7 +343,7 @@ async fn run_visible(start_in_plan: bool, toggles: [Option<bool>; 2]) -> Visible
         }
         s.handle.prompt(format!("go {round}")).await;
         loop {
-            if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+            if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
                 break;
             }
         }
@@ -528,28 +497,17 @@ async fn present_plan_writes_the_artifact_and_emits_the_event() {
         ),
         ScriptedProvider::text_reply("waiting"),
     ]));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default().with_plan(true)),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: Some(hotl_engine::PlanFiles {
-            project: "proj".into(),
-            dir: plan_dir.clone(),
-            repo_mirror: None,
-        }),
-        initial_goal: None,
-        config,
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(Rules::default().with_plan(true));
+    deps.sandbox_enforced = true;
+    deps.plan_files = Some(hotl_engine::PlanFiles {
+        project: "proj".into(),
+        dir: plan_dir.clone(),
+        repo_mirror: None,
     });
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     s.handle.prompt("plan it".into()).await;
 
@@ -566,7 +524,7 @@ async fn present_plan_writes_the_artifact_and_emits_the_event() {
 
     let mut presented = None;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::PlanPresented {
                 summary,
                 nodes,
@@ -636,34 +594,21 @@ fn toggle_session_in(provider: Arc<dyn hotl_provider::Provider>, plan: bool) -> 
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(
-            Rules::default()
-                .with_mode(PermissionMode::Ask)
-                .with_plan(plan),
-        ),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.rules = Arc::new(
+        Rules::default()
+            .with_mode(PermissionMode::Ask)
+            .with_plan(plan),
+    );
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
 }
 
 async fn until_turn_done(s: &mut Session) {
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             return;
         }
     }
@@ -671,7 +616,7 @@ async fn until_turn_done(s: &mut Session) {
 
 async fn until_ask(s: &mut Session) -> tokio::sync::oneshot::Sender<AskReply> {
     loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             return reply;
         }
     }
@@ -679,7 +624,7 @@ async fn until_ask(s: &mut Session) -> tokio::sync::oneshot::Sender<AskReply> {
 
 async fn until_text(s: &mut Session) {
     loop {
-        if let EngineEvent::TextDelta(_) = next_event(s).await {
+        if let EngineEvent::TextDelta(_) = next_event(&mut s.handle.events).await {
             return;
         }
     }

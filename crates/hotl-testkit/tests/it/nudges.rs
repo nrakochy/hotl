@@ -7,11 +7,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use serde_json::json;
 
 fn session(provider: Arc<ScriptedProvider>, dir: &std::path::Path) -> SessionHandle {
@@ -23,24 +22,10 @@ fn session(provider: Arc<ScriptedProvider>, dir: &std::path::Path) -> SessionHan
         ..Default::default()
     };
     let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).expect("log");
-    spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    })
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    spawn_session(deps)
 }
 
 async fn run(handle: &mut SessionHandle) {

@@ -6,12 +6,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
 use hotl_tools::rules::{PermissionMode, Rules};
-use hotl_tools::Registry;
 use hotl_types::EntryPayload;
 use serde_json::json;
 
@@ -21,26 +20,15 @@ async fn set_mode_appends_a_durable_entry() {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
             "ok",
         )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
         log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.set_mode(PermissionMode::DontAsk).await;
     handle.prompt("go".into()).await;
@@ -75,26 +63,15 @@ async fn set_plan_appends_its_own_durable_entry() {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
             "ok",
         )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
         log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.set_plan(true).await;
     handle.set_plan(false).await;
@@ -139,26 +116,13 @@ async fn set_plan_takes_effect_on_the_running_session() {
         ScriptedProvider::tool_call("t1", "write", json!({"path": stray, "content": "nope"})),
         ScriptedProvider::text_reply("done"),
     ]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        // Starts in Bypass with plan OFF: without the flip below this write
-        // would auto-allow, so the ask is unambiguously `set_plan`'s doing.
-        rules: Arc::new(Rules::default().with_mode(PermissionMode::Bypass)),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    // Starts in Bypass with plan OFF: without the flip below this write
+    // would auto-allow, so the ask is unambiguously `set_plan`'s doing.
+    deps.rules = Arc::new(Rules::default().with_mode(PermissionMode::Bypass));
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.set_plan(true).await;
     handle.prompt("go".into()).await;
@@ -229,24 +193,10 @@ async fn set_mode_auto_stays_auto_on_a_normal_build() {
         ),
         ScriptedProvider::text_reply("done"),
     ]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()), // starts in Ask, never Auto
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.set_mode(PermissionMode::Bypass).await;
     handle.prompt("go".into()).await;

@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use hotl_engine::{
     spawn_session_with_channels, AskReply, EngineConfig, EngineEvent, MemoryFiles, MemoryMode,
-    SessionDeps, SessionHandle,
+    SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry, RememberTool};
+use hotl_testkit::{next_event, session_deps};
+use hotl_tools::{Registry, RememberTool};
 use hotl_types::{Entry, EntryPayload};
 use serde_json::json;
 
@@ -47,25 +47,12 @@ fn build(provider: Arc<ScriptedProvider>, dir: &std::path::Path, mode: MemoryMod
     registry.register(Box::new(RememberTool::new(hotl_engine::memory_sink(
         cmd_tx.downgrade(),
     ))));
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.system = "sys".into();
+    deps.config = config;
     let mut handle = spawn_session_with_channels(
-        SessionDeps {
-            concurrency: Default::default(),
-            provider,
-            registry: Arc::new(registry),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: dir.to_path_buf(),
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config,
-        },
+        deps,
         cmd_tx,
         cmd_rx,
         event_tx,
@@ -89,13 +76,6 @@ fn payloads(path: &std::path::Path) -> Vec<EntryPayload> {
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .map(|e| e.payload)
         .collect()
-}
-
-async fn next_event(events: &mut tokio::sync::mpsc::Receiver<EngineEvent>) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(10), events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// Drive `remember` from the handle, answer the one ask, return the result

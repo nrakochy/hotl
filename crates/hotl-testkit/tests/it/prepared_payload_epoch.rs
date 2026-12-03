@@ -10,35 +10,13 @@ use std::sync::Arc;
 use futures_util::stream::BoxStream;
 use hotl_engine::{
     event_channel, session_channel, spawn_session_with_channels, EngineConfig, PreparedEntry,
-    ProposeReply, SessionCmd, SessionDeps,
+    ProposeReply, SessionCmd,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{EntryPayload, Item, SyntheticReason};
 use tokio::sync::oneshot;
-
-fn deps(dir: &std::path::Path, log: SessionLog, config: EngineConfig) -> SessionDeps {
-    SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(NeverAnswers),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    }
-}
 
 /// A provider whose sample never completes: the turn it belongs to stays
 /// live (and so the actor keeps holding steers) for the whole test, which is
@@ -76,10 +54,13 @@ async fn a_stale_epoch_reject_holds_the_steer_until_the_retried_commit_lands() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
 
+    let mut deps = session_deps(Arc::new(NeverAnswers), log);
+    deps.system = "sys".into();
+    deps.config = config;
     let (cmd_tx, cmd_rx) = session_channel();
     let (event_tx, event_rx) = event_channel();
     let handle = spawn_session_with_channels(
-        deps(dir.path(), log, config),
+        deps,
         cmd_tx.clone(),
         cmd_rx,
         event_tx,

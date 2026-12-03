@@ -7,13 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotl_engine::plan_state::read_artifact;
-use hotl_engine::{
-    spawn_session, EngineConfig, EngineEvent, PlanFiles, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, PlanFiles, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{Decision, Todo, TodoStatus};
 
 fn todo(content: &str, status: TodoStatus) -> Todo {
@@ -27,26 +24,16 @@ fn todo(content: &str, status: TodoStatus) -> Todo {
 fn session(dir: &Path, plan_files: Option<PlanFiles>) -> SessionHandle {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).expect("log");
-    spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
             "ok",
         )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
         log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files,
-        initial_goal: None,
-        config,
-    })
+    );
+    deps.system = "sys".into();
+    deps.plan_files = plan_files;
+    deps.config = config;
+    spawn_session(deps)
 }
 
 /// Drain until the `TodosChanged` that confirms the write landed.
@@ -195,26 +182,18 @@ async fn a_resumed_session_re_renders_the_same_plan() {
     let config = EngineConfig::default();
     let log2 =
         SessionLog::create(dir2.path(), &config.model, None, Masker::empty(), 0).expect("log");
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
             "ok",
         )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log: log2,
-        system: "sys".into(),
-        cwd: dir2.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: replayed.todos.clone(),
-        initial_decisions: replayed.decisions.clone(),
-        plan_files: files(),
-        initial_goal: None,
-        config,
-    });
+        log2,
+    );
+    deps.system = "sys".into();
+    deps.initial_todos = replayed.todos.clone();
+    deps.initial_decisions = replayed.decisions.clone();
+    deps.plan_files = files();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     // Marking the one node done rewrites the artifact; the seeded decision
     // is still there, which is the property a re-seed could silently lose.
     handle
@@ -266,36 +245,23 @@ async fn a_fold_shows_the_summarizer_the_plan_and_its_decisions() {
         ScriptedProvider::text_reply("DIGEST"),
         ScriptedProvider::text_reply("two"),
     ]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        // A projection already past the window, so the very next prompt
-        // folds rather than needing a dozen turns to grow into one.
-        initial_items: vec![
-            hotl_types::Item::User {
-                text: "background ".repeat(4_000),
-                synthetic: None,
-                images: Vec::new(),
-            },
-            hotl_types::Item::Assistant {
-                blocks: vec![serde_json::json!({"type": "text", "text": "noted"})],
-                model: None,
-            },
-        ],
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    // A projection already past the window, so the very next prompt
+    // folds rather than needing a dozen turns to grow into one.
+    deps.initial_items = vec![
+        hotl_types::Item::User {
+            text: "background ".repeat(4_000),
+            synthetic: None,
+            images: Vec::new(),
+        },
+        hotl_types::Item::Assistant {
+            blocks: vec![serde_json::json!({"type": "text", "text": "noted"})],
+            model: None,
+        },
+    ];
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle
         .set_plan_nodes(
             vec![todo("wire the gate", TodoStatus::InProgress)],

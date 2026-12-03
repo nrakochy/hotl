@@ -1,15 +1,12 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures_util::stream::BoxStream;
 use hotl_engine::{
-    spawn_session, AckMode, AskReply, EngineConfig, EngineEvent, Outcome, SessionCmd, SessionDeps,
-    SessionHandle,
+    spawn_session, AckMode, AskReply, EngineConfig, EngineEvent, Outcome, SessionCmd, SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::{EntryPayload, Item, SyntheticReason};
 use serde_json::json;
 
@@ -78,24 +75,10 @@ fn session(provider: Arc<Recording>, config: EngineConfig) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,
@@ -115,13 +98,6 @@ fn logged(s: &Session) -> Vec<String> {
         .collect()
 }
 
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
-}
-
 #[derive(Debug, PartialEq)]
 enum Seen {
     Started(Vec<u64>),
@@ -131,7 +107,7 @@ enum Seen {
 async fn settle(s: &mut Session, turns: usize) -> Vec<Seen> {
     let mut seen = Vec::new();
     while seen.iter().filter(|e| matches!(e, Seen::Done(_))).count() < turns {
-        match next_event(s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -172,7 +148,7 @@ async fn notice_while_a_tool_runs(
         .await
         .expect("the session is running");
     let reply = loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             break reply;
         }
     };
@@ -277,7 +253,7 @@ async fn a_real_background_job_ending_under_a_foreground_tool_keeps_the_queued_p
         .expect("the session is running");
     let mut asks = 0;
     while asks < 2 {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             asks += 1;
             if asks == 2 {
                 s.handle

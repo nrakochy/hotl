@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use hotl_engine::{
-    spawn_session, EngineConfig, EngineEvent, FoldAdmission, Outcome, SessionDeps, SessionHandle,
+    spawn_session, EngineConfig, EngineEvent, FoldAdmission, Outcome, SessionHandle,
 };
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
 use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::next_event;
 use hotl_testkit::{entries, event_name, session_deps};
 use hotl_types::{EntryPayload, Item, StopReason, TokenUsage, ToolResultItem};
 
@@ -159,19 +160,18 @@ fn held_session_with(
     let log_path = log.path().to_path_buf();
     let gated = GatedProvider::before_completed(main.clone());
     let gate = gated.gate();
-    let handle = spawn_session(SessionDeps {
-        initial_items,
-        config,
-        ..session_deps(
-            Arc::new(Router {
-                main: gated,
-                unfocused: Arc::clone(&unfocused),
-                focused: Arc::clone(&focused),
-                hang_digest,
-            }),
-            log,
-        )
-    });
+    let mut deps = session_deps(
+        Arc::new(Router {
+            main: gated,
+            unfocused: Arc::clone(&unfocused),
+            focused: Arc::clone(&focused),
+            hang_digest,
+        }),
+        log,
+    );
+    deps.initial_items = initial_items;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,
@@ -198,15 +198,11 @@ fn session_with(
     s
 }
 
-async fn next_event(s: &mut Session) -> EngineEvent {
-    hotl_testkit::next_event(&mut s.handle.events).await
-}
-
 /// Event names until (and including) the one `until` picks.
 async fn events_until(s: &mut Session, until: impl Fn(&EngineEvent) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     loop {
-        let ev = next_event(s).await;
+        let ev = next_event(&mut s.handle.events).await;
         let name = event_name(&ev);
         let done = until(&ev);
         out.push(name);
@@ -261,7 +257,7 @@ async fn the_focus_reaches_the_summarize_prompt_and_the_entry() {
     let mut s = session(1_600, seeded(), 0);
     s.handle.fold(Some("keep the auth notes".into())).await;
     let ev = loop {
-        let ev = next_event(&mut s).await;
+        let ev = next_event(&mut s.handle.events).await;
         if matches!(ev, EngineEvent::Compacted { .. }) {
             break ev;
         }
@@ -293,7 +289,7 @@ async fn nothing_to_fold_is_reported_not_folded() {
     let mut s = session(1_600, vec![user("hi")], 0);
     let before = log_lines(&s.log_path);
     assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Started));
-    let ev = next_event(&mut s).await;
+    let ev = next_event(&mut s.handle.events).await;
     let EngineEvent::FoldSkipped { reason } = ev else {
         panic!("{ev:?}");
     };
@@ -309,7 +305,7 @@ async fn a_human_compact_stops_on_esc() {
     assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Started));
     events_until(&mut s, |e| matches!(e, EngineEvent::Compacting { .. })).await;
     s.handle.interrupt();
-    let ev = next_event(&mut s).await;
+    let ev = next_event(&mut s.handle.events).await;
     let EngineEvent::FoldSkipped { reason } = ev else {
         panic!("{ev:?}");
     };
@@ -318,7 +314,7 @@ async fn a_human_compact_stops_on_esc() {
     assert!(compaction_entries(&s.log_path).is_empty());
     s.handle.prompt("next".into()).await;
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -435,7 +431,8 @@ async fn an_idle_folds_digest_spend_rides_the_next_turn_done() {
     events_until(&mut s, |e| matches!(e, EngineEvent::Compacted { .. })).await;
     s.handle.prompt("next".into()).await;
     let usage = loop {
-        if let EngineEvent::TurnDone { usage, outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { usage, outcome, .. } = next_event(&mut s.handle.events).await
+        {
             assert!(matches!(outcome, Outcome::Done { .. }));
             break usage;
         }

@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{Provider, ProviderError, SamplingRequest, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::{EntryPayload, Item, StopReason, SyntheticReason, TokenUsage, UserImage};
 use serde_json::json;
 
@@ -65,24 +64,9 @@ fn session() -> Session {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(SlowFinish),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(Arc::new(SlowFinish), log);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,
@@ -90,16 +74,9 @@ fn session() -> Session {
     }
 }
 
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
-}
-
 async fn wait_turn_done(s: &mut Session) {
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -146,7 +123,7 @@ async fn a_queued_prompt_keeps_its_images_through_promotion() {
     s.handle.prompt("go".into()).await;
     // Queue the second prompt while the first turn is still streaming.
     loop {
-        if let EngineEvent::TextDelta(_) = next_event(&mut s).await {
+        if let EngineEvent::TextDelta(_) = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -172,7 +149,7 @@ async fn a_mid_stream_steer_carries_its_images_steer_tagged() {
     let mut s = session();
     s.handle.prompt("go".into()).await;
     loop {
-        if let EngineEvent::TextDelta(_) = next_event(&mut s).await {
+        if let EngineEvent::TextDelta(_) = next_event(&mut s.handle.events).await {
             break;
         }
     }

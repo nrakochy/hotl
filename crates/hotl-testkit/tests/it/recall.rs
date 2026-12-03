@@ -3,15 +3,14 @@
 //! transcript as an ordinary tool result the actor commits.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_retrieval::{Hit, RecallTool, SourceRef};
 use hotl_store::{Masker, SessionLog};
 use hotl_testkit::retrieval::StaticRetriever;
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
+use hotl_tools::Registry;
 use serde_json::json;
 
 struct Session {
@@ -31,24 +30,10 @@ fn session_with_session_log(provider: Arc<dyn Provider>) -> Session {
     registry.register(Box::new(RecallTool::new(vec![Box::new(
         hotl_retrieval::session_log::SessionLogRetriever::new(dir.path(), session_id),
     )])));
-    let handle = spawn_session(SessionDeps {
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        concurrency: Default::default(),
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
 }
 
@@ -72,32 +57,11 @@ fn session_with_recall(provider: Arc<dyn Provider>) -> Session {
         }],
         error: None,
     })])));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 #[tokio::test]
@@ -109,7 +73,7 @@ async fn recall_result_lands_enveloped_in_the_transcript() {
     let mut s = session_with_recall(provider);
     s.handle.prompt("go".into()).await;
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -149,7 +113,7 @@ async fn recall_finds_an_earlier_result_in_the_session_log() {
     let mut s = session_with_session_log(provider);
     s.handle.prompt("run it".into()).await;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(hotl_engine::AskReply::Allow);
             }
