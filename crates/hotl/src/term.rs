@@ -32,7 +32,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
 };
 use ratatui::prelude::{CrosstermBackend, Terminal};
 
@@ -98,6 +98,7 @@ pub(crate) struct TerminalGuard {
     /// Mouse capture is on. Recorded so `suspend`/`resume`/`Drop` stay
     /// symmetric with whatever `enter` decided.
     mouse: bool,
+    title: Option<String>,
 }
 
 impl TerminalGuard {
@@ -122,7 +123,11 @@ impl TerminalGuard {
         match Terminal::new(CrosstermBackend::new(stdout)) {
             Ok(terminal) => {
                 arm();
-                Ok(TerminalGuard { terminal, mouse })
+                Ok(TerminalGuard {
+                    terminal,
+                    mouse,
+                    title: None,
+                })
             }
             Err(e) => {
                 let _ = execute!(
@@ -169,6 +174,9 @@ impl TerminalGuard {
             let _ = execute!(self.terminal.backend_mut(), EnableMouseCapture);
         }
         let _ = execute!(self.terminal.backend_mut(), EnableBracketedPaste);
+        if let Some(title) = &self.title {
+            let _ = execute!(self.terminal.backend_mut(), SetTitle(title));
+        }
         let _ = self.terminal.clear();
         arm();
     }
@@ -176,6 +184,11 @@ impl TerminalGuard {
     pub(crate) fn retake(&mut self) {
         let _ = disable_raw_mode();
         self.resume();
+    }
+
+    pub(crate) fn set_title(&mut self, title: String) {
+        let _ = execute!(self.terminal.backend_mut(), SetTitle(&title));
+        self.title = Some(title);
     }
 
     /// Undo every mode `enter` set, in `RESTORE`'s order. Best-effort:
@@ -193,9 +206,13 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        self.release();
-        let _ = self.terminal.show_cursor();
-        disarm();
+        if ARMED.load(Ordering::SeqCst) {
+            self.release();
+            let _ = self.terminal.show_cursor();
+            disarm();
+        } else {
+            let _ = disable_raw_mode();
+        }
     }
 }
 

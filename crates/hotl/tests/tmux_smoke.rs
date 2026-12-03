@@ -733,10 +733,26 @@ async fn ctrl_g_round_trips_the_composer_through_editor() {
     else {
         return;
     };
+    smoke.tmux.type_line("/color red");
+    smoke.wait_any_row("the notice", "session color: red", s(5));
+    let titled = |want: &str| {
+        let deadline = std::time::Instant::now() + s(5);
+        loop {
+            let t = smoke.tmux.pane_title();
+            if t.contains(want) || std::time::Instant::now() > deadline {
+                break t;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let before = titled("● red");
+    assert!(before.contains("● red"), "{before}");
     smoke.tmux.type_text("draft");
     smoke.wait_any_row("the draft", "draft", s(5));
     smoke.tmux.send_keys(&["C-g"]);
     smoke.wait_any_row("the editor's append", "draft edited", s(10));
+    let after = titled("● red");
+    assert_eq!(after, before, "the editor round trip keeps hotl's title");
     assert_eq!(smoke.fake.request_count(), 0);
 }
 

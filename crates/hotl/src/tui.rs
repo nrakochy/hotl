@@ -11,8 +11,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::SetTitle;
 use hotl_platform::KnownPaths as _;
 use hotl_theme::Palette;
 use hotl_tui::app::{update, Cmd, Msg, State};
@@ -783,9 +781,7 @@ async fn run_loop(
                 continue;
             };
             match cmd {
-                Cmd::SetTitle(title) => {
-                    let _ = execute!(io::stdout(), SetTitle(&title));
-                }
+                Cmd::SetTitle(title) => guard.set_title(title),
                 Cmd::Bell => {
                     use std::io::Write as _;
                     let mut out = io::stdout();
