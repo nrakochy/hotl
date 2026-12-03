@@ -274,7 +274,76 @@ pub fn max_output_tokens(model: &str) -> Option<u32> {
 /// INVARIANT: caching a prefix is never more expensive than not caching the
 /// same traffic. Enforced by `cost_prices_each_usage_bucket_at_its_own_rate`.
 pub fn cost_usd(model: &str, usage: &TokenUsage) -> Option<f64> {
-    let m = lookup(model)?;
+    lookup(model).map(|m| price_usage(&Prices::of(m), usage))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Prices {
+    pub input_usd_per_mtok: f64,
+    pub output_usd_per_mtok: f64,
+    pub cache_read_usd_per_mtok: f64,
+    pub cache_write_usd_per_mtok: f64,
+    pub cache_write_1h_usd_per_mtok: f64,
+}
+
+impl Prices {
+    fn of(m: &ModelInfo) -> Self {
+        Self {
+            input_usd_per_mtok: m.input_usd_per_mtok,
+            output_usd_per_mtok: m.output_usd_per_mtok,
+            cache_read_usd_per_mtok: m.cache_read_usd_per_mtok,
+            cache_write_usd_per_mtok: m.cache_write_usd_per_mtok,
+            cache_write_1h_usd_per_mtok: m.cache_write_1h_usd_per_mtok,
+        }
+    }
+
+    pub fn from_user(
+        input: f64,
+        output: f64,
+        cache_read: Option<f64>,
+        cache_write: Option<f64>,
+    ) -> Self {
+        let write = cache_write.unwrap_or(input);
+        Self {
+            input_usd_per_mtok: input,
+            output_usd_per_mtok: output,
+            cache_read_usd_per_mtok: cache_read.unwrap_or(input),
+            cache_write_usd_per_mtok: write,
+            cache_write_1h_usd_per_mtok: write,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PriceBook {
+    user: Vec<(String, Prices)>,
+}
+
+impl PriceBook {
+    pub fn new(user: Vec<(String, Prices)>) -> Self {
+        Self { user }
+    }
+
+    pub fn prices(&self, model: &str) -> Option<Prices> {
+        if model.is_empty() {
+            return None;
+        }
+        let bare = |m: &str| m.split_once('/').map_or(m, |(_, rest)| rest).to_owned();
+        let wanted = bare(model);
+        self.user
+            .iter()
+            .find(|(id, _)| id == model)
+            .or_else(|| self.user.iter().find(|(id, _)| bare(id) == wanted))
+            .map(|(_, p)| *p)
+            .or_else(|| lookup(model).map(Prices::of))
+    }
+
+    pub fn cost_usd(&self, model: &str, usage: &TokenUsage) -> Option<f64> {
+        self.prices(model).map(|p| price_usage(&p, usage))
+    }
+}
+
+fn price_usage(m: &Prices, usage: &TokenUsage) -> f64 {
     let per = |tokens: u64, rate: f64| (tokens as f64 / 1_000_000.0) * rate;
     let no_breakdown =
         usage.cache_creation_5m_input_tokens == 0 && usage.cache_creation_1h_input_tokens == 0;
@@ -295,12 +364,10 @@ pub fn cost_usd(model: &str, usage: &TokenUsage) -> Option<f64> {
             m.cache_write_1h_usd_per_mtok,
         ) + per(excess, m.cache_write_usd_per_mtok)
     };
-    Some(
-        per(usage.input_tokens, m.input_usd_per_mtok)
-            + per(usage.output_tokens, m.output_usd_per_mtok)
-            + per(usage.cache_read_input_tokens, m.cache_read_usd_per_mtok)
-            + creation_cost,
-    )
+    per(usage.input_tokens, m.input_usd_per_mtok)
+        + per(usage.output_tokens, m.output_usd_per_mtok)
+        + per(usage.cache_read_input_tokens, m.cache_read_usd_per_mtok)
+        + creation_cost
 }
 
 /// Shortest prompt prefix this model will actually cache, or `None` when
@@ -524,6 +591,74 @@ mod tests {
         };
         let cost = cost_usd("claude-opus-4-8", &usage).unwrap();
         assert!((cost - 6.25).abs() < 1e-9, "was {cost}");
+    }
+
+    #[test]
+    fn a_user_price_beats_the_table() {
+        let usage = TokenUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let book = PriceBook::new(vec![(
+            "claude-opus-4-8".into(),
+            Prices::from_user(1.0, 2.0, None, None),
+        )]);
+        let cost = book.cost_usd("claude-opus-4-8", &usage).unwrap();
+        assert!((cost - 3.0).abs() < 1e-9, "was {cost}");
+        let cost = book.cost_usd("anthropic/claude-opus-4-8", &usage).unwrap();
+        assert!((cost - 3.0).abs() < 1e-9, "was {cost}");
+        let table = book.cost_usd("claude-sonnet-5", &usage).unwrap();
+        assert_eq!(Some(table), cost_usd("claude-sonnet-5", &usage));
+        assert!((cost_usd("claude-opus-4-8", &usage).unwrap() - 30.0).abs() < 1e-9);
+        let gateway = PriceBook::new(vec![(
+            "gateway-alias".into(),
+            Prices::from_user(1.0, 2.0, Some(0.5), Some(1.5)),
+        )]);
+        assert_eq!(
+            gateway.prices("openai/gateway-alias"),
+            gateway.prices("gateway-alias")
+        );
+        assert!(gateway.prices("gateway-alias").is_some());
+    }
+
+    #[test]
+    fn a_missing_cache_rate_is_priced_as_input() {
+        let p = Prices::from_user(4.0, 8.0, None, None);
+        assert_eq!(p.cache_read_usd_per_mtok, 4.0);
+        assert_eq!(p.cache_write_usd_per_mtok, 4.0);
+        assert_eq!(p.cache_write_1h_usd_per_mtok, 4.0);
+        let p = Prices::from_user(4.0, 8.0, Some(0.4), Some(5.0));
+        assert_eq!(p.cache_read_usd_per_mtok, 0.4);
+        assert_eq!(p.cache_write_usd_per_mtok, 5.0);
+        assert_eq!(p.cache_write_1h_usd_per_mtok, 5.0);
+        let book = PriceBook::new(vec![(
+            "local".into(),
+            Prices::from_user(4.0, 8.0, None, None),
+        )]);
+        let usage = TokenUsage {
+            cache_read_input_tokens: 1_000_000,
+            cache_creation_input_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let cost = book.cost_usd("local", &usage).unwrap();
+        assert!((cost - 8.0).abs() < 1e-9, "was {cost}");
+    }
+
+    #[test]
+    fn an_unknown_model_has_no_price() {
+        let usage = TokenUsage {
+            input_tokens: 1,
+            ..Default::default()
+        };
+        let book = PriceBook::new(vec![(
+            "local".into(),
+            Prices::from_user(4.0, 8.0, None, None),
+        )]);
+        assert_eq!(book.prices("llama3"), None);
+        assert_eq!(book.cost_usd("llama3", &usage), None);
+        assert_eq!(PriceBook::default().prices(""), None);
+        assert!(PriceBook::default().prices("claude-haiku-4-5").is_some());
     }
 
     #[test]
