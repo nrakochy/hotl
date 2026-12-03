@@ -12,7 +12,8 @@
 //! is for finishing the same work, not for grafting an old run's answers onto
 //! a plan someone has since rewritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -64,13 +65,13 @@ pub struct Entry {
 
 /// A run's journal: what has already been answered, and where to append.
 ///
-/// `cached` is loaded once; `record` appends. A journal that cannot be
+/// A journal that cannot be
 /// written degrades to no caching rather than failing the run — it is an
 /// optimization, and losing it costs time, not correctness.
 pub struct Journal {
     path: PathBuf,
-    cached: HashMap<String, Value>,
-    writer: Mutex<()>,
+    answers: Mutex<HashMap<String, VecDeque<Value>>>,
+    writer: Mutex<Option<File>>,
 }
 
 impl Journal {
@@ -79,17 +80,19 @@ impl Journal {
     /// is cheaper than refusing to resume at all.
     pub fn load(dir: &Path) -> Journal {
         let path = dir.join(JOURNAL_FILE);
-        let cached = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        let mut answers: HashMap<String, VecDeque<Value>> = HashMap::new();
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        for entry in bytes
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
             .filter(|e| e.status == "done")
-            .map(|e| (e.key, e.reply))
-            .collect();
+        {
+            answers.entry(entry.key).or_default().push_back(entry.reply);
+        }
         Journal {
             path,
-            cached,
-            writer: Mutex::new(()),
+            answers: Mutex::new(answers),
+            writer: Mutex::new(None),
         }
     }
 
@@ -97,17 +100,26 @@ impl Journal {
     pub fn disabled() -> Journal {
         Journal {
             path: PathBuf::new(),
-            cached: HashMap::new(),
-            writer: Mutex::new(()),
+            answers: Mutex::new(HashMap::new()),
+            writer: Mutex::new(None),
         }
     }
 
-    pub fn cached(&self, key: &str) -> Option<&Value> {
-        self.cached.get(key)
+    pub fn take(&self, key: &str) -> Option<Value> {
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = answers.get_mut(key)?;
+        let answer = queue.pop_front();
+        if queue.is_empty() {
+            answers.remove(key);
+        }
+        answer
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cached.is_empty()
+        self.answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Append one settled agent. Best effort: a journal that cannot be
@@ -124,13 +136,16 @@ impl Journal {
             Ok(l) => l,
             Err(_) => return,
         };
-        let _guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            let _ = writeln!(f, "{line}");
+        let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if writer.is_none() {
+            *writer = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .ok();
+        }
+        if let Some(f) = writer.as_mut() {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }
@@ -188,15 +203,63 @@ mod tests {
             write!(f, "{{\"key\":\"k3\",\"stat").unwrap();
         }
         let reloaded = Journal::load(dir.path());
-        assert_eq!(reloaded.cached("k1"), Some(&json!("answered")));
-        assert_eq!(reloaded.cached("k2"), None, "a failure is not an answer");
-        assert_eq!(reloaded.cached("k3"), None, "a torn line is skipped");
+        assert_eq!(reloaded.take("k1"), Some(json!("answered")));
+        assert_eq!(reloaded.take("k2"), None, "a failure is not an answer");
+        assert_eq!(reloaded.take("k3"), None, "a torn line is skipped");
     }
 
     #[test]
     fn a_disabled_journal_caches_and_records_nothing() {
         let j = Journal::disabled();
         j.record("k", "done", &json!(1));
-        assert!(j.is_empty() && j.cached("k").is_none());
+        assert!(j.is_empty() && j.take("k").is_none());
+    }
+
+    #[test]
+    fn each_stored_answer_is_taken_once_in_file_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::load(dir.path());
+        j.record("k", "done", &json!(1));
+        j.record("k", "failed", &json!(null));
+        j.record("k", "done", &json!(2));
+        j.record("other", "done", &json!(3));
+        let reloaded = Journal::load(dir.path());
+        assert_eq!(reloaded.take("k"), Some(json!(1)));
+        assert_eq!(reloaded.take("k"), Some(json!(2)));
+        assert_eq!(reloaded.take("k"), None);
+        assert!(!reloaded.is_empty());
+        assert_eq!(reloaded.take("other"), Some(json!(3)));
+        assert!(reloaded.is_empty());
+    }
+
+    #[test]
+    fn a_journal_with_a_torn_multibyte_tail_keeps_its_earlier_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"{\"key\":\"a\",\"status\":\"done\",\"reply\":\"one\"}\n");
+        bytes.extend_from_slice(b"{\"key\":\"b\",\"status\":\"done\",\"reply\":\"two\"}\n");
+        bytes.extend_from_slice(b"{\"key\":\"c\",\"status\":\"done\",\"reply\":\"price \xE2\x82");
+        std::fs::write(dir.path().join(JOURNAL_FILE), bytes).unwrap();
+        let j = Journal::load(dir.path());
+        assert_eq!(j.take("a"), Some(json!("one")));
+        assert_eq!(j.take("b"), Some(json!("two")));
+        assert_eq!(j.take("c"), None);
+    }
+
+    #[test]
+    fn a_journal_written_by_an_older_version_still_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = content_key("Check", "judge", "is it real?", None);
+        let fixture = format!(
+            "{{\"key\":\"{key}\",\"status\":\"done\",\"reply\":{{\"ok\":true}}}}\n\
+             {{\"key\":\"{key}\",\"status\":\"done\",\"reply\":{{\"ok\":false}}}}\n\
+             {{\"key\":\"{key}\",\"status\":\"done\",\"reply\":{{\"ok\":false}}}}\n"
+        );
+        std::fs::write(dir.path().join(JOURNAL_FILE), fixture).unwrap();
+        let j = Journal::load(dir.path());
+        assert_eq!(j.take(&key), Some(json!({"ok": true})));
+        assert_eq!(j.take(&key), Some(json!({"ok": false})));
+        assert_eq!(j.take(&key), Some(json!({"ok": false})));
+        assert_eq!(j.take(&key), None);
     }
 }

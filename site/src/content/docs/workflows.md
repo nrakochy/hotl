@@ -182,6 +182,14 @@ differs runs for real, and so does everything downstream of it, because those
 prompts are templated from its answer. Replaying by position would be a lie:
 different `args` mean a different question.
 
+Calls asked the same question (a phase's votes, or the rounds of an
+`until_quiet` phase whose prompt does not change) share a key, and each stored
+answer is used once, in the order it was written. Three votes replay three
+answers, not one answer three times; a vote with no stored answer left runs for
+real. A replayed call does not count against `max_agents`, only an agent that
+actually starts does. Lines that cannot be read, such as a last line cut off
+when the run was killed, are skipped and the lines before them still replay.
+
 The recipe itself is guarded by a `recipe_sha256` recorded beside the run. If
 the plan changed, resume is refused and names both hashes — an old run's
 answers do not belong to a rewritten plan. Changing `args` is not changing the

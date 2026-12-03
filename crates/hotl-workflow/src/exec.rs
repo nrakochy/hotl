@@ -788,12 +788,6 @@ impl Exec<'_> {
         if self.cancel.is_cancelled() {
             return Err(self.skip(&phase.title, &id, &label));
         }
-        if self.started.fetch_add(1, Ordering::SeqCst) >= self.cap {
-            return Err(RunError::AgentCap {
-                phase: phase.title.clone(),
-                cap: self.cap,
-            });
-        }
         // Run width first, then the process gate: a queued run never holds a
         // gate slot it cannot use yet.
         let _local = tokio::select! {
@@ -823,9 +817,9 @@ impl Exec<'_> {
         // for one. Recorded `Done` so the summary accounts for it.
         let key =
             crate::journal::content_key(&phase.title, &label, &req.prompt, req.schema.as_ref());
-        if let Some(cached) = self.journal.cached(&key) {
+        if let Some(cached) = self.journal.take(&key) {
             let reply = AgentReply {
-                value: Ok(cached.clone()),
+                value: Ok(cached),
                 tokens: None,
                 note: Some("replayed from the run journal".into()),
                 unverifiable: false,
@@ -845,6 +839,12 @@ impl Exec<'_> {
             );
             self.obs.finished(&id, true, None);
             return Ok(reply.value.unwrap_or(Value::Null));
+        }
+        if self.started.fetch_add(1, Ordering::SeqCst) >= self.cap {
+            return Err(RunError::AgentCap {
+                phase: phase.title.clone(),
+                cap: self.cap,
+            });
         }
         lock(&self.summary).record(
             &phase.title,
@@ -1192,6 +1192,150 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(runner.labels().len(), 3);
+    }
+
+    fn journal_in(dir: &std::path::Path) -> Harness {
+        Harness {
+            journal: Arc::new(crate::journal::Journal::load(dir)),
+            ..Default::default()
+        }
+    }
+
+    fn never_called() -> FakeRunner {
+        FakeRunner::new(|req| panic!("no agent should start on resume: {}", req.label))
+    }
+
+    fn sorted(values: &Value) -> Vec<String> {
+        let mut out: Vec<String> = values
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[tokio::test]
+    async fn three_votes_replay_three_stored_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(
+            json!({"name": "p", "phases": [{"title": "Check", "agents": [
+                {"label": "judge", "prompt": "is it real?", "votes": 3, "accept": "ok", "schema": {"type": "object"}}
+            ]}]}),
+        );
+        let answers = [
+            json!({"ok": true}),
+            json!({"ok": false}),
+            json!({"ok": false}),
+        ];
+        let counter = AtomicUsize::new(0);
+        let runner =
+            FakeRunner::new(move |_| Ok(answers[counter.fetch_add(1, Ordering::SeqCst)].clone()));
+        let first = journal_in(dir.path()).run(&plan, &runner, &Silent).await.0;
+        let first = first.result.unwrap();
+        assert_eq!(first[0]["accepted"], json!(false));
+
+        let (out, _) = journal_in(dir.path())
+            .run(&plan, &never_called(), &Silent)
+            .await;
+        let v = out.result.unwrap();
+        assert_eq!(v[0]["accepted"], json!(false));
+        assert_eq!(
+            sorted(&v[0]["votes"]),
+            vec![
+                r#"{"ok":false}"#.to_string(),
+                r#"{"ok":false}"#.to_string(),
+                r#"{"ok":true}"#.to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn until_quiet_rounds_replay_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(json!({"name": "p", "phases": [{"title": "F",
+            "until_quiet": {"rounds": 1, "max_rounds": 10, "key": "n"},
+            "agents": [{"label": "find", "prompt": "find things"}]}]}));
+        let answers = [json!([{"n": "a"}]), json!([{"n": "b"}]), json!([])];
+        let counter = AtomicUsize::new(0);
+        let runner =
+            FakeRunner::new(move |_| Ok(answers[counter.fetch_add(1, Ordering::SeqCst)].clone()));
+        let first = journal_in(dir.path()).run(&plan, &runner, &Silent).await.0;
+        assert_eq!(first.result.unwrap(), json!([{"n": "a"}, {"n": "b"}]));
+        assert_eq!(runner.labels().len(), 3);
+
+        let obs = Recorder::default();
+        let (out, _) = journal_in(dir.path())
+            .run(&plan, &never_called(), &obs)
+            .await;
+        assert_eq!(out.result.unwrap(), json!([{"n": "a"}, {"n": "b"}]));
+        let events = obs.events.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|e| e == "note phase `F`: 3 rounds, 2 distinct elements"),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("start ")),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partly_recorded_vote_runs_only_the_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::journal::content_key(
+            "Check",
+            "judge",
+            "is it real?",
+            Some(&json!({"type": "object"})),
+        );
+        {
+            let j = crate::journal::Journal::load(dir.path());
+            j.record(&key, "done", &json!({"ok": true}));
+            j.record(&key, "done", &json!({"ok": true}));
+        }
+        let plan = plan(
+            json!({"name": "p", "phases": [{"title": "Check", "agents": [
+                {"label": "judge", "prompt": "is it real?", "votes": 3, "accept": "ok", "schema": {"type": "object"}}
+            ]}]}),
+        );
+        let runner = FakeRunner::new(|_| Ok(json!({"ok": false})));
+        let (out, _) = journal_in(dir.path()).run(&plan, &runner, &Silent).await;
+        let v = out.result.unwrap();
+        assert_eq!(runner.labels(), vec!["judge".to_string()]);
+        assert_eq!(v[0]["accepted"], json!(true));
+        assert_eq!(
+            sorted(&v[0]["votes"]),
+            vec![
+                r#"{"ok":false}"#.to_string(),
+                r#"{"ok":true}"#.to_string(),
+                r#"{"ok":true}"#.to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replayed_calls_do_not_count_against_max_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let j = crate::journal::Journal::load(dir.path());
+            for label in ["a", "b"] {
+                let key = crate::journal::content_key("A", label, "p", None);
+                j.record(&key, "done", &json!(label));
+            }
+        }
+        let plan = plan(
+            json!({"name": "p", "max_agents": 1, "phases": [{"title": "A", "agents": [
+                {"label": "a", "prompt": "p"}, {"label": "b", "prompt": "p"}, {"label": "c", "prompt": "p"}
+            ]}]}),
+        );
+        let runner = FakeRunner::new(|_| Ok(json!("c")));
+        let (out, _) = journal_in(dir.path()).run(&plan, &runner, &Silent).await;
+        assert_eq!(out.result.unwrap(), json!(["a", "b", "c"]));
+        assert_eq!(runner.labels(), vec!["c".to_string()]);
     }
 
     #[tokio::test]

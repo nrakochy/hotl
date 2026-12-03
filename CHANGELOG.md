@@ -300,6 +300,14 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- Resuming a workflow now replays each stored answer once. Before this, three
+  votes on the same question all replayed the last stored vote, and the rounds
+  of an `until_quiet` phase all replayed the last round, so a resumed run could
+  flip a vote or lose everything earlier rounds found. A call with no stored
+  answer left runs for real, replayed calls no longer count against
+  `max_agents`, and a journal whose last line was cut inside an accented letter
+  or emoji keeps every line before it. Journals written by earlier versions
+  still replay.
 - Two sessions that `/remember` a note at the same moment no longer lose one
   of the notes or fail with a missing-file error. Each write now waits its turn
   on a `MEMORY.md.lock` file beside the memory file, and after two seconds of
