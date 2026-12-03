@@ -41,6 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod console;
 pub mod entropy;
+pub mod filelock;
 pub mod ipc;
 pub mod openat;
 pub mod paths;
@@ -50,6 +51,7 @@ pub mod sealed;
 
 pub use console::{ActiveConsoleControl, ConsoleControl, HandlerContract};
 pub use entropy::{ActiveEntropy, Entropy};
+pub use filelock::{try_lock_exclusive, unlock};
 pub use ipc::{ActiveIpc, Ipc, IpcListener, Liveness, PeerReject};
 pub use openat::{ActiveDirHandle, DirHandle, Excl, GuardIo, NodeId, NodeKind, OpenMode};
 pub use paths::{ActiveKnownPaths, KnownPaths};
