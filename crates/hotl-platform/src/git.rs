@@ -27,12 +27,30 @@ pub fn command(dir: Option<&Path>) -> Command {
 
 pub fn local_command(dir: &Path) -> Command {
     let mut cmd = command(Some(dir));
-    for name in repo_filter_names(dir) {
-        for part in ["clean", "smudge", "process"] {
-            cmd.arg("-c").arg(format!("filter.{name}.{part}="));
-        }
-        cmd.arg("-c").arg(format!("filter.{name}.required=false"));
+    let names = repo_filter_names(dir);
+    if names.is_empty() {
+        return cmd;
     }
+    let mut next = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    for name in names {
+        for (part, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            cmd.env(
+                format!("GIT_CONFIG_KEY_{next}"),
+                format!("filter.{name}.{part}"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{next}"), value);
+            next += 1;
+        }
+    }
+    cmd.env("GIT_CONFIG_COUNT", next.to_string());
     cmd
 }
 
@@ -242,6 +260,32 @@ mod tests {
         repo.plain(&["config", "filter.x.clean", &repo.touch_command("clean")]);
         repo.plain(&["config", "filter.x.smudge", &repo.touch_command("smudge")]);
         repo.plain(&["config", "filter.x.required", "true"]);
+        repo.dirty_the_tracked_file();
+        let out = repo.local(&["status", "--porcelain"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("a.txt"));
+        assert!(!repo.marker("clean").exists());
+        let out = repo.local(&["add", "-A"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("clean").exists());
+    }
+
+    #[test]
+    fn a_repo_local_filter_with_an_equals_sign_in_its_name_does_not_run() {
+        let repo = Repo::new();
+        std::fs::write(repo.root.join(".gitattributes"), "*.txt filter=a=b\n").unwrap();
+        repo.plain(&["add", "-A"]);
+        repo.plain(&["commit", "-qm", "attrs"]);
+        repo.plain(&["config", "filter.a=b.clean", &repo.touch_command("clean")]);
+        repo.plain(&["config", "filter.a=b.required", "true"]);
         repo.dirty_the_tracked_file();
         let out = repo.local(&["status", "--porcelain"]);
         assert!(
