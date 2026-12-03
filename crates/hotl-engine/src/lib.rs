@@ -1542,7 +1542,7 @@ pub struct SessionDeps {
 /// See [`SessionHandle::turn_cancel`]. Reads the cell, never writes it — only
 /// the actor and `interrupt` may swap or cancel the token.
 #[derive(Clone)]
-pub struct TurnCancel(Arc<Mutex<CancellationToken>>);
+pub struct TurnCancel(Arc<Mutex<crate::TurnSlot>>);
 
 impl TurnCancel {
     /// The token the current turn is racing, right now.
@@ -1550,7 +1550,22 @@ impl TurnCancel {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .token
             .clone()
+    }
+}
+
+pub(crate) struct TurnSlot {
+    pub(crate) token: CancellationToken,
+    pub(crate) idle: bool,
+}
+
+impl TurnSlot {
+    fn idle() -> Self {
+        Self {
+            token: CancellationToken::new(),
+            idle: true,
+        }
     }
 }
 
@@ -1623,7 +1638,7 @@ pub struct SessionHandle {
     cancels: Arc<CancelEpochs>,
     cmd: mpsc::Sender<SessionCmd>,
     pub events: mpsc::Receiver<EngineEvent>,
-    current_turn: Arc<Mutex<CancellationToken>>,
+    current_turn: Arc<Mutex<crate::TurnSlot>>,
     /// The session-scoped `notify` drain (Finding 1 fix) — the same instance
     /// the actor (and any `question_sink`) tracks detached `Notification`
     /// hook tasks in.
@@ -1977,10 +1992,14 @@ impl SessionHandle {
     /// Out-of-band interrupt of the in-flight turn (never queued behind data).
     pub fn interrupt(&self) {
         // A poisoned lock is fine: the token has no invariants to protect.
-        self.current_turn
+        let mut slot = self
+            .current_turn
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cancel();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.token.cancel();
+        if slot.idle {
+            *slot = TurnSlot::idle();
+        }
     }
 
     /// Bounded wait for every detached `Notification` hook task still in
@@ -2106,7 +2125,7 @@ pub fn spawn_session_with_channels(
     event_rx: mpsc::Receiver<EngineEvent>,
     notifications: hooks::NotificationDrain,
 ) -> SessionHandle {
-    let current_turn = Arc::new(Mutex::new(CancellationToken::new()));
+    let current_turn = Arc::new(Mutex::new(TurnSlot::idle()));
     // The head's read side is created here rather than inside the actor so
     // `SessionHandle::head` can hand it out immediately: the actor takes the
     // `Sender` and never gives it up.

@@ -1242,7 +1242,7 @@ pub(crate) async fn run(
     mut cmd_rx: mpsc::Receiver<SessionCmd>,
     cmd_tx: mpsc::WeakSender<SessionCmd>,
     events: mpsc::Sender<EngineEvent>,
-    current_turn: Arc<Mutex<CancellationToken>>,
+    current_turn: Arc<Mutex<crate::TurnSlot>>,
     notifications: crate::hooks::NotificationDrain,
     head_tx: tokio::sync::watch::Sender<Arc<ProjectionHead>>,
     meter: crate::Meter,
@@ -2145,7 +2145,7 @@ struct TurnFinishedCtx<'a> {
     pending_model: &'a mut Option<crate::ModelSwitch>,
     cmd_tx: &'a mpsc::WeakSender<SessionCmd>,
     events: &'a mpsc::Sender<EngineEvent>,
-    current_turn: &'a Arc<Mutex<CancellationToken>>,
+    current_turn: &'a Arc<Mutex<crate::TurnSlot>>,
 }
 
 /// Whether a switch may be applied (0067): `Ok(false)` = it is already the
@@ -2265,10 +2265,12 @@ async fn fold_now(
     focus: Option<&str>,
     events: &mpsc::Sender<EngineEvent>,
     carry_usage: &mut TokenUsage,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
 ) {
     let cancel = install_turn_token(current_turn);
-    match compact(shared, log, head, pipeline, None, events, focus, &cancel).await {
+    let folded = compact(shared, log, head, pipeline, None, events, focus, &cancel).await;
+    install_idle_token(current_turn);
+    match folded {
         Ok(folded) => {
             *carry_usage += folded.usage;
             let _ = events
@@ -2699,6 +2701,7 @@ async fn on_turn_finished(
                     .current_turn
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .token
                     .clone();
                 let snapshot = Arc::clone(ctx.head.items());
                 // What the harness itself observed (0056 T4/T5), read once:
@@ -2845,6 +2848,8 @@ async fn on_turn_finished(
                                 .await;
                             // Falls through to `end_turn`: one TurnDone, as
                             // every other resolution.
+                        } else if cancel.is_cancelled() {
+                            outcome = Outcome::Cancelled;
                         } else {
                             // No `end_turn`, so no intermediate `TurnDone`:
                             // that one suppression keeps every surface in
@@ -2982,7 +2987,7 @@ async fn try_compact(
     cont: Box<crate::TurnContinuation>,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
     // Set when the streak cap is what ended the turn: no retry, fallback or
     // further fold can make room, so the goal gate must tombstone (0051 G6).
     unrecoverable: &mut bool,
@@ -3011,6 +3016,7 @@ async fn try_compact(
     let cancel = current_turn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .token
         .clone();
     let compacted = if *compact_streak > MAX_COMPACT_STREAK {
         *unrecoverable = true;
@@ -3066,11 +3072,12 @@ async fn try_clear(
     cont: Box<crate::TurnContinuation>,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
 ) -> Option<Outcome> {
     let cancel = current_turn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .token
         .clone();
     // Drain before reading `items`, exactly as `compact` does: a rewrite
     // planned against the pre-drain projection would miss entries the drain
@@ -3114,7 +3121,7 @@ async fn end_turn(
     mispredictions: u32,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
     steers_held: bool,
     pending_fold: &mut Option<FoldRequest>,
     carry_usage: &mut TokenUsage,
@@ -3137,6 +3144,7 @@ async fn end_turn(
         },
         else {}
     );
+    install_idle_token(current_turn);
     let _ = events
         .send(EngineEvent::TurnDone {
             outcome,
@@ -3180,7 +3188,6 @@ async fn end_turn(
             .await
         }
         None => {
-            install_turn_token(current_turn);
             // Notification: nothing queued behind it — the session goes
             // idle awaiting the next prompt.
             crate::hooks::hook_gate!(
@@ -4228,7 +4235,7 @@ async fn admit_prompt(
     prompt: QueuedPrompt,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
     steers_held: bool,
 ) -> bool {
     if running {
@@ -4311,7 +4318,7 @@ async fn start_turn(
     prompt: QueuedPrompt,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
     steers_held: bool,
     announce: bool,
 ) -> bool {
@@ -4384,6 +4391,7 @@ async fn start_turn(
                 // Sealed at forward time: the same failure surface the
                 // awaited path reports below.
                 Err(_) => {
+                    install_idle_token(current_turn);
                     let _ = events
                         .send(EngineEvent::TurnDone {
                             outcome: Outcome::Error {
@@ -4402,6 +4410,7 @@ async fn start_turn(
     }
     let payload = EntryPayload::Item { item };
     if !shared.append(log, pipeline, head, payload).await {
+        install_idle_token(current_turn);
         let _ = events
             .send(EngineEvent::TurnDone {
                 outcome: Outcome::Error {
@@ -4458,11 +4467,22 @@ async fn start_turn(
     true
 }
 
-fn install_turn_token(current_turn: &Arc<Mutex<CancellationToken>>) -> CancellationToken {
+fn install_turn_token(current_turn: &Arc<Mutex<crate::TurnSlot>>) -> CancellationToken {
+    install(current_turn, false)
+}
+
+fn install_idle_token(current_turn: &Arc<Mutex<crate::TurnSlot>>) {
+    install(current_turn, true);
+}
+
+fn install(current_turn: &Arc<Mutex<crate::TurnSlot>>, idle: bool) -> CancellationToken {
     let token = CancellationToken::new();
     *current_turn
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = token.clone();
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = crate::TurnSlot {
+        token: token.clone(),
+        idle,
+    };
     token
 }
 

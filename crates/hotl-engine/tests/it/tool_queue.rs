@@ -206,7 +206,8 @@ async fn a_queued_call_is_released_by_esc_and_never_starts() {
     let mut s = session(one_bash(), concurrency.clone());
     s.handle.prompt("go".into()).await;
 
-    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+    let (outcome, closed) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut closed = None;
         loop {
             match next_event(&mut s).await {
                 EngineEvent::Ask { reply, .. } => {
@@ -214,7 +215,8 @@ async fn a_queued_call_is_released_by_esc_and_never_starts() {
                 }
                 EngineEvent::ToolQueued { .. } => s.handle.interrupt(),
                 EngineEvent::ToolStart { .. } => panic!("a stopped call started"),
-                EngineEvent::TurnDone { outcome, .. } => return outcome,
+                EngineEvent::ToolDone { id, ok, output, .. } => closed = Some((id, ok, output)),
+                EngineEvent::TurnDone { outcome, .. } => return (outcome, closed),
                 _ => {}
             }
         }
@@ -222,6 +224,15 @@ async fn a_queued_call_is_released_by_esc_and_never_starts() {
     .await
     .expect("Esc must end the wait for a slot");
     assert_eq!(outcome, hotl_engine::Outcome::Cancelled);
+    assert_eq!(
+        closed,
+        Some((
+            "t1".to_string(),
+            false,
+            "Not executed (turn stopped).".to_string()
+        )),
+        "the queued card must be closed"
+    );
     assert_eq!(
         result_text(&s, "t1").as_deref(),
         Some("Not executed (turn stopped).")

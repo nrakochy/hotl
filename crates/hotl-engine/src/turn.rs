@@ -1218,7 +1218,7 @@ impl Turn {
                     let text = assistant_text(&blocks);
                     let todo_fires = self.todo_gate_should_fire();
                     let stop_reason = self.consult_stop(&text).await;
-                    if todo_fires || stop_reason.is_some() {
+                    if (todo_fires || stop_reason.is_some()) && !self.cancel.is_cancelled() {
                         self.turn_extensions += 1;
                         let commit = self.inject_gate_nudge(todo_fires, stop_reason).await;
                         if !commit.ok() {
@@ -2270,9 +2270,26 @@ impl Turn {
         // denied or hook-refused call used to take one and never run, and the
         // summary a queued card shows is only in hand once the gate is past.
         // `ToolStart` still marks the real start, so no card's clock moves.
-        let Ok(_permit) = self.subproc_permit(tu, &summary).await else {
+        let slot = if self.cancel.is_cancelled() {
+            Err(TurnStopped)
+        } else {
+            self.subproc_permit(tu, &summary).await
+        };
+        let Ok(_permit) = slot else {
+            let text = "Not executed (turn stopped).";
+            let (lines, bytes) = result_counts(text);
+            self.emit(EngineEvent::ToolDone {
+                id: tu.id.clone(),
+                name: tu.name.clone(),
+                ok: false,
+                lines,
+                bytes,
+                output: text.to_string(),
+                before: None,
+            })
+            .await;
             return Executed {
-                outcome: ToolOutcome::err("Not executed (turn stopped)."),
+                outcome: ToolOutcome::err(text),
                 chargeable: false,
                 expect: None,
             };

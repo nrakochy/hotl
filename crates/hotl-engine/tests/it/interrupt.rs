@@ -795,3 +795,136 @@ async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
     .expect("finish is bounded by its grace");
     assert_eq!(hooks.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_call_gated_before_esc_with_a_free_slot_never_starts() {
+    let mut registry = Registry::builtin();
+    registry.register(Box::new(BatchProbe {
+        name: "asker",
+        asks: true,
+    }));
+    registry.register(Box::new(BatchProbe {
+        name: "free",
+        asks: false,
+    }));
+    let batch = vec![
+        Ok(StreamEvent::Started { request_id: None }),
+        Ok(StreamEvent::Completed {
+            stop: hotl_types::StopReason::ToolUse,
+            usage: hotl_types::TokenUsage::default(),
+            blocks: vec![
+                json!({"type": "tool_use", "id": "f0", "name": "free", "input": {}}),
+                json!({"type": "tool_use", "id": "a1", "name": "asker", "input": {}}),
+            ],
+        }),
+    ];
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        batch,
+        ScriptedProvider::text_reply("must never be sampled"),
+    ]));
+    let config = EngineConfig::default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider,
+        registry: Arc::new(registry),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: None,
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    let mut s = Session { handle, dir };
+    s.handle.prompt("go".into()).await;
+
+    let (outcome, closed) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut closed = None;
+        loop {
+            match next_event(&mut s).await {
+                EngineEvent::Ask { .. } => s.handle.interrupt(),
+                EngineEvent::ToolStart { id, .. } => panic!("{id} started after the cancel"),
+                EngineEvent::ToolDone { id, ok, output, .. } if id == "f0" => {
+                    closed = Some((ok, output))
+                }
+                EngineEvent::TurnDone { outcome, .. } => return (outcome, closed),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the cancelled batch must end");
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(
+        closed,
+        Some((false, "Not executed (turn stopped).".to_string())),
+        "the stopped call must be closed"
+    );
+    let free = s
+        .handle
+        .head()
+        .borrow()
+        .snapshot()
+        .durable
+        .iter()
+        .find_map(|item| match &**item {
+            hotl_types::Item::ToolResults { results } => results
+                .iter()
+                .find(|r| r.tool_use_id == "f0")
+                .map(|r| r.content.clone()),
+            _ => None,
+        });
+    assert_eq!(free.as_deref(), Some("Not executed (turn stopped)."));
+}
+
+#[tokio::test]
+async fn an_idle_compact_stopped_by_esc_leaves_a_fresh_stop_signal() {
+    let digest = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "GOAL: keep going",
+    )]));
+    let provider = Arc::new(GatedDigest {
+        main: Arc::new(ScriptedProvider::new(Vec::new())),
+        digest: Arc::clone(&digest),
+        open: Arc::new(tokio::sync::Notify::new()),
+    });
+    let mut s = fold_session(provider, Some(Arc::new(HungPreCompact)));
+    assert_eq!(
+        s.handle.fold(None).await,
+        Some(hotl_engine::FoldAdmission::Started)
+    );
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::Compacting { .. }
+    ) {}
+    s.handle.interrupt();
+    while !matches!(
+        next_fold_event(&mut s).await,
+        EngineEvent::FoldSkipped { .. }
+    ) {}
+    assert!(
+        !s.handle.turn_cancel().token().is_cancelled(),
+        "an idle session must not keep the stopped fold's signal"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupt_while_idle_leaves_a_fresh_stop_signal() {
+    let s = session(
+        Arc::new(ScriptedProvider::new(Vec::new())),
+        EngineConfig::default(),
+    );
+    s.handle.interrupt();
+    assert!(
+        !s.handle.turn_cancel().token().is_cancelled(),
+        "an Esc with nothing running must not refuse later network asks"
+    );
+}

@@ -1240,3 +1240,95 @@ async fn a_folded_goal_loop_counts_the_fold_once_across_turns() {
         "the goal reports what the turn does"
     );
 }
+
+struct HungStop {
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+impl hotl_engine::hooks::Hooks for HungStop {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn on_stop<'a>(
+        &'a self,
+        _actor: &'a str,
+        _outcome: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::StopDecision> {
+        let _ = self.entered.send(());
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn esc_before_the_next_goal_turn_ends_the_loop_as_cancelled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let log_path = log.path().to_path_buf();
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("working"),
+        ScriptedProvider::text_reply("must never be sampled"),
+    ]));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: provider.clone(),
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "sys".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: Some(Arc::new(HungStop {
+            entered: entered_tx,
+        })),
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+
+    handle
+        .set_goal(Some("file_exists(\"absent.txt\")".into()))
+        .await;
+    handle.prompt("go".into()).await;
+    tokio::time::timeout(Duration::from_secs(30), entered_rx.recv())
+        .await
+        .expect("the stop hook never ran")
+        .expect("signal channel closed");
+    handle.interrupt();
+
+    let seen = tokio::time::timeout(Duration::from_secs(10), events_until_turn_done(&mut handle))
+        .await
+        .expect("Esc must end the goal loop");
+    let Some(EngineEvent::TurnDone { outcome, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(*outcome, Outcome::Cancelled);
+    assert_eq!(provider.request_count(), 1, "no goal turn after Esc");
+    assert_eq!(
+        hotl_store::replay(&log_path)
+            .expect("replay")
+            .goal
+            .as_deref(),
+        Some("file_exists(\"absent.txt\")")
+    );
+}

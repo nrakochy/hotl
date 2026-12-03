@@ -334,6 +334,10 @@ async fn an_idle_session_after_an_interrupt_still_asks() {
     .await
     .expect("the interrupted turn must end");
     assert_eq!(outcome, Outcome::Cancelled);
+    assert!(
+        !handle.turn_cancel().token().is_cancelled(),
+        "the fresh stop signal is in place before TurnDone"
+    );
 
     let decision = tokio::spawn(sink(hotl_tools::net::EgressAsk {
         host: "idle-after-interrupt.example.com".into(),

@@ -303,3 +303,71 @@ async fn esc_during_the_stop_hook_ends_the_turn_at_once() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
     assert_eq!(provider.request_count(), 1, "the turn was not extended");
 }
+
+#[tokio::test]
+async fn esc_during_the_stop_hook_commits_no_todo_nudge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let log_path = log.path().to_path_buf();
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("done"),
+        ScriptedProvider::text_reply("must never be sampled"),
+    ]));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: provider.clone(),
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "sys".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: Some(Arc::new(HungStop {
+            entered: entered_tx,
+        })),
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    handle
+        .set_todos(vec![Todo {
+            content: "wire the gate".into(),
+            status: TodoStatus::InProgress,
+            active_form: None,
+            ..Default::default()
+        }])
+        .await;
+
+    handle.prompt("go".into()).await;
+    tokio::time::timeout(Duration::from_secs(30), entered_rx.recv())
+        .await
+        .expect("the stop hook never ran")
+        .expect("signal channel closed");
+    handle.interrupt();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), run_to_done(&mut handle))
+        .await
+        .expect("Esc must end the turn");
+    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    assert_eq!(provider.request_count(), 1, "the turn was not extended");
+    let reminders = logged_payloads(&log_path)
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                EntryPayload::Item {
+                    item: Item::User {
+                        synthetic: Some(SyntheticReason::SystemReminder),
+                        ..
+                    }
+                }
+            )
+        })
+        .count();
+    assert_eq!(reminders, 0, "no nudge after Esc");
+}

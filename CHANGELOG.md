@@ -17,8 +17,11 @@ semver promise of their own.
   model nothing, a stopped `stop` hook ends the turn, a call still waiting
   for a slot is not run, and a stopped goal check ends the turn as stopped
   with the goal still set. In a batch of calls, a call reached after `Esc`
-  is no longer started. A network ask from a background job after an
-  interrupted turn now reaches you, where before it was refused at once.
+  is no longer started, and a call stopped while it waited for a free slot
+  is shown as not run instead of staying queued. A network ask from a
+  background job after an interrupted turn, after `Esc` with nothing
+  running, or after a `/compact` stopped with `Esc` now reaches you, where
+  before it was refused at once.
 - `Esc` now stops a turn even when the screen or client reading its output
   has fallen behind. Before this, a reader that stopped reading left the
   turn waiting to hand over its next piece of output, where `Esc` was never
