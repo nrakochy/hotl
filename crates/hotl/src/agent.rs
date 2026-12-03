@@ -4287,6 +4287,21 @@ pub(crate) fn load_rules_reporting(
     Ok((rules, warnings))
 }
 
+pub(crate) fn refuse_before_serving(
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+) -> Result<(), String> {
+    let (_, model) = selected_model(cfg, secrets);
+    engine_config(&model, secrets, cfg)?;
+    load_rules_reporting(cfg)?;
+    cfg.agents.max_depth()?;
+    load_hooks(
+        cfg,
+        hotl_tools::concurrency::SessionConcurrency::new(Default::default()),
+    )?;
+    Ok(())
+}
+
 pub(crate) fn load_rules_with(
     cfg: &crate::config::Config,
     admin_path: Option<&std::path::Path>,

@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- `hotl bg` no longer says `started background session` for a session that
+  then refuses to start. It now checks, before it starts anything, the same
+  settings the background session would refuse: a `[[deny]]` or `[[hook]]`
+  entry that cannot be read, a refused admin rules file, and a spend,
+  tool-call or step cap that cannot be read. It prints the reason and exits
+  with code 1. Before this, the reason was only in the log file.
 - A `[[deny]]` entry that could never match now stops hotl before it starts:
   one with a misspelled key (`prefx = "curl "`) or with neither `prefix` nor
   `path_prefix`. The message names the entry and the key, and `hotl doctor`

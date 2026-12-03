@@ -67,7 +67,11 @@ pub fn bg_main(
     worktree: Option<&crate::tui::WorktreeArg>,
     resume: Option<&str>,
 ) -> i32 {
-    crate::config::Config::load_or_refuse(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
+    if let Err(why) = crate::agent::refuse_before_serving(&cfg, &hotl_platform::EnvSecrets) {
+        eprintln!("hotl: {why}");
+        return 1;
+    }
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {

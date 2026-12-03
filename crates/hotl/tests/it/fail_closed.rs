@@ -89,6 +89,40 @@ fn bg_refuses_a_broken_config_before_starting_a_server() {
 }
 
 #[test]
+fn bg_refuses_what_the_server_would_refuse_before_starting_it() {
+    for (config, vars, want) in [
+        (
+            "[[deny]]\ntool = \"read\"\npath_prefix = 5\n",
+            &[][..],
+            "hotl: config.toml [[deny]] could not be read, so hotl did not start: ",
+        ),
+        (
+            "[[hook]]\nevent = \"pre-tool\"\ncommand = \"guard\"\n",
+            &[][..],
+            "hotl: ",
+        ),
+        (
+            "",
+            &[("HOTL_MAX_COST_USD", "$5")][..],
+            "hotl: HOTL_MAX_COST_USD=`$5` is not an amount in dollars",
+        ),
+    ] {
+        let home = Home::with_config(config);
+        let out = home.run_with(&["bg", "hi"], vars);
+        let stdout = text(&out.stdout);
+        let stderr = text(&out.stderr);
+        assert!(!out.status.success(), "{config}: {stdout}{stderr}");
+        assert!(
+            !stdout.contains("started background session"),
+            "{config}: {stdout}"
+        );
+        assert!(stderr.starts_with(want), "{config}: {stderr}");
+        let run = files_under(&home.data().join("hotl/run"));
+        assert!(run.is_empty(), "{config}: {run:?}");
+    }
+}
+
+#[test]
 fn gc_refuses_a_broken_config() {
     let home = Home::with_config(WRONG_TYPED);
     let out = home.run(&["gc"]);

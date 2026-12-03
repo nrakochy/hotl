@@ -56,8 +56,14 @@ API key.
 `hotl bg` returns before the session exists. The background process first
 loads its settings, the model connection and its tools. Only then do its
 socket and status file appear. Poll `hotl attach --json` until the run id
-shows up before you connect. If the session fails to start, the reason is in
-the log file `hotl bg` printed.
+shows up before you connect. Settings that would stop the session from
+starting are checked by `hotl bg` itself before it starts anything: a
+`config.toml` that does not load, a `[[deny]]` or `[[hook]]` entry that cannot
+be read, a refused admin rules file, or a cap that cannot be read. `hotl bg`
+then prints `hotl: ` and the reason, exits with code 1 (2 for a
+`config.toml` that does not load), and starts no background process. If the
+session fails to start for another reason, the reason is in the log file
+`hotl bg` printed.
 
 **`hotl serve`.** This is the process `hotl bg` starts. Run it yourself when
 your program wants to own the process and choose its run id.
