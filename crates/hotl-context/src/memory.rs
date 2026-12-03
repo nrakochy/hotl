@@ -203,6 +203,15 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_file_then(dir, path, bytes, sync_dir)
+}
+
+fn replace_file_then(
+    dir: &Path,
+    path: &Path,
+    bytes: &[u8],
+    sync_dir: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(format!(
         "{MEMORY_FILE}.{}.{}.tmp",
@@ -220,7 +229,8 @@ fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     written?;
-    sync_dir(dir)
+    let _ = sync_dir(dir);
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -236,6 +246,17 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_sync_that_fails_after_the_rename_still_reports_the_note_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MEMORY_FILE);
+        replace_file_then(dir.path(), &path, b"kept\n", |_| {
+            Err(std::io::Error::other("no folder sync here"))
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept\n");
+    }
 
     #[test]
     fn append_creates_header_and_notes_section_on_first_write() {

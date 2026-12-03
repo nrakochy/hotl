@@ -1388,12 +1388,27 @@ thread_local! {
 fn sync_folder(dir: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     DIR_SYNCS.with(|s| s.borrow_mut().push(dir.to_path_buf()));
-    File::open(dir)?.sync_all()
+    folder_sync_result(File::open(dir)?.sync_all())
 }
 
 #[cfg(not(unix))]
 fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn folder_sync_result(synced: std::io::Result<()>) -> std::io::Result<()> {
+    match synced {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 fn sealed_error(reason: &str) -> std::io::Error {
@@ -1681,6 +1696,25 @@ pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_synced_does_not_stop_a_new_log() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
+            assert!(
+                folder_sync_result(Err(Error::from(kind))).is_ok(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            folder_sync_result(Err(Error::from(ErrorKind::Other)))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Other
+        );
+        assert!(folder_sync_result(Ok(())).is_ok());
+    }
+
     use super::*;
     use hotl_types::{Entry, Item, Todo, ToolResultItem};
 

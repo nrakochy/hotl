@@ -308,7 +308,9 @@ semver promise of their own.
   new one the first time a session or `hotl doctor` runs there.
 - A new session log's folder is now saved to disk right after the log is
   created, so a power cut cannot lose a session whose first lines were
-  already reported as saved.
+  already reported as saved. A folder that cannot be synced, as on some network
+  drives, does not stop the session, and `/remember` no longer reports a
+  saved note as failed when only that last folder sync went wrong.
 - Masking secrets in the session log now changes only text. A secret that
   equals a field name, a run of digits, or a word the log uses such as
   `tool_use` can no longer damage a log line, and a secret's name with a
