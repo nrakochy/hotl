@@ -777,6 +777,11 @@ impl SessionLog {
         // truncate on both platforms. (See seal_and_truncate.)
         let file =
             hotl_platform::PRIVATE_FS.create_file_new(&path, hotl_platform::Writes::FromStart)?;
+        if let Err(e) = sync_folder(dir) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         let lock = file
             .try_clone()
             .ok()
@@ -1372,6 +1377,23 @@ fn take_fault(fault: &AtomicU8) -> WriteFault {
         3 => WriteFault::DropAckBeforeFsync,
         _ => WriteFault::None,
     }
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static DIR_SYNCS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(unix)]
+fn sync_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    DIR_SYNCS.with(|s| s.borrow_mut().push(dir.to_path_buf()));
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_folder(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn sealed_error(reason: &str) -> std::io::Error {
@@ -2461,6 +2483,18 @@ mod tests {
     /// ever checked what we asked for. `effective_access` reads back what the
     /// object actually grants, which is the same rule the sandbox probe
     /// follows for mechanisms: never certify one you did not observe working.
+    #[cfg(unix)]
+    #[test]
+    fn creating_a_log_syncs_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        DIR_SYNCS.with(|s| s.borrow_mut().clear());
+        let log = SessionLog::create(&sessions, "m", None, Masker::empty(), 1).unwrap();
+        let synced = DIR_SYNCS.with(|s| s.borrow().clone());
+        assert_eq!(synced, vec![sessions.clone()]);
+        assert_eq!(log.path().parent(), Some(sessions.as_path()));
+    }
+
     #[test]
     fn log_and_dirs_are_owner_only() {
         use hotl_platform::PrivateFs as _;

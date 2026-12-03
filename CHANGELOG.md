@@ -300,6 +300,9 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A new session log's folder is now saved to disk right after the log is
+  created, so a power cut cannot lose a session whose first lines were
+  already reported as saved.
 - Masking secrets in the session log now changes only text. A secret that
   equals a field name, a run of digits, or a word the log uses such as
   `tool_use` can no longer damage a log line, and a secret's name with a
