@@ -1049,10 +1049,6 @@ pub mod client {
                 _ => None,
             }
         }
-
-        pub fn is_absent(&self) -> bool {
-            matches!(self, Self::Absent)
-        }
     }
 
     impl<'de, T: DeserializeOwned> Deserialize<'de> for Field<T> {
@@ -1087,28 +1083,6 @@ pub mod client {
 
     fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
         Value::deserialize(d).map(Some)
-    }
-
-    pub use hotl_rpc::{ErrorResponse, Notification, Request, Response};
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct Message {
-        #[serde(default)]
-        pub method: Field<String>,
-        #[serde(default, deserialize_with = "present")]
-        pub id: Option<Value>,
-        #[serde(default)]
-        pub params: Option<Value>,
-        #[serde(default)]
-        pub result: Option<Value>,
-        #[serde(default)]
-        pub error: Field<ResponseError>,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct ResponseError {
-        #[serde(default)]
-        pub message: Field<String>,
     }
 
     #[derive(Debug, Clone, Serialize)]

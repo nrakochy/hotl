@@ -1,39 +1,28 @@
-//! An external agent as a sub-agent, over standard ACP v1 (0077).
-//!
-//! hotl is the ACP *client* here: it starts the agent binary under the bash
-//! sandbox floor, in the child's root, and translates what the agent says
-//! into the same `EngineEvent`s a native child emits — so `spawn.rs` drives
-//! it unchanged. Not hotl's own `hotl acp` dialect (that one is a server and
-//! speaks `"0.1"`); nothing here is shared with it or with the TUI client.
-//!
-//! Every `session/request_permission` is answered by hotl's rules, never a
-//! human ([`gate`]). What the agent does without asking is bounded by the
-//! kernel floor, not by this module.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use hotl_engine::{EngineEvent, Outcome};
+use hotl_rpc::{Inbound, OutboxConfig, Peer, PeerConfig, PeerWords, RpcError};
 use hotl_tools::net::EgressState;
 use hotl_tools::rules::Rules;
 use hotl_tools::sandbox::SandboxStatus;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp_types::client::{
-    CancelNotification, ClientCapabilities, ErrorResponse, Field, FileSystemCapability,
-    InitializeRequest, InitializeResponse, Message, NewSessionRequest, NewSessionResponse,
-    Notification, PromptRequest, PromptResponse, Request, RequestPermissionRequest, Response,
-    SessionNotification, SessionUpdate, SetSessionModeRequest, ToolCallUpdate,
+    CancelNotification, ClientCapabilities, Field, FileSystemCapability, InitializeRequest,
+    InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
+    RequestPermissionRequest, SessionNotification, SessionUpdate, SetSessionModeRequest,
+    ToolCallUpdate,
 };
-use crate::acp_types::{ContentBlock, ErrorObject, Implementation, StopReason, ToolCallStatus};
+use crate::acp_types::{ContentBlock, Implementation, StopReason, ToolCallStatus};
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
                                stopping it may leave its own child processes running";
@@ -44,8 +33,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// After `session/cancel`, how long the agent gets to answer the prompt
 /// before its process group is killed (D8).
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
-/// One JSON-RPC line, bounded like `hotl-mcp`'s.
-const MAX_LINE_BYTES: usize = hotl_rpc::CLIENT_LINE_MAX;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The engine's own event channel width.
 const EVENTS_CAP: usize = 256;
@@ -161,20 +148,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Writer = tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>;
 type Streams = (
     Box<dyn AsyncRead + Send + Unpin>,
     Box<dyn AsyncWrite + Send + Unpin>,
 );
 
+type Wait = oneshot::Sender<()>;
+
+struct Link {
+    peer: Peer,
+    caught_up: mpsc::UnboundedSender<Wait>,
+}
+
 /// What the reader, the prompt task and the handle share.
 struct Shared {
-    next_id: AtomicU64,
-    pending: Mutex<HashMap<u64, oneshot::Sender<Message>>>,
-    writer: Mutex<Option<Arc<Writer>>>,
+    link: OnceLock<Link>,
     stderr: Mutex<hotl_rpc::StderrTail>,
-    /// Why the connection died, once it has.
-    dead: Mutex<Option<String>>,
     events: mpsc::Sender<EngineEvent>,
     session_id: Mutex<Option<String>>,
     /// The current prompt's `agent_message_chunk` text.
@@ -196,83 +185,64 @@ struct Shared {
     sandbox_enforced: bool,
 }
 
+fn agent_words() -> PeerWords {
+    PeerWords {
+        closed: "the agent closed its output".into(),
+        too_long: format!(
+            "the agent sent a message over {} bytes with no newline",
+            hotl_rpc::CLIENT_LINE_MAX
+        ),
+        read_error: "read error from the agent".into(),
+        stderr_label: "agent stderr:".into(),
+    }
+}
+
+fn in_agent_words(reason: String) -> String {
+    if reason.starts_with("the other side stopped reading (write timed out") {
+        return "the agent stopped reading its stdin".into();
+    }
+    match reason.strip_prefix("the other side closed its input") {
+        Some(rest) => format!("agent pipe closed{rest}"),
+        None => reason,
+    }
+}
+
 impl Shared {
-    fn stderr_tail(&self) -> String {
-        lock(&self.stderr).text()
-    }
-
-    fn die(&self, reason: String) {
-        lock(&self.dead).get_or_insert(reason);
-        lock(&self.pending).clear();
-    }
-
-    /// The death reason with the agent's own last words, after one short
-    /// wait for the stderr drain to catch up.
-    async fn death_note(&self, fallback: &str) -> String {
-        if self.stderr_tail().is_empty() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let reason = lock(&self.dead)
-            .clone()
-            .unwrap_or_else(|| fallback.to_string());
-        self.with_tail(reason)
+    fn peer(&self) -> Result<&Peer, String> {
+        self.link
+            .get()
+            .map(|l| &l.peer)
+            .ok_or_else(|| "the agent is not running".to_string())
     }
 
     fn with_tail(&self, reason: String) -> String {
-        match self.stderr_tail() {
+        match lock(&self.stderr).text() {
             t if t.is_empty() => reason,
             t => format!("{reason}\nagent stderr:\n{t}"),
         }
     }
 
-    async fn send(&self, msg: &impl Serialize) -> Result<(), String> {
-        let Some(writer) = lock(&self.writer).clone() else {
-            return Err("the agent is not running".into());
-        };
-        let mut line = serde_json::to_value(msg)
-            .map_err(|e| format!("hotl could not encode a message for the agent: {e}"))?
-            .to_string();
-        line.push('\n');
-        let write = async {
-            let mut w = writer.lock().await;
-            w.write_all(line.as_bytes())
-                .await
-                .map_err(|e| format!("agent pipe closed: {e}"))?;
-            w.flush()
-                .await
-                .map_err(|e| format!("agent pipe closed: {e}"))
-        };
-        match tokio::time::timeout(WRITE_TIMEOUT, write).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
-                self.die(e.clone());
-                Err(self.death_note(&e).await)
-            }
-            Err(_) => {
-                let e = "the agent stopped reading its stdin".to_string();
-                self.die(e.clone());
-                Err(e)
-            }
+    async fn gone(&self, fallback: &str) -> String {
+        match self.link.get() {
+            Some(l) => in_agent_words(l.peer.death_note(fallback).await),
+            None => self.with_tail(fallback.to_string()),
         }
     }
 
-    /// Issue a request; the receiver resolves with the whole reply message.
-    async fn issue(
-        &self,
-        method: &str,
-        params: impl Serialize,
-    ) -> Result<(u64, oneshot::Receiver<Message>), String> {
-        if lock(&self.dead).is_some() {
-            return Err(self.death_note("the agent is gone").await);
+    async fn failed(&self, method: &str, e: RpcError) -> String {
+        match e {
+            RpcError::Remote { message, .. } => {
+                self.with_tail(format!("the agent refused `{method}`: {message}"))
+            }
+            RpcError::Timeout { after, .. } => self.with_tail(format!(
+                "`{method}` got no answer within {}s",
+                after.as_secs()
+            )),
+            RpcError::Encode(e) => format!("hotl could not encode a message for the agent: {e}"),
+            RpcError::Dead(_) | RpcError::Cancelled => {
+                self.gone("the agent closed its output").await
+            }
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(id, tx);
-        if let Err(e) = self.send(&Request::new(id, method, params)).await {
-            lock(&self.pending).remove(&id);
-            return Err(e);
-        }
-        Ok((id, rx))
     }
 
     /// A request answered within `leash`, its `result` or its error as text.
@@ -282,19 +252,19 @@ impl Shared {
         params: impl Serialize,
         leash: Duration,
     ) -> Result<Field<R>, String> {
-        let (id, rx) = self.issue(method, params).await?;
-        match tokio::time::timeout(leash, rx).await {
-            Ok(Ok(reply)) => reply_result(method, reply)
-                .map(Field::from_value)
-                .map_err(|e| self.with_tail(e)),
-            Ok(Err(_)) => Err(self.death_note("the agent closed its output").await),
-            Err(_) => {
-                lock(&self.pending).remove(&id);
-                Err(self.with_tail(format!(
-                    "`{method}` got no answer within {}s",
-                    leash.as_secs()
-                )))
-            }
+        match self.peer()?.request(method, &params, leash, None).await {
+            Ok(result) => Ok(Field::from_value(result)),
+            Err(e) => Err(self.failed(method, e).await),
+        }
+    }
+
+    async fn caught_up(&self) {
+        let Some(link) = self.link.get() else {
+            return;
+        };
+        let (done, waited) = oneshot::channel();
+        if link.caught_up.send(done).is_ok() {
+            let _ = waited.await;
         }
     }
 
@@ -302,24 +272,18 @@ impl Shared {
         let _ = self.events.send(event).await;
     }
 
-    fn kill(&self) {
+    fn kill_tree(&self) {
         if let Some(c) = lock(&self.child).as_ref() {
             c.kill_tree();
         }
-        self.die("the agent was stopped".into());
     }
-}
 
-fn reply_result(method: &str, reply: Message) -> Result<Value, String> {
-    if reply.error.is_absent() {
-        return Ok(reply.result.unwrap_or(Value::Null));
+    fn kill(&self) {
+        self.kill_tree();
+        if let Some(l) = self.link.get() {
+            l.peer.die("the agent was stopped".into());
+        }
     }
-    let msg = reply
-        .error
-        .valid()
-        .and_then(|e| e.message.valid())
-        .map_or("unknown error", String::as_str);
-    Err(format!("the agent refused `{method}`: {msg}"))
 }
 
 /// One external agent, driven like a native child. Created unstarted;
@@ -337,11 +301,8 @@ impl AcpChild {
     pub fn new(spec: AcpSpawn) -> Self {
         let (tx, rx) = mpsc::channel(EVENTS_CAP);
         let shared = Arc::new(Shared {
-            next_id: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-            writer: Mutex::new(None),
+            link: OnceLock::new(),
             stderr: Mutex::new(hotl_rpc::StderrTail::new()),
-            dead: Mutex::new(None),
             events: tx,
             session_id: Mutex::new(None),
             text: Mutex::new(String::new()),
@@ -421,8 +382,30 @@ impl AcpChild {
                 (Box::new(pipes.stdout), Box::new(pipes.stdin))
             }
         };
-        *lock(&self.shared.writer) = Some(Arc::new(tokio::sync::Mutex::new(write)));
-        tokio::spawn(reader_task(read, Arc::downgrade(&self.shared)));
+        let stderr = lock(&self.shared.stderr).clone();
+        let (peer, inbound) = Peer::start(
+            read,
+            write,
+            PeerConfig {
+                line_max: hotl_rpc::CLIENT_LINE_MAX,
+                outbox: OutboxConfig {
+                    stream_queue: 1,
+                    reply_queue_bytes: usize::MAX,
+                    write_timeout: Some(WRITE_TIMEOUT),
+                },
+                stderr: Some(stderr),
+                words: agent_words(),
+            },
+        );
+        let (caught_up, waits) = mpsc::unbounded_channel();
+        if self.shared.link.set(Link { peer, caught_up }).is_err() {
+            return Err("the agent is already running".into());
+        }
+        tokio::spawn(read_from_agent(
+            Arc::downgrade(&self.shared),
+            inbound,
+            waits,
+        ));
 
         let init: Field<InitializeResponse> = self
             .shared
@@ -562,10 +545,13 @@ impl AcpChild {
     pub async fn finish(self, grace: Duration) {
         self.interrupt();
         let sid = lock(&self.shared.session_id).clone();
-        if let Some(sid) = sid {
-            let _ = self.shared.send(&cancel_notice(sid)).await;
+        if let Some(link) = self.shared.link.get() {
+            if let Some(sid) = sid {
+                let _ = link.peer.notify("session/cancel", &cancel_notice(sid));
+                link.peer.flushed().await;
+            }
+            link.peer.die("the agent was stopped".into());
         }
-        *lock(&self.shared.writer) = None;
         let child = lock(&self.shared.child).take();
         if let Some(c) = child {
             c.stop(grace).await;
@@ -579,7 +565,7 @@ impl Drop for AcpChild {
         if let Some(t) = lock(&self.shared.turn).as_ref() {
             t.cancel();
         }
-        self.shared.kill();
+        self.shared.kill_tree();
     }
 }
 
@@ -640,18 +626,21 @@ async fn prompt_outcome(
             message: shared.with_tail("the agent never completed its handshake".into()),
         };
     };
-    let (_, mut rx) = match shared
-        .issue(
-            "session/prompt",
-            PromptRequest {
-                session_id: sid.clone(),
-                prompt: vec![ContentBlock::text(text)],
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return Outcome::Error { message: e },
+    let peer = match shared.peer() {
+        Ok(peer) => peer,
+        Err(message) => return Outcome::Error { message },
+    };
+    let prompt = PromptRequest {
+        session_id: sid.clone(),
+        prompt: vec![ContentBlock::text(text)],
+    };
+    let mut rx = match peer.issue("session/prompt", &prompt) {
+        Ok(issued) => issued.reply,
+        Err(e) => {
+            return Outcome::Error {
+                message: shared.failed("session/prompt", e).await,
+            }
+        }
     };
     enum Stop {
         Cancelled,
@@ -661,20 +650,27 @@ async fn prompt_outcome(
         biased;
         _ = cancel.cancelled() => Stop::Cancelled,
         _ = tokio::time::sleep(timeout) => Stop::TimedOut,
-        r = &mut rx => match r {
-            Ok(reply) => return settle(shared, reply, report_path).await,
-            Err(_) => {
-                return Outcome::Error {
-                    message: shared.death_note("the agent closed its output").await,
-                }
-            }
-        },
+        r = &mut rx => {
+            shared.caught_up().await;
+            let reply = match r {
+                Ok(Ok(result)) => Ok(result),
+                Ok(Err(e)) => Err(shared.failed("session/prompt", e).await),
+                Err(_) => Err(shared.gone("the agent closed its output").await),
+            };
+            return settle(shared, reply, report_path).await;
+        }
     };
     // D8: ask, wait the grace for the prompt's answer, then kill.
-    let _ = shared.send(&cancel_notice(sid)).await;
+    if let Ok(peer) = shared.peer() {
+        let _ = peer.notify("session/cancel", &cancel_notice(sid));
+    }
     // An answer keeps the agent for the next prompt; silence or an exit
     // (its group may still hold children) gets the kill.
-    if !matches!(tokio::time::timeout(grace, &mut rx).await, Ok(Ok(_))) {
+    let answered = matches!(
+        tokio::time::timeout(grace, &mut rx).await,
+        Ok(Ok(Ok(_) | Err(RpcError::Remote { .. })))
+    );
+    if !answered {
         shared.kill();
     }
     match stop {
@@ -685,19 +681,19 @@ async fn prompt_outcome(
     }
 }
 
-fn cancel_notice(session_id: String) -> Notification<'static, CancelNotification> {
-    Notification::new("session/cancel", CancelNotification { session_id })
+fn cancel_notice(session_id: String) -> CancelNotification {
+    CancelNotification { session_id }
 }
 
 /// A `session/prompt` reply as the turn's outcome.
-async fn settle(shared: &Arc<Shared>, reply: Message, report_path: Option<&Path>) -> Outcome {
-    let result = match reply_result("session/prompt", reply) {
+async fn settle(
+    shared: &Arc<Shared>,
+    reply: Result<Value, String>,
+    report_path: Option<&Path>,
+) -> Outcome {
+    let result = match reply {
         Ok(r) => r,
-        Err(e) => {
-            return Outcome::Error {
-                message: shared.with_tail(e),
-            }
-        }
+        Err(message) => return Outcome::Error { message },
     };
     let text = lock(&shared.text).clone();
     let response = match Field::<PromptResponse>::from_value(result) {
@@ -784,59 +780,49 @@ fn write_response(path: &Path, v: &Value) -> std::io::Result<()> {
     )
 }
 
-async fn reader_task(read: impl AsyncRead + Send + Unpin, shared: Weak<Shared>) {
-    let mut reader = hotl_rpc::LineReader::early(read, hotl_rpc::CLIENT_LINE_MAX);
+async fn read_from_agent(
+    shared: Weak<Shared>,
+    mut inbound: mpsc::Receiver<Inbound>,
+    mut waits: mpsc::UnboundedReceiver<Wait>,
+) {
+    let mut open = true;
     loop {
-        let read = reader.next().await;
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
-        let buf = match read {
-            Ok(hotl_rpc::Line::Message(buf)) => buf,
-            Ok(hotl_rpc::Line::Eof) => {
-                shared.die("the agent closed its output".into());
-                return;
-            }
-            Ok(hotl_rpc::Line::TooLong { .. }) => {
-                shared.die(format!(
-                    "the agent sent a message over {MAX_LINE_BYTES} bytes with no newline"
-                ));
-                return;
-            }
-            Err(e) => {
-                shared.die(format!("read error from the agent: {e}"));
-                return;
-            }
-        };
-        let Ok(Field::Valid(msg)) = serde_json::from_slice::<Field<Message>>(&buf) else {
-            continue;
-        };
-        dispatch(&shared, msg).await;
+        tokio::select! {
+            biased;
+            msg = inbound.recv(), if open => match msg {
+                Some(msg) => {
+                    let Some(shared) = shared.upgrade() else {
+                        return;
+                    };
+                    dispatch(&shared, msg).await;
+                }
+                None => open = false,
+            },
+            wait = waits.recv() => match wait {
+                Some(done) => {
+                    let _ = done.send(());
+                }
+                None => return,
+            },
+        }
     }
 }
 
-async fn dispatch(shared: &Arc<Shared>, msg: Message) {
-    let method = msg.method.valid().cloned();
-    let id = msg.id.clone();
-    match (method.as_deref(), id) {
-        (None, Some(id)) => {
-            if let Some(n) = id.as_u64() {
-                if let Some(tx) = lock(&shared.pending).remove(&n) {
-                    let _ = tx.send(msg);
-                }
-            }
-        }
-        (Some("session/update"), _) => {
-            let params = msg.params.unwrap_or(Value::Null);
+async fn dispatch(shared: &Arc<Shared>, msg: Inbound) {
+    let (id, method, params) = match msg {
+        Inbound::Request { id, method, params } => (Some(id), method, params),
+        Inbound::Notification { method, params } => (None, method, params),
+    };
+    match (method.as_str(), id) {
+        ("session/update", _) => {
             if let Field::Valid(n) = Field::<SessionNotification>::from_value(params) {
                 if let Field::Valid(update) = &n.update {
                     on_update(shared, update).await;
                 }
             }
         }
-        (Some("session/request_permission"), Some(id)) => {
+        ("session/request_permission", Some(id)) => {
             let shared = shared.clone();
-            let params = msg.params.unwrap_or(Value::Null);
             let req = match Field::<RequestPermissionRequest>::from_value(params) {
                 Field::Valid(r) => r,
                 _ => RequestPermissionRequest::default(),
@@ -866,12 +852,15 @@ async fn dispatch(shared: &Arc<Shared>, msg: Message) {
                         })
                         .await;
                 }
-                let _ = shared.send(&Response::new(&id, d.reply())).await;
+                if let Ok(peer) = shared.peer() {
+                    let _ = peer.respond(&id, &d.reply());
+                }
             });
         }
-        (Some(m), Some(id)) => {
-            let error = ErrorObject::new(-32601, format!("hotl does not serve `{m}`"));
-            let _ = shared.send(&ErrorResponse::new(&id, error)).await;
+        (m, Some(id)) => {
+            if let Ok(peer) = shared.peer() {
+                let _ = peer.respond_err(&id, -32601, &format!("hotl does not serve `{m}`"));
+            }
         }
         _ => {}
     }
@@ -1677,7 +1666,10 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(cancel["params"]["sessionId"], "s1");
         assert!(cancel.get("id").is_none(), "a notification");
-        assert!(lock(&c.shared.dead).is_some(), "killed after the grace");
+        assert!(
+            c.shared.link.get().and_then(|l| l.peer.dead()).is_some(),
+            "killed after the grace"
+        );
     }
 
     #[tokio::test]
@@ -1798,14 +1790,14 @@ pub(crate) mod tests {
         let cwd = serde_json::to_string(&root).unwrap();
         let version = env!("CARGO_PKG_VERSION");
         let mut want = vec![
-            format!(r#"{{"id":1,"jsonrpc":"2.0","method":"initialize","params":{{"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"hotl","version":"{version}"}},"protocolVersion":1}}}}"#),
-            format!(r#"{{"id":2,"jsonrpc":"2.0","method":"session/new","params":{{"cwd":{cwd},"mcpServers":[]}}}}"#),
-            r#"{"id":3,"jsonrpc":"2.0","method":"session/set_mode","params":{"modeId":"ask","sessionId":"s1"}}"#.to_string(),
-            r#"{"id":4,"jsonrpc":"2.0","method":"session/prompt","params":{"prompt":[{"text":"go","type":"text"}],"sessionId":"s1"}}"#.to_string(),
-            r#"{"id":900,"jsonrpc":"2.0","result":{"outcome":{"optionId":"r1","outcome":"selected"}}}"#.to_string(),
-            r#"{"error":{"code":-32601,"message":"hotl does not serve `fs/read_text_file`"},"id":"s-901","jsonrpc":"2.0"}"#.to_string(),
-            r#"{"id":902,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#.to_string(),
-            r#"{"id":903,"jsonrpc":"2.0","result":{"outcome":{"optionId":"a1","outcome":"selected"}}}"#.to_string(),
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":1,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"hotl","version":"{version}"}}}}}}"#),
+            format!(r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{cwd},"mcpServers":[]}}}}"#),
+            r#"{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"s1","modeId":"ask"}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"go"}]}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":900,"result":{"outcome":{"outcome":"selected","optionId":"r1"}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":"s-901","error":{"code":-32601,"message":"hotl does not serve `fs/read_text_file`"}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":902,"result":{"outcome":{"outcome":"cancelled"}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":903,"result":{"outcome":{"outcome":"selected","optionId":"a1"}}}"#.to_string(),
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}"#.to_string(),
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}"#.to_string(),
         ];
@@ -1935,10 +1927,10 @@ pub(crate) mod tests {
         assert_eq!(
             answers,
             vec![
-                r#"{"error":{"code":-32601,"message":"hotl does not serve `fs/write_text_file`"},"id":null,"jsonrpc":"2.0"}"#,
-                r#"{"error":{"code":-32601,"message":"hotl does not serve `terminal/output`"},"id":[1],"jsonrpc":"2.0"}"#,
-                r#"{"id":950,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#,
-                r#"{"id":951,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#,
+                r#"{"jsonrpc":"2.0","id":950,"result":{"outcome":{"outcome":"cancelled"}}}"#,
+                r#"{"jsonrpc":"2.0","id":951,"result":{"outcome":{"outcome":"cancelled"}}}"#,
+                r#"{"jsonrpc":"2.0","id":[1],"error":{"code":-32601,"message":"hotl does not serve `terminal/output`"}}"#,
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"hotl does not serve `fs/write_text_file`"}}"#,
             ]
         );
     }
