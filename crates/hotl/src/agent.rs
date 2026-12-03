@@ -4386,7 +4386,7 @@ fn session_git(
         return None;
     }
     let reads = match (root, early) {
-        (None, Some(early)) => early,
+        (None, Some(early)) if early.started.elapsed() <= EARLY_GIT_FRESH => early,
         (root, _) => GitReads::start(root.unwrap_or(cwd)),
     };
     Some(reads.finish())
@@ -5794,6 +5794,7 @@ fn initial_items_capped(
 /// the first turn hostage. Expiry degrades that field to empty —
 /// `workspace_orientation` already renders partial inputs.
 const ORIENTATION_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
+const EARLY_GIT_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn start_capped(
     program: &str,
@@ -5833,6 +5834,7 @@ fn run_capped(
 }
 
 struct GitReads {
+    started: std::time::Instant,
     deadline: std::time::Instant,
     branch: Option<hotl_store::capped::Capped>,
     status: Option<hotl_store::capped::Capped>,
@@ -5848,9 +5850,11 @@ struct GitLines {
 
 impl GitReads {
     fn start(cwd: &std::path::Path) -> Self {
-        let deadline = std::time::Instant::now() + ORIENTATION_CAP;
+        let started = std::time::Instant::now();
+        let deadline = started + ORIENTATION_CAP;
         let git = |args: &[&str]| start_capped("git", args, cwd);
         Self {
+            started,
             deadline,
             branch: git(&["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"]),
             status: git(&["--no-optional-locks", "status", "--porcelain"]),
@@ -7567,6 +7571,48 @@ mod tests {
             std::time::Duration::from_secs(5),
         );
         assert_eq!(out, ["a", "b"]);
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn repo_with_commit(subject: &str) -> Option<tempfile::TempDir> {
+        let repo = tempfile::tempdir().ok()?;
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["config", "user.email", "t@example.com"])?;
+        git(&["config", "user.name", "t"])?;
+        git(&["commit", "-q", "--allow-empty", "-m", subject])?;
+        Some(repo)
+    }
+
+    #[test]
+    fn early_git_reads_are_used_while_new_and_read_again_once_old() {
+        if !hotl_store::worktree::git_available() {
+            return;
+        }
+        let (Some(early_dir), Some(cwd)) = (repo_with_commit("early"), repo_with_commit("now"))
+        else {
+            return;
+        };
+        let new = GitReads::start(early_dir.path());
+        let lines = session_git(Some(new), true, None, cwd.path()).unwrap();
+        assert_eq!(lines.commits, ["early"]);
+        let mut old = GitReads::start(early_dir.path());
+        old.started = std::time::Instant::now()
+            .checked_sub(EARLY_GIT_FRESH * 2)
+            .unwrap();
+        let lines = session_git(Some(old), true, None, cwd.path()).unwrap();
+        assert_eq!(lines.commits, ["now"]);
     }
 
     #[cfg(unix)]

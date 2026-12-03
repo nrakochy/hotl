@@ -78,7 +78,8 @@ semver promise of their own.
 - Start-up runs the slow steps side by side. The `api_key_helper` command
   runs while hotl reads your rules, skills, plugins and MCP settings, and
   the `git` reads about your folder start as soon as hotl knows the folder
-  and are picked up when the session opens. A `git` read still running
+  and are picked up when the session opens if they are under 5 seconds
+  old; older ones are read again. A `git` read still running
   after 1.5 seconds is stopped instead of left running. The console keeps
   drawing and reading keys while a session opens. A new session's first
   entries reach the disk with one wait instead of one wait each.
