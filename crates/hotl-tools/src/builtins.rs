@@ -6035,13 +6035,13 @@ mod tests {
                 &format!(
                     "[formatters]\nrun_unsandboxed = true\nfoo = \"echo fmt >> {m}; printf changed > $FILE\"\n"
                 ),
-                sandbox::probe(),
+                sandbox::probe(), true,
             )),
             diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(
                 &format!(
                     "[diagnostics]\nrun_unsandboxed = true\nfoo = \"echo diag >> {m}; echo checked; exit 1\"\n"
                 ),
-                sandbox::probe(),
+                sandbox::probe(), true,
             )),
             root: default_root(),
         };
@@ -6060,10 +6060,12 @@ mod tests {
             fmt: Arc::new(crate::formatters::Formatters::from_toml(
                 &formatters.replace("[formatters]\n", "[formatters]\nrun_unsandboxed = true\n"),
                 sandbox::probe(),
+                true,
             )),
             diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(
                 &diagnostics.replace("[diagnostics]\n", "[diagnostics]\nrun_unsandboxed = true\n"),
                 sandbox::probe(),
+                true,
             )),
             root: Arc::from(dir.path()),
             ..EditTool::default()

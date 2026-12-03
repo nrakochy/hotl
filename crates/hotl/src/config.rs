@@ -1762,6 +1762,7 @@ mod tests {
         let f = hotl_tools::formatters::Formatters::from_toml(
             &t,
             hotl_tools::sandbox::SandboxStatus::Disabled,
+            true,
         );
         assert!(!f.is_empty());
         assert!(cfg_with("[behavior]\nmouse = false\n")

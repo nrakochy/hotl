@@ -1550,9 +1550,11 @@ semver promise of their own.
   Landlock, or `HOTL_SANDBOX=off`. They run after every edit without asking,
   and a check like `cargo check` runs code the agent just wrote, so without a
   sandbox nothing held it back. hotl says so once at start, and the first
-  skipped command in a session adds one line to the edit's result. Add
-  `run_unsandboxed = true` under `[diagnostics]` or `[formatters]` to run
-  them anyway.
+  skipped command in a session adds one line to the edit's result. They are
+  off too where `bash` asks first because the sandbox cannot hold a command
+  back: on Linux with a Docker or podman socket open to you, or with a
+  `[network]` limit the kernel cannot enforce. Add `run_unsandboxed = true`
+  under `[diagnostics]` or `[formatters]` to run them anyway.
 
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the

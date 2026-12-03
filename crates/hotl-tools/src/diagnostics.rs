@@ -30,6 +30,7 @@ pub struct Diagnostics {
     commands: HashMap<String, String>,
     warnings: Vec<String>,
     sandbox: SandboxStatus,
+    confined: bool,
     run_unsandboxed: bool,
     skip_noted: std::sync::Arc<AtomicBool>,
 }
@@ -40,6 +41,7 @@ impl Default for Diagnostics {
             commands: HashMap::new(),
             warnings: Vec::new(),
             sandbox: SandboxStatus::Disabled,
+            confined: true,
             run_unsandboxed: false,
             skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
         }
@@ -48,12 +50,23 @@ impl Default for Diagnostics {
 
 pub const RUN_UNSANDBOXED: &str = "run_unsandboxed";
 
-pub(crate) fn may_run(status: &SandboxStatus, run_unsandboxed: bool) -> bool {
-    run_unsandboxed
-        || matches!(
-            status,
-            SandboxStatus::Enforced(_) | SandboxStatus::ContainerSandbox
-        )
+pub(crate) fn may_run(status: &SandboxStatus, confined: bool, run_unsandboxed: bool) -> bool {
+    run_unsandboxed || (confined && has_sandbox(status))
+}
+
+fn has_sandbox(status: &SandboxStatus) -> bool {
+    matches!(
+        status,
+        SandboxStatus::Enforced(_) | SandboxStatus::ContainerSandbox
+    )
+}
+
+pub(crate) fn skip_reason(status: &SandboxStatus) -> &'static str {
+    if has_sandbox(status) {
+        "the sandbox here cannot stop it from reaching a container socket, or the network limit is not enforced"
+    } else {
+        "this host has no kernel sandbox"
+    }
 }
 
 pub(crate) struct ExtCommands {
@@ -106,7 +119,7 @@ pub(crate) fn ext_commands(text: &str, table_name: &str) -> ExtCommands {
 impl Diagnostics {
     /// Parse the `[diagnostics]` table from a TOML string (the binary feeds the
     /// relevant slice of config.toml).
-    pub fn from_toml(text: &str, sandbox: SandboxStatus) -> Self {
+    pub fn from_toml(text: &str, sandbox: SandboxStatus, confined: bool) -> Self {
         let ExtCommands {
             commands,
             warnings,
@@ -116,6 +129,7 @@ impl Diagnostics {
             commands,
             warnings,
             sandbox,
+            confined,
             run_unsandboxed,
             skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
         }
@@ -126,7 +140,7 @@ impl Diagnostics {
     }
 
     pub fn skipped_on_this_host(&self) -> bool {
-        !self.commands.is_empty() && !may_run(&self.sandbox, self.run_unsandboxed)
+        !self.commands.is_empty() && !may_run(&self.sandbox, self.confined, self.run_unsandboxed)
     }
 
     /// Run the configured check for `path`'s extension. `Some(report)` when
@@ -145,12 +159,15 @@ impl Diagnostics {
     ) -> Option<String> {
         let ext = Path::new(path).extension()?.to_str()?;
         let command = self.commands.get(ext)?;
-        let Some(approval) = Approval::owner_opted_in(&self.sandbox, self.run_unsandboxed) else {
+        let Some(approval) =
+            Approval::owner_opted_in(&self.sandbox, self.confined, self.run_unsandboxed)
+        else {
             if self.skip_noted.swap(true, Ordering::Relaxed) {
                 return None;
             }
             return Some(format!(
-                "\n(check `{command}` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)"
+                "\n(check `{command}` not run: {}. Set run_unsandboxed = true under [diagnostics] to run it anyway.)",
+                skip_reason(&self.sandbox)
             ));
         };
         let report = match run_check(command, root, ShellReason::Check, approval, cancel).await {
@@ -193,12 +210,14 @@ mod tests {
     use super::*;
 
     fn diag(toml: &str) -> Diagnostics {
-        let mut d = Diagnostics::from_toml(toml, crate::sandbox::probe());
+        let mut d = Diagnostics::from_toml(toml, crate::sandbox::probe(), true);
         d.run_unsandboxed = true;
         d
     }
 
     const NOT_RUN: &str = "not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)";
+
+    const NOT_CONFINED: &str = "not run: the sandbox here cannot stop it from reaching a container socket, or the network limit is not enforced. Set run_unsandboxed = true under [diagnostics] to run it anyway.)";
 
     fn marker_check(dir: &tempfile::TempDir, extra: &str) -> (String, std::path::PathBuf) {
         let marker = dir.path().join("ran");
@@ -217,7 +236,7 @@ mod tests {
             SandboxStatus::Unavailable("no landlock".into()),
             SandboxStatus::Disabled,
         ] {
-            let d = Diagnostics::from_toml(&toml, status);
+            let d = Diagnostics::from_toml(&toml, status, true);
             assert!(d.skipped_on_this_host());
             let note = check(&d, "src/thing.foo").await.expect("the skip notice");
             assert!(note.starts_with("\n(check `echo x >> "), "{note}");
@@ -227,10 +246,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_is_skipped_when_the_sandbox_cannot_confine_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (toml, marker) = marker_check(&dir, "");
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Enforced("landlock"), false);
+        assert!(d.skipped_on_this_host());
+        let note = check(&d, "src/thing.foo").await.expect("the skip notice");
+        assert!(note.ends_with(NOT_CONFINED), "{note}");
+        assert!(
+            !marker.exists(),
+            "the check ran where the sandbox cannot confine it"
+        );
+        let (toml, marker) = marker_check(&dir, "run_unsandboxed = true\n");
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Enforced("landlock"), false);
+        assert!(!d.skipped_on_this_host());
+        assert_eq!(check(&d, "src/thing.foo").await, None);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x\n");
+    }
+
+    #[tokio::test]
     async fn a_check_runs_unsandboxed_when_the_owner_opted_in() {
         let dir = tempfile::tempdir().unwrap();
         let (toml, marker) = marker_check(&dir, "run_unsandboxed = true\n");
-        let d = Diagnostics::from_toml(&toml, SandboxStatus::Disabled);
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Disabled, true);
         assert!(!d.skipped_on_this_host());
         assert_eq!(check(&d, "src/thing.foo").await, None);
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x\n");
@@ -240,7 +278,7 @@ mod tests {
     async fn the_skip_notice_appears_once() {
         let dir = tempfile::tempdir().unwrap();
         let (toml, marker) = marker_check(&dir, "");
-        let d = Diagnostics::from_toml(&toml, SandboxStatus::Unavailable("none".into()));
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Unavailable("none".into()), true);
         assert!(check(&d, "src/a.foo").await.is_some());
         assert_eq!(check(&d, "src/b.foo").await, None);
         assert_eq!(check(&d, "src/c.foo").await, None);
@@ -254,6 +292,7 @@ mod tests {
         let as_flag = Diagnostics::from_toml(
             "[diagnostics]\nrun_unsandboxed = true\n",
             SandboxStatus::Disabled,
+            true,
         );
         assert!(as_flag.commands.is_empty());
         assert!(!as_flag.skipped_on_this_host());
@@ -264,6 +303,7 @@ mod tests {
                 marker.display()
             ),
             SandboxStatus::Enforced("seatbelt"),
+            true,
         );
         assert!(as_text.commands.is_empty());
         assert!(!as_text.run_unsandboxed);

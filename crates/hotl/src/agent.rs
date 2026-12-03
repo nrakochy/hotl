@@ -1398,6 +1398,7 @@ async fn scaffold(
     warnings.extend(post_edit_skip_warning(
         cfg.hooks_toml().as_deref(),
         &sandbox_status,
+        hotl_tools::net::auto_allow_permitted(&sandbox_status) && daemon_socket.is_none(),
     ));
     let sandbox_enforced = bash_may_auto_approve(
         &sandbox_status,
@@ -1757,15 +1758,40 @@ fn hidden_env_line(names: &[String]) -> Option<String> {
 const POST_EDIT_SKIPPED: &str = "post-edit checks and formatters are off on this host (no kernel \
      sandbox). Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.";
 
+const POST_EDIT_UNCONFINED: &str = "post-edit checks and formatters are off here: the sandbox \
+     cannot stop them from reaching a container socket, or the network limit is not enforced. \
+     Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.";
+
 fn post_edit_skip_warning(
     hooks_toml: Option<&str>,
     status: &sandbox::SandboxStatus,
+    confined: bool,
 ) -> Option<String> {
     let text = hooks_toml?;
-    let diagnostics = hotl_tools::diagnostics::Diagnostics::from_toml(text, status.clone());
-    let formatters = hotl_tools::formatters::Formatters::from_toml(text, status.clone());
-    (diagnostics.skipped_on_this_host() || formatters.skipped_on_this_host())
-        .then(|| POST_EDIT_SKIPPED.to_string())
+    let diagnostics =
+        hotl_tools::diagnostics::Diagnostics::from_toml(text, status.clone(), confined);
+    let formatters = hotl_tools::formatters::Formatters::from_toml(text, status.clone(), confined);
+    if !(diagnostics.skipped_on_this_host() || formatters.skipped_on_this_host()) {
+        return None;
+    }
+    let sandboxed = matches!(
+        status,
+        sandbox::SandboxStatus::Enforced(_) | sandbox::SandboxStatus::ContainerSandbox
+    );
+    Some(
+        if sandboxed {
+            POST_EDIT_UNCONFINED
+        } else {
+            POST_EDIT_SKIPPED
+        }
+        .to_string(),
+    )
+}
+
+fn post_edit_confined(status: &sandbox::SandboxStatus) -> bool {
+    hotl_tools::net::auto_allow_permitted(status)
+        && !(matches!(status, sandbox::SandboxStatus::Enforced(_))
+            && sandbox::reachable_daemon_socket().is_some())
 }
 
 fn daemon_socket_warning(socket: &std::path::Path) -> String {
@@ -2688,8 +2714,16 @@ impl HookSettings {
             return Self::default();
         };
         Self {
-            formatters: hotl_tools::formatters::Formatters::from_toml(text, sandbox::probe()),
-            diagnostics: hotl_tools::diagnostics::Diagnostics::from_toml(text, sandbox::probe()),
+            formatters: hotl_tools::formatters::Formatters::from_toml(
+                text,
+                sandbox::probe(),
+                post_edit_confined(&sandbox::probe()),
+            ),
+            diagnostics: hotl_tools::diagnostics::Diagnostics::from_toml(
+                text,
+                sandbox::probe(),
+                post_edit_confined(&sandbox::probe()),
+            ),
         }
     }
 }
@@ -12351,34 +12385,47 @@ mod tests {
                     Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.";
         let both = "[diagnostics]\nrs = \"cargo check\"\n[formatters]\nrs = \"rustfmt $FILE\"\n";
         assert_eq!(
-            post_edit_skip_warning(Some(both), &none).as_deref(),
+            post_edit_skip_warning(Some(both), &none, true).as_deref(),
             Some(line)
         );
         assert_eq!(
-            post_edit_skip_warning(Some(both), &SandboxStatus::Disabled).as_deref(),
+            post_edit_skip_warning(Some(both), &SandboxStatus::Disabled, true).as_deref(),
             Some(line)
         );
         assert_eq!(
-            post_edit_skip_warning(Some("[formatters]\nrs = \"rustfmt $FILE\"\n"), &none)
+            post_edit_skip_warning(Some("[formatters]\nrs = \"rustfmt $FILE\"\n"), &none, true)
                 .as_deref(),
             Some(line)
         );
         assert_eq!(
-            post_edit_skip_warning(Some(both), &SandboxStatus::Enforced("seatbelt")),
+            post_edit_skip_warning(Some(both), &SandboxStatus::Enforced("seatbelt"), true),
             None
         );
         assert_eq!(
-            post_edit_skip_warning(Some(both), &SandboxStatus::ContainerSandbox),
+            post_edit_skip_warning(Some(both), &SandboxStatus::ContainerSandbox, true),
             None
         );
         let opted_in = "[diagnostics]\nrun_unsandboxed = true\nrs = \"cargo check\"\n\
                         [formatters]\nrun_unsandboxed = true\nrs = \"rustfmt $FILE\"\n";
-        assert_eq!(post_edit_skip_warning(Some(opted_in), &none), None);
+        assert_eq!(post_edit_skip_warning(Some(opted_in), &none, true), None);
         assert_eq!(
-            post_edit_skip_warning(Some("[behavior]\nmouse = false\n"), &none),
+            post_edit_skip_warning(Some("[behavior]\nmouse = false\n"), &none, true),
             None
         );
-        assert_eq!(post_edit_skip_warning(None, &none), None);
+        assert_eq!(post_edit_skip_warning(None, &none, true), None);
+        let unconfined = "post-edit checks and formatters are off here: the sandbox cannot stop \
+                          them from reaching a container socket, or the network limit is not \
+                          enforced. Set run_unsandboxed = true under [diagnostics] / [formatters] \
+                          to run them.";
+        assert_eq!(
+            post_edit_skip_warning(Some(both), &SandboxStatus::Enforced("landlock"), false)
+                .as_deref(),
+            Some(unconfined)
+        );
+        assert_eq!(
+            post_edit_skip_warning(Some(opted_in), &SandboxStatus::Enforced("landlock"), false),
+            None
+        );
     }
 
     fn production_lines(src: &str) -> Vec<(usize, &str)> {

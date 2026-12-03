@@ -922,8 +922,12 @@ impl Approval {
         Self { status: probe() }
     }
 
-    pub fn owner_opted_in(status: &SandboxStatus, run_unsandboxed: bool) -> Option<Self> {
-        crate::diagnostics::may_run(status, run_unsandboxed).then(|| Self {
+    pub fn owner_opted_in(
+        status: &SandboxStatus,
+        confined: bool,
+        run_unsandboxed: bool,
+    ) -> Option<Self> {
+        crate::diagnostics::may_run(status, confined, run_unsandboxed).then(|| Self {
             status: status.clone(),
         })
     }
