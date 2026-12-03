@@ -1373,6 +1373,7 @@ async fn scaffold(
             .into_iter()
             .map(str::to_string),
     );
+    warnings.extend(hotl_tools::posture::posture().start_warnings());
     // [network] egress policy — installed process-wide (set-once) before any
     // command can run; child sessions inherit it via the global, and nothing
     // downstream can re-init it back to Open.

@@ -58,6 +58,32 @@ impl Posture {
         self.sandbox_request.as_deref() == Some("best-effort")
     }
 
+    pub fn start_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.scrub_strict {
+            out.push(
+                "WARNING — HOTL_SCRUB_ENV_STRICT=0: secret-looking variables reach shell \
+                 commands, hooks and MCP servers."
+                    .to_string(),
+            );
+        }
+        if !self.proxy_auth {
+            out.push(
+                "WARNING — HOTL_PROXY_AUTH=off: any local program can use the egress proxy \
+                 without its password."
+                    .to_string(),
+            );
+        }
+        if self.allow_metadata {
+            out.push(
+                "WARNING — HOTL_WEB_ALLOW_METADATA=1: web_fetch may reach the cloud metadata \
+                 address."
+                    .to_string(),
+            );
+        }
+        out
+    }
+
     pub fn rows(&self, pass_env: &[String]) -> Vec<String> {
         let list = |items: &[String]| {
             if items.is_empty() {
@@ -282,6 +308,38 @@ pub fn not_covered_here() -> &'static [Gap] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_that_weakens_a_default_is_named_at_start() {
+        let from = |pairs: &'static [(&'static str, &'static str)]| {
+            Posture::from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            })
+        };
+        assert!(Posture::default().start_warnings().is_empty());
+        let warnings = from(&[
+            ("HOTL_SCRUB_ENV_STRICT", "0"),
+            ("HOTL_PROXY_AUTH", "off"),
+            ("HOTL_WEB_ALLOW_METADATA", "1"),
+        ])
+        .start_warnings();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for name in [
+            "HOTL_SCRUB_ENV_STRICT=0",
+            "HOTL_PROXY_AUTH=off",
+            "HOTL_WEB_ALLOW_METADATA=1",
+        ] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.starts_with("WARNING — ") && w.contains(name)),
+                "{name}: {warnings:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_posture_is_read_once() {

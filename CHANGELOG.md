@@ -437,6 +437,9 @@ semver promise of their own.
   warning now shows at the next start, on every surface, until a check finds
   nothing. The log of a stopped background session is now removed once it
   is a week old, with that session's leftover socket, token and status files.
+- `HOTL_SCRUB_ENV_STRICT=0`, `HOTL_PROXY_AUTH=off` and
+  `HOTL_WEB_ALLOW_METADATA=1` now each print a warning line at start. Before
+  this, each turned a protection off and only `hotl doctor` said so.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

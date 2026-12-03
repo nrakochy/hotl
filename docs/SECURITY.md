@@ -97,7 +97,8 @@ hotl reads its security settings from the environment once, when it starts
 (`HOTL_SANDBOX`, `HOTL_UNIX_SOCKETS`, `HOTL_MACOS_AUTOMATION`,
 `HOTL_PROXY_AUTH`, `HOTL_WEB_ALLOW_METADATA`, `HOTL_SCRUB_ENV`,
 `HOTL_SCRUB_ENV_STRICT`, `HOTL_FSGUARD_FORCE_DESCEND`); `hotl doctor` prints
-them as its `posture` section. It also prints one table of what the sandbox
+them as its `posture` section. `HOTL_SCRUB_ENV_STRICT=0`, `HOTL_PROXY_AUTH=off`
+and `HOTL_WEB_ALLOW_METADATA=1` each also print a warning line at start. It also prints one table of what the sandbox
 does not cover on this system, built from one list in the code: protected
 sub-paths outside macOS, a reachable container socket, UDP without the Linux
 system call filter, any host on the proxy's port under a Linux allowlist, and
