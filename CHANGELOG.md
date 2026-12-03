@@ -585,6 +585,9 @@ semver promise of their own.
   does not tidy it, so new code lands in whatever style the model typed. A
   `[formatters]` command, if you set one, runs as after any edit. The `edit`
   description says the same.
+- A minified read of a file with a zero byte in its first 8 KB is now refused
+  as binary, the same way a plain read refuses it. Before, a source file with
+  a zero byte inside a string was shown with the zero byte in the view.
 
 ### Changed
 

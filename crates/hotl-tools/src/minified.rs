@@ -129,6 +129,9 @@ mod enabled {
         let Some(source) = source else {
             return plain_with_note(root, path, input, &ran_past_the_limit(), cfg, cancel).await;
         };
+        if source.as_bytes()[..source.len().min(builtins::READ_BINARY_SNIFF)].contains(&0) {
+            return builtins::read_in(root, input, cfg.line_numbers, cancel).await;
+        }
         match minified_view(path, lang, &source, cfg) {
             Ok(body) => Ok(ToolOutcome::ok(body)),
             // Every failure degrades to the plain view rather than to nothing:
@@ -1385,6 +1388,60 @@ mod enabled {
                 !out.head.content.contains("formatting"),
                 "{}",
                 out.head.content
+            );
+        }
+
+        async fn plain_and_minified(root: &Path, rel: &str) -> (ToolResult, ToolResult) {
+            let plain = builtins::read_in(
+                root,
+                &json!({"path": rel}),
+                Default::default(),
+                &CancellationToken::new(),
+            )
+            .await;
+            let minified = read_minified_in(
+                root,
+                &json!({"path": rel, "minified": true}),
+                &on(),
+                &CancellationToken::new(),
+            )
+            .await;
+            (plain, minified)
+        }
+
+        #[tokio::test]
+        async fn a_minified_read_of_a_folder_is_refused_as_the_plain_read_refuses_it() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            std::fs::create_dir(root.join("src/d.rs")).unwrap();
+            let (plain, minified) = plain_and_minified(&root, "src/d.rs").await;
+            assert_eq!(minified.unwrap_err().content, plain.unwrap_err().content);
+        }
+
+        #[tokio::test]
+        async fn a_minified_read_of_a_file_with_a_zero_byte_is_refused_as_binary() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(
+                &root,
+                "src/z.rs",
+                "fn f() -> &'static str {\n    \"a\0b\"\n}\n",
+            );
+            let (plain, minified) = plain_and_minified(&root, "src/z.rs").await;
+            let plain = plain.unwrap_err().content;
+            assert!(plain.contains("is a binary file"), "{plain}");
+            assert_eq!(minified.unwrap_err().content, plain);
+        }
+
+        #[tokio::test]
+        async fn a_minified_edit_on_one_line_keeps_the_file_s_crlf_line_endings() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "fn f() -> u32 {\r\n    let a = 1;\r\n    a\r\n}\r\n";
+            write(&root, "src/w.rs", src);
+            edit_one(&root, "src/w.rs", "let a=1;", "let a=2;")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/w.rs")).unwrap(),
+                src.replace("let a = 1;", "let a=2;")
             );
         }
     }

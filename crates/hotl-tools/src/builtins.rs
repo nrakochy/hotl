@@ -20,7 +20,7 @@ const READ_MAX_LINES: usize = 2000;
 /// The most one "line" may ever occupy. A minified bundle is one line.
 const READ_MAX_LINE: usize = 8 * 1024;
 const READ_LINE_SCAN_MAX: usize = 1024 * 1024;
-const READ_BINARY_SNIFF: usize = 8 * 1024;
+pub(crate) const READ_BINARY_SNIFF: usize = 8 * 1024;
 const BASH_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const BASH_MIN_TIMEOUT_MS: u64 = 100;
 const BASH_MAX_TIMEOUT_MS: u64 = 600_000;

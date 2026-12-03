@@ -606,6 +606,8 @@ read: they are line numbers in the file, and the view has no lines to count. A
 file over 1 MB (1,048,576 bytes) is not read or parsed for a view: the plain
 paged read is served with a note giving its size, and a minified edit of it is
 refused. A view over the 200KB cap also falls back to the plain paged read.
+A file with a zero byte in its first 8KB is refused as binary, exactly as a
+plain read refuses it, and a folder, device or pipe is refused the same way too.
 
 **Every failure serves the plain view with a note saying why** — no grammar for
 the extension, a file that does not parse, a view that failed its own check,
