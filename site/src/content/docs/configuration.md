@@ -1015,9 +1015,17 @@ a usage error rather than a silent wait.
 
 **`--resume <id|name|@last>`** continues a session from a script the way `-r`
 does from the console (`hotl resume <s> -p "…"` is the same thing): the
-chain's name, mode, plan, effort, todos and goal carry over, an explicit `-n`
+chain's name, mode, plan, effort, model, todos and goal carry over, an explicit `-n`
 or `--goal` replaces the inherited one, and each run adds one log to the
-chain. List numbers are console-only. See [Unattended
+chain. A session switched with `/model` runs that model again; when this
+machine cannot reach it, stderr says `this session last ran <model>, which
+this machine cannot serve (<reason>); running the configured model instead`.
+A session saved while plan was still a mode keeps plan on. List numbers are
+console-only.
+
+With `-w <name>` a headless run files its plan and its memory note under the
+worktree's project, as the console does, and `--plan -w <name>` checks the
+worktree, not the main checkout, for changed files. See [Unattended
 loops](../sessions/#unattended-loops-cron) for the cron shape.
 
 **`--ephemeral`** runs the prompt and keeps no session: the log lives in a temp

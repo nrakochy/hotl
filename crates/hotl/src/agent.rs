@@ -300,15 +300,6 @@ pub(crate) fn resolve_session_ref(
     }
 }
 
-/// The headless fork request, as typed. Unresolved on purpose: `parse_args`
-/// stays a pure function of its arguments, and resolution needs the store.
-#[derive(Debug, Clone)]
-pub(crate) struct ForkArgs {
-    pub from: String,
-    pub keep: Option<usize>,
-    pub keep_turns: Option<usize>,
-}
-
 /// Turn the headless fork flags into a lineage to seed from, resolving the
 /// session reference and the keep coordinate against the real store. Split out
 /// of `run_session` so the whole decision is testable without a provider: that
@@ -537,7 +528,7 @@ pub async fn agent_main(
     args: Vec<String>,
     loaded: Result<crate::config::Config, crate::config::ConfigError>,
 ) -> i32 {
-    let parsed = match parse_args(args) {
+    let mut parsed = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
@@ -549,34 +540,14 @@ pub async fn agent_main(
         std::env::set_var("HOTL_SANDBOX", value);
     }
     warm_sandbox_probe(&cfg);
-    let fork = parsed.fork_from.map(|from| ForkArgs {
-        from,
-        keep: parsed.keep,
-        keep_turns: parsed.keep_turns,
-    });
-    let prompt = headless_prompt(parsed.prompt, parsed.goal.as_deref());
-    match (parsed.schema, prompt) {
+    let prompt = headless_prompt(parsed.prompt.take(), parsed.goal.as_deref());
+    match (parsed.schema.take(), prompt) {
         (Some(schema), Some(prompt)) => match prompt.resolve() {
             Ok(text) => structured_main(&text, &schema, parsed.name, cfg).await,
             Err(code) => code,
         },
         (None, Some(prompt)) => match prompt.resolve() {
-            Ok(text) => {
-                run_session(
-                    text,
-                    parsed.json_events,
-                    parsed.name,
-                    parsed.resume,
-                    fork,
-                    parsed.goal,
-                    parsed.ephemeral,
-                    parsed.worktree,
-                    parsed.no_worktree,
-                    parsed.shell_trace,
-                    cfg,
-                )
-                .await
-            }
+            Ok(text) => run_session(parsed, text, cfg).await,
             Err(code) => code,
         },
         // Reachable via e.g. `hotl --json` with no -p (main.rs routes any
@@ -886,14 +857,6 @@ async fn build_acp_shared(
         provider_warnings,
     )
     .await?;
-    // §Task 4 (mode-derived 1h TTL): `hotl tui`/`hotl acp` sessions are
-    // human-approval-gated and long-lived — pauses > 5 min are the dominant
-    // cost pattern, and the stable prefix and rolling anchors are read every
-    // sample, so the 1h write premium pays for itself interactively. Set
-    // AFTER `scaffold()` returns, on the config `Scaffold::deps` clones per
-    // session — `spawn_builder`'s captured config predates this mutation
-    // (see `HotlChildBuilder::spawn_child`), so children are unaffected.
-    scaffold.config.cache_ttl = CacheTtl::OneHour;
     // Taken before the closure below moves `scaffold` out of reach.
     let mut warnings = std::mem::take(&mut scaffold.warnings);
     let info = acp_server_info(&scaffold, &cfg, key_available, &mut warnings);
@@ -2404,22 +2367,9 @@ fn masker_with_helper(initial_helper_key: Option<&str>) -> Masker {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_session(
-    prompt: String,
-    json_events: bool,
-    name: Option<String>,
-    resume: Option<String>,
-    fork: Option<ForkArgs>,
-    goal: Option<String>,
-    ephemeral: bool,
-    worktree: Option<crate::tui::WorktreeArg>,
-    no_worktree: bool,
-    shell_trace: Option<PathBuf>,
-    cfg: crate::config::Config,
-) -> i32 {
+async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config) -> i32 {
     // The worktree's cheap refusals (0065) before a provider is even selected.
-    if let Some(arg) = &worktree {
+    if let Some(arg) = &args.worktree {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         if let Err(e) = hotl_store::worktree::SessionWorktree::precheck(&cwd, arg.name()) {
             eprintln!("hotl: {e}");
@@ -2430,10 +2380,10 @@ async fn run_session(
     // usage error, and paying for a scaffold to discover it is silly.
     let (lineage, is_fork) = match headless_lineage(
         &sessions_dir(),
-        resume.as_deref(),
-        fork.as_ref().map(|f| f.from.as_str()),
-        fork.as_ref().and_then(|f| f.keep),
-        fork.as_ref().and_then(|f| f.keep_turns),
+        args.resume.as_deref(),
+        args.fork_from.as_deref(),
+        args.keep,
+        args.keep_turns,
     ) {
         Ok(Some((l, is_fork))) => (Some(l), is_fork),
         Ok(None) => (None, false),
@@ -2486,212 +2436,50 @@ async fn run_session(
     print_warnings(&scaffold.warnings);
     print_warnings(&headless_sandbox_warning(&sandbox::probe()));
 
-    let home = if ephemeral {
-        LogHome::Ephemeral
-    } else {
-        LogHome::Store(&scaffold.sessions_dir)
-    };
-    let mut log = match create_session_log_in(
-        home,
-        &scaffold.model,
-        scaffold.masker(),
-        scaffold.clock.now_ms(),
-        lineage.as_ref(),
-        is_fork,
-    ) {
-        Ok(l) => l,
+    let store = scaffold.sessions_dir.clone();
+    let base = scaffold.cwd.clone();
+    let spec = session_open::headless_spec(&mut args, lineage, is_fork, base, &store);
+    let opened = match session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets) {
+        Ok(o) => o,
         Err(e) => {
-            eprintln!("hotl: {e}");
-            return 1;
+            let code = e.exit_code();
+            eprintln!("hotl: {}", String::from(e));
+            return code;
         }
     };
-    if ephemeral {
-        // Children and `recall` follow the log into the temp dir, so the
-        // whole run vanishes together. The store's gc and secret audit below
-        // are about the store, not this run, and still run.
-        scaffold.use_sessions_dir(log.dir().to_path_buf());
-    }
-    // A resume keeps the chain's name unless `-n` says otherwise, as the
-    // console does; a fork never takes it (two live sessions, one name).
-    let name = name.or_else(|| {
-        lineage
-            .as_ref()
-            .filter(|_| !is_fork)
-            .and_then(|l| l.inherited_name.clone())
-    });
-    if let Some(n) = &name {
-        if let Err(e) = log_or_stop(
-            &mut log,
-            &hotl_types::EntryPayload::Rename { name: n.clone() },
-            scaffold.clock.now_ms(),
-            "the session name",
-        ) {
-            eprintln!("hotl: {e}");
-            return 1;
-        }
-    }
-    // An explicit --goal is durably logged at create so the log and a later
-    // resume agree; the actor seeds from `initial_goal` below (never a
-    // post-spawn SetGoal, which would append a duplicate entry). A fork never
-    // inherits a goal (0034 decision 6); a resume keeps the chain's unless the
-    // flag replaces it.
-    if let Some(g) = &goal {
-        if let Err(e) = log_or_stop(
-            &mut log,
-            &hotl_types::EntryPayload::GoalSet {
-                condition: Some(g.clone()),
-                outcome: None,
-            },
-            scaffold.clock.now_ms(),
-            "the goal",
-        ) {
-            eprintln!("hotl: {e}");
-            return 1;
-        }
-    }
-    let goal = goal.or_else(|| {
-        lineage
-            .as_ref()
-            .filter(|_| !is_fork)
-            .and_then(|l| l.goal.clone())
-    });
-    // The session root (0065): a new worktree, the chain's reopened, or the
-    // main checkout. The lease lives until this function returns — after
-    // `finish()` — so a clean exit unlocks (T7).
-    let opened = match (&worktree, lineage.as_ref().and_then(|l| l.worktree.clone())) {
-        (Some(arg), _) => {
-            match open_worktree(&scaffold.cwd, scaffold.clock.now_ms(), &mut log, arg) {
-                Ok(o) => Some(o),
-                Err(e) => {
-                    eprintln!("hotl: {e}");
-                    return 1;
-                }
-            }
-        }
-        (None, Some(inherited)) => {
-            match reopen_worktree(
-                &scaffold.cwd,
-                scaffold.clock.now_ms(),
-                &mut log,
-                &inherited,
-                lineage.as_ref().map_or("", |l| l.parent_id.as_str()),
-                no_worktree,
-            ) {
-                Ok(o) => o,
-                Err(e) => {
-                    eprintln!("hotl: {e}");
-                    return 1;
-                }
-            }
-        }
-        (None, None) => None,
-    };
-    let root = opened.as_ref().map(|o| o.lease.path().to_path_buf());
-    // A fresh session's note rides its context (and the notices); a resumed
-    // one has its context already, so the note is a line here.
-    let worktree_note = opened.as_ref().map(|o| o.note.clone());
-    if let (Some(n), Some(_)) = (&worktree_note, &lineage) {
-        eprintln!("hotl: {n}");
-    }
-    let _lease = opened.map(|o| o.lease);
-    let session_id = log.session_id.clone();
-    let secret_audit = spawn_secret_audit(log.path().to_path_buf());
-    std::thread::spawn(move || crate::gc::auto_gc(retention)); // retention, off the hot path
-                                                               // A fork seeds from its inherited projection; memory and project
-                                                               // instructions are already items 0..k of it, so re-injecting them would
-                                                               // both duplicate the content and rewrite the very prefix the fork exists
-                                                               // to reuse (D-A6).
-    let git = scaffold
-        .session_git_off_thread(lineage.is_none(), root.as_deref())
-        .await;
-    let (initial_items, notices) = session_context(
-        &scaffold,
-        &lineage,
-        scaffold.rules.plan(),
-        root.as_deref(),
-        worktree_note.as_deref(),
-        git,
-    );
-    crate::timing::mark("seed_built");
-    print_warnings(&notices);
-    if lineage.is_none() {
-        if let Err(e) = record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()) {
-            eprintln!("hotl: {e}");
-            return 1;
-        }
-    }
-    crate::timing::mark("seed_logged");
-    let startup_fsyncs = log.fsync_count();
-    let initial_todos = lineage
-        .as_ref()
-        .map(|l| l.todos.clone())
-        .unwrap_or_default();
-    let initial_decisions = lineage
-        .as_ref()
-        .map(|l| l.decisions.clone())
-        .unwrap_or_default();
-    let mode_override = lineage
-        .as_ref()
-        .and_then(|l| l.mode.as_deref())
-        .and_then(hotl_tools::rules::PermissionMode::from_str);
-    let plan_override = lineage.as_ref().and_then(|l| l.plan);
-    let effort_override = lineage
-        .as_ref()
-        .and_then(|l| l.effort.clone())
-        .map(|raw| raw.and_then(|s| s.parse::<Effort>().ok()));
-    // Headless never writes memory (0069 decision 6).
-    let mut spawn_reg = scaffold.spawn_registration(session_id.clone(), root.as_deref());
-    spawn_reg.memory_write = false;
-    let handle = spawn_session_with_todos(
-        scaffold.registry_rooted(root.as_deref()),
-        Some(spawn_reg),
-        Some(scaffold.recall_registration(session_id.clone())),
-        scaffold.hooks.clone(),
-        scaffold.plan_artifact_path(),
-        false,
-        |registry| {
-            let mut deps = scaffold.deps(
-                log,
-                initial_items,
-                Inherited {
-                    mode: mode_override,
-                    plan: plan_override,
-                    effort: effort_override,
-                    auto_title: false,
-                },
-                initial_todos,
-                initial_decisions,
-                goal,
-            );
-            deps.registry = registry;
-            if let Some(r) = &root {
-                deps.cwd = r.clone();
-            }
-            clamp_headless_memory(&mut deps.config);
-            deps
-        },
-    );
-    crate::timing::mark("actor");
-
+    print_warnings(&opened.session.warnings);
+    let secret_audit = spawn_secret_audit(opened.log_path.clone());
+    std::thread::spawn(move || crate::gc::auto_gc(retention));
+    let crate::acp::SessionOpen {
+        handle,
+        lease: _lease,
+        plan,
+        ..
+    } = opened.session;
+    let running_bare = opened
+        .running_model
+        .split_once('/')
+        .map_or(opened.running_model.as_str(), |(_, m)| m)
+        .to_string();
     let mut surface = Surface::new(
         handle,
-        json_events,
+        args.json_events,
         scaffold.config.max_turns,
-        scaffold.model.clone(),
+        running_bare,
     );
-    if scaffold.rules.plan() {
-        surface = surface.in_plan_mode(scaffold.cwd.clone());
+    if plan {
+        surface = surface.in_plan_mode(opened.root.unwrap_or_else(|| scaffold.cwd.clone()));
     }
     // 0075 T4: the shell trace rides after the expanded prompt, masked and
     // enveloped untrusted. `-p` only — the `: ` plugin never produces more.
     let text = crate::shell_trace::append_trace(
         crate::setup::expand_file_refs(&prompt),
-        shell_trace.as_deref(),
+        args.shell_trace.as_deref(),
         &scaffold.masker(),
     );
     surface.handle.prompt(text).await;
     crate::timing::mark("prompt_sent");
-    crate::timing::add(crate::timing::Count::Fsyncs, startup_fsyncs);
+    crate::timing::add(crate::timing::Count::Fsyncs, opened.startup_fsyncs);
     let code = surface.run_until_idle().await;
     // Finding 1 fix: this is a one-shot CLI exit path — `main.rs::block_on`
     // drops its `current_thread` runtime the instant this function returns,

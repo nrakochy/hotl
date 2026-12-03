@@ -259,6 +259,14 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl --resume <session> -p "…"` now runs the model the session was
+  switched to with `/model`, as the console does. When this machine cannot
+  serve that model, stderr says so and the run uses the configured model. A
+  session saved while plan was still a mode keeps plan on when resumed
+  headless. With `-w <name>`, a headless run files its plan and memory note
+  under the worktree's project, and `--plan -w <name>` checks the worktree for
+  changed files instead of the main checkout. A headless run's log now records
+  its folder, mode, plan, effort and model the way a console session's does.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

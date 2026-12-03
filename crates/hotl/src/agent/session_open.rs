@@ -3,7 +3,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
     Interactive,
-    #[cfg_attr(not(test), allow(dead_code))]
     Headless,
 }
 
@@ -29,7 +28,6 @@ pub(crate) enum OpenError {
 }
 
 impl OpenError {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) => 2,
@@ -46,11 +44,49 @@ impl From<OpenError> for String {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Opened {
     pub session: crate::acp::SessionOpen,
     pub root: Option<PathBuf>,
     pub running_model: String,
+    pub log_path: PathBuf,
+    pub startup_fsyncs: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub plan_files: Option<hotl_engine::PlanFiles>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub memory_files: Option<hotl_engine::MemoryFiles>,
+}
+
+pub(crate) fn headless_spec<'a>(
+    args: &mut Args,
+    lineage: Option<Resumed>,
+    is_fork: bool,
+    base: PathBuf,
+    store: &'a std::path::Path,
+) -> OpenSpec<'a> {
+    let name = args.name.take().or_else(|| {
+        lineage
+            .as_ref()
+            .filter(|_| !is_fork)
+            .and_then(|l| l.inherited_name.clone())
+    });
+    OpenSpec {
+        lineage,
+        is_fork,
+        name,
+        worktree: args.worktree.take(),
+        no_worktree: args.no_worktree,
+        base,
+        home: if args.ephemeral {
+            LogHome::Ephemeral
+        } else {
+            LogHome::Store(store)
+        },
+        surface: Surface::Headless,
+        goal: args.goal.take(),
+        extra_items: Vec::new(),
+        client_mcp: Vec::new(),
+        replay: false,
+    }
 }
 
 pub(crate) fn open_session(
@@ -59,6 +95,15 @@ pub(crate) fn open_session(
 ) -> Result<Opened, OpenError> {
     let current_cfg =
         crate::config::Config::load(&config_dir()).map_err(|e| OpenError::Failed(e.to_string()))?;
+    open_session_in(scaffold, spec, &current_cfg, &EnvSecrets)
+}
+
+pub(crate) fn open_session_in(
+    scaffold: &mut Scaffold,
+    spec: OpenSpec<'_>,
+    current_cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+) -> Result<Opened, OpenError> {
     if let LogHome::Store(dir) = spec.home {
         scaffold.use_sessions_dir(dir.to_path_buf());
     }
@@ -78,14 +123,15 @@ pub(crate) fn open_session(
     if matches!(spec.home, LogHome::Ephemeral) {
         scaffold.use_sessions_dir(log.dir().to_path_buf());
     }
-    open_on_log(scaffold, spec, log, current_cfg)
+    open_on_log(scaffold, spec, log, current_cfg, secrets)
 }
 
 fn open_on_log(
     scaffold: &mut Scaffold,
     spec: OpenSpec<'_>,
     mut log: SessionLog,
-    current_cfg: crate::config::Config,
+    current_cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
 ) -> Result<Opened, OpenError> {
     let OpenSpec {
         lineage: resumed,
@@ -152,7 +198,10 @@ fn open_on_log(
     }
     // Title once, on the first completed turn, unless the session already
     // has a name or a title (a resumed one is never re-titled).
-    let auto_title = scaffold.auto_title && requested.is_none() && inherited_title.is_none();
+    let auto_title = surface == Surface::Interactive
+        && scaffold.auto_title
+        && requested.is_none()
+        && inherited_title.is_none();
     // Copy-forward the inherited mode too (same reasoning as the name):
     // this log is now the single-file source of truth for `hotl resume`.
     // An unrecognized mode string (a future build's mode this binary
@@ -186,7 +235,7 @@ fn open_on_log(
     // the model too (it is the history's dialect). The entry copies
     // forward so this log is self-contained.
     let configured_spec = {
-        let (p, m) = selected_model(&current_cfg, &EnvSecrets);
+        let (p, m) = selected_model(current_cfg, secrets);
         format!("{p}/{m}")
     };
     let mut running_spec = configured_spec.clone();
@@ -194,7 +243,7 @@ fn open_on_log(
     let mut model_notices: Vec<String> = Vec::new();
     if let Some(spec) = resumed.as_ref().and_then(|r| r.model.clone()) {
         if spec != configured_spec {
-            match resolve_switch(&current_cfg, &EnvSecrets, &spec) {
+            match resolve_switch(current_cfg, secrets, &spec) {
                 Ok((switch, mut switch_warnings)) => {
                     model_notices.append(&mut switch_warnings);
                     running_spec = switch.spec.clone();
@@ -314,7 +363,7 @@ fn open_on_log(
         .as_ref()
         .map(|o| o.lease.path().to_path_buf())
         .or_else(|| (base != scaffold.cwd).then(|| base.clone()));
-    let (plan_files, memory_files) = match &root {
+    let (plan_files, mut memory_files) = match &root {
         Some(r) => files_for_root(
             scaffold.plan_files.as_ref(),
             scaffold.plan_repo_dir.as_deref(),
@@ -326,6 +375,11 @@ fn open_on_log(
             scaffold.config.memory_files.clone(),
         ),
     };
+    if surface == Surface::Headless {
+        if let Some(files) = memory_files.as_mut() {
+            files.mode = hotl_engine::MemoryMode::ReadOnly;
+        }
+    }
     let git = session_git(
         scaffold.take_early_git(),
         resumed.is_none(),
@@ -355,6 +409,7 @@ fn open_on_log(
             .map_err(OpenError::Failed)?;
     }
     crate::timing::mark("seed_logged");
+    let startup_fsyncs = log.fsync_count();
     // What the open reply needs, taken before the engine-spawn closure
     // moves the inherited state (0040): the client seeds its status
     // surface from these, or it lies by omission at open (§5.7). The
@@ -401,36 +456,58 @@ fn open_on_log(
         warnings
     };
     let deps_root = root.clone();
-    let handle = spawn_interactive_session(
-        session_registry,
-        Some(scaffold.spawn_registration(session_id.clone(), root.as_deref())),
-        Some(scaffold.recall_registration(session_id.clone())),
-        scaffold.hooks.clone(),
-        plan_artifact,
-        |registry| {
-            let mut deps = scaffold.deps_with_model(
-                log,
-                initial,
-                Inherited {
-                    mode: mode_override,
-                    plan: plan_override,
-                    effort: effort_override,
-                    auto_title,
-                },
-                inherited_todos,
-                inherited_decisions,
-                inherited_goal.clone(),
-                resumed_model,
-            );
-            deps.registry = registry;
-            if let Some(r) = &deps_root {
-                deps.cwd = r.clone();
-            }
-            deps.plan_files = plan_files;
-            deps.config.memory_files = memory_files;
-            deps
-        },
-    );
+    let log_path = log.path().to_path_buf();
+    let opened_plan_files = plan_files.clone();
+    let opened_memory_files = memory_files.clone();
+    let mut spawn_reg = scaffold.spawn_registration(session_id.clone(), root.as_deref());
+    let recall_reg = scaffold.recall_registration(session_id.clone());
+    let hooks = scaffold.hooks.clone();
+    let scaffold: &Scaffold = scaffold;
+    let build_deps = |registry| {
+        let mut deps = scaffold.deps_with_model(
+            log,
+            initial,
+            Inherited {
+                mode: mode_override,
+                plan: plan_override,
+                effort: effort_override,
+                auto_title,
+            },
+            inherited_todos,
+            inherited_decisions,
+            inherited_goal.clone(),
+            resumed_model,
+        );
+        deps.registry = registry;
+        if let Some(r) = &deps_root {
+            deps.cwd = r.clone();
+        }
+        deps.plan_files = plan_files;
+        deps.config.memory_files = memory_files;
+        deps
+    };
+    let handle = match surface {
+        Surface::Interactive => spawn_interactive_session(
+            session_registry,
+            Some(spawn_reg),
+            Some(recall_reg),
+            hooks,
+            plan_artifact,
+            build_deps,
+        ),
+        Surface::Headless => {
+            spawn_reg.memory_write = false;
+            spawn_session_with_todos(
+                session_registry,
+                Some(spawn_reg),
+                Some(recall_reg),
+                hooks,
+                plan_artifact,
+                false,
+                build_deps,
+            )
+        }
+    };
     crate::timing::mark("actor");
     let session = crate::acp::SessionOpen {
         handle,
@@ -466,6 +543,10 @@ fn open_on_log(
         session,
         root,
         running_model: running_spec,
+        log_path,
+        startup_fsyncs,
+        plan_files: opened_plan_files,
+        memory_files: opened_memory_files,
     })
 }
 
@@ -565,7 +646,7 @@ mod tests {
         .unwrap();
         log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
         let spec = fresh_spec(LogHome::Store(store.path()), base, Surface::Interactive);
-        let Err(err) = open_on_log(&mut scaffold, spec, log, cfg) else {
+        let Err(err) = open_on_log(&mut scaffold, spec, log, &cfg, &Keys) else {
             panic!("a log that cannot be written must stop the open");
         };
         assert_eq!(err.exit_code(), 1);
@@ -576,6 +657,226 @@ mod tests {
             message.starts_with("could not write the working directory to the session log: "),
             "{message}"
         );
+    }
+
+    struct KeysWithOpenAi;
+
+    impl SecretStore for KeysWithOpenAi {
+        fn get(&self, name: &str) -> Option<String> {
+            match name {
+                "OPENAI_API_KEY" => Some("sk-oai-x".into()),
+                "HOTL_OPENAI_BASE_URL" => Some("http://127.0.0.1:9/v1".into()),
+                other => Keys.get(other),
+            }
+        }
+    }
+
+    fn stored_chain(store: &std::path::Path, extra: &[hotl_types::EntryPayload]) -> Resumed {
+        let mut log = SessionLog::create(store, DEFAULT_MODEL, None, Masker::empty(), 1).unwrap();
+        for item in [
+            hotl_types::Item::User {
+                text: "what is in the box".into(),
+                synthetic: None,
+                images: Vec::new(),
+            },
+            hotl_types::Item::Assistant {
+                blocks: vec![serde_json::json!({"type":"text","text":"a stored answer"})],
+                model: None,
+            },
+        ] {
+            log.append(&hotl_types::EntryPayload::Item { item }, 2)
+                .unwrap();
+        }
+        for payload in extra {
+            log.append(payload, 3).unwrap();
+        }
+        let id = log.session_id.clone();
+        drop(log);
+        load_lineage(store, &id, KeepSpec::All).unwrap()
+    }
+
+    fn headless_open(
+        scaffold: &mut Scaffold,
+        args: &mut Args,
+        lineage: Option<Resumed>,
+        store: &std::path::Path,
+        cfg: &crate::config::Config,
+        secrets: &dyn SecretStore,
+    ) -> Result<Opened, OpenError> {
+        let base = scaffold.cwd.clone();
+        let spec = headless_spec(args, lineage, false, base, store);
+        open_session_in(scaffold, spec, cfg, secrets)
+    }
+
+    #[tokio::test]
+    async fn headless_resume_runs_the_sessions_switched_model() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let store = tempfile::tempdir().unwrap();
+        let lineage = stored_chain(
+            store.path(),
+            &[hotl_types::EntryPayload::ModelSet {
+                model: "openai/gpt-5".into(),
+            }],
+        );
+        let opened = headless_open(
+            &mut scaffold,
+            &mut Args::default(),
+            Some(lineage),
+            store.path(),
+            &cfg,
+            &KeysWithOpenAi,
+        )
+        .unwrap();
+        assert_eq!(opened.running_model, "openai/gpt-5");
+        assert_eq!(opened.session.model.as_deref(), Some("openai/gpt-5"));
+        let written =
+            load_lineage(store.path(), &opened.session.session_id, KeepSpec::All).unwrap();
+        assert_eq!(written.model.as_deref(), Some("openai/gpt-5"));
+    }
+
+    #[tokio::test]
+    async fn headless_resume_of_a_model_this_machine_cannot_serve_says_so_and_runs_the_configured_one(
+    ) {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let store = tempfile::tempdir().unwrap();
+        let lineage = stored_chain(
+            store.path(),
+            &[hotl_types::EntryPayload::ModelSet {
+                model: "openai/gpt-5".into(),
+            }],
+        );
+        let opened = headless_open(
+            &mut scaffold,
+            &mut Args::default(),
+            Some(lineage),
+            store.path(),
+            &cfg,
+            &Keys,
+        )
+        .unwrap();
+        assert!(opened.running_model.ends_with(&scaffold.model));
+        assert!(
+            opened
+                .session
+                .warnings
+                .iter()
+                .any(|w| w.starts_with(
+                    "this session last ran `openai/gpt-5`, which this machine cannot serve ("
+                ) && w.ends_with("); running the configured model instead")),
+            "{:?}",
+            opened.session.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn headless_resume_of_a_legacy_plan_session_keeps_plan_on() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let store = tempfile::tempdir().unwrap();
+        let lineage = stored_chain(
+            store.path(),
+            &[hotl_types::EntryPayload::ModeSet {
+                mode: "plan".into(),
+            }],
+        );
+        assert_eq!(lineage.plan, None);
+        let opened = headless_open(
+            &mut scaffold,
+            &mut Args::default(),
+            Some(lineage),
+            store.path(),
+            &cfg,
+            &Keys,
+        )
+        .unwrap();
+        assert!(opened.session.plan);
+        let written =
+            load_lineage(store.path(), &opened.session.session_id, KeepSpec::All).unwrap();
+        assert_eq!(written.plan, Some(true));
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    }
+
+    fn repo() -> Option<tempfile::TempDir> {
+        if !hotl_store::worktree::git_available() {
+            return None;
+        }
+        let tmp = tempfile::tempdir().ok()?;
+        let d = tmp.path();
+        git(d, &["init", "-q", "-b", "main"])?;
+        git(d, &["config", "user.email", "t@example.com"])?;
+        git(d, &["config", "user.name", "t"])?;
+        std::fs::write(d.join("a.txt"), "a\n").unwrap();
+        git(d, &["add", "-A"])?;
+        git(d, &["commit", "-qm", "init"])?;
+        Some(tmp)
+    }
+
+    #[tokio::test]
+    async fn headless_worktree_session_files_its_plan_under_the_worktree_project() {
+        let Some(repo) = repo() else { return };
+        let (mut scaffold, cfg) = test_scaffold().await;
+        scaffold.cwd = repo.path().to_path_buf();
+        let store = tempfile::tempdir().unwrap();
+        let mut args = Args {
+            worktree: Some(crate::acp::WorktreeArg::Named("fix-auth".into())),
+            ..Args::default()
+        };
+        let opened =
+            headless_open(&mut scaffold, &mut args, None, store.path(), &cfg, &Keys).unwrap();
+        let root = opened
+            .root
+            .clone()
+            .expect("the worktree is the session root");
+        assert!(root.ends_with("fix-auth"), "{}", root.display());
+        let project = project_id_for(&root);
+        assert_ne!(project, project_id_for(repo.path()));
+        let plan = opened.plan_files.as_ref().expect("plan files are on");
+        assert_eq!(plan.project, project);
+        let memory = opened.memory_files.as_ref().expect("memory is on");
+        assert_eq!(memory.project, project);
+        assert_eq!(
+            memory.mode,
+            hotl_engine::MemoryMode::ReadOnly,
+            "headless never writes memory"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_headless_seed_is_byte_identical_to_before() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let store = tempfile::tempdir().unwrap();
+        let git = session_git(None, true, None, &scaffold.cwd);
+        let (before, _) = session_context(&scaffold, &None, scaffold.rules.plan(), None, None, git);
+        let opened = headless_open(
+            &mut scaffold,
+            &mut Args::default(),
+            None,
+            store.path(),
+            &cfg,
+            &Keys,
+        )
+        .unwrap();
+        let written =
+            load_lineage(store.path(), &opened.session.session_id, KeepSpec::All).unwrap();
+        assert_eq!(
+            serde_json::to_string(&written.items).unwrap(),
+            serde_json::to_string(&before).unwrap()
+        );
+        assert_eq!(opened.root, None);
+        assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
     }
 
     #[test]
