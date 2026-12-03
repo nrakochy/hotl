@@ -17,6 +17,7 @@ on:
   pull_request:
   schedule:
     - cron: "17 6 * * *"
+    - cron: "41 4 * * 0"
 
 concurrency:
   group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
@@ -398,6 +399,23 @@ jobs:
           fi
           printf '%s\n' "rust=$rust" "site=$site" "lock=$lock" >> "$GITHUB_OUTPUT"
           echo "build-inputs=$verdict rust=$rust site=$site lock=$lock"
+
+  properties:
+    if: github.event_name == 'schedule' && github.event.schedule == '41 4 * * 0'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: properties
+          save-if: false
+      - name: Property tests with many cases
+        env:
+          PROPTEST_CASES: "20000"
+        run: cargo test --workspace --locked --test 'prop_*'
 
   # Flake evaluation + build gate. `nix flake check` builds every workspace
   # crate as its own Nix step (crate2nix, flake.nix `checks`) and runs each
