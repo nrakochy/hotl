@@ -58,6 +58,7 @@ async fn served_by_read(minified: bool) -> (Harness, String) {
             hotl_tools::formatters::Formatters::default(),
             Diagnostics::default(),
             on(),
+            Default::default(),
         ),
     );
     h.keep_dir(dir);
@@ -136,6 +137,7 @@ async fn a_minified_read_with_offset_is_refused_through_the_engine() {
             hotl_tools::formatters::Formatters::default(),
             Diagnostics::default(),
             MinifyConfig::default(),
+            Default::default(),
         ),
     );
     h.keep_dir(dir);

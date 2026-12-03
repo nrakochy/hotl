@@ -214,6 +214,16 @@ Each of those is still enforced in full for `read`/`write`/`edit`/`glob`/`grep`.
 write instead, and names the rule behind every path it *does* deny. `[[allow]]`
 rules never move the kernel floor in either direction.
 
+**`grep` and `glob` leave out what a deny rule covers.** A deny rule on the
+`path` you search stops the search, and the results are checked too: `grep`
+drops every match in a file that a `[[deny]]` path rule for `grep` or `read`
+covers, so `grep TOKEN` over the whole project no longer prints the lines of
+a `.env` that `read` may not open. `glob` drops every file a `[[deny]]` path
+rule for `glob` covers, and does not walk into a folder such a rule covers.
+When anything was dropped, the result ends with
+`(N results left out by a deny rule)`. That count is all it says about them;
+for `glob`, a folder it did not walk into counts as one.
+
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
 `find . -exec curl`), and while one is set a command named by a wildcard

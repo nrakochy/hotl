@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 #[cfg(unix)]
 use crate::capture::signal_name;
 use crate::formatters::Formatted;
+use crate::rules::Rules;
 use crate::sandbox::{self, SandboxStatus};
 use crate::{execute_later_reason, fsguard, Permission, ProtectedClass, Tool, ToolOutcome};
 use futures_util::future::BoxFuture;
@@ -80,7 +81,7 @@ fn guarded_search_root(
     root: &std::path::Path,
     given: &str,
     dir_only: bool,
-) -> Result<std::path::PathBuf, ToolOutcome> {
+) -> Result<(std::path::PathBuf, std::path::PathBuf), ToolOutcome> {
     let rel = match fsguard::classify(root, given) {
         fsguard::Placement::Inside(rel) => rel,
         fsguard::Placement::Outside(_) => {
@@ -103,7 +104,22 @@ fn guarded_search_root(
             other => ToolOutcome::err(other.prompt(tool, given)),
         })?;
     }
-    fsguard::resolve_beneath(root, &rel).map_err(|e| ToolOutcome::err(e.prompt(tool, given)))
+    let resolved = fsguard::resolve_beneath(root, &rel)
+        .map_err(|e| ToolOutcome::err(e.prompt(tool, given)))?;
+    Ok((rel, resolved))
+}
+
+fn deny_covers(rules: &Rules, tools: &[&str], root: &Path, rel: &Path) -> bool {
+    let shown = rel.to_string_lossy().replace('\\', "/");
+    let abs = root.join(rel);
+    let abs = abs.to_string_lossy();
+    tools
+        .iter()
+        .any(|tool| rules.path_denied(tool, &shown) || rules.path_denied(tool, &abs))
+}
+
+fn left_out_note(count: usize) -> String {
+    format!("({count} results left out by a deny rule)")
 }
 
 /// The extra write roots granted to `tool` by `[sandbox].file_tools` —
@@ -1495,12 +1511,14 @@ const GLOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 pub struct GlobTool {
     /// See `ReadTool::root`.
     pub root: Arc<Path>,
+    pub rules: Arc<Rules>,
 }
 
 impl Default for GlobTool {
     fn default() -> Self {
         Self {
             root: default_root(),
+            rules: Arc::default(),
         }
     }
 }
@@ -1537,7 +1555,7 @@ impl Tool for GlobTool {
         Permission::None
     }
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
-        Box::pin(async move { done(glob_run_input(&self.root, &input, cancel).await) })
+        Box::pin(async move { done(glob_run_input(&self.root, &self.rules, &input, cancel).await) })
     }
 }
 
@@ -1585,6 +1603,7 @@ fn glob_relative_pattern(pattern: &str, walk_root: &Path) -> Result<(String, boo
 /// cwd).
 async fn glob_run_input(
     root: &std::path::Path,
+    rules: &Arc<Rules>,
     input: &Value,
     cancel: CancellationToken,
 ) -> ToolResult {
@@ -1594,7 +1613,7 @@ async fn glob_run_input(
     // The search root goes through the guard: `path: "link"` cannot start the
     // walk outside the tree. After this, the resolved path IS the real path
     // (no component was a link), so handing it to `ignore` is safe.
-    let dir = guarded_search_root("glob", root, base, true)?;
+    let (base_rel, dir) = guarded_search_root("glob", root, base, true)?;
     let (pattern, anchored) = glob_relative_pattern(&pattern, &dir)?;
 
     let matcher = globset::GlobBuilder::new(&pattern)
@@ -1615,16 +1634,47 @@ async fn glob_run_input(
     // `glob_terminates_on_a_symlink_loop_and_never_leaves_the_tree`.
     let walk_root = dir.clone();
     let c = cancel.clone();
-    let handle = tokio::task::spawn_blocking(move || -> Result<(Vec<GlobHit>, bool), ()> {
+    let tool_root: Arc<Path> = Arc::from(root);
+    let rules = rules.clone();
+    let filtering = rules.has_path_deny("glob");
+    let pruned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pruned_in_walk = pruned.clone();
+    let handle = tokio::task::spawn_blocking(move || -> Result<(Vec<GlobHit>, usize, bool), ()> {
         let deadline = std::time::Instant::now() + GLOB_DEADLINE;
         let mut hits: Vec<GlobHit> = Vec::new();
+        let mut dropped = 0usize;
         let mut seen = 0usize;
         let mut bounded = false;
+        let covered = {
+            let rules = rules.clone();
+            let tool_root = tool_root.clone();
+            let walk_root = walk_root.clone();
+            let base_rel = base_rel.clone();
+            move |path: &Path| {
+                filtering && {
+                    let rel = path.strip_prefix(&walk_root).unwrap_or(path);
+                    deny_covers(&rules, &["glob"], &tool_root, &base_rel.join(rel))
+                }
+            }
+        };
+        let covered_dir = covered.clone();
         let walker = ignore::WalkBuilder::new(&walk_root)
             .follow_links(false) // containment layer 1 — and `ignore`'s default
             .max_depth(Some(GLOB_MAX_DEPTH))
             .hidden(false) // `.github/workflows/*.yml` must be reachable
-            .filter_entry(|e| e.file_name() != ".git")
+            .filter_entry(move |e| {
+                if e.file_name() == ".git" {
+                    return false;
+                }
+                if e.depth() > 0
+                    && e.file_type().is_some_and(|t| t.is_dir())
+                    && covered_dir(e.path())
+                {
+                    pruned_in_walk.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                true
+            })
             .build();
         for entry in walker {
             seen += 1;
@@ -1653,6 +1703,10 @@ async fn glob_run_input(
                 rel.as_os_str()
             };
             if matcher.is_match(std::path::Path::new(subject)) {
+                if covered(entry.path()) {
+                    dropped += 1;
+                    continue;
+                }
                 let mtime = entry
                     .metadata()
                     .ok()
@@ -1661,11 +1715,11 @@ async fn glob_run_input(
                 hits.push(GlobHit { rel, mtime });
             }
         }
-        Ok((hits, bounded))
+        Ok((hits, dropped, bounded))
     });
 
     let cancelled = || ToolOutcome::err("Search cancelled by the user.");
-    let (mut hits, bounded) = tokio::select! {
+    let (mut hits, dropped, bounded) = tokio::select! {
         joined = handle => joined
             .map_err(|e| ToolOutcome::err(format!(
                 "The file walk failed: {e}. Try a narrower `path`."
@@ -1703,6 +1757,11 @@ async fn glob_run_input(
             "\n[the walk hit its entry/time bound before finishing; narrow `path` to see the rest]",
         );
     }
+    let left_out = dropped + pruned.load(Ordering::Relaxed);
+    if left_out > 0 {
+        out.push('\n');
+        out.push_str(&left_out_note(left_out));
+    }
     out.push('\n');
     Ok(ToolOutcome::ok(out))
 }
@@ -1719,12 +1778,14 @@ const GREP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 pub struct GrepTool {
     /// See `ReadTool::root`.
     pub root: Arc<Path>,
+    pub rules: Arc<Rules>,
 }
 
 impl Default for GrepTool {
     fn default() -> Self {
         Self {
             root: default_root(),
+            rules: Arc::default(),
         }
     }
 }
@@ -1770,7 +1831,7 @@ impl Tool for GrepTool {
         Permission::None
     }
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
-        Box::pin(async move { done(grep_in(&self.root, &input, cancel).await) })
+        Box::pin(async move { done(grep_in(&self.root, &self.rules, &input, cancel).await) })
     }
 }
 
@@ -1779,16 +1840,88 @@ impl Tool for GrepTool {
 /// through the guard before it becomes argv. Enforced by
 /// `grep_refuses_a_symlinked_path_argument` (the walk half, which ripgrep
 /// already gets right, is pinned by `grep_does_not_follow_links_inside_the_tree`).
-async fn grep_in(root: &std::path::Path, input: &Value, cancel: CancellationToken) -> ToolResult {
+async fn grep_in(
+    root: &std::path::Path,
+    rules: &Rules,
+    input: &Value,
+    cancel: CancellationToken,
+) -> ToolResult {
     let pattern = str_arg(input, "pattern")?;
     let given = input.get("path").and_then(Value::as_str).unwrap_or(".");
-    let target = guarded_search_root("grep", root, given, false)?;
+    let (_, target) = guarded_search_root("grep", root, given, false)?;
     let rel = match target.strip_prefix(root) {
         Ok(rel) if rel.as_os_str().is_empty() => std::path::PathBuf::from("."),
         Ok(rel) => rel.to_path_buf(),
         Err(_) => target.clone(),
     };
-    grep_search(pattern, root, &rel, input, cancel).await
+    const TOOLS: [&str; 2] = ["grep", "read"];
+    let filtering = TOOLS.iter().any(|tool| rules.has_path_deny(tool));
+    let covered = |hit: &Path| {
+        filtering && {
+            let hit_rel = hit
+                .strip_prefix(root)
+                .or_else(|_| hit.strip_prefix("."))
+                .unwrap_or(hit);
+            deny_covers(rules, &TOOLS, root, hit_rel)
+        }
+    };
+    grep_search(pattern, root, &rel, input, cancel, &covered).await
+}
+
+struct GrepView<'a> {
+    files_only: bool,
+    target: &'a Path,
+    covered: &'a (dyn Fn(&Path) -> bool + Sync),
+}
+
+fn drop_covered(
+    text: &str,
+    files_only: bool,
+    target: &Path,
+    capped: bool,
+    covered: &(dyn Fn(&Path) -> bool + Sync),
+) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut dropped = 0usize;
+    if files_only {
+        let text = match (capped, text.rfind('\0')) {
+            (true, Some(end)) => &text[..end],
+            (true, None) => "",
+            (false, _) => text,
+        };
+        for name in text.split('\0').filter(|name| !name.is_empty()) {
+            if covered(Path::new(name)) {
+                dropped += 1;
+                continue;
+            }
+            out.push_str(name);
+            out.push('\n');
+        }
+        return (out, dropped);
+    }
+    let text = match (capped, text.rfind('\n')) {
+        (true, Some(end)) => &text[..=end],
+        (true, None) => "",
+        (false, _) => text,
+    };
+    let one_file = !target.is_dir();
+    for line in text.split_inclusive('\n') {
+        let split = (!one_file).then(|| line.split_once('\0')).flatten();
+        let file = split.map_or(target, |(name, _)| Path::new(name));
+        if covered(file) {
+            dropped += 1;
+            continue;
+        }
+        match split {
+            Some((name, rest)) => {
+                out.push_str(name);
+                out.push(':');
+                out.push_str(rest);
+            }
+            None => out.push_str(line),
+        }
+    }
+    (out, dropped)
 }
 
 async fn grep_search(
@@ -1797,6 +1930,7 @@ async fn grep_search(
     rel: &std::path::Path,
     input: &Value,
     cancel: CancellationToken,
+    covered: &(dyn Fn(&Path) -> bool + Sync),
 ) -> ToolResult {
     // Fixed argv — the model's pattern is a value, never spliced into a shell.
     let mut args = vec![
@@ -1805,12 +1939,13 @@ async fn grep_search(
         "--color=never".to_string(),
         "--max-columns=400".to_string(),
         "--path-separator=/".to_string(),
+        "--null".to_string(),
     ];
-    if input
+    let files_only = input
         .get("files_only")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    if files_only {
         args.push("--files-with-matches".to_string());
     }
     if let Some(g) = input.get("glob").and_then(Value::as_str) {
@@ -1853,21 +1988,39 @@ async fn grep_search(
         &cancel,
     )
     .await;
-    grep_outcome(pattern, &captured)
+    let target = root.join(rel);
+    let view = GrepView {
+        files_only,
+        target: &target,
+        covered,
+    };
+    grep_outcome(pattern, &captured, &view)
 }
 
-fn grep_outcome(pattern: &str, captured: &crate::capture::Captured) -> ToolResult {
+fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepView) -> ToolResult {
     use crate::capture::Stop;
+    let mut left_out = 0;
     match captured.stop {
         Some(Stop::Cancelled) => return Err(ToolOutcome::err("Search cancelled by the user.")),
         Some(stop) if !captured.stdout.is_empty() => {
-            let mut body = grep_lines(&captured.stdout, true);
+            let (body, dropped) = grep_lines(&captured.stdout, true, view);
+            let matched = !body.is_empty();
+            let mut body = if matched {
+                body
+            } else {
+                format!("No matches for `{pattern}` in the part searched.")
+            };
             body.push_str(if stop == Stop::CapReached {
                 "\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]"
             } else {
                 "\n[stopped after 20s: results are partial — narrow `path` or add a `glob` filter]"
             });
-            return Ok(grep_found(body));
+            let body = with_left_out(body, dropped);
+            return Ok(if matched {
+                grep_found(body)
+            } else {
+                grep_missed(body)
+            });
         }
         Some(_) => {
             return Err(ToolOutcome::err(
@@ -1889,27 +2042,46 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured) -> ToolResul
     let unreadable = first_lines(&stderr, 3);
     let code = status.code();
     if !captured.stdout.is_empty() {
-        let mut body = grep_lines(&captured.stdout, false);
-        if code == Some(2) {
-            body.push_str(&format!(
-                "\n[ripgrep could not read some paths: {unreadable}]"
-            ));
+        let (mut body, dropped) = grep_lines(&captured.stdout, false, view);
+        left_out = dropped;
+        if !body.is_empty() {
+            if code == Some(2) {
+                body.push_str(&format!(
+                    "\n[ripgrep could not read some paths: {unreadable}]"
+                ));
+            }
+            return Ok(grep_found(with_left_out(body, left_out)));
         }
-        return Ok(grep_found(body));
     }
     match code {
-        Some(0) | Some(1) => Ok(grep_missed(format!(
-            "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
+        Some(0) | Some(1) => Ok(grep_missed(with_left_out(
+            format!(
+                "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
+            ),
+            left_out,
         ))),
-        Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(format!(
-            "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
-             {unreadable}."
+        Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(with_left_out(
+            format!(
+                "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
+                 {unreadable}."
+            ),
+            left_out,
         ))),
         _ => Err(ToolOutcome::err(format!(
             "ripgrep error: {}. Check the pattern (it is a regex).",
             stderr.trim()
         ))),
     }
+}
+
+fn with_left_out(mut body: String, left_out: usize) -> String {
+    if left_out > 0 {
+        if !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&left_out_note(left_out));
+    }
+    body
 }
 
 fn grep_found(body: String) -> ToolOutcome {
@@ -1926,15 +2098,14 @@ fn grep_missed(body: String) -> ToolOutcome {
     })
 }
 
-fn grep_lines(stdout: &[u8], whole_lines_only: bool) -> String {
-    let kept = match stdout.iter().rposition(|b| *b == b'\n') {
-        Some(at) if whole_lines_only => &stdout[..=at],
-        _ => stdout,
-    };
-    String::from_utf8_lossy(kept)
+fn grep_lines(stdout: &[u8], capped: bool, view: &GrepView) -> (String, usize) {
+    let text = String::from_utf8_lossy(stdout);
+    let (body, dropped) = drop_covered(&text, view.files_only, view.target, capped, view.covered);
+    let body = body
         .split_inclusive('\n')
         .map(|line| line.strip_prefix("./").unwrap_or(line))
-        .collect()
+        .collect();
+    (body, dropped)
 }
 
 fn first_lines(text: &str, n: usize) -> String {
@@ -2864,6 +3035,7 @@ mod tests {
             Path::new("."),
             &json!({}),
             CancellationToken::new(),
+            &|_| false,
         ));
         let hit = match hit {
             Ok(o) | Err(o) => o,
@@ -2875,6 +3047,7 @@ mod tests {
             Path::new("."),
             &json!({}),
             CancellationToken::new(),
+            &|_| false,
         ));
         let miss = match miss {
             Ok(o) | Err(o) => o,
@@ -4714,7 +4887,13 @@ mod tests {
         base: &str,
         cancel: CancellationToken,
     ) -> ToolResult {
-        glob_run_input(root, &json!({"pattern": pattern, "path": base}), cancel).await
+        glob_run_input(
+            root,
+            &Arc::default(),
+            &json!({"pattern": pattern, "path": base}),
+            cancel,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -4859,6 +5038,7 @@ mod tests {
         let by_path = done(
             glob_run_input(
                 &root,
+                &Arc::default(),
                 &json!({"pattern": "*.rs", "sort": "path"}),
                 CancellationToken::new(),
             )
@@ -4954,6 +5134,7 @@ mod tests {
                 Path::new("."),
                 &json!({}),
                 CancellationToken::new(),
+                &|_| false,
             )
             .await,
         );
@@ -4964,6 +5145,7 @@ mod tests {
                 Path::new("."),
                 &json!({}),
                 CancellationToken::new(),
+                &|_| false,
             )
             .await,
         );
@@ -5007,18 +5189,24 @@ mod tests {
     #[test]
     fn grep_outcome_table() {
         use crate::capture::Stop;
-        let outcome = |c: crate::capture::Captured| match grep_outcome("pat", &c) {
+        let view = GrepView {
+            files_only: false,
+            target: Path::new("."),
+            covered: &|_| false,
+        };
+        let outcome = |c: crate::capture::Captured| match grep_outcome("pat", &c, &view) {
             Ok(o) | Err(o) => o,
         };
+        let raw = "src/a.rs\x001:pat\nsrc/b.rs\x002:pat\n";
         let lines = "src/a.rs:1:pat\nsrc/b.rs:2:pat\n";
 
-        let o = outcome(captured(lines, "", exited(0), None));
+        let o = outcome(captured(raw, "", exited(0), None));
         assert!(!o.is_error);
         assert_eq!(o.content, lines);
         assert_eq!(o.facts.matched, Some(true));
 
         let o = outcome(captured(
-            lines,
+            raw,
             "rg: a: Permission denied\nrg: b: Permission denied\nrg: c: x\nrg: d: y\n",
             exited(2),
             None,
@@ -5034,7 +5222,7 @@ mod tests {
         assert_eq!(o.facts.matched, Some(true));
 
         let o = outcome(captured(
-            "src/a.rs:1:pat\nsrc/b.rs:2:pa",
+            "src/a.rs\x001:pat\nsrc/b.rs\x002:pa",
             "",
             None,
             Some(Stop::CapReached),
@@ -5046,7 +5234,7 @@ mod tests {
         );
         assert_eq!(o.facts.matched, Some(true));
 
-        let o = outcome(captured(lines, "", None, Some(Stop::Deadline)));
+        let o = outcome(captured(raw, "", None, Some(Stop::Deadline)));
         assert!(!o.is_error);
         assert_eq!(
             o.content,
@@ -5113,7 +5301,7 @@ mod tests {
         {
             use std::os::unix::process::ExitStatusExt;
             let segv = Some(std::process::ExitStatus::from_raw(libc::SIGSEGV));
-            let o = outcome(captured(lines, "", segv, None));
+            let o = outcome(captured(raw, "", segv, None));
             assert!(o.is_error);
             assert_eq!(o.content, "ripgrep was killed by SIGSEGV.");
         }
@@ -5128,6 +5316,7 @@ mod tests {
         let all = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle"}),
                 CancellationToken::new(),
             )
@@ -5140,6 +5329,7 @@ mod tests {
         let sub = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle", "path": "sub"}),
                 CancellationToken::new(),
             )
@@ -5149,6 +5339,7 @@ mod tests {
         let files = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle", "files_only": true}),
                 CancellationToken::new(),
             )
@@ -5168,6 +5359,7 @@ mod tests {
         let out = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle"}),
                 CancellationToken::new(),
             )
@@ -5178,6 +5370,7 @@ mod tests {
         let files = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle", "files_only": true}),
                 CancellationToken::new(),
             )
@@ -5198,6 +5391,7 @@ mod tests {
         let out = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle"}),
                 CancellationToken::new(),
             )
@@ -5235,6 +5429,7 @@ mod tests {
         let out = done(
             grep_in(
                 dir.path(),
+                &Rules::default(),
                 &json!({"pattern": "needle"}),
                 CancellationToken::new(),
             )
@@ -5269,6 +5464,7 @@ mod tests {
         let out = done(
             grep_in(
                 &root,
+                &Rules::default(),
                 &json!({"pattern": "BEGIN PRIVATE KEY", "path": "link"}),
                 CancellationToken::new(),
             )
@@ -5293,6 +5489,7 @@ mod tests {
         let out = done(
             grep_in(
                 &root,
+                &Rules::default(),
                 &json!({"pattern": "PRIVATE"}),
                 CancellationToken::new(),
             )
@@ -5314,6 +5511,170 @@ mod tests {
             )
             .await;
         assert!(out.is_error && out.content.contains("outside the working directory"));
+    }
+
+    fn deny_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for (rel, body) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        (dir, root)
+    }
+
+    async fn grep_under(root: &Path, rules: &str, input: Value) -> ToolOutcome {
+        let rules = Rules::from_toml(rules).unwrap();
+        done(grep_in(root, &rules, &input, CancellationToken::new()).await)
+    }
+
+    #[tokio::test]
+    async fn grep_leaves_out_a_file_a_read_deny_rule_covers() {
+        let (_dir, root) = deny_tree(&[(".env", "TOKEN=hunter2\n"), ("notes.txt", "TOKEN\n")]);
+        let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
+        let out = grep_under(
+            &root,
+            rule,
+            json!({"pattern": "TOKEN", "path": ".", "glob": ".env*"}),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(!out.content.contains("hunter2"), "{}", out.content);
+        assert!(
+            out.content.contains("(1 results left out by a deny rule)"),
+            "{}",
+            out.content
+        );
+        let one_file = grep_under(&root, rule, json!({"pattern": "TOKEN", "path": ".env"})).await;
+        assert!(
+            !one_file.content.contains("hunter2"),
+            "{}",
+            one_file.content
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_leaves_out_a_file_under_a_denied_folder_at_any_depth() {
+        let (_dir, root) = deny_tree(&[
+            ("a/b/secrets/key.txt", "TOKEN=hunter2\n"),
+            ("a/plain.txt", "TOKEN=fine\n"),
+        ]);
+        let out = grep_under(
+            &root,
+            "[[deny]]\ntool = \"grep\"\npath_prefix = \"secrets/\"\n",
+            json!({"pattern": "TOKEN"}),
+        )
+        .await;
+        assert!(out.content.contains("TOKEN=fine"), "{}", out.content);
+        assert!(!out.content.contains("hunter2"), "{}", out.content);
+        assert!(!out.content.contains("key.txt"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn grep_files_only_mode_is_filtered_too() {
+        let (_dir, root) = deny_tree(&[("secrets/a.txt", "TOKEN\n"), ("src/b.txt", "TOKEN\n")]);
+        let out = grep_under(
+            &root,
+            "[[deny]]\ntool = \"read\"\npath_prefix = \"secrets\"\n",
+            json!({"pattern": "TOKEN", "files_only": true}),
+        )
+        .await;
+        assert!(out.content.contains("b.txt"), "{}", out.content);
+        assert!(!out.content.contains("secrets"), "{}", out.content);
+        assert!(!out.content.contains('\0'), "{:?}", out.content);
+        assert!(
+            out.content.contains("(1 results left out by a deny rule)"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn glob_leaves_out_hits_under_a_denied_folder() {
+        let (_dir, root) = deny_tree(&[
+            ("secrets/a.rs", "x"),
+            ("deep/secrets/b.rs", "x"),
+            ("src/c.rs", "x"),
+        ]);
+        let rules = Arc::new(
+            Rules::from_toml("[[deny]]\ntool = \"glob\"\npath_prefix = \"secrets\"\n").unwrap(),
+        );
+        let out = done(
+            glob_run_input(
+                &root,
+                &rules,
+                &json!({"pattern": "*.rs", "sort": "path"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert!(out.content.contains("src/c.rs"), "{}", out.content);
+        assert!(!out.content.contains("a.rs"), "{}", out.content);
+        assert!(!out.content.contains("b.rs"), "{}", out.content);
+        assert!(
+            out.content.contains("results left out by a deny rule"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_says_how_many_results_a_deny_rule_left_out() {
+        let (_dir, root) = deny_tree(&[
+            ("secrets/a.txt", "TOKEN 1\nTOKEN 2\nTOKEN 3\n"),
+            ("secrets/b.txt", "TOKEN 4\n"),
+            ("src/c.txt", "TOKEN 5\n"),
+        ]);
+        let out = grep_under(
+            &root,
+            "[[deny]]\ntool = \"grep\"\npath_prefix = \"secrets\"\n",
+            json!({"pattern": "TOKEN"}),
+        )
+        .await;
+        assert!(out.content.contains("TOKEN 5"), "{}", out.content);
+        assert!(
+            out.content
+                .trim_end()
+                .ends_with("(4 results left out by a deny rule)"),
+            "{}",
+            out.content
+        );
+        let all_gone = grep_under(
+            &root,
+            "[[deny]]\ntool = \"grep\"\npath_prefix = \"secrets\"\n",
+            json!({"pattern": "TOKEN", "path": "secrets"}),
+        )
+        .await;
+        assert!(
+            all_gone.content.contains("No matches"),
+            "{}",
+            all_gone.content
+        );
+        assert!(
+            all_gone
+                .content
+                .contains("(4 results left out by a deny rule)"),
+            "{}",
+            all_gone.content
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_without_deny_rules_is_unchanged() {
+        let (_dir, root) = deny_tree(&[("a.rs", "fn needle() {}\nother\n")]);
+        let rules = "[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n";
+        let lines = grep_under(&root, rules, json!({"pattern": "needle"})).await;
+        assert_eq!(lines.content, "a.rs:1:fn needle() {}\n");
+        let names = grep_under(
+            &root,
+            rules,
+            json!({"pattern": "needle", "files_only": true}),
+        )
+        .await;
+        assert_eq!(names.content, "a.rs\n");
+        let one_file = grep_under(&root, rules, json!({"pattern": "needle", "path": "a.rs"})).await;
+        assert_eq!(one_file.content, "1:fn needle() {}\n");
     }
 
     #[test]

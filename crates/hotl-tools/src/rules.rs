@@ -578,6 +578,22 @@ impl Rules {
         match_deny(&self.admin_deny, tool, input, self.home())
             .or_else(|| match_deny(&self.deny, tool, input, self.home()))
     }
+
+    pub fn has_path_deny(&self, tool: &str) -> bool {
+        self.admin_deny
+            .iter()
+            .chain(&self.deny)
+            .any(|rule| rule.tool == tool && rule.path_prefix.is_some())
+    }
+
+    pub fn path_denied(&self, tool: &str, path: &str) -> bool {
+        let input = serde_json::json!({ "path": path });
+        self.admin_deny.iter().chain(&self.deny).any(|rule| {
+            rule.tool == tool
+                && rule.path_prefix.is_some()
+                && match_deny(std::slice::from_ref(rule), tool, &input, self.home()).is_some()
+        })
+    }
 }
 
 /// What the permission rules imply for the kernel read floor (plan 0025).

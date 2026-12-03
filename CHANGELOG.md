@@ -1037,6 +1037,15 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `grep` and `glob` now leave out what a deny rule covers. `grep` drops every
+  match in a file that a `[[deny]]` path rule for `grep` or `read` covers, and
+  `glob` drops every file a `[[deny]]` path rule for `glob` covers without
+  walking into a folder such a rule covers. The result ends with
+  `(N results left out by a deny rule)` when anything was dropped. Before
+  this, only the `path` you searched was checked, so `grep TOKEN` over the
+  whole project printed the lines of a `.env` that `read` was not allowed to
+  open.
+
 - A bash `[[allow]]` rule's `args_must_not_contain` now reads the command as
   the shell will. `cargo test --con"fig" x` and `cargo test --conf\ig x` are
   `--config` to the shell, so they now ask like `--config` does. Before this,

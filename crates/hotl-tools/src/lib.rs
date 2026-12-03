@@ -282,6 +282,7 @@ impl Registry {
                     formatters::Formatters::default(),
                     diagnostics::Diagnostics::default(),
                     MinifyConfig::default(),
+                    Arc::default(),
                 )
             })
             .clone()
@@ -294,8 +295,15 @@ impl Registry {
         fmt: formatters::Formatters,
         diag: diagnostics::Diagnostics,
         minify: MinifyConfig,
+        rules: Arc<rules::Rules>,
     ) -> Self {
-        Self::builtin_with_root(fmt, diag, minify, Arc::from(fsguard::workspace_root()))
+        Self::builtin_with_root(
+            fmt,
+            diag,
+            minify,
+            Arc::from(fsguard::workspace_root()),
+            rules,
+        )
     }
 
     /// The same builtins, resolving every relative path against `root` instead
@@ -311,6 +319,7 @@ impl Registry {
         diag: diagnostics::Diagnostics,
         minify: MinifyConfig,
         root: Arc<std::path::Path>,
+        rules: Arc<rules::Rules>,
     ) -> Self {
         let fmt = Arc::new(fmt);
         let diag = Arc::new(diag);
@@ -332,8 +341,11 @@ impl Registry {
                     root: root.clone(),
                 }),
                 Arc::new(BashTool { root: root.clone() }),
-                Arc::new(GlobTool { root: root.clone() }),
-                Arc::new(GrepTool { root }),
+                Arc::new(GlobTool {
+                    root: root.clone(),
+                    rules: rules.clone(),
+                }),
+                Arc::new(GrepTool { root, rules }),
             ],
         }
     }
@@ -352,8 +364,9 @@ impl Registry {
         diag: diagnostics::Diagnostics,
         minify: MinifyConfig,
         root: Arc<std::path::Path>,
+        rules: Arc<rules::Rules>,
     ) -> Registry {
-        let mut out = Self::builtin_with_root(fmt, diag, minify, root);
+        let mut out = Self::builtin_with_root(fmt, diag, minify, root, rules);
         out.tools.extend(
             self.tools
                 .iter()
@@ -735,6 +748,7 @@ mod tests {
             diagnostics::Diagnostics::default(),
             MinifyConfig::default(),
             Arc::from(root.as_path()),
+            Arc::default(),
         );
 
         let out = rooted
@@ -810,11 +824,13 @@ mod tests {
             formatters::Formatters::default(),
             diagnostics::Diagnostics::default(),
             MinifyConfig::default(),
+            Arc::default(),
         );
         let b = Registry::builtin_with(
             formatters::Formatters::default(),
             diagnostics::Diagnostics::default(),
             MinifyConfig::default(),
+            Arc::default(),
         );
         assert!(!std::ptr::eq(
             a.get("read").expect("read"),
@@ -1121,6 +1137,7 @@ mod reroot_tests {
             Default::default(),
             MinifyConfig::default(),
             Arc::from(main.path()),
+            Arc::default(),
         );
         registry.register(Box::new(Marker));
         let rerooted = registry.rerooted(
@@ -1128,6 +1145,7 @@ mod reroot_tests {
             Default::default(),
             MinifyConfig::default(),
             Arc::from(root.as_path()),
+            Arc::default(),
         );
         assert_eq!(rerooted.tools.len(), registry.tools.len());
         for name in Registry::ROOTED {

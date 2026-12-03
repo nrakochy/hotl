@@ -1443,6 +1443,7 @@ async fn scaffold(
         Some(catalog_budget),
         concurrency.clone(),
         line_numbers,
+        rules.clone(),
     );
     crate::timing::mark("registry");
     warnings.extend(discovery_warnings);
@@ -1784,6 +1785,7 @@ impl Scaffold {
             b.hook_settings.diagnostics.clone(),
             b.minify.clone(),
             root.into(),
+            self.rules.clone(),
         )
     }
 
@@ -2977,6 +2979,7 @@ fn build_registry(
     catalog_budget_bytes: Option<usize>,
     concurrency: hotl_tools::concurrency::SessionConcurrency,
     line_numbers: hotl_tools::LineNumbers,
+    rules: Arc<Rules>,
 ) -> BuiltRegistry {
     let mut discovery_warnings: Vec<String> = Vec::new();
     // Everything is config.toml: [diagnostics] and [[mcp]] sections.
@@ -2990,6 +2993,7 @@ fn build_registry(
         hook_settings.formatters.clone(),
         hook_settings.diagnostics.clone(),
         minify,
+        rules,
     );
     // Agent Plugins (0032): loaded once, feeding both the MCP roster and
     // the skill tier below — one discovery walk, one warnings channel.
@@ -3313,6 +3317,7 @@ impl HotlChildBuilder {
             self.hook_settings.diagnostics.clone(),
             self.minify.clone(),
             root.into(),
+            self.rules.clone(),
         );
         let mut registry =
             hotl_tools::agents::filter_registry_under(def, &self.parent_scope, &full);
@@ -7482,6 +7487,7 @@ mod tests {
             None,
             test_concurrency(),
             Default::default(),
+            Arc::default(),
         );
         assert_eq!(
             catalog,
@@ -7500,6 +7506,7 @@ mod tests {
             None,
             test_concurrency(),
             Default::default(),
+            Arc::default(),
         );
         assert!(catalog.is_empty(), "{catalog:?}");
     }
@@ -7518,6 +7525,7 @@ mod tests {
             None,
             test_concurrency(),
             Default::default(),
+            Arc::default(),
         );
         for wanted in [
             "[formatters] rs: the value must be a string holding a shell command; this entry is ignored",
@@ -8557,6 +8565,7 @@ mod tests {
             None,
             test_concurrency(),
             Default::default(),
+            Arc::default(),
         );
         assert!(registry.get("web_fetch").is_some());
         assert!(registry.get("web_search").is_none());
@@ -8571,6 +8580,7 @@ mod tests {
             None,
             test_concurrency(),
             Default::default(),
+            Arc::default(),
         );
         assert!(registry.get("web_fetch").is_some());
         assert!(registry.get("web_search").is_some());

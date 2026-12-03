@@ -1118,6 +1118,7 @@ pub mod gate {
             Default::default(),
             hotl_tools::MinifyConfig::default(),
             std::sync::Arc::from(root),
+            Default::default(),
         )
     }
 
