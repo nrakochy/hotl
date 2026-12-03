@@ -2034,6 +2034,8 @@ pub(crate) struct RawTuiArgs {
     pub search: Option<String>,
     pub worktree: Option<WorktreeArg>,
     pub no_worktree: bool,
+    pub plan: bool,
+    pub sandbox: Option<String>,
 }
 
 /// The console's argument surface: `[id-prefix]`, `-r/--resume [arg]`,
@@ -2079,10 +2081,10 @@ pub(crate) fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
                     None => return Err("-n/--name needs a value of 1–64 chars".to_string()),
                 }
             }
-            "--plan" => std::env::set_var("HOTL_PLAN", "1"),
+            "--plan" => out.plan = true,
             "--sandbox" => match it.next() {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => {
-                    std::env::set_var("HOTL_SANDBOX", v)
+                    out.sandbox = Some(v.clone())
                 }
                 _ => return Err(crate::agent::SANDBOX_FLAG_ERROR.to_string()),
             },
@@ -2207,7 +2209,10 @@ fn parse_tui_args(args: &[String]) -> Result<TuiArgs, i32> {
         search,
         worktree,
         no_worktree,
+        plan,
+        sandbox,
     } = raw;
+    crate::agent::set_launch_flags(crate::agent::LaunchFlags { plan, sandbox });
     let sessions = newest_first();
     let spec = match spec {
         Some(arg) if spec_is_positional => Some(by_prefix(&arg)?),

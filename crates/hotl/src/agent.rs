@@ -545,6 +545,34 @@ pub(crate) fn create_session_log_in(
     Ok(log)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaunchFlags {
+    pub plan: bool,
+    pub sandbox: Option<String>,
+}
+
+static LAUNCH_FLAGS: std::sync::OnceLock<LaunchFlags> = std::sync::OnceLock::new();
+
+pub(crate) fn set_launch_flags(flags: LaunchFlags) {
+    let _ = LAUNCH_FLAGS.set(flags);
+}
+
+fn launch_flags() -> LaunchFlags {
+    LAUNCH_FLAGS.get().cloned().unwrap_or_default()
+}
+
+fn plan_request(flag: bool, env: Option<String>) -> Option<String> {
+    if flag {
+        Some("1".to_string())
+    } else {
+        env
+    }
+}
+
+fn sandbox_request(flag: Option<String>, env: Option<String>) -> Option<String> {
+    flag.or(env)
+}
+
 pub async fn agent_main(
     args: Vec<String>,
     loaded: Result<crate::config::Config, crate::config::ConfigError>,
@@ -554,12 +582,10 @@ pub async fn agent_main(
         Err(code) => return code,
     };
     let cfg = crate::config::Config::or_refuse(loaded);
-    if parsed.plan {
-        std::env::set_var("HOTL_PLAN", "1");
-    }
-    if let Some(value) = &parsed.sandbox {
-        std::env::set_var("HOTL_SANDBOX", value);
-    }
+    set_launch_flags(LaunchFlags {
+        plan: parsed.plan,
+        sandbox: parsed.sandbox.clone(),
+    });
     warm_sandbox_probe(&cfg);
     let prompt = headless_prompt(parsed.prompt.take(), parsed.goal.as_deref());
     match (parsed.schema.take(), prompt) {
@@ -1280,8 +1306,10 @@ async fn scaffold(
     warnings.extend(crate::debug_log::take_start_warning());
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
-    let sandbox_off =
-        sandbox_off_by_config(cfg.behavior.sandbox, secrets.get("HOTL_SANDBOX").as_deref());
+    let sandbox_off = sandbox_off_by_config(
+        cfg.behavior.sandbox,
+        sandbox_request(launch_flags().sandbox, secrets.get("HOTL_SANDBOX")).as_deref(),
+    );
     static SANDBOX_OFF_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if SANDBOX_OFF_DECIDED.set(()).is_ok() {
         if sandbox_off {
@@ -1310,7 +1338,7 @@ async fn scaffold(
     static CONTAINER_SANDBOX_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let first_decision = CONTAINER_SANDBOX_DECIDED.set(()).is_ok();
     let container_request = container_sandbox_request(
-        secrets.get("HOTL_SANDBOX").as_deref(),
+        sandbox_request(launch_flags().sandbox, secrets.get("HOTL_SANDBOX")).as_deref(),
         &ContainerSandboxFacts {
             mode: rules.mode(),
             enforced_build: hotl_tools::rules::enforced_build(),
@@ -1600,7 +1628,7 @@ static SANDBOX_PROBE_WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new(
 pub(crate) fn warm_sandbox_probe(cfg: &crate::config::Config) {
     if sandbox_off_by_config(
         cfg.behavior.sandbox,
-        EnvSecrets.get("HOTL_SANDBOX").as_deref(),
+        sandbox_request(launch_flags().sandbox, EnvSecrets.get("HOTL_SANDBOX")).as_deref(),
     ) {
         return;
     }
@@ -4214,7 +4242,7 @@ pub(crate) fn load_rules_reporting(
 ) -> Result<(Arc<Rules>, Vec<String>), String> {
     let (admin_path, admin_warning) = admin_rules_path_from_env();
     let env_mode = std::env::var("HOTL_PERMISSIONS").ok();
-    let env_plan = std::env::var("HOTL_PLAN").ok();
+    let env_plan = plan_request(launch_flags().plan, std::env::var("HOTL_PLAN").ok());
     let (rules, mut warnings) = load_rules_with(
         cfg,
         Some(&admin_path),
@@ -12318,6 +12346,120 @@ mod tests {
             None
         );
         assert_eq!(post_edit_skip_warning(None, &none), None);
+    }
+
+    fn production_lines(src: &str) -> Vec<(usize, &str)> {
+        let mut out = Vec::new();
+        let mut lines = src.lines().enumerate();
+        while let Some((n, line)) = lines.next() {
+            let trimmed = line.trim_start();
+            let test_only = trimmed.starts_with("#[cfg(")
+                && trimmed.contains("test")
+                && !trimmed.contains("not(test");
+            if !test_only {
+                out.push((n + 1, line));
+                continue;
+            }
+            for (_, item) in lines.by_ref() {
+                let body = item.trim_start();
+                if body.starts_with("#[") || body.is_empty() {
+                    continue;
+                }
+                if body.ends_with(';') {
+                    break;
+                }
+                let close = format!("{}}}", &item[..item.len() - body.len()]);
+                for (_, rest) in lines.by_ref() {
+                    if rest.trim_end() == close {
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        out
+    }
+
+    fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() {
+                if !matches!(
+                    name.to_str(),
+                    Some("tests" | "benches" | "examples" | "target")
+                ) {
+                    rust_sources(&path, out);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") && name != "tests.rs" {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_production_code_writes_the_process_environment() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates folder");
+        let mut files = Vec::new();
+        rust_sources(crates, &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
+            "the scan must see this crate's sources"
+        );
+        let mut found = Vec::new();
+        for file in &files {
+            let src = std::fs::read_to_string(file).expect("read source");
+            for (n, line) in production_lines(&src) {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                if code.contains("set_var(") || code.contains("remove_var(") {
+                    found.push(format!("{}:{n}: {code}", file.display()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "production code writes the process environment, which races every running \
+             thread; pass the value instead:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_launch_flag_wins_over_the_environment() {
+        assert_eq!(plan_request(true, Some("0".into())).as_deref(), Some("1"));
+        assert_eq!(plan_request(false, Some("0".into())).as_deref(), Some("0"));
+        assert_eq!(plan_request(false, None), None);
+        assert_eq!(
+            sandbox_request(Some("container-sandbox".into()), Some("off".into())).as_deref(),
+            Some("container-sandbox")
+        );
+        assert_eq!(
+            sandbox_request(None, Some("off".into())).as_deref(),
+            Some("off")
+        );
+        let tui = crate::tui::parse_tui_flags(&[
+            "--plan".to_string(),
+            "--sandbox".to_string(),
+            "container-sandbox".to_string(),
+        ])
+        .unwrap();
+        assert!(tui.plan);
+        assert_eq!(tui.sandbox.as_deref(), Some("container-sandbox"));
+    }
+
+    #[test]
+    fn the_test_module_skipper_keeps_code_after_a_test_item() {
+        let src = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {\n        set_var(x);\n    }\n}\nfn c() {}\n#[cfg(test)]\nmod more;\nfn d() {}\n";
+        let kept: Vec<&str> = production_lines(src).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(kept, ["fn a() {}", "fn c() {}", "fn d() {}"]);
     }
 
     #[test]

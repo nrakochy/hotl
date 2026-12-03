@@ -1037,6 +1037,12 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `--plan` and `--sandbox container-sandbox` no longer write `HOTL_PLAN` and
+  `HOTL_SANDBOX` into hotl's own environment after it has started. Writing
+  the environment while other threads read it can crash the process. hotl
+  now keeps the two flags as values, so shell commands and MCP servers no
+  longer see those variables unless you set them yourself.
+
 - An `[[allow]]` rule's `path_prefix` now matches whole folder names. Before
   this, `path_prefix = "src"` also auto-approved writes to `src-private/x`,
   and `~/work` covered `~/work-secrets/x`, because the prefix was compared as
