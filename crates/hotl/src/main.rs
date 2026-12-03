@@ -224,7 +224,7 @@ const SUBCOMMAND_USAGE: [(&str, &str); 23] = [
     ),
     (
         "bg",
-        "usage: hotl bg [prompt] [-n|--name NAME] [-w|--worktree [BRANCH]] [--resume SESSION-ID]\n  start a session in the background; connect with hotl attach.",
+        "usage: hotl bg [prompt] [-n|--name NAME] [-w|--worktree [BRANCH]] [--resume SESSION]\n  start a session in the background; connect with hotl attach.",
     ),
     (
         "attach",
@@ -643,7 +643,12 @@ fn parse_bg_args(rest: &[String]) -> Result<BgArgs, String> {
                     None => tui::WorktreeArg::Derived,
                 })
             }
-            "--resume" => parsed.resume = Some(resume_id(it.next())?),
+            "--resume" => {
+                parsed.resume =
+                    Some(resume_id(it.next()).map_err(|_| {
+                        "--resume needs a session: an id, a name or @last".to_string()
+                    })?)
+            }
             s if s.starts_with('-') => return Err(format!("unknown argument `{s}`")),
             _ if parsed.prompt.is_some() => return Err("one prompt only — quote it".to_string()),
             s => parsed.prompt = Some(s.to_string()),
@@ -1158,7 +1163,7 @@ mod tests {
         );
         assert!(super::usage_of("bg")
             .unwrap()
-            .contains("[--resume SESSION-ID]"));
+            .contains("[--resume SESSION]"));
         let fresh = crate::bg::serve_command(
             std::path::Path::new("/bin/hotl"),
             "bg-2",
@@ -1233,12 +1238,13 @@ mod tests {
     #[test]
     fn resume_without_an_id_is_refused_by_bg_and_serve() {
         let refused = Some("--resume needs a session id".to_string());
+        let bg_refused = Some("--resume needs a session: an id, a name or @last".to_string());
         for args in [
             v(&["--resume"]),
             v(&["--resume", "--name", "x"]),
             v(&["--resume", "-w"]),
         ] {
-            assert_eq!(super::parse_bg_args(&args).err(), refused, "{args:?}");
+            assert_eq!(super::parse_bg_args(&args).err(), bg_refused, "{args:?}");
         }
         for args in [v(&["--id", "x", "--resume"]), v(&["--resume", "--id", "x"])] {
             assert_eq!(super::parse_serve_args(&args).err(), refused, "{args:?}");

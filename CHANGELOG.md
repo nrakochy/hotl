@@ -387,7 +387,8 @@ semver promise of their own.
   now `bg-` and six random letters and digits instead of the launcher's
   process number, an id already in use is never reused, and a log is added
   to instead of emptied. `hotl bg --resume` takes what `hotl -p --resume`
-  takes: the start of an id, a session name, or `@last`.
+  takes: the start of an id, a session name, or `@last`, and its usage line
+  and its error for a missing value say so.
 - Headless output and exit. `hotl -p` ends its answer with a newline when
   the model's last words have none. When stdout closes early
   (`hotl -p … | head -1`), the run stops the turn, prints nothing more, runs
