@@ -45,14 +45,23 @@ struct Session {
 }
 
 fn session(provider: Arc<dyn Provider>, config: EngineConfig) -> Session {
+    session_with_registry(provider, config, |_| Registry::builtin())
+}
+
+fn session_with_registry(
+    provider: Arc<dyn Provider>,
+    config: EngineConfig,
+    registry: impl FnOnce(&std::path::Path) -> Registry,
+) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(registry(dir.path()));
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
     let handle = spawn_session(SessionDeps {
         concurrency: Default::default(),
         provider,
-        registry: Arc::new(Registry::builtin()),
+        registry,
         rules: Arc::new(Rules::default()),
         sandbox_enforced: false,
         clock: Arc::new(SystemClock),
@@ -371,6 +380,76 @@ async fn a_cut_off_write_is_not_executed() {
     let results = results_by_id(&s.log_path);
     assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
     assert_eq!(provider.request_count(), 2);
+}
+
+#[tokio::test]
+async fn a_cut_off_call_under_plan_mode_is_not_run() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    s.handle.set_plan(true).await;
+    let target = s.dir.path().join("half.rs");
+    let path = target.to_str().expect("utf8 path").to_string();
+    provider.push_script(calls_with_cut_off(
+        &[(
+            "w1",
+            "write",
+            json!({"path": path, "content": "fn ma"}),
+            true,
+        )],
+        StopReason::MaxTokens,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("done"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done".into()
+        }
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        results_by_id(&s.log_path).get("w1"),
+        Some(&(CUT_OFF_TEXT.to_string(), true))
+    );
+    assert_eq!(provider.request_count(), 2);
+}
+
+#[tokio::test]
+async fn a_cut_off_report_result_records_nothing() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session_with_registry(provider.clone(), EngineConfig::default(), |dir| {
+        let mut registry = Registry::builtin();
+        registry.register(Box::new(hotl_tools::report_tool::ReportResultTool::new(
+            dir.join("RESPONSE.json"),
+        )));
+        registry
+    });
+    provider.push_script(calls_with_cut_off(
+        &[(
+            "rr1",
+            "report_result",
+            json!({"outcome": "completed", "summary": "the parser is fi"}),
+            true,
+        )],
+        StopReason::MaxTokens,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("done"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done".into()
+        }
+    );
+    assert!(!s.dir.path().join("RESPONSE.json").exists());
+    assert_eq!(
+        results_by_id(&s.log_path).get("rr1"),
+        Some(&(CUT_OFF_TEXT.to_string(), true))
+    );
 }
 
 #[tokio::test]
