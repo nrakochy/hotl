@@ -400,6 +400,7 @@ pub struct Script {
     pub routes: Vec<(Match, Reply)>,
     pub queue: VecDeque<Reply>,
     pub default: Reply,
+    pub strict: bool,
 }
 
 impl Default for Script {
@@ -408,6 +409,7 @@ impl Default for Script {
             routes: Vec::new(),
             queue: VecDeque::new(),
             default: text("ok").into(),
+            strict: false,
         }
     }
 }
@@ -423,6 +425,11 @@ impl Script {
     pub fn route(mut self, needle: &str, reply: impl Into<Reply>) -> Self {
         self.routes
             .push((Match::BodyContains(needle.into()), reply.into()));
+        self
+    }
+
+    pub fn strict(mut self) -> Self {
+        self.strict = true;
         self
     }
 
@@ -446,6 +453,7 @@ impl Script {
 struct State {
     script: Script,
     bodies: Vec<String>,
+    rejections: Vec<String>,
 }
 
 /// The running server. Dropping it stops the accept loop.
@@ -471,6 +479,7 @@ impl FakeAnthropic {
         let state = Arc::new(Mutex::new(State {
             script,
             bodies: Vec::new(),
+            rejections: Vec::new(),
         }));
         let st = Arc::clone(&state);
         let accept = tokio::spawn(async move {
@@ -509,6 +518,127 @@ impl FakeAnthropic {
     pub fn request_count(&self) -> usize {
         self.state.lock().expect("fake mutex").bodies.len()
     }
+
+    pub fn rejections(&self) -> Vec<String> {
+        self.state.lock().expect("fake mutex").rejections.clone()
+    }
+}
+
+fn has_header(head: &str, name: &str) -> bool {
+    head.lines().skip(1).any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(name) && !v.trim().is_empty())
+    })
+}
+
+fn content_is_empty(content: Option<&Value>) -> bool {
+    match content {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(_) => false,
+    }
+}
+
+fn blocks(content: Option<&Value>) -> &[Value] {
+    content
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn cache_markers(body: &Value) -> usize {
+    let marked = |v: &Value| usize::from(v.get("cache_control").is_some());
+    let in_blocks = |list: &[Value]| -> usize {
+        list.iter()
+            .map(|b| marked(b) + blocks(b.get("content")).iter().map(marked).sum::<usize>())
+            .sum()
+    };
+    let system = in_blocks(blocks(body.get("system")));
+    let tools = blocks(body.get("tools")).iter().map(marked).sum::<usize>();
+    let messages = blocks(body.get("messages"))
+        .iter()
+        .map(|m| in_blocks(blocks(m.get("content"))))
+        .sum::<usize>();
+    system + tools + messages
+}
+
+pub fn strict_rule_broken(head: &str, body: &str) -> Option<String> {
+    if !has_header(head, "x-api-key") && !has_header(head, "authorization") {
+        return Some("x-api-key header is missing".into());
+    }
+    if !has_header(head, "anthropic-version") {
+        return Some("anthropic-version header is missing".into());
+    }
+    let Ok(body) = serde_json::from_str::<Value>(body) else {
+        return Some("the request body is not JSON".into());
+    };
+    let messages = blocks(body.get("messages"));
+    if let Some(first) = messages.first() {
+        if first.get("role").and_then(Value::as_str) != Some("user") {
+            return Some("the first message is not from the user".into());
+        }
+    }
+    for (i, m) in messages.iter().enumerate() {
+        let last_assistant =
+            i + 1 == messages.len() && m.get("role").and_then(Value::as_str) == Some("assistant");
+        if !last_assistant && content_is_empty(m.get("content")) {
+            return Some(format!("message {i} has empty content"));
+        }
+    }
+    for (i, m) in messages.iter().enumerate() {
+        if m.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(next) = messages.get(i + 1) else {
+            continue;
+        };
+        let answered: Vec<&str> = if next.get("role").and_then(Value::as_str) == Some("user") {
+            blocks(next.get("content"))
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for call in blocks(m.get("content")) {
+            if call.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            let id = call.get("id").and_then(Value::as_str).unwrap_or("");
+            if !answered.contains(&id) {
+                return Some(format!(
+                    "tool_use {id} has no tool_result in the next user message"
+                ));
+            }
+        }
+    }
+    let markers = cache_markers(&body);
+    if markers > 4 {
+        return Some(format!("more than four cache_control markers ({markers})"));
+    }
+    None
+}
+
+async fn write_error(
+    sock: &mut tokio::net::TcpStream,
+    status: u16,
+    kind: &str,
+    message: &str,
+    retry_after: Option<u64>,
+    request_number: usize,
+) {
+    let payload = json!({"type": "error", "error": {"type": kind, "message": message}}).to_string();
+    let retry = retry_after
+        .map(|s| format!("retry-after: {s}\r\n"))
+        .unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}request-id: req_fake_{request_number}\r\nconnection: close\r\n\r\n",
+        payload.len()
+    );
+    let _ = sock.write_all(head.as_bytes()).await;
+    let _ = sock.write_all(payload.as_bytes()).await;
 }
 
 async fn write_frames(sock: &mut tokio::net::TcpStream, frames: Vec<Frame>) {
@@ -572,11 +702,38 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buf[body_at..]).to_string();
-    let (mut reply, request_number) = {
+    let picked = {
         let mut st = state.lock().expect("fake mutex");
         st.bodies.push(body.clone());
         let number = st.bodies.len();
-        (st.script.pick(&body), number)
+        let broken = if st.script.strict {
+            strict_rule_broken(&head, &body)
+        } else {
+            None
+        };
+        match broken {
+            Some(rule) => {
+                st.rejections.push(rule.clone());
+                Err((rule, number))
+            }
+            None => Ok((st.script.pick(&body), number)),
+        }
+    };
+    let (mut reply, request_number) = match picked {
+        Ok(picked) => picked,
+        Err((rule, number)) => {
+            write_error(
+                &mut sock,
+                400,
+                "invalid_request_error",
+                &format!("fake strict: {rule}"),
+                None,
+                number,
+            )
+            .await;
+            let _ = sock.shutdown().await;
+            return;
+        }
     };
     while let Reply::SlowHeaders {
         delay,
@@ -592,16 +749,15 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             kind,
             retry_after,
         } => {
-            let payload = json!({"type": "error", "error": {"type": kind, "message": format!("fake: {kind}")}}).to_string();
-            let retry = retry_after
-                .map(|s| format!("retry-after: {s}\r\n"))
-                .unwrap_or_default();
-            let head = format!(
-                "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}request-id: req_fake_{request_number}\r\nconnection: close\r\n\r\n",
-                payload.len()
-            );
-            let _ = sock.write_all(head.as_bytes()).await;
-            let _ = sock.write_all(payload.as_bytes()).await;
+            write_error(
+                &mut sock,
+                status,
+                &kind,
+                &format!("fake: {kind}"),
+                retry_after,
+                request_number,
+            )
+            .await;
         }
         Reply::Stream(message) => write_frames(&mut sock, message.frames()).await,
         Reply::Truncated {
@@ -867,9 +1023,17 @@ mod tests {
     }
 
     async fn raw(base: &str) -> Raw {
+        raw_post(base, "", "{}").await
+    }
+
+    async fn raw_post(base: &str, headers: &str, body: &str) -> Raw {
         let addr = base.trim_start_matches("http://");
         let mut sock = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        sock.write_all(b"POST /v1/messages HTTP/1.1\r\nhost: fake\r\ncontent-length: 2\r\n\r\n{}")
+        let request = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: fake\r\n{headers}content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(request.as_bytes())
             .await
             .expect("write request");
         let started = std::time::Instant::now();
@@ -1114,5 +1278,202 @@ mod tests {
         }
         assert_eq!(all.len(), real.len() * 2 - 1);
         assert_eq!(events[1].1, json!({"type": "ping"}));
+    }
+
+    const GOOD_HEADERS: &str = "x-api-key: k\r\nanthropic-version: 2023-06-01\r\n";
+
+    fn user(content: Value) -> Value {
+        json!({"role": "user", "content": content})
+    }
+
+    fn assistant(content: Value) -> Value {
+        json!({"role": "assistant", "content": content})
+    }
+
+    fn body_of(messages: Vec<Value>) -> String {
+        json!({"model": "m", "max_tokens": 8, "messages": messages}).to_string()
+    }
+
+    fn marked(text: &str) -> Value {
+        json!({"type": "text", "text": text, "cache_control": {"type": "ephemeral"}})
+    }
+
+    fn strict_error(raw: &Raw) -> String {
+        assert!(raw.head.starts_with("HTTP/1.1 400 "), "{}", raw.head);
+        let v: Value = serde_json::from_slice(&raw.body).expect("json error body");
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"]["type"], "invalid_request_error");
+        v["error"]["message"]
+            .as_str()
+            .expect("a message")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn fake_strict_names_the_rule_each_bad_request_breaks() {
+        let tool_turn =
+            assistant(json!([{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]));
+        let cases: Vec<(&str, String, &str)> = vec![
+            (
+                "anthropic-version: 2023-06-01\r\n",
+                body_of(vec![user(json!("hi"))]),
+                "x-api-key header is missing",
+            ),
+            (
+                "x-api-key: k\r\n",
+                body_of(vec![user(json!("hi"))]),
+                "anthropic-version header is missing",
+            ),
+            (
+                GOOD_HEADERS,
+                body_of(vec![
+                    user(json!("hi")),
+                    tool_turn.clone(),
+                    user(json!([{"type": "text", "text": "no result"}])),
+                ]),
+                "tool_use t1 has no tool_result in the next user message",
+            ),
+            (
+                GOOD_HEADERS,
+                body_of(vec![user(json!("hi")), tool_turn.clone(), user(json!("plain"))]),
+                "tool_use t1 has no tool_result in the next user message",
+            ),
+            (
+                GOOD_HEADERS,
+                json!({
+                    "model": "m",
+                    "max_tokens": 8,
+                    "system": [marked("s1"), marked("s2")],
+                    "tools": [{"name": "a", "input_schema": {}, "cache_control": {"type": "ephemeral"}}],
+                    "messages": [user(json!([marked("u1"), marked("u2")]))],
+                })
+                .to_string(),
+                "more than four cache_control markers (5)",
+            ),
+            (
+                GOOD_HEADERS,
+                body_of(vec![assistant(json!("hi")), user(json!("there"))]),
+                "the first message is not from the user",
+            ),
+            (
+                GOOD_HEADERS,
+                body_of(vec![user(json!("")), assistant(json!("a")), user(json!("b"))]),
+                "message 0 has empty content",
+            ),
+            (
+                GOOD_HEADERS,
+                body_of(vec![user(json!("a")), assistant(json!([])), user(json!("b"))]),
+                "message 1 has empty content",
+            ),
+        ];
+        let fake = FakeAnthropic::start(Script::queue(vec![text("kept").into()]).strict()).await;
+        let mut expected = Vec::new();
+        for (headers, body, rule) in &cases {
+            let raw = raw_post(fake.base_url(), headers, body).await;
+            let message = strict_error(&raw);
+            assert!(message.contains(rule), "{rule:?} not in {message:?}");
+            expected.push(rule.to_string());
+        }
+        let rejected = fake.rejections();
+        assert_eq!(rejected.len(), expected.len(), "{rejected:?}");
+        for (got, rule) in rejected.iter().zip(&expected) {
+            assert!(got.contains(rule.as_str()), "{rule:?} not in {got:?}");
+        }
+        let ok = raw_post(
+            fake.base_url(),
+            GOOD_HEADERS,
+            &body_of(vec![user(json!("hi"))]),
+        )
+        .await;
+        assert!(ok.head.starts_with("HTTP/1.1 200 "), "{}", ok.head);
+        assert!(std::str::from_utf8(&ok.body).unwrap().contains("kept"));
+    }
+
+    #[tokio::test]
+    async fn fake_strict_lets_through_what_the_real_api_accepts() {
+        let fake = FakeAnthropic::start(Script::default().strict()).await;
+        let bodies = vec![
+            body_of(vec![
+                user(json!("hi")),
+                assistant(json!([
+                    {"type": "text", "text": "let me look"},
+                    {"type": "tool_use", "id": "t1", "name": "bash", "input": {}},
+                    {"type": "tool_use", "id": "t2", "name": "read", "input": {}},
+                ])),
+                user(json!([
+                    {"type": "tool_result", "tool_use_id": "t2", "content": "b"},
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "a"},
+                    {"type": "text", "text": "and this"},
+                ])),
+            ]),
+            body_of(vec![user(json!("hi")), assistant(json!([]))]),
+            body_of(vec![user(json!("hi")), assistant(json!(""))]),
+            json!({
+                "model": "m",
+                "max_tokens": 8,
+                "system": [marked("s1")],
+                "tools": [{"name": "a", "input_schema": {}, "cache_control": {"type": "ephemeral"}}],
+                "messages": [user(json!([marked("u1"), marked("u2")]))],
+            })
+            .to_string(),
+        ];
+        for body in &bodies {
+            let raw = raw_post(fake.base_url(), GOOD_HEADERS, body).await;
+            assert!(
+                raw.head.starts_with("HTTP/1.1 200 "),
+                "{body}: {}",
+                raw.head
+            );
+        }
+        let bearer = raw_post(
+            fake.base_url(),
+            "authorization: Bearer t\r\nanthropic-version: 2023-06-01\r\n",
+            &body_of(vec![user(json!("hi"))]),
+        )
+        .await;
+        assert!(bearer.head.starts_with("HTTP/1.1 200 "), "{}", bearer.head);
+        assert!(fake.rejections().is_empty(), "{:?}", fake.rejections());
+        assert_eq!(fake.request_count(), bodies.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn fake_strict_passes_the_real_providers_tool_round_trip() {
+        let fake = FakeAnthropic::start(Script::default().strict()).await;
+        let mut request = req("go");
+        request.items = hotl_provider::arc_items(vec![
+            Item::User {
+                text: "go".into(),
+                synthetic: None,
+                images: Vec::new(),
+            },
+            Item::Assistant {
+                blocks: vec![json!({"type": "tool_use", "id": "t1", "name": "bash", "input": {}})],
+                model: None,
+            },
+            Item::ToolResults {
+                results: vec![hotl_types::ToolResultItem {
+                    tool_use_id: "t1".into(),
+                    content: "done".into(),
+                    is_error: false,
+                }],
+            },
+        ]);
+        let events: Vec<_> = provider(fake.base_url()).stream(request).collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::Completed { .. }))),
+            "{events:?} {:?}",
+            fake.rejections()
+        );
+        assert!(fake.rejections().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fake_without_strict_takes_any_request() {
+        let fake = FakeAnthropic::start(Script::default()).await;
+        let raw = raw_post(fake.base_url(), "", &body_of(vec![assistant(json!(""))])).await;
+        assert!(raw.head.starts_with("HTTP/1.1 200 "), "{}", raw.head);
+        assert!(fake.rejections().is_empty());
     }
 }
