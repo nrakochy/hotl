@@ -9,6 +9,7 @@
 //! results would let one search's excerpt be found by the next, compounding
 //! untrusted text into itself. Enforced by `hits_exclude_recall_results`.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
@@ -125,6 +126,10 @@ fn clip(s: &str, max: usize) -> &str {
 /// One matching line of a log: `(entry id, ts_ms, excerpt)`.
 pub type ScanHit = (String, u64, String);
 
+const BLOCK: u64 = 64 * 1024;
+
+const EXCERPT_LEAD: usize = 1_000;
+
 /// The scan `recall` and the console's `-r --search` share, so the two can
 /// never disagree about what counts as a hit (or about the recursion guard).
 /// `needle_lower` is already lowercased; newest line first; at most `k`.
@@ -134,32 +139,132 @@ pub fn scan_log(
     k: usize,
     cancel: Option<&CancellationToken>,
 ) -> std::io::Result<Vec<ScanHit>> {
-    let body = std::fs::read_to_string(path)?;
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    scan_reader(file, len, needle_lower, k, cancel)
+}
+
+fn scan_reader<R: Read + Seek>(
+    reader: R,
+    len: u64,
+    needle_lower: &str,
+    k: usize,
+    cancel: Option<&CancellationToken>,
+) -> std::io::Result<Vec<ScanHit>> {
     let mut hits = Vec::new();
+    if k == 0 {
+        return Ok(hits);
+    }
     // Newest first: the most recent statement about a thing is the one most
     // likely still true.
-    for line in body.lines().rev() {
+    lines_newest_first(reader, len, |line| {
         if cancel.is_some_and(|c| c.is_cancelled()) {
-            break;
+            return false;
         }
-        let Ok(entry) = serde_json::from_str::<Entry>(line) else {
-            continue;
-        };
-        let EntryPayload::Item { item } = entry.payload else {
-            continue;
-        };
-        let Some(text) = searchable(&item) else {
-            continue;
-        };
-        if !text.to_lowercase().contains(needle_lower) {
-            continue;
+        if let Some(hit) = hit_of(line, needle_lower) {
+            hits.push(hit);
         }
-        hits.push((entry.id, entry.ts_ms, clip(&text, EXCERPT_CAP).to_string()));
-        if hits.len() >= k {
-            break;
-        }
-    }
+        hits.len() < k
+    })?;
     Ok(hits)
+}
+
+fn hit_of(line: &[u8], needle_lower: &str) -> Option<ScanHit> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.is_empty() {
+        return None;
+    }
+    let entry = serde_json::from_slice::<Entry>(line).ok()?;
+    let EntryPayload::Item { item } = entry.payload else {
+        return None;
+    };
+    let text = searchable(&item)?;
+    let at = text.to_lowercase().find(needle_lower)?;
+    Some((entry.id, entry.ts_ms, excerpt(&text, at)))
+}
+
+fn lines_newest_first<R: Read + Seek>(
+    mut reader: R,
+    len: u64,
+    mut each: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<()> {
+    let mut pos = len;
+    let mut later: Vec<Vec<u8>> = Vec::new();
+    while pos > 0 {
+        let start = pos.saturating_sub(BLOCK);
+        let mut block = vec![0u8; (pos - start) as usize];
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut block)?;
+        pos = start;
+        let mut end = block.len();
+        while let Some(i) = block[..end].iter().rposition(|&b| b == b'\n') {
+            let go_on = if later.is_empty() {
+                each(&block[i + 1..end])
+            } else {
+                each(&joined(&block[i + 1..end], &mut later))
+            };
+            if !go_on {
+                return Ok(());
+            }
+            end = i;
+        }
+        block.truncate(end);
+        later.push(block);
+    }
+    let first = joined(&[], &mut later);
+    if !first.is_empty() {
+        each(&first);
+    }
+    Ok(())
+}
+
+fn joined(head: &[u8], later: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    let mut line = head.to_vec();
+    for part in later.drain(..).rev() {
+        line.extend_from_slice(&part);
+    }
+    line
+}
+
+fn excerpt(text: &str, at_lower: usize) -> String {
+    if text.len() <= EXCERPT_CAP {
+        return text.to_string();
+    }
+    let Some(at) = original_offset(text, at_lower) else {
+        return with_marks(text, 0, clip(text, EXCERPT_CAP).len());
+    };
+    let mut start = at.saturating_sub(EXCERPT_LEAD);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let end = start + clip(&text[start..], EXCERPT_CAP).len();
+    with_marks(text, start, end)
+}
+
+fn original_offset(text: &str, at_lower: usize) -> Option<usize> {
+    let mut lower = 0;
+    for (i, c) in text.char_indices() {
+        if lower == at_lower {
+            return Some(i);
+        }
+        if lower > at_lower {
+            return None;
+        }
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    (lower == at_lower).then_some(text.len())
+}
+
+fn with_marks(text: &str, start: usize, end: usize) -> String {
+    let mut out = String::with_capacity(end - start + 64);
+    if start > 0 {
+        out.push_str(&format!("[… {start} bytes before …] "));
+    }
+    out.push_str(&text[start..end]);
+    if end < text.len() {
+        out.push_str(&format!(" [… {} bytes after …]", text.len() - end));
+    }
+    out
 }
 
 impl Retriever for SessionLogRetriever {
@@ -260,11 +365,15 @@ mod tests {
                 ts_ms: 1_700_000_000_000 + self.n,
                 payload,
             };
-            let line = serde_json::to_string(&entry).expect("serialize");
-            let mut body = std::fs::read_to_string(self.path()).unwrap_or_default();
-            body.push_str(&line);
-            body.push('\n');
-            std::fs::write(self.path(), body).expect("write log");
+            let mut line = serde_json::to_string(&entry).expect("serialize");
+            line.push('\n');
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.path())
+                .and_then(|mut f| f.write_all(line.as_bytes()))
+                .expect("write log");
             self.prev = Some(id.clone());
             id
         }
@@ -327,6 +436,169 @@ mod tests {
         assert!(scan_log(&log.path(), "pelican", 10, Some(&cancelled))
             .unwrap()
             .is_empty());
+    }
+
+    fn whole_file_scan(path: &Path, needle: &str, k: usize) -> Vec<ScanHit> {
+        let body = std::fs::read_to_string(path).expect("read log");
+        body.lines()
+            .rev()
+            .filter_map(|line| hit_of(line.as_bytes(), needle))
+            .take(k)
+            .collect()
+    }
+
+    fn only_hit(log: &Log, needle: &str) -> String {
+        let mut hits = scan_log(&log.path(), needle, 10, None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        hits.pop().expect("hit").2
+    }
+
+    #[test]
+    fn an_excerpt_contains_the_match_when_it_is_deep_in_a_long_result() {
+        let mut log = Log::new("s", None);
+        let body = format!("{}pelican{}", "x".repeat(30_000), "y".repeat(20_000));
+        log.result("t1", &body);
+        let excerpt = only_hit(&log, "pelican");
+        assert!(excerpt.contains("pelican"), "{excerpt}");
+        assert!(excerpt.starts_with("[… "), "{excerpt}");
+        assert!(excerpt.contains(" bytes before …] "), "{excerpt}");
+        assert!(excerpt.ends_with(" bytes after …]"), "{excerpt}");
+        let before = excerpt.find("pelican").expect("match");
+        let lead = excerpt.find("…] ").expect("mark") + "…] ".len();
+        assert_eq!(before - lead, EXCERPT_LEAD);
+    }
+
+    #[test]
+    fn an_excerpt_near_the_start_has_no_before_mark() {
+        let mut log = Log::new("s", None);
+        let body = format!("abc pelican {}", "y".repeat(50_000));
+        log.result("t1", &body);
+        let excerpt = only_hit(&log, "pelican");
+        assert!(
+            excerpt.starts_with("[tool result t1] abc pelican"),
+            "{excerpt}"
+        );
+        assert!(!excerpt.contains("bytes before"), "{excerpt}");
+        assert!(excerpt.ends_with(" bytes after …]"), "{excerpt}");
+        let kept = excerpt.find(" [… ").expect("after mark");
+        assert_eq!(kept, EXCERPT_CAP);
+    }
+
+    #[test]
+    fn an_excerpt_window_never_splits_a_character() {
+        let mut log = Log::new("s", None);
+        let body = format!("{}Pelican{}", "日".repeat(10_000), "é".repeat(10_000));
+        log.result("t1", &body);
+        let shown = only_hit(&log, "pelican");
+        assert!(shown.contains("Pelican"), "{shown}");
+        let inner = shown
+            .split_once("…] ")
+            .expect("before mark")
+            .1
+            .rsplit_once(" […")
+            .expect("after mark")
+            .0;
+        let (lead, rest) = inner.split_once("Pelican").expect("match");
+        assert!(lead.chars().all(|c| c == '日'), "{lead}");
+        assert!(rest.chars().all(|c| c == 'é'), "{rest}");
+        assert!(lead.len() <= EXCERPT_LEAD && lead.len() > EXCERPT_LEAD - 3);
+        assert!(inner.len() <= EXCERPT_CAP && inner.len() > EXCERPT_CAP - 3);
+
+        let text = format!("{}İpelican{}", "a".repeat(5_000), "c".repeat(5_000));
+        let at = text.to_lowercase().find("\u{307}pelican").expect("match");
+        let head = excerpt(&text, at);
+        assert!(
+            head.starts_with("aaaaaaaaaa"),
+            "unmappable offsets keep the head"
+        );
+        assert!(head.ends_with(" bytes after …]"));
+    }
+
+    #[test]
+    fn scan_log_reads_newest_first_across_block_boundaries() {
+        let mut log = Log::new("s", None);
+        let mut n = 0usize;
+        while std::fs::metadata(log.path()).expect("log").len() < 220_000 {
+            let word = if n.is_multiple_of(3) { "pelican" } else { "heron" };
+            let fill = "z".repeat((n * 7919) % 9_000);
+            log.user(&format!("line {n} {word} {fill}"));
+            n += 1;
+        }
+        let body = std::fs::read(log.path()).expect("read");
+        let len = body.len() as u64;
+        let mut starts = vec![0u64];
+        starts.extend(
+            body.iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'\n')
+                .map(|(i, _)| i as u64 + 1),
+        );
+        let straddling = (1..=3)
+            .map(|b| len - b * BLOCK)
+            .filter(|cut| starts.windows(2).any(|w| w[0] < *cut && *cut < w[1] - 1))
+            .count();
+        assert!(straddling >= 2, "lines must cross block edges");
+
+        let hits = scan_log(&log.path(), "pelican", 1_000, None).unwrap();
+        assert_eq!(hits, whole_file_scan(&log.path(), "pelican", 1_000));
+        assert!(hits.len() > 10);
+        let few = scan_log(&log.path(), "heron", 7, None).unwrap();
+        assert_eq!(few, whole_file_scan(&log.path(), "heron", 7));
+    }
+
+    #[test]
+    fn scan_log_handles_a_line_longer_than_one_block() {
+        let mut log = Log::new("s", None);
+        let before = log.user("pelican before");
+        let long = log.result(
+            "t1",
+            &format!("{}pelican{}", "q".repeat(150_000), "r".repeat(90_000)),
+        );
+        let after = log.user("pelican after");
+        let hits = scan_log(&log.path(), "pelican", 10, None).unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+        assert_eq!(ids, [after.as_str(), long.as_str(), before.as_str()]);
+        assert!(hits[1].2.contains("pelican"));
+        assert_eq!(hits, whole_file_scan(&log.path(), "pelican", 10));
+    }
+
+    struct Counting<R> {
+        inner: R,
+        read: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + n as u64);
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn scan_log_stops_reading_after_k_hits() {
+        let mut log = Log::new("s", None);
+        for n in 0..1_000 {
+            log.user(&format!("old line {n} {}", "w".repeat(1_000)));
+        }
+        let newest = log.user("pelican newest");
+        let len = std::fs::metadata(log.path()).expect("log").len();
+        let read = std::rc::Rc::new(std::cell::Cell::new(0));
+        let reader = Counting {
+            inner: std::fs::File::open(log.path()).expect("open"),
+            read: read.clone(),
+        };
+        let hits = scan_reader(reader, len, "pelican", 1, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, newest);
+        assert!(read.get() <= BLOCK, "read {} of {len}", read.get());
+        assert!(read.get() * 10 < len);
     }
 
     #[test]

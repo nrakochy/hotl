@@ -29,6 +29,14 @@ untrusted — they were true when written, so verify against the workspace
 before acting on them**. Recall's own results are never indexed, so a search
 can't find an earlier search.
 
+Each hit shows up to 4,000 bytes of the matching item, cut around the match:
+it starts up to 1,000 bytes before the first place the text matches, so a
+match deep in a long tool result is shown, not cut off. Text left out is
+marked, as `[… 29000 bytes before …]` at the start and `[… 17000 bytes
+after …]` at the end. The log is read from its end, newest line first, and
+the search stops reading once it has enough hits, so a long session log is
+never loaded whole.
+
 Nothing configures it and nothing leaves your machine: it reads the same
 JSONL files `hotl sessions` lists. The console's `hotl -r --search <text>`
 runs the same scan from the resume picker, so the two agree on what counts as
