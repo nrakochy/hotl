@@ -349,6 +349,14 @@ impl FileRefPolicy {
         }
     }
 
+    pub fn typed_for(text: &str) -> Self {
+        if text.contains("@[") {
+            Self::typed_from_config()
+        } else {
+            Self::not_typed()
+        }
+    }
+
     pub fn typed_from_config() -> Self {
         let config_dir = crate::agent::config_dir();
         let rules = crate::config::Config::load(&config_dir)
@@ -391,7 +399,7 @@ impl FileRefPolicy {
 /// with an inline note — never silently dropped, never a hard error. Each
 /// captured file is wrapped so the model knows where the text came from.
 pub fn expand_typed_file_refs(text: &str) -> String {
-    expand_file_refs(text, &FileRefPolicy::typed_from_config())
+    expand_file_refs(text, &FileRefPolicy::typed_for(text))
 }
 
 pub fn expand_file_refs(text: &str, policy: &FileRefPolicy) -> String {
@@ -531,6 +539,13 @@ fn open_without_waiting(path: &str) -> std::io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_text_without_a_file_ref_loads_no_policy() {
+        assert!(!FileRefPolicy::typed_for("hello there").typed);
+        assert!(!FileRefPolicy::typed_for("mail me @ home [later]").typed);
+        assert!(FileRefPolicy::typed_for("see @[src/a.rs]").typed);
+    }
 
     #[test]
     fn the_starter_config_does_not_promise_a_prompt_under_bypass() {

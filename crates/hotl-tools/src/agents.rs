@@ -1087,7 +1087,7 @@ mod tests {
     #[test]
     fn an_acp_command_keeps_backslashes_and_shell_operator_characters() {
         let md = "---\nname: w\nbackend: acp\ncommand: C:\\tools\\agent.exe --acp --url http://h/?a=1&b=2 'x;y' (z)\n---\n";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(
             d.command,
             vec![
