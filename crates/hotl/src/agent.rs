@@ -1950,7 +1950,15 @@ fn plan_files_at(
     cwd: &std::path::Path,
 ) -> Option<hotl_engine::PlanFiles> {
     let dir = data_dir().join("plans").join(project);
-    let repo_mirror = repo_dir.map(|d| {
+    Some(hotl_engine::PlanFiles {
+        project: project.to_string(),
+        dir,
+        repo_mirror: plan_mirror_at(repo_dir, cwd),
+    })
+}
+
+fn plan_mirror_at(repo_dir: Option<&str>, cwd: &std::path::Path) -> Option<PathBuf> {
+    repo_dir.map(|d| {
         let base = std::path::Path::new(d);
         let base = if base.is_absolute() {
             base.to_path_buf()
@@ -1958,11 +1966,6 @@ fn plan_files_at(
             cwd.join(base)
         };
         base.join("hotl-plan.md")
-    });
-    Some(hotl_engine::PlanFiles {
-        project: project.to_string(),
-        dir,
-        repo_mirror,
     })
 }
 
@@ -1982,40 +1985,101 @@ fn plan_line(n: &hotl_types::Todo) -> String {
     s
 }
 
-/// A headless plan-mode run's exit code (0056 T3). Plan mode promises it
-/// changes no files, so a run that leaves a dirty tree exits 3 and names the
-/// paths. Outside a git repo there is nothing to compare against — say so
-/// rather than claiming a clean tree.
-///
-/// Amended 2026-09-09: this was the shadow-git diff until 0054 deleted the
-/// snapshot subsystem; `git status --porcelain` is the check now.
+type PlanPathState = (String, Option<u64>, Option<std::time::SystemTime>);
+
+struct PlanTree {
+    top: PathBuf,
+    paths: std::collections::BTreeMap<String, PlanPathState>,
+}
+
+struct PlanCheck {
+    workspace: PathBuf,
+    mirror: Option<PathBuf>,
+    before: Option<PlanTree>,
+}
+
+impl PlanCheck {
+    fn before(workspace: &std::path::Path, mirror: Option<PathBuf>) -> Self {
+        Self {
+            workspace: workspace.to_path_buf(),
+            before: plan_tree(workspace),
+            mirror,
+        }
+    }
+}
+
 #[allow(clippy::disallowed_methods)]
-fn plan_exit_code(workspace: &std::path::Path) -> i32 {
+fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = std::process::Command::new("git")
-        .args(["--no-optional-locks", "status", "--porcelain"])
+        .arg("--no-optional-locks")
+        .args(args)
         .current_dir(workspace)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let dirty: Vec<&str> = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                // Porcelain v1 is `XY <path>`; the status letters are noise
-                // to a human reading "which files did you touch".
-                .map(|l| l.split_once(' ').map_or(l, |(_, p)| p.trim()))
-                .collect();
-            if dirty.is_empty() {
-                0
-            } else {
-                eprintln!("hotl: plan mode changed files: {}", dirty.join(", "));
-                3
-            }
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn plan_tree(workspace: &std::path::Path) -> Option<PlanTree> {
+    let top = plan_git(workspace, &["rev-parse", "--show-toplevel"])?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top).trim_end_matches(['\n', '\r']));
+    let raw = plan_git(
+        workspace,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )?;
+    let mut paths = std::collections::BTreeMap::new();
+    let mut entries = raw.split(|b| *b == 0).filter(|e| !e.is_empty());
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
         }
-        _ => {
+        let letters = String::from_utf8_lossy(&entry[..2]).into_owned();
+        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        if letters.contains(['R', 'C']) {
+            entries.next();
+        }
+        let meta = std::fs::symlink_metadata(top.join(&path)).ok();
+        let size = meta.as_ref().map(|m| m.len());
+        let modified = meta.and_then(|m| m.modified().ok());
+        paths.insert(path, (letters, size, modified));
+    }
+    Some(PlanTree { top, paths })
+}
+
+fn plan_changed_paths(check: &PlanCheck) -> Option<Vec<String>> {
+    let after = plan_tree(&check.workspace)?;
+    let before = check.before.as_ref().map(|t| &t.paths);
+    let mirror = check
+        .mirror
+        .as_ref()
+        .map(|m| dunce::canonicalize(m).unwrap_or_else(|_| m.clone()));
+    let is_mirror = |path: &str| {
+        mirror.as_ref().is_some_and(|m| {
+            let p = after.top.join(path);
+            dunce::canonicalize(&p).unwrap_or(p) == *m
+        })
+    };
+    Some(
+        after
+            .paths
+            .iter()
+            .filter(|(path, now)| before.and_then(|b| b.get(*path)) != Some(*now))
+            .filter(|(path, _)| !is_mirror(path))
+            .map(|(path, _)| path.clone())
+            .collect(),
+    )
+}
+
+fn plan_exit_code(check: &PlanCheck) -> i32 {
+    match plan_changed_paths(check) {
+        Some(changed) if changed.is_empty() => 0,
+        Some(changed) => {
+            eprintln!("hotl: plan mode changed files: {}", changed.join(", "));
+            3
+        }
+        None => {
             eprintln!("hotl: not a git repository — cannot verify that plan mode changed no files");
             0
         }
@@ -2300,7 +2364,9 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
         running_bare,
     );
     if plan {
-        surface = surface.in_plan_mode(opened.root.unwrap_or_else(|| scaffold.cwd.clone()));
+        let workspace = opened.root.unwrap_or_else(|| scaffold.cwd.clone());
+        let mirror = plan_mirror_at(scaffold.plan_repo_dir.as_deref(), &workspace);
+        surface = surface.in_plan_mode(workspace, mirror);
     }
     // 0075 T4: the shell trace rides after the expanded prompt, masked and
     // enveloped untrusted. `-p` only — the `: ` plugin never produces more.
@@ -4185,9 +4251,7 @@ struct Surface {
     /// One interrupt stream for the surface's lifetime — registered once,
     /// not per select iteration.
     sigint: crate::signals::Interrupt,
-    /// The workspace, when this headless run is in plan mode (0056 T3).
-    /// `Some` arms the end-of-run check that plan mode changed no files.
-    plan_workspace: Option<PathBuf>,
+    plan_check: Option<PlanCheck>,
     /// The last goal verdict seen, so a `--goal` run's exit code can say
     /// how the goal ended, not just that the turn did.
     last_goal_verdict: Option<hotl_engine::GoalVerdictKind>,
@@ -4225,14 +4289,14 @@ impl Surface {
             max_turns,
             model,
             sigint: crate::signals::Interrupt::new().expect("interrupt handler"),
-            plan_workspace: None,
+            plan_check: None,
             last_goal_verdict: None,
         }
     }
 
     /// Arm the plan-mode end-of-run check (`-p --plan`).
-    fn in_plan_mode(mut self, workspace: PathBuf) -> Self {
-        self.plan_workspace = Some(workspace);
+    fn in_plan_mode(mut self, workspace: PathBuf, mirror: Option<PathBuf>) -> Self {
+        self.plan_check = Some(PlanCheck::before(&workspace, mirror));
         self
     }
 
@@ -4263,11 +4327,11 @@ impl Surface {
                     };
                     self.render(event).await;
                     if let Some(code) = done_code {
-                        return match self.plan_workspace.take() {
+                        return match self.plan_check.take() {
                             // A clean exit that changed files is not a clean
                             // exit: plan mode promised it would not.
-                            Some(ws) if code == 0 => {
-                                tokio::task::spawn_blocking(move || plan_exit_code(&ws))
+                            Some(check) if code == 0 => {
+                                tokio::task::spawn_blocking(move || plan_exit_code(&check))
                                     .await
                                     .unwrap_or(1)
                             }
@@ -9455,7 +9519,7 @@ mod tests {
         let cwd = tempfile::tempdir().unwrap();
         // Not a repo yet: nothing to compare against, and saying so beats
         // claiming a clean tree.
-        assert_eq!(plan_exit_code(cwd.path()), 0);
+        assert_eq!(plan_exit_code(&PlanCheck::before(cwd.path(), None)), 0);
 
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -9473,10 +9537,93 @@ mod tests {
         std::fs::write(cwd.path().join("a.txt"), "x").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "seed"]);
-        assert_eq!(plan_exit_code(cwd.path()), 0, "a clean tree exits 0");
+        let check = PlanCheck::before(cwd.path(), None);
+        assert_eq!(plan_exit_code(&check), 0, "a clean tree exits 0");
 
-        std::fs::write(cwd.path().join("a.txt"), "y").unwrap();
-        assert_eq!(plan_exit_code(cwd.path()), 3, "a dirty tree exits 3");
+        std::fs::write(cwd.path().join("a.txt"), "yy").unwrap();
+        assert_eq!(plan_exit_code(&check), 3, "a dirty tree exits 3");
+    }
+
+    fn plan_check_repo() -> Option<tempfile::TempDir> {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .ok()?;
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "x").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "seed"]);
+        Some(dir)
+    }
+
+    #[test]
+    fn plan_check_ignores_files_that_were_already_dirty() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        std::fs::write(repo.path().join("a.txt"), "dirty before").unwrap();
+        std::fs::write(repo.path().join("loose.txt"), "untracked before").unwrap();
+        let check = PlanCheck::before(repo.path(), None);
+        assert_eq!(plan_changed_paths(&check), Some(Vec::new()));
+        assert_eq!(plan_exit_code(&check), 0);
+    }
+
+    #[test]
+    fn plan_check_reports_a_dirty_file_the_run_touched_again() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        std::fs::write(repo.path().join("a.txt"), "dirty before").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "dirty too").unwrap();
+        let check = PlanCheck::before(repo.path(), None);
+        std::fs::write(repo.path().join("a.txt"), "touched again by the run").unwrap();
+        assert_eq!(plan_changed_paths(&check), Some(vec!["a.txt".to_string()]));
+        assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
+    fn plan_check_ignores_the_plans_own_mirror_file() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let mirror = repo.path().join("docs").join("hotl-plan.md");
+        let check = PlanCheck::before(repo.path(), Some(mirror.clone()));
+        std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+        std::fs::write(&mirror, "- [ ] step one").unwrap();
+        assert_eq!(plan_changed_paths(&check), Some(Vec::new()));
+        assert_eq!(plan_exit_code(&check), 0);
+    }
+
+    #[test]
+    fn plan_check_reports_a_new_untracked_file() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let check = PlanCheck::before(repo.path(), None);
+        std::fs::create_dir_all(repo.path().join("new")).unwrap();
+        std::fs::write(repo.path().join("new").join("c.txt"), "made by the run").unwrap();
+        assert_eq!(
+            plan_changed_paths(&check),
+            Some(vec!["new/c.txt".to_string()])
+        );
+        assert_eq!(plan_exit_code(&check), 3);
     }
 
     /// 0056 T2: a plan the last session left open reaches the next fresh
@@ -11008,7 +11155,7 @@ mod tests {
     fn plan_dirty_still_outranks_a_clean_goal() {
         let dir = tempfile::tempdir().unwrap();
         // Not a git repository: the check cannot run and reports clean.
-        assert_eq!(plan_exit_code(dir.path()), 0);
+        assert_eq!(plan_exit_code(&PlanCheck::before(dir.path(), None)), 0);
         let repo = tempfile::tempdir().unwrap();
         let init = std::process::Command::new("git")
             .arg("-C")
@@ -11019,10 +11166,11 @@ mod tests {
             .output()
             .expect("git");
         assert!(init.status.success(), "{init:?}");
+        let check = PlanCheck::before(repo.path(), None);
         std::fs::write(repo.path().join("new.txt"), "x").unwrap();
         let code = goal_exit_code(0, Some(hotl_engine::GoalVerdictKind::Met));
         let final_code = if code == 0 {
-            plan_exit_code(repo.path())
+            plan_exit_code(&check)
         } else {
             code
         };

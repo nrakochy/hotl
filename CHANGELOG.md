@@ -259,6 +259,11 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl -p --plan` no longer exits 3 because files were already changed or
+  untracked before the run. It notes what `git status` lists before the
+  prompt and blames the run only for files that are new to that list or
+  whose status, size or modified time changed. The plan copy that
+  `[plan] repo_dir` writes never counts.
 - `hotl --resume <session> -p "…"` now runs the model the session was
   switched to with `/model`, as the console does. When this machine cannot
   serve that model, stderr says so and the run uses the configured model. A

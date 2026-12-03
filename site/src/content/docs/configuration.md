@@ -1031,6 +1031,17 @@ worktree's project, as the console does, and `--plan -w <name>` checks the
 worktree, not the main checkout, for changed files. See [Unattended
 loops](../sessions/#unattended-loops-cron) for the cron shape.
 
+**`--plan`** promises the run changes no files, and checks it. Before the
+prompt is sent, hotl notes every path `git status` lists, with its status
+letters, size and modified time. When the run ends, a path counts as changed
+if it is new to that list or any of the three differ. A file that was already
+edited or untracked before the run does not count unless the run changed it
+again, and the `hotl-plan.md` copy that `[plan] repo_dir` asks for never
+counts. Changed files print `hotl: plan mode changed files: a, b` on stderr
+and the run exits `3`. Outside a git repository there is nothing to compare,
+so stderr says `hotl: not a git repository — cannot verify that plan mode
+changed no files` and the exit code is unchanged.
+
 **`--ephemeral`** runs the prompt and keeps no session: the log lives in a temp
 dir for the run and is removed at exit (a temp dir left behind by a crash goes
 at the next `hotl gc`), and sub-agents of that run vanish with
@@ -1094,7 +1105,7 @@ anything.
 | `0` | Done. A `--goal` run: the verdict was `met`, or there was no goal. | `done` |
 | `1` | Failed, or the model refused; a `doctor` FAIL; a `--goal` run whose last verdict was `impossible` or `errored`. | `error`, `refused` |
 | `2` | Bad usage, a reserved subcommand (`fleet`), or the console with no TTY. | — |
-| `3` | Plan mode changed the working tree. | — |
+| `3` | A `--plan` run changed files (files that were already changed before it started do not count). | — |
 | `4` | Stopped by a **cap you set**: `max_turns`, `max_tool_calls`, `max_cost_usd`. | `turn_limit`, `budget` |
 | `5` | Stopped by a **brake the harness pulled**: doom loop, tool-failure budget, denial spiral; a `--goal` run whose last verdict was `stalled`. | `doom_loop`, `tool_failure_budget`, `denial_spiral` |
 | `130` | Interrupted (`Ctrl-C` / cancelled). | `cancelled` |
