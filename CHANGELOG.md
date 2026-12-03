@@ -88,8 +88,10 @@ semver promise of their own.
   no turn runs, and a running `!` command's card counts up (`running…
   12s`). Both used to stand still until the next turn started. While hotl
   waits on you with nothing running, the console no longer redraws 30 times
-  a second; it draws when a key or a message arrives. A goal's clock still
-  counts only while a turn runs.
+  a second; it draws when a key or a message arrives. A goal's clock counts
+  only while hotl works on a turn. Time spent waiting on you, at a
+  permission ask, a question or a network prompt, used to count and no
+  longer does.
 - Keys that arrive faster than the console draws, such as fast typing over a
   slow link or a paste the terminal sends as keys, are all applied before the
   next frame, up to 257 at a time. The console used to draw once per key, so

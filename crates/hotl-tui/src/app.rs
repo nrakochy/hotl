@@ -4503,7 +4503,7 @@ fn step_clock(ticks: &mut u64, spinner: bool) -> bool {
 
 fn on_tick(state: &mut State) {
     let mut drew = false;
-    if state.goal.is_some() && state.phase != Phase::Idle {
+    if state.goal.is_some() && is_working(&state.phase) {
         state.goal_ticks += 1;
     }
     if let Some((_, ticks)) = &mut state.aside_pending {
@@ -12097,6 +12097,9 @@ mod tests {
         s.goal_ticks = 0;
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 0, "idle");
+        s.phase = open_ask();
+        update(&mut s, Msg::Tick);
+        assert_eq!(s.goal_ticks, 0, "an open ask with a background child");
         s.phase = Phase::Sampling { ticks: 0 };
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 1, "a running turn");
