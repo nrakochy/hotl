@@ -193,8 +193,6 @@ pub struct EngineConfig {
     /// one wide batch may cross it by its own width — a runaway backstop, not
     /// an accounting ledger.
     pub max_tool_calls: u64,
-    /// USD this **session** may spend before a sample is refused pre-flight
-    /// (`[behavior] max_cost_usd`). `0.0` = no cap.
     pub max_cost_usd: f64,
     pub prices: Arc<hotl_provider::catalog::PriceBook>,
     /// Model context window in tokens; compaction triggers at 80% (M2).

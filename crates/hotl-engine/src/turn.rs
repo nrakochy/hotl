@@ -2614,9 +2614,6 @@ impl Turn {
         (!ids.is_empty()).then_some(ids)
     }
 
-    /// Would this sample cross `max_cost_usd`? Prices the request the way it
-    /// will actually be billed at worst — the whole prompt at input rates plus
-    /// a full `max_tokens` of output.
     fn cost_preflight(&self, estimate: u64) -> Option<(f64, f64)> {
         let cap = self.shared.config.max_cost_usd;
         if cap <= 0.0 {

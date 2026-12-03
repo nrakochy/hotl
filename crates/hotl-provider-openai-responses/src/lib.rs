@@ -680,9 +680,6 @@ impl SseAssembler for ResponsesAssembler {
                     request_id: self.request_id.clone(),
                 })
             }
-            // response.created / response.in_progress / content_part.* /
-            // *_text.done / *_arguments.done and
-            // anything newer: ignored (forward compat).
             _ => Ok(vec![]),
         }
     }
