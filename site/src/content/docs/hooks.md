@@ -127,7 +127,7 @@ or `{"decision":"allow"}` (the default for anything else). A `block` injects you
 ```json
 {"pin":["t7"]}
 ```
-Each pinned `tool_use` id's result is re-appended verbatim right after the digest, so the detail a summary would have flattened survives the fold. `foldedIds` is every result about to be folded away, so a hook can decide by id without parsing anything. **A `pre_compact` hook can pin, never veto** — a fold the window needs is not a hook's to refuse, and a hung one folds with no pins. `Esc` while it runs stops the fold: nothing is folded and the hook's answer is not used. A pin survives one fold: keep it small, or the next sample folds it away again.
+Each pinned `tool_use` id's result is re-appended verbatim right after the digest, so the detail a summary would have flattened survives the fold. `foldedIds` is every result about to be folded away, so a hook can decide by id without parsing anything. **A `pre_compact` hook can pin, never veto** — a fold the window needs is not a hook's to refuse, and a hung one folds with no pins. `Esc` while it runs stops the fold: nothing is folded and the hook's answer is not used. A pin lasts for one fold only: the pinned result survives the fold that pinned it, and the next fold folds it into the summary like anything else unless your hook pins it again then. Keep pins small, since they take room the fold was meant to free.
 
 **post_compact** — stdin `{"event":"post_compact","hookEventName":"PostCompact","actor":"main","digest":"GOAL: …"}`. Fire-and-forget (bounded like `session_end`): the digest is what the model will read from here on, so this is the seam for archiving it.
 

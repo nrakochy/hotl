@@ -8,6 +8,20 @@ semver promise of their own.
 
 ### Fixed
 
+- Folding a session that wrote large files no longer falls back to the
+  "history dropped" placeholder. Before this, the text sent to write the
+  summary cut tool results short but kept every tool call's input whole, so
+  a few large `write` calls could make it nearly as big as the whole
+  context window, and the summary failed. Now each tool call's input is cut
+  to the same length as its result (600 bytes, or 2 KB for the most recent
+  calls), and each note hotl added to the conversation to 2 KB, with
+  `… [N more bytes]` where text was cut. Your own messages and the model's
+  replies are never cut. The `/goal` check reads the same shortened text.
+  A fold also no longer keeps a stretch of history that opens on two or
+  more of your messages sent while tools were running, which left their
+  results with no call in front of them, and a model whose catalog entry
+  counts more than 3.5 characters per token is now counted as 3.5, so its
+  fold starts a little earlier instead of too late.
 - A `post_tool` hook that answers with the result it was shown no longer
   cuts a large result down. Before this, the hook saw only the first 2 KB of
   a long result, and whatever it sent back replaced the whole thing, so a

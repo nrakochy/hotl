@@ -91,10 +91,16 @@ pub fn apply(
 /// then rejected for having more tool_result blocks than the preceding turn
 /// has tool_use blocks, and the fold makes it permanent.
 fn is_clean_boundary<I: std::borrow::Borrow<Item>>(items: &[I], i: usize) -> bool {
+    if matches!(items[i].borrow(), Item::Assistant { .. }) {
+        return true;
+    }
     !matches!(
-        items.get(i + 1).map(std::borrow::Borrow::borrow),
+        items[i + 1..]
+            .iter()
+            .map(std::borrow::Borrow::borrow)
+            .find(|item| !matches!(item, Item::User { .. })),
         Some(Item::ToolResults { .. })
-    ) || matches!(items[i].borrow(), Item::Assistant { .. })
+    )
 }
 
 fn preserved_prefix_len<I: std::borrow::Borrow<Item>>(items: &[I]) -> usize {
@@ -380,20 +386,33 @@ fn render_transcript_clipped<I: std::borrow::Borrow<Item>>(items: &[I], recent: 
         })
         .sum();
     let recent_from = total.saturating_sub(recent);
+    let recent_calls: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i.borrow() {
+            Item::ToolResults { results } => Some(results),
+            _ => None,
+        })
+        .flatten()
+        .skip(recent_from)
+        .map(|r| r.tool_use_id.as_str())
+        .collect();
     let mut seen = 0usize;
     let mut out = String::new();
     for item in items {
         match item.borrow() {
             Item::System { .. } | Item::Unknown => {}
             Item::User {
-                text, synthetic, ..
+                text,
+                synthetic: None,
+                ..
             } => {
-                let label = if synthetic.is_some() {
-                    "user (injected)"
-                } else {
-                    "user"
-                };
-                out.push_str(&format!("[{label}] {text}\n"));
+                out.push_str(&format!("[user] {text}\n"));
+            }
+            Item::User { text, .. } => {
+                out.push_str(&format!(
+                    "[user (injected)] {}\n",
+                    clip_marked(text, RESULT_CLIP_RECENT)
+                ));
             }
             Item::Assistant { blocks, .. } => {
                 let text = hotl_types::assistant_text(blocks);
@@ -401,7 +420,16 @@ fn render_transcript_clipped<I: std::borrow::Borrow<Item>>(items: &[I], recent: 
                     out.push_str(&format!("[assistant] {text}\n"));
                 }
                 for tu in hotl_types::assistant_tool_uses(blocks) {
-                    out.push_str(&format!("[tool call] {}({})\n", tu.name, tu.input));
+                    let max = if recent_calls.contains(tu.id.as_str()) {
+                        RESULT_CLIP_RECENT
+                    } else {
+                        RESULT_CLIP
+                    };
+                    out.push_str(&format!(
+                        "[tool call] {}({})\n",
+                        tu.name,
+                        clip_marked(&tu.input.to_string(), max)
+                    ));
                 }
             }
             Item::ToolResults { results } => {
@@ -430,6 +458,14 @@ fn clip(s: &str, max: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn clip_marked(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    let kept = clip(s, max);
+    if kept.len() == s.len() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(format!("{kept}… [{} more bytes]", s.len() - kept.len()))
 }
 
 /// The digest as a provenance-tagged user item.
@@ -859,13 +895,6 @@ mod tests {
         assert_eq!(p.kept_from, 2);
     }
 
-    /// `is_clean_boundary` only forbids a boundary immediately followed by
-    /// `ToolResults`; it says nothing about two `User` items back to back, so
-    /// the "minimal" fallback tail can still hold more than one prompt's
-    /// images. `plan` must hand that over-budget tail back (`kept_from =
-    /// latest`), never `None` — nothing here can shrink it further, so the
-    /// caller's retry loop (bounded by `MAX_COMPACT_STREAK`, not this
-    /// function) is what has to notice the bytes didn't drop.
     #[test]
     fn a_minimal_tail_can_still_exceed_the_image_budget() {
         let img = |n: &str| hotl_types::UserImage {
@@ -873,6 +902,21 @@ mod tests {
             data: n.repeat(4).into(),
         };
         let items = vec![
+            assistant("calling"),
+            results("tool output"),
+            Item::User {
+                text: "two pictures".into(),
+                synthetic: None,
+                images: vec![img("A"), img("B")],
+            },
+        ];
+        let p = plan(&items, u64::MAX, 4).expect("the fallback still returns a plan");
+        assert_eq!(p.kept_from, 2);
+        assert!(
+            crate::tokens::image_b64_bytes(&items[p.kept_from..]) > 4,
+            "the returned tail is still over budget"
+        );
+        let stranding = vec![
             assistant("calling"),
             Item::User {
                 text: "s1".into(),
@@ -886,14 +930,7 @@ mod tests {
             },
             results("tool output"),
         ];
-        // Budget admits one image, not two — and the only clean boundary
-        // (before "s1") carries both.
-        let p = plan(&items, u64::MAX, 4).expect("the fallback still returns a plan");
-        assert_eq!(p.kept_from, 1);
-        assert!(
-            crate::tokens::image_b64_bytes(&items[p.kept_from..]) > 4,
-            "the returned tail is still over budget"
-        );
+        assert_eq!(plan(&stranding, u64::MAX, 4), None);
     }
 
     #[test]
@@ -964,6 +1001,110 @@ mod tests {
             };
             assert_eq!(body(line), expected, "result {n}: {}", &line[..40]);
         }
+    }
+
+    fn write_call(id: &str, content: &str) -> Item {
+        Item::Assistant {
+            blocks: vec![json!({
+                "type": "tool_use",
+                "id": id,
+                "name": "write",
+                "input": {"path": "big.txt", "content": content}
+            })],
+            model: None,
+        }
+    }
+
+    fn tool_call_line<'a>(prompt: &'a str, id_marker: &str) -> &'a str {
+        prompt
+            .lines()
+            .find(|l| l.starts_with("[tool call] write(") && l.contains(id_marker))
+            .expect("the call is rendered")
+    }
+
+    #[test]
+    fn a_large_write_input_is_clipped_in_the_summarize_transcript() {
+        let mut folded = vec![
+            user("goal"),
+            write_call("old", &format!("OLD{}", "w".repeat(200_000))),
+            result_of("old", false),
+        ];
+        for n in 0..RECENT_RESULTS {
+            folded.push(call(&format!("r{n}"), "read", "src/a.rs"));
+            folded.push(result_of(&format!("r{n}"), false));
+        }
+        folded.push(write_call("new", &format!("NEW{}", "n".repeat(200_000))));
+        folded.push(result_of("new", false));
+        let prompt = summarize_prompt(&folded, None, None);
+        let old = tool_call_line(&prompt, "OLD");
+        assert!(old.len() < 1024, "{}", old.len());
+        assert!(old.ends_with(" more bytes])"), "{old}");
+        let new = tool_call_line(&prompt, "NEW");
+        assert!(new.len() > RESULT_CLIP_RECENT, "{}", new.len());
+        assert!(new.len() < RESULT_CLIP_RECENT + 100, "{}", new.len());
+        assert!(new.ends_with(" more bytes])"), "{new}");
+        assert!(prompt.len() < 40_000, "{}", prompt.len());
+    }
+
+    #[test]
+    fn a_tool_input_at_the_clip_size_or_with_wide_characters_clips_cleanly() {
+        let rendered = |text: &str| {
+            let items = vec![Item::Assistant {
+                blocks: vec![json!({"type": "tool_use", "id": "x", "name": "bash", "input": text})],
+                model: None,
+            }];
+            render_transcript(&items)
+        };
+        let exact = "a".repeat(RESULT_CLIP - 2);
+        assert_eq!(rendered(&exact), format!("[tool call] bash(\"{exact}\")\n"));
+        let wide = rendered(&"é".repeat(RESULT_CLIP));
+        assert!(wide.contains("… ["), "{wide}");
+        let over = "a".repeat(RESULT_CLIP);
+        assert!(rendered(&over).ends_with("… [2 more bytes])\n"));
+    }
+
+    #[test]
+    fn real_user_text_is_never_clipped() {
+        let long = "u".repeat(50_000);
+        let injected = Item::User {
+            text: format!("INJ{}", "i".repeat(50_000)),
+            synthetic: Some(SyntheticReason::SystemReminder),
+            images: Vec::new(),
+        };
+        let folded = vec![user(&long), assistant(&"a".repeat(50_000)), injected];
+        let prompt = summarize_prompt(&folded, None, None);
+        assert!(prompt.contains(&format!("[user] {long}\n")));
+        assert!(prompt.contains(&format!("[assistant] {}\n", "a".repeat(50_000))));
+        let line = prompt
+            .lines()
+            .find(|l| l.starts_with("[user (injected)] INJ"))
+            .expect("the injected item is rendered");
+        assert!(line.len() < RESULT_CLIP_RECENT + 100, "{}", line.len());
+        assert!(line.ends_with(" more bytes]"), "{line}");
+    }
+
+    #[test]
+    fn a_tail_cannot_start_at_a_user_item_that_sits_before_tool_results() {
+        let items = vec![
+            user("start"),
+            assistant("calling"),
+            user("first steer in the gap"),
+            user("second steer in the gap"),
+            results(&"x".repeat(3000)),
+            assistant("done"),
+        ];
+        assert!(!is_clean_boundary(&items, 2));
+        assert!(!is_clean_boundary(&items, 3));
+        assert!(is_clean_boundary(&items, 1));
+        let plan = plan(&items, 10, usize::MAX).expect("plan");
+        assert!(
+            plan.kept_from != 2 && plan.kept_from != 3,
+            "kept_from {}",
+            plan.kept_from
+        );
+        let generous = super::plan(&items, 100_000, usize::MAX).expect("plan");
+        assert_ne!(generous.kept_from, 2);
+        assert_ne!(generous.kept_from, 3);
     }
 
     #[test]

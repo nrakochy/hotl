@@ -1064,4 +1064,40 @@ mod tests {
         assert!(prompt.contains("[user] look at [Image #1]"));
         assert!(!prompt.contains("QkFTRTY0"), "base64 leaked into the eval");
     }
+
+    #[test]
+    fn the_goal_prompt_clips_tool_inputs() {
+        let content = "w".repeat(200_000);
+        let items = vec![
+            Item::Assistant {
+                blocks: vec![serde_json::json!({
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "write",
+                    "input": {"path": "big.txt", "content": content}
+                })],
+                model: None,
+            },
+            Item::ToolResults {
+                results: vec![hotl_types::ToolResultItem {
+                    tool_use_id: "t1".into(),
+                    content: "wrote big.txt".into(),
+                    is_error: false,
+                }],
+            },
+        ];
+        let progress = GoalProgress {
+            turns: 1,
+            elapsed_secs: 1,
+            input_tokens: 1,
+            output_tokens: 1,
+        };
+        let prompt = eval_prompt("big.txt exists", progress, &[], &items);
+        assert!(prompt.len() < 2_000, "{}", prompt.len());
+        let line = prompt
+            .lines()
+            .find(|l| l.starts_with("[tool call] write("))
+            .expect("the call is rendered");
+        assert!(line.ends_with(" more bytes])"), "{line}");
+    }
 }

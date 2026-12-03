@@ -61,8 +61,8 @@ impl TokenProfile {
     /// division by zero or a zero estimate.
     pub fn from_chars_per_token(ratio: f32) -> Self {
         TokenProfile {
-            ascii_chars_per_token: if ratio.is_finite() && ratio >= 1.0 {
-                ratio
+            ascii_chars_per_token: if ratio.is_finite() {
+                ratio.clamp(1.0, 3.5)
             } else {
                 1.0
             },
@@ -334,6 +334,30 @@ mod tests {
         assert!(TokenProfile::from_chars_per_token(0.0).ascii_chars_per_token >= 1.0);
         assert!(TokenProfile::from_chars_per_token(-3.0).ascii_chars_per_token >= 1.0);
         assert!(estimate_text_with("abc", &TokenProfile::from_chars_per_token(0.0)) > 0);
+    }
+
+    #[test]
+    fn a_catalog_ratio_above_three_and_a_half_is_clamped() {
+        assert_eq!(
+            TokenProfile::from_chars_per_token(4.0).ascii_chars_per_token,
+            3.5
+        );
+        assert_eq!(
+            TokenProfile::from_chars_per_token(f32::INFINITY).ascii_chars_per_token,
+            1.0
+        );
+        assert_eq!(
+            TokenProfile::from_chars_per_token(3.5).ascii_chars_per_token,
+            3.5
+        );
+        assert_eq!(
+            TokenProfile::from_chars_per_token(3.0).ascii_chars_per_token,
+            3.0
+        );
+        let text = "a".repeat(4_000);
+        assert!(
+            estimate_text_with(&text, &TokenProfile::from_chars_per_token(4.0)) >= 4_000 * 2 / 7
+        );
     }
 
     #[test]
