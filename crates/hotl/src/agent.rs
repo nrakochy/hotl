@@ -12311,36 +12311,17 @@ mod worktree_session_tests {
 
 #[cfg(test)]
 pub(crate) fn runs_in_its_own_process(module: &str, test: &str) -> bool {
-    const OWN_PROCESS: &str = "HOTL_TEST_OWN_PROCESS";
-    if std::env::var_os(OWN_PROCESS).is_some() {
-        return true;
-    }
-    let data = tempfile::tempdir().unwrap();
-    let config = tempfile::tempdir().unwrap();
-    let module = module.split_once("::").map_or(module, |(_, rest)| rest);
-    let name = format!("{module}::{test}");
-    let run = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--test-threads=1", "--nocapture"])
-        .env(OWN_PROCESS, "1")
-        .env("XDG_DATA_HOME", data.path())
-        .env("XDG_CONFIG_HOME", config.path())
-        .env("HOTL_MODEL", DEFAULT_MODEL)
-        .env("ANTHROPIC_API_KEY", "test-key")
-        .env("HOTL_PROVIDER_BASE_URL", "http://127.0.0.1:9")
-        .env("HOTL_SANDBOX", "off")
-        .env_remove("HOTL_ANTHROPIC_BASE_URL")
-        .env_remove("HOTL_PROVIDER_AUTH")
-        .env_remove("HOTL_PERMISSIONS")
-        .env_remove("HOTL_PLAN")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        run.status.success() && stdout.contains("test result: ok. 1 passed"),
-        "{name} failed in its own process:\n{stdout}\n{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    false
+    hotl_testkit::runs_in_its_own_process_with(module, test, |command| {
+        command
+            .env("HOTL_MODEL", DEFAULT_MODEL)
+            .env("ANTHROPIC_API_KEY", "test-key")
+            .env("HOTL_PROVIDER_BASE_URL", "http://127.0.0.1:9")
+            .env("HOTL_SANDBOX", "off")
+            .env_remove("HOTL_ANTHROPIC_BASE_URL")
+            .env_remove("HOTL_PROVIDER_AUTH")
+            .env_remove("HOTL_PERMISSIONS")
+            .env_remove("HOTL_PLAN");
+    })
 }
 
 #[cfg(test)]

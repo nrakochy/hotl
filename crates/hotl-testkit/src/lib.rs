@@ -644,10 +644,12 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
 /// the two definitions of "unchanged prefix" drift.
 pub mod fake_anthropic;
 pub mod gate;
+pub mod process;
 pub mod retrieval;
 pub mod session;
 pub mod tmux;
 
+pub use process::{runs_in_its_own_process, runs_in_its_own_process_with};
 pub use session::{
     entries, event_name, items, kinds, next_event, run_to_done, session_deps, WAIT_LIMIT,
 };
