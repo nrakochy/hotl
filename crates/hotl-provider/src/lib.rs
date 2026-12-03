@@ -227,7 +227,7 @@ fn auth_text(status: Option<u16>, message: &str, request_id: &Option<String>) ->
     match status {
         None => format!("no usable API key: {message}"),
         Some(401) => format!(
-            "the provider rejected the API key (HTTP 401): {message}; `hotl doctor` tests it{id}"
+            "the provider rejected the API key (HTTP 401): {message}{id}"
         ),
         Some(status) => format!(
             "the provider refused this request (HTTP {status}): {message} — the key may not have access to this model, or a proxy in front of the provider blocked it{id}"
@@ -1606,7 +1606,7 @@ mod display_tests {
         };
         assert_eq!(
             err.to_string(),
-            "the provider rejected the API key (HTTP 401): invalid x-api-key — check ANTHROPIC_API_KEY or [provider] api_key_helper; `hotl doctor` tests it (request-id req-1)"
+            "the provider rejected the API key (HTTP 401): invalid x-api-key — check ANTHROPIC_API_KEY or [provider] api_key_helper (request-id req-1)"
         );
     }
 

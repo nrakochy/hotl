@@ -1784,7 +1784,7 @@ mod transport_tests {
         assert_eq!(
             shown,
             vec![
-                "the provider rejected the API key (HTTP 401): no! — check TEST_KEY; `hotl doctor` tests it".to_string(),
+                "the provider rejected the API key (HTTP 401): no! — check TEST_KEY".to_string(),
                 "the provider refused this request (HTTP 403): no! — the key may not have access to this model, or a proxy in front of the provider blocked it (request-id req-403)".to_string(),
             ]
         );
