@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use crate::formatters::Formatted;
 use crate::sandbox::{self, SandboxStatus};
 use crate::{execute_later_reason, fsguard, Permission, ProtectedClass, Tool, ToolOutcome};
 use futures_util::future::BoxFuture;
@@ -28,6 +29,14 @@ pub(crate) const BASH_OUTPUT_SLACK: usize = 1024;
 /// Errors double as results: `Err(ToolOutcome)` is the errors-as-prompts
 /// channel, letting tool bodies use `?`.
 pub(crate) type ToolResult = Result<ToolOutcome, ToolOutcome>;
+
+#[derive(Debug)]
+pub(crate) struct Edited {
+    pub head: ToolOutcome,
+    pub result_lines: String,
+}
+
+pub(crate) type EditResult = Result<Edited, ToolOutcome>;
 
 fn done(result: ToolResult) -> ToolOutcome {
     result.unwrap_or_else(|e| e)
@@ -857,11 +866,15 @@ impl Tool for WriteTool {
     fn edits_files(&self) -> bool {
         true
     }
-    fn run<'a>(&'a self, input: Value, _cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
+    fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move {
             let root = &*self.root;
             let result = write_in(root, granted_extras(), &input).await;
-            with_post_mutation(root, &self.fmt, &self.diag, &input, result).await
+            let written = result.map(|head| Edited {
+                head,
+                result_lines: String::new(),
+            });
+            with_post_mutation(root, &self.fmt, &self.diag, &input, written, &cancel).await
         })
     }
 }
@@ -1044,7 +1057,7 @@ impl Tool for EditTool {
     fn permission(&self, input: &Value) -> Permission {
         file_permission(&self.root, "edit", input)
     }
-    fn run<'a>(&'a self, input: Value, _cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
+    fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move {
             let root = &*self.root;
             let extras = granted_extras();
@@ -1053,7 +1066,7 @@ impl Tool for EditTool {
             } else {
                 edit_in(root, extras, &input).await
             };
-            with_post_mutation(root, &self.fmt, &self.diag, &input, result).await
+            with_post_mutation(root, &self.fmt, &self.diag, &input, result, &cancel).await
         })
     }
 }
@@ -1066,25 +1079,56 @@ pub(crate) async fn with_post_mutation(
     fmt: &crate::formatters::Formatters,
     diag: &crate::diagnostics::Diagnostics,
     input: &Value,
-    result: ToolResult,
+    result: EditResult,
+    cancel: &CancellationToken,
 ) -> ToolOutcome {
-    let mut outcome = done(result);
-    if !outcome.is_error {
-        if let Ok(path) = str_arg(input, "path") {
-            if !fmt.is_empty() {
-                let abs = if std::path::Path::new(path).is_absolute() {
-                    std::path::PathBuf::from(path)
-                } else {
-                    root.join(path)
-                };
-                if let Some(note) = fmt.format(&abs).await {
-                    outcome.content.push_str(&note);
-                }
-            }
-            if let Some(report) = diag.check(path).await {
-                outcome.content.push_str(&report);
-            }
+    let Edited {
+        head: mut outcome,
+        result_lines,
+    } = match result {
+        Ok(edited) => edited,
+        Err(failed) => return failed,
+    };
+    if outcome.is_error {
+        return outcome;
+    }
+    let Ok(path) = str_arg(input, "path") else {
+        outcome.content.push_str(&result_lines);
+        return outcome;
+    };
+    let abs = if std::path::Path::new(path).is_absolute() {
+        std::path::PathBuf::from(path)
+    } else {
+        root.join(path)
+    };
+    match fmt.format(root, &abs, cancel).await {
+        None => outcome.content.push_str(&result_lines),
+        Some(Formatted::Failed(report)) => {
+            outcome.content.push_str(&result_lines);
+            outcome.content.push_str(&report);
         }
+        Some(Formatted::Changed { command }) if result_lines.is_empty() => {
+            outcome.content.push_str(&format!(
+                "\n(formatted by `{command}` — re-read before editing it again)"
+            ));
+        }
+        Some(Formatted::Changed { command }) => {
+            outcome.content.push_str(&format!(
+                "\n(formatted by `{command}`; the result lines are not shown because the \
+                 formatter changed the file — re-read before editing it again)"
+            ));
+        }
+        Some(Formatted::Cancelled { command }) => {
+            outcome.content.push_str(&result_lines);
+            outcome.content.push_str(&format!(
+                "\n(formatter `{command}` was cancelled; the file was written but not formatted \
+                 or checked)"
+            ));
+            return outcome;
+        }
+    }
+    if let Some(report) = diag.check(root, path, cancel).await {
+        outcome.content.push_str(&report);
     }
     outcome
 }
@@ -1097,7 +1141,7 @@ async fn edit_in(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
-) -> ToolResult {
+) -> EditResult {
     edit_with_hook(root, extras, input, || {}).await
 }
 
@@ -1156,7 +1200,7 @@ async fn edit_with_hook(
     extras: &[std::path::PathBuf],
     input: &Value,
     between: impl FnOnce(),
-) -> ToolResult {
+) -> EditResult {
     let path = str_arg(input, "path")?;
     let old = str_arg(input, "old_string")?;
     let new = str_arg(input, "new_string")?;
@@ -1235,8 +1279,10 @@ async fn edit_with_hook(
             } else {
                 " (whitespace-tolerant match; the file's indentation was preserved)"
             };
-            let snippet = result_snippet(&updated, start, start + spliced.len());
-            Ok(ToolOutcome::ok(format!("Edited {path}.{note}{snippet}")))
+            Ok(Edited {
+                head: ToolOutcome::ok(format!("Edited {path}.{note}")),
+                result_lines: result_snippet(&updated, start, start + spliced.len()),
+            })
         }
     }
 }
@@ -2422,6 +2468,13 @@ mod tests {
     use super::*;
     use crate::testsupport::symlink_or_skip;
     use crate::Tool;
+
+    fn joined(result: EditResult) -> ToolOutcome {
+        done(result.map(|mut edited| {
+            edited.head.content.push_str(&edited.result_lines);
+            edited.head
+        }))
+    }
 
     fn run<T: Tool>(tool: &T, input: Value) -> ToolOutcome {
         tokio::runtime::Builder::new_current_thread()
@@ -3618,7 +3671,7 @@ mod tests {
         std::fs::create_dir_all(&extra).unwrap();
         let p = extra.join("conf.txt");
         std::fs::write(&p, "value = 1\n").unwrap();
-        let ok = done(
+        let ok = joined(
             edit_in(
                 &root,
                 std::slice::from_ref(&extra),
@@ -3774,7 +3827,7 @@ mod tests {
         let target = home.join(".zshrc");
         std::fs::write(&target, "export PATH=/usr/bin\n").unwrap();
         symlink_or_skip!(&target, root.join("notes.md"));
-        let out = done(
+        let out = joined(
             edit_in(
                 &root,
                 &[],
@@ -3797,7 +3850,7 @@ mod tests {
         let external = "aaa\nbbb\nEXTERNAL\n";
         // The seam fires between the match and the write-back — exactly where
         // an external writer would land.
-        let out = done(
+        let out = joined(
             edit_with_hook(
                 &root,
                 &[],
@@ -3863,7 +3916,7 @@ mod tests {
         let (_o, root, _home) = fsguard::tests::fixture();
         // File uses tabs; the model reproduces the block with spaces.
         std::fs::write(root.join("f.rs"), "fn f() {\n\tif x {\n\t\ta();\n\t}\n}\n").unwrap();
-        let ok = done(
+        let ok = joined(
             edit_in(
                 &root,
                 &[],
@@ -3892,7 +3945,7 @@ mod tests {
     async fn tolerant_edit(file: &str, old: &str, new: &str) -> String {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("f.rs"), file).unwrap();
-        let ok = done(
+        let ok = joined(
             edit_in(
                 &root,
                 &[],
@@ -4015,7 +4068,7 @@ mod tests {
         // one silently changes what the edited file *is*.
         mark_for_preservation(&script);
 
-        let out = done(
+        let out = joined(
             edit_in(
                 &root,
                 &[],
@@ -4621,6 +4674,161 @@ mod tests {
         let report = out.content.find("<diagnostics>").expect("the report");
         assert!(note < report, "{}", out.content);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
+    }
+
+    #[cfg(unix)]
+    fn hooked_edit(dir: &tempfile::TempDir, formatters: &str, diagnostics: &str) -> EditTool {
+        EditTool {
+            fmt: Arc::new(crate::formatters::Formatters::from_toml(formatters)),
+            diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(diagnostics)),
+            root: Arc::from(dir.path()),
+            ..EditTool::default()
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_cancelled_after<T: Tool>(
+        tool: &T,
+        input: Value,
+        after: std::time::Duration,
+    ) -> (ToolOutcome, std::time::Duration) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let cancel = CancellationToken::new();
+                let trigger = cancel.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    trigger.cancel();
+                });
+                let started = std::time::Instant::now();
+                let out = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    tool.run(input, cancel),
+                )
+                .await
+                .expect("the tool returned");
+                (out, started.elapsed())
+            })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_a_rerooted_tool_checks_that_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        let tool = hooked_edit(&dir, "", "[diagnostics]\ntxt = \"pwd\"\n");
+        let out = run(
+            &tool,
+            json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        let real = dunce::canonicalize(dir.path()).unwrap();
+        assert!(
+            out.content.contains(dir.path().to_str().unwrap())
+                || out.content.contains(real.to_str().unwrap()),
+            "{}",
+            out.content
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_during_the_check_returns_promptly_and_says_the_edit_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let tool = hooked_edit(&dir, "", "[diagnostics]\ntxt = \"sleep 20\"\n");
+        let (out, took) = run_cancelled_after(
+            &tool,
+            json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content
+                .ends_with("\n(check `sleep 20` was cancelled; the edit itself was applied)"),
+            "{}",
+            out.content
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_during_the_formatter_skips_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let marker = dir.path().join("checked");
+        let tool = hooked_edit(
+            &dir,
+            "[formatters]\ntxt = \"sleep 20\"\n",
+            &format!(
+                "[diagnostics]\ntxt = \"touch {}\"\n",
+                marker.to_str().unwrap()
+            ),
+        );
+        let (out, took) = run_cancelled_after(
+            &tool,
+            json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.ends_with(
+                "\n(formatter `sleep 20` was cancelled; the file was written but not formatted or checked)"
+            ),
+            "{}",
+            out.content
+        );
+        assert!(!marker.exists(), "the check must not run");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn result_lines_are_dropped_when_the_formatter_changed_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        let tool = hooked_edit(&dir, "[formatters]\ntxt = \"printf done > $FILE\"\n", "");
+        let out = run(
+            &tool,
+            json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(!out.content.contains("→ result:"), "{}", out.content);
+        assert!(
+            out.content.ends_with(
+                "; the result lines are not shown because the formatter changed the file — re-read before editing it again)"
+            ),
+            "{}",
+            out.content
+        );
+        assert!(out.content.contains("\n(formatted by `printf done > '"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn result_lines_are_kept_when_it_did_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        let tool = hooked_edit(&dir, "[formatters]\ntxt = \"true\"\n", "");
+        let out = run(
+            &tool,
+            json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("→ result:\n     1 two\n"),
+            "{}",
+            out.content
+        );
+        assert!(!out.content.contains("formatted by"), "{}", out.content);
     }
 
     #[test]

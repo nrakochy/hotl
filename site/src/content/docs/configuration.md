@@ -462,7 +462,7 @@ One invalid entry loads **no** servers and warns once naming it and the fix.
 
 ### Post-edit formatters (`[formatters]`), diagnostics (`[diagnostics]`) and hooks (`[[hook]]`)
 
-`[formatters]` runs a format command after a successful `edit`/`write`, then `[diagnostics]` runs a check command (both under the sandbox floor, 30 s timeout). `[[hook]]` intercepts tool calls. Full guide: [hooks.md](../hooks/).
+`[formatters]` runs a format command after a successful `edit`/`write`, then `[diagnostics]` runs a check command (both under the sandbox floor, 30 s timeout, in the session's working directory — the worktree for `-w` and for isolated sub-agents — and both stop on Esc). `[[hook]]` intercepts tool calls. Full guide: [hooks.md](../hooks/).
 
 ### Network egress (`[network]`)
 

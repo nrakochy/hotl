@@ -173,6 +173,15 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- The `[formatters]` and `[diagnostics]` commands now run in the session's
+  working directory, so a session started with `-w`, or an isolated
+  sub-agent, formats and checks its own worktree instead of the folder hotl
+  was started in. Esc now stops either command: a cancelled formatter leaves
+  the edit in place, says it was not formatted, and skips the check; a
+  cancelled check says the edit was still applied. When the formatter changed
+  the file, an `edit` result no longer shows its `→ result:` lines, which
+  showed the text from before formatting; the note asks for a re-read
+  instead.
 - `web_fetch` no longer flattens a page into one long line. Headings,
   paragraphs, table rows and list items start their own lines, list items
   start with `- `, and code blocks keep their line breaks and spacing. A link

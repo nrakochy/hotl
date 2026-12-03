@@ -39,11 +39,11 @@ mod disabled {
     use serde_json::Value;
     use std::path::Path;
 
-    fn refuse(verb: &str) -> crate::builtins::ToolResult {
-        Err(ToolOutcome::err(format!(
+    fn refuse(verb: &str) -> ToolOutcome {
+        ToolOutcome::err(format!(
             "this build has no minify support, so `minified: true` cannot be honored. \
              Re-issue the {verb} without `minified`."
-        )))
+        ))
     }
 
     pub(crate) async fn read_minified_in(
@@ -52,7 +52,7 @@ mod disabled {
         _cfg: &MinifyConfig,
         _cancel: &tokio_util::sync::CancellationToken,
     ) -> crate::builtins::ToolResult {
-        refuse("read")
+        Err(refuse("read"))
     }
 
     pub(crate) async fn edit_minified_in(
@@ -60,8 +60,8 @@ mod disabled {
         _extras: &[std::path::PathBuf],
         _input: &Value,
         _cfg: &MinifyConfig,
-    ) -> crate::builtins::ToolResult {
-        refuse("edit")
+    ) -> crate::builtins::EditResult {
+        Err(refuse("edit"))
     }
 
     /// Whether the schema advertises the `minified` arg. Never advertise what
@@ -77,7 +77,7 @@ pub(crate) use disabled::{available, edit_minified_in, read_minified_in};
 #[cfg(feature = "minify")]
 mod enabled {
     use super::MinifyConfig;
-    use crate::builtins::{self, ToolResult};
+    use crate::builtins::{self, EditResult, Edited, ToolResult};
     use crate::ToolOutcome;
     use hotl_minify::{language_for_path, minify, Lang};
     use serde_json::Value;
@@ -201,7 +201,7 @@ mod enabled {
         extras: &[std::path::PathBuf],
         input: &Value,
         cfg: &MinifyConfig,
-    ) -> ToolResult {
+    ) -> EditResult {
         let path = builtins::str_arg(input, "path")?;
         let old = builtins::str_arg(input, "old_string")?;
         let new = builtins::str_arg(input, "new_string")?;
@@ -270,11 +270,13 @@ mod enabled {
         target.replace(root, path, updated.as_bytes())?;
         // Same evidence as the plain edit (0032): the source-form splice, so
         // verifying an edit made through the minified view costs no re-read.
-        let snippet = builtins::result_snippet(&updated, src_start, src_start + new.len());
-        Ok(ToolOutcome::ok(format!(
-            "Edited {path} (minified match projected to source bytes; the file's formatting was \
-             preserved).{snippet}"
-        )))
+        Ok(Edited {
+            head: ToolOutcome::ok(format!(
+                "Edited {path} (minified match projected to source bytes; the file's formatting \
+                 was preserved)."
+            )),
+            result_lines: builtins::result_snippet(&updated, src_start, src_start + new.len()),
+        })
     }
 
     /// The one match level: exact, exactly once. Error wordings mirror the plain
@@ -491,7 +493,8 @@ mod enabled {
             )
             .await
             .unwrap();
-            assert!(out.content.starts_with("Edited"));
+            assert!(out.head.content.starts_with("Edited"));
+            assert!(out.result_lines.starts_with("\n→ result:\n"));
             let after = std::fs::read_to_string(root.join("src/m.rs")).unwrap();
             assert_eq!(
                 after, "fn add(a: u32, b: u32) -> u32 {\n    // sum\n    a.wrapping_add(b)\n}\n",

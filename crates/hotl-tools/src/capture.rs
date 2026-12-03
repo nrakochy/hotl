@@ -290,6 +290,66 @@ pub(crate) async fn run_captured(
     }
 }
 
+pub(crate) const CHECK_DEADLINE_SECS: u64 = 30;
+
+pub(crate) const CHECK_REPORT_LINES: usize = 30;
+
+const CHECK_CAPTURE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug)]
+pub(crate) enum CheckOutcome {
+    Ran { text: String, success: bool },
+    TimedOut,
+    Cancelled,
+    Failed(String),
+}
+
+pub(crate) async fn run_check(
+    command: &str,
+    root: &std::path::Path,
+    cancel: &CancellationToken,
+) -> CheckOutcome {
+    if cancel.is_cancelled() {
+        return CheckOutcome::Cancelled;
+    }
+    let egress = crate::net::egress_state().await;
+    let mut cmd = crate::builtins::prepare_command(command, root, &egress);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let reaper = crate::builtins::new_reaper();
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return CheckOutcome::Failed(e.to_string()),
+    };
+    crate::builtins::adopt(&reaper, &child);
+    let captured = run_captured(
+        child,
+        &reaper,
+        CaptureLimits {
+            cap: CHECK_CAPTURE_BYTES,
+            stop_at_cap: false,
+            deadline: Duration::from_secs(CHECK_DEADLINE_SECS),
+        },
+        cancel,
+    )
+    .await;
+    match captured.stop {
+        Some(Stop::Cancelled) => return CheckOutcome::Cancelled,
+        Some(_) => return CheckOutcome::TimedOut,
+        None => {}
+    }
+    let Some(status) = captured.status else {
+        return CheckOutcome::Failed("could not read its exit status".to_string());
+    };
+    let mut text = String::from_utf8_lossy(&captured.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&captured.stderr));
+    CheckOutcome::Ran {
+        text,
+        success: status.success(),
+    }
+}
+
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
     reader: Option<R>,
     buf: &mut Vec<u8>,
