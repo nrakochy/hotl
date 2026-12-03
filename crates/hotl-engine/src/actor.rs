@@ -5431,10 +5431,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// commit-protocol.md §Proposal payloads' rules_epoch guard: "the actor
-    /// rejects a payload whose epoch predates the current masking rules" —
-    /// tested directly against `commit_prepared`, the actor's real commit
-    /// path for prepared entries, not just a hand-extracted predicate.
     #[tokio::test]
     async fn an_unpriced_notice_that_finds_the_buffer_full_is_sent_next_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -5472,6 +5468,10 @@ pub(crate) mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    /// commit-protocol.md §Proposal payloads' rules_epoch guard: "the actor
+    /// rejects a payload whose epoch predates the current masking rules" —
+    /// tested directly against `commit_prepared`, the actor's real commit
+    /// path for prepared entries, not just a hand-extracted predicate.
     #[tokio::test]
     async fn commit_prepared_rejects_an_entry_whose_epoch_predates_current_and_commits_nothing() {
         let dir = tempfile::tempdir().unwrap();
