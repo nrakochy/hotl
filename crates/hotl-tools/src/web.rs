@@ -850,7 +850,13 @@ fn body_kind(content_type: Option<&str>) -> Option<BodyKind> {
     {
         Some(BodyKind::Text)
     } else {
-        None
+        let essence = ct.split(';').next().unwrap_or_default().trim();
+        let generic = essence.ends_with("/octet-stream")
+            || essence.contains("yaml")
+            || essence.contains("toml")
+            || essence == "application/x-sh"
+            || essence == "application/x-shellscript";
+        generic.then_some(BodyKind::Unlabelled)
     }
 }
 
@@ -925,7 +931,7 @@ async fn fetch_one(
     if kind == BodyKind::Unlabelled && body[..body.len().min(SNIFF_BYTES)].contains(&0) {
         return Err(not_text(
             &host,
-            "binary data",
+            content_type.as_deref().unwrap_or("binary data"),
             &size_phrase(content_length, Some((body.len(), stopped))),
         ));
     }
@@ -2081,6 +2087,43 @@ mod tests {
         assert!(
             out.content
                 .contains("127.0.0.1 sent binary data (102 bytes), which is not text."),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_reads_text_sent_under_a_generic_label() {
+        for label in [
+            "application/octet-stream",
+            "binary/octet-stream",
+            "application/yaml",
+            "application/x-yaml",
+            "application/toml",
+            "application/x-sh",
+        ] {
+            let port = serve_once(page(Some(label), b"name = \"hotl\"\n")).await;
+            let out = fetch(port).await;
+            assert!(!out.is_error, "{label}: {}", out.content);
+            assert!(
+                out.content.contains("name = \"hotl\""),
+                "{label}: {}",
+                out.content
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_binary_sent_under_a_generic_label() {
+        let mut body = b"PK".to_vec();
+        body.extend_from_slice(&[0u8; 100]);
+        let port = serve_once(page(Some("application/octet-stream"), &body)).await;
+        let out = fetch(port).await;
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(
+                "127.0.0.1 sent application/octet-stream (102 bytes), which is not text."
+            ),
             "{}",
             out.content
         );

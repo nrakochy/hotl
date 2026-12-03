@@ -263,7 +263,10 @@ semver promise of their own.
   second note says when the 2 MB limit stopped the download. A server that
   announces more than 20 MB is refused before anything is read, and a PDF,
   image, archive or other page that is not text is refused with its type and
-  size instead of being shown as garbled text. When a page redirects to
+  size instead of being shown as garbled text. A page sent with a generic
+  label (`application/octet-stream`, a YAML, TOML or shell script type) is
+  read like a page with no label: it is shown unless its first 8 KB hold a
+  zero byte. When a page redirects to
   another host, the result is labelled with the host it ended on and says
   which host it was redirected from. Esc now stops `web_search` and a
   `web_fetch` that is waiting on a network question, and a long URL in the
