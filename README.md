@@ -46,7 +46,7 @@ writes to execute-later and credential paths (git hooks, shell rc, Makefiles,
 `.ssh/`, credential stores, agent-instruction files) always prompt under `ask`,
 `dontask` and plan mode, and are checked *before* allow-rules; under the default
 `bypass` they never prompt: an execute-later write runs with a ⚑ notice, and a
-write outside the working folder or into hotl's own folders is refused with one;
+write into hotl's own folders is refused with one, as is a write outside the working folder unless the session runs inside a container sandbox, where it runs with the notice;
 and every silenced prompt stays visible in the
 transcript. Where the floor can't be enforced, hotl degrades **fail-closed** —
 each exec is individually gated behind an `UNSANDBOXED` banner and bash
