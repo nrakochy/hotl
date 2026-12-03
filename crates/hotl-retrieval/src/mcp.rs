@@ -111,9 +111,15 @@ impl McpRetriever {
     }
 
     async fn ensure(&self) -> Result<Arc<dyn McpCall>, String> {
-        // T2-7d: recomputed immediately before the spawn, never cached for the
-        // session, so a mid-session binary swap cannot go unnoticed.
-        let fresh = Fingerprint::of(&self.cfg);
+        let cfg = self.cfg.clone();
+        let fresh = tokio::task::spawn_blocking(move || Fingerprint::of(&cfg))
+            .await
+            .map_err(|e| {
+                format!(
+                    "hotl could not check the program for `{}` ({e}), so it did not start it.",
+                    self.cfg.name
+                )
+            })?;
         let shown = self
             .screened
             .lock()

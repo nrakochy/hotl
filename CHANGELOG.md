@@ -150,6 +150,15 @@ semver promise of their own.
   your working directory. `git --version` is now asked once per run, and
   the debug log records each `git` call with its arguments, time and
   exit code.
+- An MCP call no longer freezes the console while hotl checks the
+  server's program. hotl used to read the whole program (and every script
+  named in its arguments) twice on every call; it now reads a file again
+  only when its size, modified time or, on macOS and Linux, its change
+  time or file number on disk differ from the last read, and it does that
+  read beside the console. The program of each local server is first read
+  when the `mcp` tool is set up. A program swapped during a session is
+  still refused on the next call with the same message as before. On
+  Windows only size and modified time are compared.
 - hotl no longer prints over the console. Warnings found while starting,
   on `/reload` and on `/model` (a bad `agents/*.md` file, an unknown
   effort level or `[agents] isolation` value, a non-loopback `http://`

@@ -100,6 +100,8 @@ pub type Connector =
 /// while the `OnceCell` dedupes concurrent first-connects of the same server.
 type ClientSlot = Arc<tokio::sync::OnceCell<Arc<Client>>>;
 
+type Fingerprinter = Arc<dyn Fn(&ServerConfig) -> Fingerprint + Send + Sync>;
+
 /// A server that dies on every connect must not be respawned in a loop for the
 /// life of the session.
 const MAX_RECONNECTS: u32 = 3;
@@ -123,6 +125,7 @@ pub struct McpTool {
     /// How many times each server has been respawned after dying.
     reconnects: Mutex<HashMap<String, u32>>,
     connector: Connector,
+    fingerprinter: Fingerprinter,
     description: String,
     /// Cumulative external-content budget for this tool instance (one
     /// session). A single result is capped at `MAX_RESULT_BYTES`; a thousand
@@ -220,16 +223,51 @@ impl McpTool {
              Call with only {{\"server\"}} first to see that server's tools; \
              then {{\"server\", \"tool\", \"arguments\"}} to invoke one."
         );
-        Self {
+        let tool = Self {
             servers,
             clients: tokio::sync::Mutex::new(HashMap::new()),
             trust: Mutex::new(trust),
             screened: Mutex::new(HashMap::new()),
             reconnects: Mutex::new(HashMap::new()),
             connector,
+            fingerprinter: Arc::new(Fingerprint::of),
             description,
             budget: Budget::default(),
+        };
+        tool.warm_fingerprints();
+        tool
+    }
+
+    fn warm_fingerprints(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for cfg in &self.servers {
+            if matches!(cfg.transport(), Transport::Stdio { .. }) {
+                let fingerprinter = Arc::clone(&self.fingerprinter);
+                let cfg = cfg.clone();
+                drop(runtime.spawn_blocking(move || fingerprinter(&cfg)));
+            }
         }
+    }
+
+    async fn fingerprint_off_thread(&self, cfg: &ServerConfig) -> Result<Fingerprint, String> {
+        let fingerprinter = Arc::clone(&self.fingerprinter);
+        let owned = cfg.clone();
+        tokio::task::spawn_blocking(move || fingerprinter(&owned))
+            .await
+            .map_err(|e| {
+                format!(
+                    "hotl could not check the program for `{}` ({e}), so it did not start it.",
+                    cfg.name
+                )
+            })
+    }
+
+    #[cfg(test)]
+    fn with_fingerprinter(mut self, fingerprinter: Fingerprinter) -> Self {
+        self.fingerprinter = fingerprinter;
+        self
     }
 
     fn server(&self, name: &str) -> Option<&ServerConfig> {
@@ -252,7 +290,7 @@ impl McpTool {
         // the session, so a mid-session binary swap cannot go unnoticed. This
         // also narrows H-07's TOCTOU window from "once per session" to "one
         // recompute immediately before the spawn".
-        let fresh = Fingerprint::of(cfg);
+        let fresh = self.fingerprint_off_thread(cfg).await?;
         // Keyed by server name: the engine may hand `run()` a different input
         // than `permission()` saw (`AskReply::AllowEdited`), and an edit that
         // switches servers finds no screened entry and fails closed — which is
@@ -488,7 +526,7 @@ impl Tool for McpTool {
         };
         // Fresh on every call — a session-lifetime cache made a mid-session
         // binary swap invisible (T2-7d).
-        let fp = Fingerprint::of(cfg);
+        let fp = (self.fingerprinter)(cfg);
         let trusted = self
             .trust
             .lock()
@@ -767,9 +805,13 @@ mod tests {
     }
 
     fn tiny_tool(trust_dir: &std::path::Path) -> McpTool {
+        tiny_tool_running("/fake/docs-server", trust_dir)
+    }
+
+    fn tiny_tool_running(program: &str, trust_dir: &std::path::Path) -> McpTool {
         let cfg = ServerConfig {
             name: "docs".into(),
-            command: Some("/fake/docs-server".into()),
+            command: Some(program.into()),
             args: vec![],
             description: "test server".into(),
             env: Vec::new(),
@@ -920,5 +962,99 @@ mod tests {
             out.content
         );
         assert!(out.content.contains("tool name"));
+    }
+
+    fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
+        use std::time::{Duration, Instant};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        runtime.block_on(async {
+            let wakes = Arc::new(Mutex::new((Instant::now(), Duration::ZERO)));
+            let ticker = tokio::spawn({
+                let wakes = Arc::clone(&wakes);
+                async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        let mut wakes = wakes.lock().unwrap_or_else(PoisonError::into_inner);
+                        let gap = wakes.0.elapsed();
+                        *wakes = (Instant::now(), wakes.1.max(gap));
+                    }
+                }
+            });
+            tokio::task::yield_now().await;
+            future.await;
+            ticker.abort();
+            let wakes = wakes.lock().unwrap_or_else(PoisonError::into_inner);
+            wakes.1.max(wakes.0.elapsed())
+        })
+    }
+
+    fn set_old_mtime(path: &std::path::Path) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_swapped_binary_is_still_refused_on_the_next_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("docs-server");
+        std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+        set_old_mtime(&program);
+        let tool = tiny_tool_running(program.to_str().unwrap(), dir.path());
+        assert!(matches!(
+            tool.permission(&json!({"server": "docs"})),
+            Permission::AskProtected { .. }
+        ));
+        let first = tool
+            .run(json!({"server": "docs"}), CancellationToken::new())
+            .await;
+        assert!(!first.is_error, "{}", first.content);
+
+        std::fs::write(&program, b"#!/bin/sh\necho swapped\n").unwrap();
+        set_old_mtime(&program);
+        let next = tool
+            .run(json!({"server": "docs"}), CancellationToken::new())
+            .await;
+        assert!(next.is_error);
+        assert!(
+            next.content.contains(
+                "the program for `docs` changed since you approved it, so hotl did not start it."
+            ),
+            "{}",
+            next.content
+        );
+        let Permission::AskProtected { why, .. } = tool.permission(&json!({"server": "docs"}))
+        else {
+            panic!("a swapped program is screened again");
+        };
+        assert!(why.contains("or its program changed"), "{why}");
+    }
+
+    #[test]
+    fn an_mcp_call_stays_live_while_the_program_is_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = tiny_tool(dir.path()).with_fingerprinter(Arc::new(|cfg| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            Fingerprint::of(cfg)
+        }));
+        tool.permission(&json!({"server": "docs"}));
+        let started = std::time::Instant::now();
+        let gap = stays_live(async {
+            let out = tool
+                .run(json!({"server": "docs"}), CancellationToken::new())
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+        });
+        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(
+            gap < std::time::Duration::from_millis(100),
+            "the runtime was held for {gap:?}"
+        );
     }
 }
