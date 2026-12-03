@@ -76,6 +76,11 @@ impl Drop for Smoke {
                     "the planted secret reached the wire: {body}"
                 );
             }
+            let refused = self.fake.rejections();
+            assert!(
+                refused.is_empty(),
+                "the fake Anthropic server refused requests the real API would refuse: {refused:?}"
+            );
         }
     }
 }
@@ -101,7 +106,7 @@ async fn launch(
 ) -> Option<(Smoke, std::sync::MutexGuard<'static, ()>)> {
     // The fake binds before the lock: the only await in here, and a loopback
     // listener needs no serialization. Everything tmux is behind the lock.
-    let fake = FakeAnthropic::start(script).await;
+    let fake = FakeAnthropic::start(script.strict()).await;
     let serial = SMOKE.lock().unwrap_or_else(|e| e.into_inner());
     match TmuxSession::availability() {
         Availability::Available => {}
