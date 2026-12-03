@@ -30,6 +30,7 @@ pub async fn call_pre_tool(
     cancel: &CancellationToken,
 ) -> PreToolDecision {
     let answer = bounded(
+        "pre_tool",
         async { Some(hooks.pre_tool(actor, name, input).await) },
         cancel,
         None,
@@ -60,7 +61,13 @@ pub async fn call_post_tool(
 ) -> Option<String> {
     let view = cap_payload(result);
     let truncated = view.len() < result.len();
-    bounded(hooks.post_tool(actor, name, view, truncated), cancel, None).await
+    bounded(
+        "post_tool",
+        hooks.post_tool(actor, name, view, truncated),
+        cancel,
+        None,
+    )
+    .await
 }
 
 /// Await [`Hooks::on_user_prompt`] under [`HOOK_CALL_TIMEOUT`]; a timeout
@@ -71,7 +78,13 @@ pub async fn call_user_prompt(
     prompt: &str,
     cancel: &CancellationToken,
 ) -> Option<String> {
-    bounded(hooks.on_user_prompt(actor, prompt), cancel, None).await
+    bounded(
+        "user_prompt",
+        hooks.on_user_prompt(actor, prompt),
+        cancel,
+        None,
+    )
+    .await
 }
 
 /// Budget for a background (`on_notification`/`on_session_end`) hook call —
@@ -145,11 +158,15 @@ pub fn notify(
     let hooks = Arc::clone(hooks);
     let detail = detail.into();
     let handle = tokio::spawn(async move {
-        let _ = tokio::time::timeout(
+        if tokio::time::timeout(
             NOTIFICATION_TIMEOUT,
             hooks.on_notification(ACTOR_MAIN, kind, &detail),
         )
-        .await;
+        .await
+        .is_err()
+        {
+            gave_up_waiting("notification", NOTIFICATION_TIMEOUT);
+        }
     });
     drain.track(handle);
 }
@@ -163,7 +180,13 @@ pub async fn call_stop(
     outcome: &str,
     cancel: &CancellationToken,
 ) -> StopDecision {
-    bounded(hooks.on_stop(actor, outcome), cancel, StopDecision::Allow).await
+    bounded(
+        "stop",
+        hooks.on_stop(actor, outcome),
+        cancel,
+        StopDecision::Allow,
+    )
+    .await
 }
 
 /// `SessionEnd`: run AWAITED, under its own bounded timeout, at actor
@@ -176,7 +199,12 @@ pub async fn call_stop(
 /// before returning (`SessionHandle::finish`), so awaiting here — rather
 /// than spawning — is what makes that wait actually cover the hook call.
 pub async fn call_session_end(hooks: &Arc<dyn Hooks>, actor: &str) {
-    let _ = tokio::time::timeout(NOTIFICATION_TIMEOUT, hooks.on_session_end(actor)).await;
+    if tokio::time::timeout(NOTIFICATION_TIMEOUT, hooks.on_session_end(actor))
+        .await
+        .is_err()
+    {
+        gave_up_waiting("session_end", NOTIFICATION_TIMEOUT);
+    }
 }
 
 /// A `PreToolUse` decision (wrap-style intercept). A `Rewrite` re-enters the
@@ -467,6 +495,7 @@ pub async fn call_pre_compact(
     cancel: &CancellationToken,
 ) -> PreCompactDecision {
     bounded(
+        "pre_compact",
         hooks.pre_compact(actor, info),
         cancel,
         PreCompactDecision::default(),
@@ -475,6 +504,7 @@ pub async fn call_pre_compact(
 }
 
 pub async fn bounded<T>(
+    event: &str,
     fut: impl std::future::Future<Output = T>,
     cancel: &CancellationToken,
     fallback: T,
@@ -482,19 +512,42 @@ pub async fn bounded<T>(
     let answer = tokio::select! {
         biased;
         _ = cancel.cancelled() => None,
-        answer = tokio::time::timeout(HOOK_CALL_TIMEOUT, fut) => answer.ok(),
+        answer = tokio::time::timeout(HOOK_CALL_TIMEOUT, fut) => {
+            if answer.is_err() {
+                gave_up_waiting(event, HOOK_CALL_TIMEOUT);
+            }
+            answer.ok()
+        }
     };
     answer.unwrap_or(fallback)
+}
+
+fn gave_up_waiting(event: &str, limit: Duration) {
+    hotl_types::debug_log::record(hotl_types::debug_log::Kind::Hook, event, || {
+        hotl_types::debug_log::Fields {
+            ms: Some(limit.as_millis() as u64),
+            ok: Some(false),
+            detail: Some(format!(
+                "all {event} hooks, no answer within {} s, timed out yes",
+                limit.as_secs()
+            )),
+            ..Default::default()
+        }
+    });
 }
 
 /// Await [`Hooks::post_compact`] under [`HOOK_CALL_TIMEOUT`]; a timeout is a
 /// no-op, exactly like [`call_session_end`]'s.
 pub async fn call_post_compact(hooks: &Arc<dyn Hooks>, actor: &str, digest: &str) {
-    let _ = tokio::time::timeout(
+    if tokio::time::timeout(
         HOOK_CALL_TIMEOUT,
         hooks.post_compact(actor, cap_payload(digest)),
     )
-    .await;
+    .await
+    .is_err()
+    {
+        gave_up_waiting("post_compact", HOOK_CALL_TIMEOUT);
+    }
 }
 
 /// Deterministic merge over `pre_compact` results: the union of every hook's
@@ -1200,6 +1253,23 @@ mod tests {
         assert_eq!(
             call_post_tool(&hooks, ACTOR_MAIN, "bash", "the real output", &cancel).await,
             None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hook_that_never_answers_is_logged_as_timed_out() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let hooks: Arc<dyn Hooks> = Arc::new(HangingHooks);
+        let cancel = CancellationToken::new();
+        let _ = call_post_tool(&hooks, ACTOR_MAIN, "bash", "out", &cancel).await;
+        let runs = captured(Kind::Hook, "post_tool");
+        assert!(
+            runs.iter().any(|r| r["detail"]
+                == "all post_tool hooks, no answer within 15 s, timed out yes"
+                && r["ms"] == 15_000
+                && r["ok"] == false),
+            "{runs:?}"
         );
     }
 

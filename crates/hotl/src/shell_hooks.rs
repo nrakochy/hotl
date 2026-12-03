@@ -137,6 +137,7 @@ fn parse_matcher(raw: Option<&str>) -> Matcher {
 }
 
 struct ShellHook {
+    index: usize,
     command: String,
     env: HashMap<String, String>,
     strikes: AtomicU32,
@@ -221,7 +222,18 @@ pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Result<Option<She
         }
         let on_failure = spec_on_failure(&spec)?;
         let matcher = parse_matcher(spec.matcher.as_deref());
+        let index = match spec.event.as_str() {
+            "pre_tool" => pre.len(),
+            "post_tool" => post.len(),
+            "user_prompt" => prompt.len(),
+            "notification" => notification.len(),
+            "stop" => stop.len(),
+            "session_end" => session_end.len(),
+            "pre_compact" => pre_compact.len(),
+            _ => post_compact.len(),
+        };
         let hook = ShellHook {
+            index,
             command: spec.command,
             env: spec.env,
             strikes: AtomicU32::new(0),
@@ -333,9 +345,20 @@ impl ShellHook {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        let clock = hotl_types::debug_log::clock();
         let Ok(mut child) = cmd.spawn() else {
+            hotl_types::debug_log::record(hotl_types::debug_log::Kind::Hook, event, || {
+                hotl_types::debug_log::Fields {
+                    ok: Some(false),
+                    detail: Some(format!("hook {}, could not start", self.index)),
+                    ..Default::default()
+                }
+            });
             return Err(HookFailure::CouldNotStart);
         };
+        hotl_types::debug_log::spawned("hook", child.id(), || {
+            format!("{event} hook {}", self.index)
+        });
         // Everything that can block on the child — the stdin write included —
         // runs inside the timeout: a hook that never drains stdin would
         // otherwise park write_all forever once the payload exceeds the OS
@@ -369,6 +392,30 @@ impl ShellHook {
             (child.wait().await, buf)
         })
         .await;
+        if let Some(started) = clock {
+            let (ok, exit, timed_out) = match &out {
+                Err(_) => (false, "none".to_string(), "yes"),
+                Ok((Ok(status), buf)) => (
+                    status.success() && buf.len() <= HOOK_MAX_OUTPUT,
+                    status
+                        .code()
+                        .map_or_else(|| "none".to_string(), |c| c.to_string()),
+                    "no",
+                ),
+                Ok((Err(_), _)) => (false, "none".to_string(), "no"),
+            };
+            hotl_types::debug_log::record(hotl_types::debug_log::Kind::Hook, event, || {
+                hotl_types::debug_log::Fields {
+                    ms: Some(started.elapsed().as_millis() as u64),
+                    ok: Some(ok),
+                    detail: Some(format!(
+                        "hook {}, exit {exit}, timed out {timed_out}",
+                        self.index
+                    )),
+                    ..Default::default()
+                }
+            });
+        }
         match out {
             Err(_) => Err(HookFailure::TimedOut(self.timeout)),
             Ok((_, buf)) if buf.len() > HOOK_MAX_OUTPUT => Err(HookFailure::TooMuchOutput),
@@ -1108,6 +1155,48 @@ mod tests {
             }
         );
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_hook_run_is_logged_with_its_duration_and_exit() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"true\"\n\n\
+             [[hook]]\nevent = \"pre_tool\"\ncommand = \"sleep 0.2; exit 77\"\n",
+            concurrency(),
+        )
+        .unwrap();
+        let decision = hooks
+            .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+            .await;
+        assert!(
+            matches!(decision, PreToolDecision::Deny { .. }),
+            "{decision:?}"
+        );
+        let runs = captured(Kind::Hook, "pre_tool");
+        let failed = runs
+            .iter()
+            .find(|r| r["detail"] == "hook 1, exit 77, timed out no")
+            .unwrap_or_else(|| panic!("{runs:?}"));
+        assert_eq!(failed["ok"], false);
+        assert!(failed["ms"].as_u64().unwrap() >= 150, "{failed}");
+        assert!(
+            runs.iter()
+                .any(|r| r["detail"] == "hook 0, exit 0, timed out no" && r["ok"] == true),
+            "{runs:?}"
+        );
+        let spawns = captured(Kind::Spawn, "hook");
+        assert!(
+            spawns
+                .iter()
+                .filter(|r| r["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.starts_with("pid ") && d.ends_with(", pre_tool hook 1")))
+                .count()
+                >= 1,
+            "{spawns:?}"
+        );
     }
 
     #[test]
