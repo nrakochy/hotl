@@ -35,6 +35,7 @@ struct SmokeConfig {
     /// A headless `-p` run first, named `seeded`: a second session on disk.
     seed_prompt: Option<&'static str>,
     first_run: bool,
+    mouse: bool,
 }
 
 impl Default for SmokeConfig {
@@ -48,6 +49,7 @@ impl Default for SmokeConfig {
             editor: None,
             seed_prompt: None,
             first_run: false,
+            mouse: false,
         }
     }
 }
@@ -133,7 +135,7 @@ async fn launch(
     std::fs::write(
         cfg_dir.join("hotl/config.toml"),
         format!(
-            "{}[provider]\nmodel = \"claude-smoke\"\nbase_url = \"{}\"\n\n[permissions]\nmode = \"{}\"\n\n[behavior]\nsandbox = false\nvim_mode = {}\nmouse = false\n{}\n",
+            "{}[provider]\nmodel = \"claude-smoke\"\nbase_url = \"{}\"\n\n[permissions]\nmode = \"{}\"\n\n[behavior]\nsandbox = false\nvim_mode = {}\nmouse = {}\n{}\n",
             if cfg.first_run {
                 ""
             } else {
@@ -142,6 +144,7 @@ async fn launch(
             fake.base_url(),
             cfg.mode,
             cfg.vim_mode,
+            cfg.mouse,
             cfg.extra_toml
         ),
     )
@@ -847,6 +850,52 @@ async fn the_strip_stays_put_when_the_first_answer_overflows() {
     smoke.wait_any_row("the long answer's tail", "line 40 of a long answer", s(20));
     let rows = smoke.wait_at_rest(s(10));
     assert!(rows[STRIP].starts_with(&smoke.masks.at_rest), "{rows:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wheel_up_from_the_bottom_shows_earlier_rows_and_a_full_pane() {
+    let answer: String = (1..=60)
+        .map(|i| format!("line {i} of the answer"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            mouse: true,
+            ..SmokeConfig::default()
+        },
+        Script::queue(vec![fake::text(&answer).into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("talk");
+    smoke.wait_any_row("the answer's last line", "line 60 of the answer", s(20));
+    let follow = smoke.wait_at_rest(s(10));
+    for _ in 0..3 {
+        smoke.tmux.type_text("\x1b[<64;10;5M");
+    }
+    let rows = smoke.tmux.wait_for(
+        "the pane scrolled back",
+        |rows| rows.len() > STRIP && !rows[TRANSCRIPT].iter().any(|r| r.contains("line 60 of")),
+        s(10),
+    );
+    let pane = &rows[TRANSCRIPT];
+    assert!(
+        pane.iter().all(|r| !r.trim().is_empty()),
+        "a blank row in a scrolled pane: {rows:#?}"
+    );
+    assert_eq!(
+        pane[9..],
+        follow[TRANSCRIPT][..STRIP - 9],
+        "three notches are nine rows: {follow:#?}\n{rows:#?}"
+    );
+    smoke.tmux.send_keys(&["C-End"]);
+    smoke.tmux.wait_for(
+        "ctrl-End back at the bottom",
+        |rows| rows.len() > STRIP && rows[TRANSCRIPT].iter().any(|r| r.contains("line 60 of")),
+        s(10),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
