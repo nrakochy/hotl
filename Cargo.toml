@@ -15,6 +15,7 @@ members = [
     "crates/hotl-minify",
     "crates/hotl-tools",
     "crates/hotl-mcp",
+    "crates/hotl-rpc",
     "crates/hotl-retrieval",
     "crates/hotl-store",
     "crates/hotl-context",

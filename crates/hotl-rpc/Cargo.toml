@@ -1,0 +1,15 @@
+[package]
+name = "hotl-rpc"
+description = "Internal component of hotl - no semver promise; pin exact or don't depend. One JSON-RPC peer for ACP and MCP: bounded line reader and stderr tail."
+readme = "../INTERNAL.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+hotl-types = { path = "../hotl-types", version = "0.36.0" }
+tokio = { workspace = true }

@@ -1179,6 +1179,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotl-rpc"
+version = "0.36.0"
+dependencies = [
+ "hotl-types",
+ "tokio",
+]
+
+[[package]]
 name = "hotl-store"
 version = "0.36.0"
 dependencies = [
