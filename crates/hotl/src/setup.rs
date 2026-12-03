@@ -46,6 +46,7 @@ pub const DEFAULT_CONFIG: &str = "\
 # `read`/`edit` with minified:true serve a token-stream view of source code
 # enable = true        # offers minified:true on read and edit (off by default)
 # keep_comments = false # also hides comments from the view
+# prompt = true        # with enable, asks the model in the system prompt to prefer it
 
 [behavior]
 # sandbox = true             # false disables the bash sandbox floor

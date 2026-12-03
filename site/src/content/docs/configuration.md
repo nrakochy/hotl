@@ -579,7 +579,18 @@ error asking for a plain edit (`edit`).
 [minify]
 # enable = true          # offers minified:true on read and edit (off by default)
 # keep_comments = false  # also hides comments from the view
+# prompt = true          # adds one line to the system prompt that asks for minified reads
 ```
+
+**`prompt` defaults to `false`.** With both `enable = true` and `prompt = true`, hotl
+adds one line to the end of the system prompt, after a blank line, whether the
+prompt is the built-in one or your own `system-prompt.md`:
+
+> When you need the whole of a source file longer than about 100 lines (.rs, .go, .py, .js, .ts, .tsx), read it with `minified: true` and edit it with `minified: true` using text copied from that view. For part of a file, use a plain read with `offset`/`limit`.
+
+Without `enable = true`, or in a build without minify support, `prompt` does
+nothing. With it off, the system prompt is exactly what it would be without the
+key.
 
 Supported: `.rs`, `.go`, `.py`/`.pyi`, `.js`/`.mjs`/`.cjs`/`.jsx`,
 `.ts`/`.mts`/`.cts`, `.tsx`. Anything else falls back to the plain view.

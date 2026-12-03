@@ -18,6 +18,10 @@ semver promise of their own.
   `model_switch_skipped` frame, where before such a switch came as a
   `fold_skipped` frame; a reader that matched `fold_skipped` for it should
   match the new frame.
+- `[minify] prompt = true`, together with `enable = true`, adds one line to
+  the end of the system prompt that asks the model to read and edit whole
+  source files with `minified: true`. It is off by default and does nothing
+  unless `enable` is also true; with it off the system prompt does not change.
 
 ### Fixed
 

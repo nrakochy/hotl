@@ -1668,7 +1668,7 @@ async fn scaffold(
             sandbox_off,
         ));
     }
-    let system = load_system_prompt(&config_dir);
+    let system = system_prompt(&config_dir, &cfg);
     let (rules, rule_warnings) = load_rules_reporting(&cfg)?;
     warnings.extend(rule_warnings);
     let (sandbox_extras, sandbox_warnings) = cfg.sandbox.resolve(&config_dir, &data_dir(), &rules);
@@ -3261,6 +3261,14 @@ fn minify_config(cfg: &crate::config::Config) -> (hotl_tools::MinifyConfig, Opti
                 Some(format!("[minify] section ignored ({e}); using defaults")),
             ),
         },
+    }
+}
+
+fn system_prompt(config_dir: &std::path::Path, cfg: &crate::config::Config) -> String {
+    let system = load_system_prompt(config_dir);
+    match hotl_tools::minify_prompt_line(&minify_config(cfg).0) {
+        Some(line) => format!("{}\n\n{line}", system.trim_end()),
+        None => system,
     }
 }
 
@@ -9045,6 +9053,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
         crate::config::Config::load(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn the_system_prompt_gains_the_minify_line_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = load_system_prompt(dir.path());
+        let built = |toml: &str| system_prompt(dir.path(), &config_from_toml(toml));
+        assert_eq!(built(""), plain);
+        assert_eq!(built("[minify]\nprompt = false\n"), plain);
+        assert_eq!(built("[minify]\nenable = true\nprompt = false\n"), plain);
+        assert!(!built("[minify]\nprompt = true\n").contains("minified"));
+        assert!(!built("").contains("minified"));
+        let on = built("[minify]\nenable = true\nprompt = true\n");
+        match hotl_tools::minify_prompt_line(
+            &minify_config(&config_from_toml(
+                "[minify]\nenable = true\nprompt = true\n",
+            ))
+            .0,
+        ) {
+            Some(line) => {
+                assert!(on.ends_with(&format!("\n\n{line}")), "{on}");
+                assert!(on.starts_with(plain.trim_end()));
+            }
+            None => assert_eq!(on, plain),
+        }
+        std::fs::write(dir.path().join("system-prompt.md"), "Owner prompt.\n").unwrap();
+        let owner = built("[minify]\nenable = true\nprompt = true\n");
+        if cfg!(feature = "minify") {
+            assert!(
+                owner.starts_with("Owner prompt.\n\nWhen you need the whole"),
+                "{owner}"
+            );
+        } else {
+            assert_eq!(owner, "Owner prompt.\n");
+        }
     }
 
     fn engine_config_ok(

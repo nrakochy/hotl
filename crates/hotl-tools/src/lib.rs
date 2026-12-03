@@ -41,7 +41,7 @@ pub use ask::AskUserTool;
 pub use builtins::{
     before_write, BashTool, EditTool, GlobTool, GrepTool, LineNumbers, ReadTool, WriteTool,
 };
-pub use minified::MinifyConfig;
+pub use minified::{minify_prompt_line, MinifyConfig};
 pub use remember::RememberTool;
 pub use report_tool::ReportResultTool;
 pub use todo::{PresentPlanTool, TodoWriteTool};

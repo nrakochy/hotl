@@ -16,12 +16,23 @@ pub struct MinifyConfig {
     /// default. This inverts vix's choice deliberately (D-B6).
     #[serde(default = "yes")]
     pub keep_comments: bool,
+    #[serde(default)]
+    pub prompt: bool,
     #[serde(skip)]
     pub line_numbers: crate::LineNumbers,
 }
 
 fn yes() -> bool {
     true
+}
+
+const PROMPT_LINE: &str = "When you need the whole of a source file longer than about 100 lines \
+(.rs, .go, .py, .js, .ts, .tsx), read it with `minified: true` and edit it with \
+`minified: true` using text copied from that view. For part of a file, use a plain read with \
+`offset`/`limit`.";
+
+pub fn minify_prompt_line(cfg: &MinifyConfig) -> Option<&'static str> {
+    (available() && cfg.enable && cfg.prompt).then_some(PROMPT_LINE)
 }
 
 impl Default for MinifyConfig {
@@ -1525,6 +1536,30 @@ mod tests {
         assert!(!cfg.enable && cfg.keep_comments);
         let cfg: MinifyConfig = toml::from_str("enable = false\nkeep_comments = false").unwrap();
         assert!(!cfg.enable && !cfg.keep_comments);
+    }
+
+    #[test]
+    fn the_prompt_line_exists_only_when_enable_and_prompt_are_both_true() {
+        let parse = |t: &str| toml::from_str::<MinifyConfig>(t).unwrap();
+        assert!(!parse("").prompt);
+        assert_eq!(crate::minify_prompt_line(&parse("")), None);
+        assert_eq!(crate::minify_prompt_line(&parse("prompt = true")), None);
+        assert_eq!(crate::minify_prompt_line(&parse("enable = true")), None);
+        assert_eq!(
+            crate::minify_prompt_line(&parse("enable = true\nprompt = false")),
+            None
+        );
+        let both = crate::minify_prompt_line(&parse("enable = true\nprompt = true"));
+        assert_eq!(both.is_some(), cfg!(feature = "minify"));
+        if let Some(line) = both {
+            assert_eq!(
+                line,
+                "When you need the whole of a source file longer than about 100 lines (.rs, .go, \
+                 .py, .js, .ts, .tsx), read it with `minified: true` and edit it with \
+                 `minified: true` using text copied from that view. For part of a file, use a \
+                 plain read with `offset`/`limit`."
+            );
+        }
     }
 
     #[test]
