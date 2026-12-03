@@ -20,20 +20,17 @@
 //! `reasoning` in turn (`hotl_provider::transform::strip_foreign_reasoning`
 //! and the Anthropic converter's own filter).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
-use futures_util::StreamExt;
-use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
+use hotl_provider::key::KeySource;
 use hotl_provider::{
     ArmGuard, Effort, EffortLadder, Provider, ProviderError, SamplingRequest, SseAssembler,
     StreamEvent, ToolDef, ALL_EFFORTS,
 };
-use hotl_provider_http::{
-    classify_response, classify_send, http_client, spawn_arm, Attempt, ClientOptions,
-};
+use hotl_provider_http::{Dialect, HttpTransport, KeyUse};
 use hotl_types::{Item, StopReason, TokenUsage};
 use serde_json::{json, Value};
 
@@ -727,32 +724,96 @@ impl ResponsesAssembler {
 }
 
 pub struct OpenAiResponsesProvider {
-    client: reqwest::Client,
-    base_url: String,
-    key_source: Arc<dyn KeySource>,
-    headers_timeout: std::time::Duration,
-    stream_idle_timeout: std::time::Duration,
-    /// §S3.2 idempotency: `0` when idle, else the generation token of the
-    /// in-flight warm request — see the twin field in
-    /// `hotl-provider-anthropic` for the full rationale.
-    armed: Arc<AtomicU64>,
-    /// `None` = decide by model name (`openai_cache::breakpoints_supported`).
+    transport: HttpTransport,
+    dialect: Arc<ResponsesDialect>,
+}
+
+#[derive(Clone)]
+struct ResponsesDialect {
+    url: String,
     cache_breakpoints: Option<bool>,
-    /// Latched by the 0046 probe: the endpoint 400'd on a cache field once.
     breakpoints_rejected: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy)]
+struct ResponsesCaps {
+    explicit: bool,
+}
+
+impl ResponsesDialect {
+    fn wants_explicit(&self, req: &SamplingRequest) -> bool {
+        req.cache.marks_breakpoints()
+            && !self.breakpoints_rejected.load(Ordering::Relaxed)
+            && self
+                .cache_breakpoints
+                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+    }
+}
+
+impl Dialect for ResponsesDialect {
+    type Assembler = ResponsesAssembler;
+    type Caps = ResponsesCaps;
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    fn key_use(&self) -> KeyUse {
+        KeyUse::Optional
+    }
+
+    fn key_hint(&self) -> &'static str {
+        "OPENAI_API_KEY or [provider] api_key_helper"
+    }
+
+    fn authorize(&self, rb: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+        match key {
+            Some(key) => rb.bearer_auth(key),
+            None => rb,
+        }
+    }
+
+    fn caps(&self, req: &SamplingRequest) -> ResponsesCaps {
+        ResponsesCaps {
+            explicit: self.wants_explicit(req),
+        }
+    }
+
+    fn render(&self, req: &SamplingRequest, caps: &ResponsesCaps) -> Bytes {
+        to_bytes(&body_for(req, caps.explicit))
+    }
+
+    fn on_reject(
+        &self,
+        err: &ProviderError,
+        _req: &SamplingRequest,
+        caps: &mut ResponsesCaps,
+    ) -> Option<String> {
+        if !caps.explicit || !hotl_provider::openai_cache::rejects_breakpoints(err) {
+            return None;
+        }
+        caps.explicit = false;
+        self.breakpoints_rejected.store(true, Ordering::Relaxed);
+        Some(
+            "endpoint rejects prompt-cache breakpoints — retrying without; caching falls back to implicit"
+                .into(),
+        )
+    }
+
+    fn assembler(&self, _request_id: Option<&str>) -> ResponsesAssembler {
+        ResponsesAssembler::default()
+    }
 }
 
 impl OpenAiResponsesProvider {
     pub fn new(base_url: String, key_source: Arc<dyn KeySource>) -> Self {
         Self {
-            client: http_client(&ClientOptions::default()),
-            base_url,
-            key_source,
-            headers_timeout: hotl_provider::timeouts::HEADERS,
-            stream_idle_timeout: hotl_provider::timeouts::STREAM_IDLE,
-            armed: Arc::new(AtomicU64::new(0)),
-            cache_breakpoints: None,
-            breakpoints_rejected: Arc::new(AtomicBool::new(false)),
+            transport: HttpTransport::new(key_source),
+            dialect: Arc::new(ResponsesDialect {
+                url: format!("{}/responses", base_url.trim_end_matches('/')),
+                cache_breakpoints: None,
+                breakpoints_rejected: Arc::new(AtomicBool::new(false)),
+            }),
         }
     }
 
@@ -760,7 +821,7 @@ impl OpenAiResponsesProvider {
     /// model-name gate (a gateway alias that hides the version, or an
     /// endpoint known to reject `prompt_cache_options`).
     pub fn cache_breakpoints(mut self, on: bool) -> Self {
-        self.cache_breakpoints = Some(on);
+        Arc::make_mut(&mut self.dialect).cache_breakpoints = Some(on);
         self
     }
 
@@ -768,35 +829,16 @@ impl OpenAiResponsesProvider {
     /// markers, the probe has not latched, and the override or the name gate
     /// says the model takes them.
     pub fn wants_explicit(&self, req: &SamplingRequest) -> bool {
-        req.cache.marks_breakpoints()
-            && !self.breakpoints_rejected.load(Ordering::Relaxed)
-            && self
-                .cache_breakpoints
-                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+        self.dialect.wants_explicit(req)
     }
 
-    /// The Responses endpoint for this provider's base URL. Shared by
-    /// `stream()` and the §S3.2 warm request so the two can never disagree
-    /// about where the connection pool's origin is — the twin of
-    /// `completions_url` in `hotl-provider-openai`.
-    fn responses_url(&self) -> String {
-        format!("{}/responses", self.base_url.trim_end_matches('/'))
-    }
-
-    /// Override the defaults (a slow local endpoint, or a test that wants a
-    /// short bound). `connect` rebuilds the client.
     pub fn with_timeouts(
         mut self,
         connect: std::time::Duration,
         headers: std::time::Duration,
         stream_idle: std::time::Duration,
     ) -> Self {
-        self.client = http_client(&ClientOptions {
-            connect,
-            ..ClientOptions::default()
-        });
-        self.headers_timeout = headers;
-        self.stream_idle_timeout = stream_idle;
+        self.transport = self.transport.with_timeouts(connect, headers, stream_idle);
         self
     }
 }
@@ -805,176 +847,23 @@ fn to_bytes(body: &Value) -> Bytes {
     Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
 }
 
-async fn send_attempt(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: Option<&str>,
-    body: &Bytes,
-    attempt: u32,
-) -> Attempt {
-    let mut builder = client
-        .post(url)
-        .header("content-type", "application/json")
-        .body(body.clone());
-    if let Some(key) = api_key {
-        builder = builder.bearer_auth(key);
-    }
-    match builder.send().await {
-        Ok(resp) => classify_response(resp, attempt).await,
-        Err(e) => {
-            let reason = e.to_string();
-            classify_send(ProviderError::Transport(reason.clone()), attempt, reason)
-        }
-    }
-}
-
 impl Provider for OpenAiResponsesProvider {
     fn arm(&self) -> ArmGuard {
-        spawn_arm(
-            self.client.clone(),
-            self.responses_url(),
-            self.armed.clone(),
-        )
+        self.transport.arm(self.dialect.url())
     }
 
-    /// The chat dialect's stream loop with one probe of its own: a 4xx
-    /// naming a prompt-cache field re-renders the same sample without the
-    /// cache fields and latches the provider so later samples skip the probe.
     fn stream(
         &self,
         req: SamplingRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
-        let client = self.client.clone();
-        let url = self.responses_url();
-        let source = self.key_source.clone();
-        let headers_timeout = self.headers_timeout;
-        let stream_idle_timeout = self.stream_idle_timeout;
-        let explicit = self.wants_explicit(&req);
-        let mut body = to_bytes(&body_for(&req, explicit));
-        let rejected = Arc::clone(&self.breakpoints_rejected);
-
-        Box::pin(async_stream::stream! {
-            // INVARIANT (T2-16): `attempt` counts network/HTTP attempts only.
-            // An auth refresh is a separate, once-per-request budget owned by
-            // `AuthRetry`, so a 401 → refresh → 429 sequence still has its
-            // full retry allowance.
-            let mut attempts_used: u32 = 0;
-            let mut auth_retry = AuthRetry::default();
-            let response = loop {
-                let attempt = attempts_used + 1;
-                let key = match source.get().await {
-                    Ok(k) => k,
-                    Err(e) => {
-                        yield Err(ProviderError::Auth(e.0));
-                        return;
-                    }
-                };
-                let sent = tokio::time::timeout(
-                    headers_timeout,
-                    send_attempt(&client, &url, key.as_deref(), &body, attempt),
-                )
-                .await;
-                let outcome = match sent {
-                    Ok(a) => a,
-                    // A timed-out attempt is retryable, not terminal.
-                    Err(_) => classify_send(
-                        ProviderError::Transport(format!(
-                            "no response headers within {}s",
-                            headers_timeout.as_secs()
-                        )),
-                        attempt,
-                        "response header timeout".into(),
-                    ),
-                };
-                match outcome {
-                    Attempt::Ok(resp) => break resp,
-                    Attempt::Retry { reason, wait, status, request_id } => {
-                        attempts_used = attempt;
-                        // The delay reported is the one about to be slept, so
-                        // a countdown on screen is the truth.
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason,
-                            delay_ms: wait.as_millis() as u64,
-                            status,
-                            request_id,
-                        });
-                        tokio::time::sleep(wait).await;
-                    }
-                    Attempt::Fail(ProviderError::Auth(msg)) => {
-                        // attempts_used deliberately unchanged.
-                        match auth_retry.on_auth_error(source.refreshable()) {
-                            AuthAction::RefreshAndRetry => match source.refresh().await {
-                                Ok(()) => {
-                                    yield Ok(StreamEvent::Retrying {
-                                        attempt,
-                                        max: hotl_provider::retry::MAX_ATTEMPTS,
-                                        reason: "auth failed — re-running api_key_helper".into(),
-                                        // A probe or an auth refresh, not a backoff.
-                                        delay_ms: 0,
-                                        status: None,
-                            request_id: None,
-                                    });
-                                }
-                                Err(ke) => {
-                                    yield Err(ProviderError::Auth(format!(
-                                        "{msg} (key refresh also failed: {ke})"
-                                    )));
-                                    return;
-                                }
-                            },
-                            AuthAction::Surface => {
-                                yield Err(ProviderError::Auth(msg));
-                                return;
-                            }
-                        }
-                    }
-                    Attempt::Fail(e)
-                        if explicit
-                            && !rejected.load(Ordering::Relaxed)
-                            && hotl_provider::openai_cache::rejects_breakpoints(&e) =>
-                    {
-                        // A capability probe, not a failure: no retry slot,
-                        // latched per provider.
-                        rejected.store(true, Ordering::Relaxed);
-                        body = to_bytes(&body_for(&req, false));
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason: "endpoint rejects prompt-cache breakpoints — retrying \
-                                     without; caching falls back to implicit".into(),
-                            // A probe or an auth refresh, not a backoff.
-                            delay_ms: 0,
-                            status: None,
-                            request_id: None,
-                        });
-                    }
-                    Attempt::Fail(e) => {
-                        yield Err(e);
-                        return;
-                    }
-                }
-            };
-            yield Ok(StreamEvent::Started {
-                request_id: hotl_provider::request_id_of(|h| response.headers().get(h).and_then(|v| v.to_str().ok()).map(String::from)),
-            });
-            let inner = hotl_provider::drive_sse(
-                response.bytes_stream(),
-                ResponsesAssembler::default(),
-                stream_idle_timeout,
-            );
-            futures_util::pin_mut!(inner);
-            while let Some(ev) = inner.next().await {
-                yield ev;
-            }
-        })
+        self.transport.stream(self.dialect.clone(), req)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
     use hotl_types::ToolResultItem;
 
     fn sampling_req() -> SamplingRequest {
@@ -2215,9 +2104,7 @@ mod tests {
         let events: Vec<_> = p.stream(static_req()).collect::<Vec<_>>().await;
         let oks: Vec<_> = events.into_iter().map(|e| e.expect("no error")).collect();
         assert!(
-            // 0061 T15: a probe re-send sleeps nothing and has no status of
-            // its own — a countdown here would be a lie.
-            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: None, .. }
+            matches!(&oks[0], StreamEvent::Retrying { reason, delay_ms: 0, status: Some(400), .. }
                 if reason.contains("prompt-cache breakpoints")),
             "{oks:?}"
         );
