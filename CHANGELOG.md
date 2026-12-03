@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Fixed
 
+- The config directory, `config.toml` and the prompt history file are now
+  created readable only by you, and a `config.toml` that hotl rewrites
+  (`hotl setup`, `hotl skills add`, `hotl plugins add`, the first-run palette
+  pick) becomes private. A directory or file that already exists is left as
+  it is. `hotl doctor` has a new row: `warn` when other users can read
+  `config.toml`, `FAIL` when they can write it, with the fix. Before this,
+  the file could hold tokens and rules under default permissions.
 - `hotl setup --force` now keeps your old `config.toml` as
   `config.toml.bak-<date>-<time>` before writing the starter file, and says
   where the copy is. If the copy cannot be made, nothing is changed. Before

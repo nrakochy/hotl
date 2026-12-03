@@ -8,6 +8,7 @@
 //! atomically only when something was actually dropped. Steady state is an
 //! O(1) append per submitted prompt, with consecutive-duplicate suppression.
 
+use hotl_platform::PrivateFs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -64,14 +65,16 @@ impl History {
             return;
         };
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = hotl_platform::PRIVATE_FS.create_dir_all(parent);
         }
-        let ok = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| writeln!(f, "{line}"))
-            .is_ok();
+        let opened =
+            match hotl_platform::PRIVATE_FS.create_file_new(&path, hotl_platform::Writes::Append) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::fs::OpenOptions::new().append(true).open(&path)
+                }
+                other => other,
+            };
+        let ok = opened.and_then(|mut f| writeln!(f, "{line}")).is_ok();
         if ok {
             // A very long-lived session could still overrun the caps; startup
             // compaction reclaims it on the next launch (mid-session compaction
@@ -128,7 +131,7 @@ fn bound(entries: &[String], max_entries: usize, max_bytes: u64) -> Vec<String> 
 /// a reader never sees a half-written file.
 fn atomic_rewrite(path: &Path, entries: &[String]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        hotl_platform::PRIVATE_FS.create_dir_all(parent)?;
     }
     let mut body = String::new();
     for e in entries {
@@ -142,7 +145,12 @@ fn atomic_rewrite(path: &Path, entries: &[String]) -> std::io::Result<()> {
             .unwrap_or("history"),
         std::process::id()
     ));
-    std::fs::write(&tmp, body)?;
+    let _ = std::fs::remove_file(&tmp);
+    let mut f =
+        hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)?;
+    f.write_all(body.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
@@ -167,6 +175,41 @@ mod tests {
             body.push('\n');
         }
         std::fs::write(path, body).unwrap();
+    }
+
+    fn assert_private(path: &Path) {
+        let access = hotl_platform::PRIVATE_FS.effective_access(path).unwrap();
+        assert!(
+            access.owner_only,
+            "{path:?} readable by {:?}",
+            access.other_readers
+        );
+    }
+
+    #[test]
+    fn a_new_history_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("fresh");
+        let (mut h, _) = History::load(&cfg(&data, 100, 1 << 20), &data);
+        h.append("secret prompt");
+        assert_private(&data);
+        assert_private(&data.join("history.jsonl"));
+    }
+
+    #[test]
+    fn compaction_keeps_history_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join("history.jsonl");
+        seed(&path, &["a", "b", "c"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let (_h, loaded) = History::load(&cfg(data, 2, 1 << 20), data);
+        assert_eq!(loaded, vec!["b", "c"]);
+        assert_private(&path);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use hotl_platform::PrivateFs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -102,21 +103,26 @@ pub(crate) fn set_theme_preset(config_path: &Path, name: &str) -> io::Result<()>
 }
 
 pub(crate) fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let path = if linked {
+        dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir)?;
+    hotl_platform::PRIVATE_FS.create_dir_all(&dir)?;
     let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f =
+            hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-        }
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, &path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -159,6 +165,24 @@ mod tests {
             .get("preset")?
             .as_str()
             .map(String::from)
+    }
+
+    #[test]
+    fn rewriting_a_loose_config_makes_it_private() {
+        let d = tempfile::tempdir().unwrap();
+        let p = cfg(&d, "[provider]\nmodel = \"a/b\"\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_atomic(&p, "[provider]\nmodel = \"c/d\"\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "[provider]\nmodel = \"c/d\"\n"
+        );
+        let access = hotl_platform::PRIVATE_FS.effective_access(&p).unwrap();
+        assert!(access.owner_only, "{:?}", access.other_readers);
     }
 
     #[test]

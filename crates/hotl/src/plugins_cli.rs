@@ -170,7 +170,8 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
         .ok_or("[plugins.sources] in config.toml is not a table")?;
     sources.insert(&handle, toml_edit::value(source));
     std::fs::create_dir_all(config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("cannot write config.toml: {e}"))?;
+    crate::settings_write::write_atomic(&path, &doc.to_string())
+        .map_err(|e| format!("cannot write config.toml: {e}"))?;
 
     // Validate what was just installed, so a broken plugin is visible now.
     let loaded = hotl_tools::plugins::load_plugin(&handle, &root, &data_dir.join("plugin-data"));
@@ -260,7 +261,8 @@ fn remove(config_dir: &Path, data_dir: &Path, handle: &str) -> Result<String, St
         .as_table_mut()
         .ok_or("[plugins.sources] in config.toml is not a table")?
         .remove(handle);
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("cannot write config.toml: {e}"))?;
+    crate::settings_write::write_atomic(&path, &doc.to_string())
+        .map_err(|e| format!("cannot write config.toml: {e}"))?;
     let mut note = String::new();
     if crate::config::is_git_url(&source) {
         let dest = config_dir.join("plugins").join(handle);

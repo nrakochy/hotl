@@ -173,7 +173,7 @@ prefix = \"git log\"
 
 /// `hotl setup [--force]`: write the default config.toml, never silently.
 pub fn setup_main(config_dir: &Path, force: bool) -> i32 {
-    if let Err(e) = std::fs::create_dir_all(config_dir) {
+    if let Err(e) = hotl_platform::PRIVATE_FS.create_dir_all(config_dir) {
         eprintln!("hotl: could not create {}: {e}", config_dir.display());
         return 1;
     }
@@ -356,6 +356,28 @@ mod tests {
         assert!(std::fs::read_to_string(cfg.join("config.toml"))
             .unwrap()
             .contains("allow"));
+    }
+
+    #[test]
+    fn setup_creates_a_private_directory_and_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("hotl");
+        assert_eq!(setup_main(&cfg, false), 0);
+        for p in [cfg.clone(), cfg.join("config.toml")] {
+            let access = hotl_platform::PRIVATE_FS.effective_access(&p).unwrap();
+            assert!(
+                access.owner_only,
+                "{p:?} readable by {:?}",
+                access.other_readers
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&cfg), 0o700);
+            assert_eq!(mode(&cfg.join("config.toml")), 0o600);
+        }
     }
 
     #[test]

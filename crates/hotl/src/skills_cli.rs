@@ -106,7 +106,8 @@ fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
         .ok_or("[skills.marketplaces] in config.toml is not a table")?;
     mkts.insert(&name, toml_edit::value(source));
     std::fs::create_dir_all(config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("cannot write config.toml: {e}"))?;
+    crate::settings_write::write_atomic(&path, &doc.to_string())
+        .map_err(|e| format!("cannot write config.toml: {e}"))?;
     Ok(format!("registered marketplace `{name}`{note}"))
 }
 
@@ -167,7 +168,8 @@ fn remove(config_dir: &Path, name: &str) -> Result<String, String> {
         .as_table_mut()
         .ok_or("[skills.marketplaces] in config.toml is not a table")?
         .remove(name);
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("cannot write config.toml: {e}"))?;
+    crate::settings_write::write_atomic(&path, &doc.to_string())
+        .map_err(|e| format!("cannot write config.toml: {e}"))?;
     let mut note = String::new();
     if crate::config::is_git_url(&source) {
         let dest = config_dir.join("marketplaces").join(name);

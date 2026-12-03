@@ -13,6 +13,7 @@ use hotl_tools::sandbox;
 
 use crate::agent::AuthMode;
 
+#[derive(Debug, PartialEq)]
 enum Status {
     Ok,
     Warn,
@@ -105,6 +106,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     checks.extend(egress_checks(cfg));
     checks.push(config_check(&config_dir, &loaded));
     checks.extend(config_warning_rows(&loaded));
+    checks.extend(config_file_access_check(&config_dir.join("config.toml")));
     checks.push(permissions_check(cfg));
     checks.extend(rules_check(rule_report, cfg));
     checks.extend(hooks_check(cfg));
@@ -521,6 +523,38 @@ fn config_check(
     }
 }
 
+fn config_file_access_check(path: &Path) -> Option<Check> {
+    use hotl_platform::PrivateFs;
+    let access = hotl_platform::PRIVATE_FS.effective_access(path).ok()?;
+    if access.owner_only {
+        return Some(ok("config file: only you can read it".to_string()));
+    }
+    let fix = if cfg!(windows) {
+        format!(
+            "icacls \"{}\" /inheritance:r /grant:r \"%USERNAME%:F\"",
+            path.display()
+        )
+    } else {
+        format!("chmod 600 {}", path.display())
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).ok()?.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Some(fail(format!(
+                "config file: {} can be changed by other users \u{2014} anyone who can write it can make hotl run commands. Fix: {fix}",
+                path.display()
+            )));
+        }
+    }
+    Some(warn(format!(
+        "config file: {} can be read by {} \u{2014} it can hold tokens and it decides what runs without asking. Fix: {fix}",
+        path.display(),
+        access.other_readers.join(", ")
+    )))
+}
+
 fn config_warning_rows(
     loaded: &Result<crate::config::Config, crate::config::ConfigError>,
 ) -> Vec<Check> {
@@ -825,6 +859,64 @@ mod tests {
         let check = config_check(dir.path(), &loaded);
         let (report, _) = render(std::slice::from_ref(&check));
         (check, report)
+    }
+
+    #[cfg(unix)]
+    fn config_with_mode(mode: u32) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_private_config_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        drop(
+            hotl_platform::PrivateFs::create_file_new(
+                &hotl_platform::PRIVATE_FS,
+                &path,
+                hotl_platform::Writes::FromStart,
+            )
+            .unwrap(),
+        );
+        let check = config_file_access_check(&path).unwrap();
+        assert_eq!(check.status, Status::Ok);
+        assert_eq!(check.line, "config file: only you can read it");
+        assert!(config_file_access_check(&dir.path().join("nope.toml")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_world_readable_config_is_a_warning() {
+        let (_dir, path) = config_with_mode(0o644);
+        let check = config_file_access_check(&path).unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.line.contains("can be read by"), "{}", check.line);
+        assert!(check
+            .line
+            .contains(&format!("Fix: chmod 600 {}", path.display())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_world_writable_config_is_a_failure() {
+        for mode in [0o666, 0o664] {
+            let (_dir, path) = config_with_mode(mode);
+            let check = config_file_access_check(&path).unwrap();
+            assert_eq!(check.status, Status::Fail);
+            assert!(
+                check.line.contains("can be changed by other users"),
+                "{}",
+                check.line
+            );
+            assert!(check
+                .line
+                .contains(&format!("Fix: chmod 600 {}", path.display())));
+        }
     }
 
     #[test]
