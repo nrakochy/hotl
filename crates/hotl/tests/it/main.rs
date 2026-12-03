@@ -50,6 +50,7 @@ mod wire;
 mod acp_protocol;
 mod acp_subagent;
 mod agent_plugins_conformance;
+mod blocking_guard;
 mod fail_closed;
 mod json_stream_schema;
 mod tui_e2e;
