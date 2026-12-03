@@ -63,6 +63,7 @@ pub struct AttemptEvent {
     pub status: Option<u16>,
     pub wait: Option<Duration>,
     pub request_id: Option<String>,
+    pub reason: Option<String>,
 }
 
 pub trait AttemptObserver: Send + Sync {
@@ -148,7 +149,7 @@ impl HttpTransport {
             let mut attempts_used: u32 = 0;
             let mut header_timeouts: u32 = 0;
             let mut auth_retry = AuthRetry::default();
-            let record = |attempt: u32, started: Instant, outcome: &'static str, status: Option<u16>, wait: Option<Duration>, request_id: Option<String>| {
+            let record = |attempt: u32, started: Instant, outcome: &'static str, status: Option<u16>, wait: Option<Duration>, request_id: Option<String>, reason: Option<String>| {
                 observer.record(&AttemptEvent {
                     host: host.clone(),
                     attempt,
@@ -157,6 +158,7 @@ impl HttpTransport {
                     status,
                     wait,
                     request_id,
+                    reason,
                 });
             };
             let response = loop {
@@ -218,11 +220,12 @@ impl HttpTransport {
                 match outcome {
                     Attempt::Ok(resp) => {
                         let request_id = request_id_of_response(&resp);
-                        record(attempt, started, "ok", Some(resp.status().as_u16()), None, request_id);
+                        record(attempt, started, "ok", Some(resp.status().as_u16()), None, request_id, None);
                         break resp;
                     }
                     Attempt::Retry { reason, wait, status, request_id } => {
-                        record(attempt, started, "retry", status, Some(wait), request_id.clone());
+                        record(attempt, started, "retry", status, None, request_id.clone(), Some(reason.clone()));
+                        record(attempt, started, "wait", status, Some(wait), request_id.clone(), Some(reason.clone()));
                         if counts_toward_budget {
                             attempts_used = attempt;
                         }
@@ -237,8 +240,8 @@ impl HttpTransport {
                         tokio::time::sleep(wait).await;
                     }
                     Attempt::Fail(ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id }) => {
-                        record(attempt, started, "auth failed", None, None, None);
-                        let refused = ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id };
+                        let refused = ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id.clone() };
+                        record(attempt, started, "auth failed", auth_status, None, auth_id, Some(refused.to_string()));
                         if dialect.key_use() == KeyUse::Never {
                             yield Err(with_key_hint(refused, dialect.key_hint()));
                             return;
@@ -263,7 +266,7 @@ impl HttpTransport {
                         let request_id = request_id_of_error(&e);
                         match dialect.on_reject(&e, &req, &mut caps) {
                             Some(reason) => {
-                                record(attempt, started, "probe", status, None, request_id.clone());
+                                record(attempt, started, "probe", status, None, request_id.clone(), Some(reason.clone()));
                                 body = dialect.render(&req, &caps);
                                 yield Ok(StreamEvent::Retrying {
                                     attempt,
@@ -275,7 +278,7 @@ impl HttpTransport {
                                 });
                             }
                             None => {
-                                record(attempt, started, "failed", status, None, request_id);
+                                record(attempt, started, "failed", status, None, request_id, Some(e.to_string()));
                                 yield Err(dialect.decorate(e));
                                 return;
                             }
@@ -1233,14 +1236,56 @@ mod transport_tests {
             summary,
             vec![
                 (host.as_str(), 1, "retry", Some(429)),
+                (host.as_str(), 1, "wait", Some(429)),
                 (host.as_str(), 2, "ok", Some(200))
             ]
         );
-        assert_eq!(recorded[1].request_id.as_deref(), Some("req-ok"));
+        assert_eq!(recorded[2].request_id.as_deref(), Some("req-ok"));
         let text = format!("{recorded:?}");
         for hidden in ["hidden", "path", "abc", "secret", "user", "/v1"] {
             assert!(!text.contains(hidden), "{hidden} leaked: {text}");
         }
+    }
+
+    #[tokio::test]
+    async fn every_wait_is_recorded_with_its_length() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![RETRY_500, SSE_OK], Record::Body, seen).await;
+        let recorder = Arc::new(Recorder::default());
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
+            .with_observer(recorder.clone());
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        let (delay_ms, reason) = match events.iter().find_map(|e| match e {
+            Ok(StreamEvent::Retrying {
+                delay_ms, reason, ..
+            }) => Some((*delay_ms, reason.clone())),
+            _ => None,
+        }) {
+            Some(found) => found,
+            None => panic!("no retry in {events:?}"),
+        };
+        let recorded = recorder.0.lock().unwrap().clone();
+        let summary: Vec<_> = recorded
+            .iter()
+            .map(|e| (e.attempt, e.outcome, e.status))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, "retry", Some(500)),
+                (1, "wait", Some(500)),
+                (2, "ok", Some(200))
+            ]
+        );
+        assert_eq!(recorded[0].wait, None);
+        assert_eq!(
+            recorded[1].wait.map(|w| w.as_millis() as u64),
+            Some(delay_ms)
+        );
+        assert_eq!(recorded[1].reason.as_deref(), Some(reason.as_str()));
+        assert_eq!(recorded[2].wait, None);
+        assert!(recorded[2].elapsed < LIMIT);
     }
 
     #[tokio::test]
