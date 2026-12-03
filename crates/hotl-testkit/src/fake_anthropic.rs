@@ -59,6 +59,8 @@ pub struct Message {
     first_delay: Duration,
     /// Delay before every frame.
     pace: Duration,
+    stop: Option<String>,
+    pings: bool,
 }
 
 impl Message {
@@ -68,7 +70,19 @@ impl Message {
             usage: Usage::default(),
             first_delay: Duration::ZERO,
             pace: Duration::ZERO,
+            stop: None,
+            pings: false,
         }
+    }
+
+    pub fn stop_reason(mut self, reason: &str) -> Self {
+        self.stop = Some(reason.into());
+        self
+    }
+
+    pub fn with_pings(mut self) -> Self {
+        self.pings = true;
+        self
     }
 
     pub fn with_usage(mut self, usage: Usage) -> Self {
@@ -94,15 +108,18 @@ impl Message {
         let mut push = |event: &'static str, data: Value, delay: Duration| {
             out.push(Frame { event, data, delay });
         };
-        let stop = if self
-            .blocks
-            .iter()
-            .any(|b| matches!(b, Block::ToolUse { .. }))
-        {
-            "tool_use"
-        } else {
-            "end_turn"
+        let stop = match &self.stop {
+            Some(reason) => reason.as_str(),
+            None if self
+                .blocks
+                .iter()
+                .any(|b| matches!(b, Block::ToolUse { .. })) =>
+            {
+                "tool_use"
+            }
+            None => "end_turn",
         };
+        let cut_tool_input = stop == "max_tokens";
         push(
             "message_start",
             json!({
@@ -175,6 +192,13 @@ impl Message {
                     match chunked {
                         Some((bytes, delay)) => {
                             let mut rest = text.as_str();
+                            if cut_tool_input {
+                                let mut half = rest.len() / 2;
+                                while !rest.is_char_boundary(half) {
+                                    half -= 1;
+                                }
+                                rest = &rest[..half];
+                            }
                             while !rest.is_empty() {
                                 let mut cut = (*bytes).min(rest.len());
                                 while !rest.is_char_boundary(cut) {
@@ -209,8 +233,26 @@ impl Message {
             self.pace,
         );
         push("message_stop", json!({"type": "message_stop"}), self.pace);
-        out
+        if !self.pings {
+            return out;
+        }
+        let mut with_pings = Vec::with_capacity(out.len() * 2);
+        for (i, frame) in out.into_iter().enumerate() {
+            if i > 0 {
+                with_pings.push(Frame {
+                    event: "ping",
+                    data: json!({"type": "ping"}),
+                    delay: Duration::ZERO,
+                });
+            }
+            with_pings.push(frame);
+        }
+        with_pings
     }
+}
+
+pub fn frame_bytes(frame: &Frame) -> String {
+    format!("event: {}\ndata: {}\n\n", frame.event, frame.data)
 }
 
 pub fn text(s: &str) -> Message {
@@ -266,7 +308,26 @@ pub enum Reply {
     HttpError {
         status: u16,
         kind: String,
+        retry_after: Option<u64>,
     },
+    Truncated {
+        message: Message,
+        after_frames: usize,
+    },
+    StreamError {
+        message: Message,
+        after_frames: usize,
+        kind: String,
+    },
+    SlowHeaders {
+        delay: Duration,
+        reply: Box<Reply>,
+    },
+    SplitWrites {
+        message: Message,
+        at: Vec<usize>,
+    },
+    RawBytes(Vec<u8>),
 }
 
 impl From<Message> for Reply {
@@ -279,8 +340,52 @@ pub fn http_error(status: u16, kind: &str) -> Reply {
     Reply::HttpError {
         status,
         kind: kind.into(),
+        retry_after: None,
     }
 }
+
+pub fn http_error_retry_after(status: u16, kind: &str, seconds: u64) -> Reply {
+    Reply::HttpError {
+        status,
+        kind: kind.into(),
+        retry_after: Some(seconds),
+    }
+}
+
+pub fn truncated(message: Message, after_frames: usize) -> Reply {
+    Reply::Truncated {
+        message,
+        after_frames,
+    }
+}
+
+pub fn stream_error(message: Message, after_frames: usize, kind: &str) -> Reply {
+    Reply::StreamError {
+        message,
+        after_frames,
+        kind: kind.into(),
+    }
+}
+
+pub fn slow_headers(delay: Duration, reply: impl Into<Reply>) -> Reply {
+    Reply::SlowHeaders {
+        delay,
+        reply: Box::new(reply.into()),
+    }
+}
+
+pub fn split_writes(message: Message, at: Vec<usize>) -> Reply {
+    Reply::SplitWrites { message, at }
+}
+
+pub fn raw_bytes(bytes: Vec<u8>) -> Reply {
+    Reply::RawBytes(bytes)
+}
+
+pub const SPLIT_PAUSE: Duration = Duration::from_millis(20);
+
+const STREAM_HEAD: &[u8] =
+    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
 
 /// How a route picks its request.
 #[derive(Clone, Debug)]
@@ -406,6 +511,27 @@ impl FakeAnthropic {
     }
 }
 
+async fn write_frames(sock: &mut tokio::net::TcpStream, frames: Vec<Frame>) {
+    // No content-length: the body ends when the socket closes, so each
+    // frame can be written and flushed after its own delay.
+    if sock.write_all(STREAM_HEAD).await.is_err() {
+        return;
+    }
+    for frame in frames {
+        if !frame.delay.is_zero() {
+            tokio::time::sleep(frame.delay).await;
+        }
+        if sock
+            .write_all(frame_bytes(&frame).as_bytes())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = sock.flush().await;
+    }
+}
+
 async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
     // Read to the header break, take content-length, read exactly that many.
     let mut buf = Vec::new();
@@ -446,38 +572,91 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buf[body_at..]).to_string();
-    let reply = {
+    let (mut reply, request_number) = {
         let mut st = state.lock().expect("fake mutex");
         st.bodies.push(body.clone());
-        st.script.pick(&body)
+        let number = st.bodies.len();
+        (st.script.pick(&body), number)
     };
+    while let Reply::SlowHeaders {
+        delay,
+        reply: inner,
+    } = reply
+    {
+        tokio::time::sleep(delay).await;
+        reply = *inner;
+    }
     match reply {
-        Reply::HttpError { status, kind } => {
+        Reply::HttpError {
+            status,
+            kind,
+            retry_after,
+        } => {
             let payload = json!({"type": "error", "error": {"type": kind, "message": format!("fake: {kind}")}}).to_string();
+            let retry = retry_after
+                .map(|s| format!("retry-after: {s}\r\n"))
+                .unwrap_or_default();
             let head = format!(
-                "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}request-id: req_fake_{request_number}\r\nconnection: close\r\n\r\n",
                 payload.len()
             );
             let _ = sock.write_all(head.as_bytes()).await;
             let _ = sock.write_all(payload.as_bytes()).await;
         }
-        Reply::Stream(message) => {
-            // No content-length: the body ends when the socket closes, so each
-            // frame can be written and flushed after its own delay.
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
-                .await;
-            for frame in message.frames() {
-                if !frame.delay.is_zero() {
-                    tokio::time::sleep(frame.delay).await;
+        Reply::Stream(message) => write_frames(&mut sock, message.frames()).await,
+        Reply::Truncated {
+            message,
+            after_frames,
+        } => {
+            let mut frames = message.frames();
+            frames.truncate(after_frames);
+            write_frames(&mut sock, frames).await;
+        }
+        Reply::StreamError {
+            message,
+            after_frames,
+            kind,
+        } => {
+            let mut frames = message.frames();
+            frames.truncate(after_frames);
+            frames.push(Frame {
+                event: "error",
+                data: json!({"type": "error", "error": {"type": kind, "message": format!("fake: {kind}")}}),
+                delay: Duration::ZERO,
+            });
+            write_frames(&mut sock, frames).await;
+        }
+        Reply::SplitWrites { message, mut at } => {
+            let body: Vec<u8> = message
+                .frames()
+                .iter()
+                .flat_map(|f| frame_bytes(f).into_bytes())
+                .collect();
+            at.retain(|&i| i > 0 && i < body.len());
+            at.sort_unstable();
+            at.dedup();
+            let _ = sock.set_nodelay(true);
+            if sock.write_all(STREAM_HEAD).await.is_err() {
+                return;
+            }
+            let _ = sock.flush().await;
+            let mut from = 0;
+            for cut in at.into_iter().chain(std::iter::once(body.len())) {
+                if from > 0 {
+                    tokio::time::sleep(SPLIT_PAUSE).await;
                 }
-                let line = format!("event: {}\ndata: {}\n\n", frame.event, frame.data);
-                if sock.write_all(line.as_bytes()).await.is_err() {
+                if sock.write_all(&body[from..cut]).await.is_err() {
                     return;
                 }
                 let _ = sock.flush().await;
+                from = cut;
             }
         }
+        Reply::RawBytes(bytes) => {
+            let _ = sock.write_all(STREAM_HEAD).await;
+            let _ = sock.write_all(&bytes).await;
+        }
+        Reply::SlowHeaders { .. } => unreachable!("unwrapped above"),
     }
     let _ = sock.shutdown().await;
 }
@@ -678,5 +857,262 @@ mod tests {
             .iter()
             .any(|e| matches!(e, Ok(StreamEvent::Completed { .. }))));
         assert_eq!(fake.request_count(), 2);
+    }
+
+    struct Raw {
+        head: String,
+        body: Vec<u8>,
+        first_byte: Duration,
+        took: Duration,
+    }
+
+    async fn raw(base: &str) -> Raw {
+        let addr = base.trim_start_matches("http://");
+        let mut sock = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        sock.write_all(b"POST /v1/messages HTTP/1.1\r\nhost: fake\r\ncontent-length: 2\r\n\r\n{}")
+            .await
+            .expect("write request");
+        let started = std::time::Instant::now();
+        let mut all = Vec::new();
+        let mut first_byte = None;
+        let mut chunk = [0u8; 4096];
+        let read_all = async {
+            loop {
+                let n = sock.read(&mut chunk).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                first_byte.get_or_insert_with(|| started.elapsed());
+                all.extend_from_slice(&chunk[..n]);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), read_all)
+            .await
+            .expect("the fake closes the socket");
+        let took = started.elapsed();
+        let at = all
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("a header break")
+            + 4;
+        Raw {
+            head: String::from_utf8(all[..at].to_vec()).expect("ascii head"),
+            body: all[at..].to_vec(),
+            first_byte: first_byte.expect("some bytes"),
+            took,
+        }
+    }
+
+    fn events_of(body: &[u8]) -> Vec<(String, Value)> {
+        let text = std::str::from_utf8(body).expect("utf-8 body");
+        assert!(text.ends_with("\n\n"), "{text:?}");
+        text.split("\n\n")
+            .filter(|f| !f.is_empty())
+            .map(|f| {
+                let (event, data) = f.split_once('\n').expect("two lines");
+                (
+                    event
+                        .strip_prefix("event: ")
+                        .expect("event line")
+                        .to_string(),
+                    serde_json::from_str(data.strip_prefix("data: ").expect("data line"))
+                        .expect("json data"),
+                )
+            })
+            .collect()
+    }
+
+    fn names(events: &[(String, Value)]) -> Vec<&str> {
+        events.iter().map(|(e, _)| e.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn fake_truncated_closes_after_n_frames_without_message_stop() {
+        let fake = FakeAnthropic::start(Script::queue(vec![truncated(text("cut"), 3)])).await;
+        let raw = raw(fake.base_url()).await;
+        assert!(raw.head.starts_with("HTTP/1.1 200 OK\r\n"), "{}", raw.head);
+        let events = events_of(&raw.body);
+        assert_eq!(
+            names(&events),
+            [
+                "message_start",
+                "content_block_start",
+                "content_block_delta"
+            ]
+        );
+        assert_eq!(events[2].1["delta"]["text"], "cut");
+    }
+
+    #[tokio::test]
+    async fn fake_stream_error_sends_an_error_frame_mid_stream_then_closes() {
+        let fake = FakeAnthropic::start(Script::queue(vec![stream_error(
+            text("half"),
+            2,
+            "overloaded_error",
+        )]))
+        .await;
+        let raw = raw(fake.base_url()).await;
+        let events = events_of(&raw.body);
+        assert_eq!(
+            names(&events),
+            ["message_start", "content_block_start", "error"]
+        );
+        assert_eq!(events[2].1["type"], "error");
+        assert_eq!(events[2].1["error"]["type"], "overloaded_error");
+        assert_eq!(events[2].1["error"]["message"], "fake: overloaded_error");
+    }
+
+    #[tokio::test]
+    async fn fake_slow_headers_hold_back_the_status_line() {
+        let fake = FakeAnthropic::start(Script::queue(vec![slow_headers(
+            Duration::from_millis(300),
+            text("late"),
+        )]))
+        .await;
+        let raw = raw(fake.base_url()).await;
+        assert!(
+            raw.first_byte >= Duration::from_millis(300),
+            "{:?}",
+            raw.first_byte
+        );
+        assert!(raw.head.starts_with("HTTP/1.1 200 OK\r\n"), "{}", raw.head);
+        assert_eq!(
+            names(&events_of(&raw.body)).last().copied(),
+            Some("message_stop")
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_http_error_sends_retry_after_and_a_request_id() {
+        let fake = FakeAnthropic::start(Script::queue(vec![
+            http_error_retry_after(429, "rate_limit_error", 7),
+            http_error(500, "api_error"),
+        ]))
+        .await;
+        let first = raw(fake.base_url()).await;
+        assert!(first.head.starts_with("HTTP/1.1 429 "), "{}", first.head);
+        assert!(
+            first.head.contains("\r\nretry-after: 7\r\n"),
+            "{}",
+            first.head
+        );
+        assert!(
+            first.head.contains("\r\nrequest-id: req_fake_1\r\n"),
+            "{}",
+            first.head
+        );
+        let body: Value = serde_json::from_slice(&first.body).expect("json body");
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        let second = raw(fake.base_url()).await;
+        assert!(second.head.starts_with("HTTP/1.1 500 "), "{}", second.head);
+        assert!(!second.head.contains("retry-after"), "{}", second.head);
+        assert!(
+            second.head.contains("\r\nrequest-id: req_fake_2\r\n"),
+            "{}",
+            second.head
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_stop_reason_max_tokens_cuts_a_streamed_tool_call_short() {
+        let input = json!({"path": "a.txt", "content": "y".repeat(40)});
+        let fake = FakeAnthropic::start(Script::queue(vec![tool_use_streamed(
+            "t1",
+            "write",
+            input.clone(),
+            8,
+            Duration::ZERO,
+        )
+        .stop_reason("max_tokens")
+        .into()]))
+        .await;
+        let raw = raw(fake.base_url()).await;
+        let events = events_of(&raw.body);
+        let sent: String = events
+            .iter()
+            .filter_map(|(_, d)| d["delta"]["partial_json"].as_str())
+            .collect();
+        let whole = input.to_string();
+        assert!(
+            whole.starts_with(&sent) && sent.len() < whole.len(),
+            "{sent}"
+        );
+        assert!(serde_json::from_str::<Value>(&sent).is_err(), "{sent}");
+        let delta = events
+            .iter()
+            .find(|(e, _)| e == "message_delta")
+            .expect("message_delta");
+        assert_eq!(delta.1["delta"]["stop_reason"], "max_tokens");
+        assert_eq!(names(&events).last().copied(), Some("message_stop"));
+        for reason in ["refusal", "pause_turn"] {
+            let frames = text("t").stop_reason(reason).frames();
+            let delta = frames
+                .iter()
+                .find(|f| f.event == "message_delta")
+                .expect("message_delta");
+            assert_eq!(delta.data["delta"]["stop_reason"], reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_split_writes_cut_a_character_across_two_writes() {
+        let message = text("h\u{e9}llo");
+        let whole: Vec<u8> = message
+            .frames()
+            .iter()
+            .flat_map(|f| frame_bytes(f).into_bytes())
+            .collect();
+        let at = whole
+            .windows(2)
+            .position(|w| w == "\u{e9}".as_bytes())
+            .expect("the two-byte character")
+            + 1;
+        assert!(std::str::from_utf8(&whole[..at]).is_err());
+        let fake = FakeAnthropic::start(Script::queue(vec![split_writes(message, vec![at])])).await;
+        let raw = raw(fake.base_url()).await;
+        assert_eq!(raw.body, whole);
+        assert!(raw.took >= SPLIT_PAUSE, "{:?}", raw.took);
+        assert_eq!(
+            names(&events_of(&raw.body)).last().copied(),
+            Some("message_stop")
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_raw_bytes_are_sent_as_given_even_when_not_utf8() {
+        let bytes = b"event: content_block_delta\ndata: \xff\xfe\n\n".to_vec();
+        let fake = FakeAnthropic::start(Script::queue(vec![raw_bytes(bytes.clone())])).await;
+        let raw = raw(fake.base_url()).await;
+        assert!(
+            raw.head.contains("content-type: text/event-stream"),
+            "{}",
+            raw.head
+        );
+        assert_eq!(raw.body, bytes);
+        assert!(std::str::from_utf8(&raw.body).is_err());
+    }
+
+    #[tokio::test]
+    async fn fake_pings_fall_between_events() {
+        let fake = FakeAnthropic::start(Script::queue(vec![text("p").with_pings().into()])).await;
+        let raw = raw(fake.base_url()).await;
+        let events = events_of(&raw.body);
+        let all = names(&events);
+        let real: Vec<&str> = all.iter().copied().filter(|e| *e != "ping").collect();
+        assert_eq!(
+            real,
+            names(&events_of(&{
+                text("p")
+                    .frames()
+                    .iter()
+                    .flat_map(|f| frame_bytes(f).into_bytes())
+                    .collect::<Vec<u8>>()
+            }))
+        );
+        for (i, name) in all.iter().enumerate() {
+            assert_eq!(*name == "ping", i % 2 == 1, "{all:?}");
+        }
+        assert_eq!(all.len(), real.len() * 2 - 1);
+        assert_eq!(events[1].1, json!({"type": "ping"}));
     }
 }
