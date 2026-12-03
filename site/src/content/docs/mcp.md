@@ -78,6 +78,10 @@ connect is refused with the variable named; a `401` is refused the same way
 (no silent retry). A literal `Authorization` header in `headers` is a config
 error pointing you at `bearer_token_env`. Command helpers (`op read …`) are
 not yet a token source.
+If a server's error quotes back the token or a value from `headers` that is
+8 or more characters long, hotl shows `[redacted]` in its place. Every
+header, the token included, is also sent on the `DELETE` that ends the
+session when hotl is done with the server.
 
 **The first-use screen shows where tool calls go.** For a URL server the
 approval text reads `hotl will send tool calls to https://api.githubcopilot.com

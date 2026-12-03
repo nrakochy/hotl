@@ -96,18 +96,6 @@ fn env_value_is_secret(name: &str) -> bool {
         .any(|s| upper.contains(s))
 }
 
-/// `scheme://host[:port]` of a URL, for the screen sentence.
-fn origin(url: &str) -> &str {
-    let Some(scheme_end) = url.find("://") else {
-        return url;
-    };
-    let rest = &url[scheme_end + 3..];
-    match rest.find(['/', '?', '#']) {
-        Some(i) => &url[..scheme_end + 3 + i],
-        None => url,
-    }
-}
-
 impl Fingerprint {
     /// Reads the binary **once**. Callers must not re-derive the parts.
     pub fn of(cfg: &ServerConfig) -> Self {
@@ -313,7 +301,11 @@ impl fmt::Display for Fingerprint {
                 bearer_env,
                 ..
             } => {
-                write!(f, "hotl will send tool calls to {}", origin(url))?;
+                write!(
+                    f,
+                    "hotl will send tool calls to {}",
+                    crate::http::origin(url)
+                )?;
                 match bearer_env {
                     Some(var) => write!(f, " with a token from ${var}.")?,
                     None => write!(f, " with no token.")?,

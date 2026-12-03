@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- A value from a remote MCP server's `headers` that is 8 or more characters
+  long is now shown as `[redacted]` when the server quotes it back in an
+  error, as the token already was. The `DELETE` that ends the session now
+  carries the configured headers and the MCP version, so a server that
+  checks them frees the session.
 - A byte that is not valid text in a remote MCP server's event stream no
   longer makes hotl drop the start of the next event, and a large event
   that arrives in many small pieces is read once instead of once per

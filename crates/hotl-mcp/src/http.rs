@@ -24,6 +24,7 @@ use crate::config::{ServerConfig, Transport};
 const CONNECT_TIMEOUT_SECS: u64 = 30;
 const DELETE_TIMEOUT_SECS: u64 = 5;
 const NOTICE_LIMIT: Duration = Duration::from_secs(30);
+const HEADER_SCRUB_MIN: usize = 8;
 /// How much of a failing reply's body an error may quote.
 const BODY_EXCERPT_BYTES: usize = 256;
 const ERROR_BODY_MAX: usize = 4 * 1024;
@@ -129,14 +130,18 @@ impl Adapter {
     /// the client's own writes keep succeeding and `last_error` stays ours.
     fn die(&self, msg: String) {
         if let Some(c) = self.client.upgrade() {
-            c.die(scrub(&msg, self.token.as_ref()));
+            c.die(self.scrub(&msg));
         }
     }
 
     fn lose_session(&self, msg: String) {
         if let Some(c) = self.client.upgrade() {
-            c.lose_session(scrub(&msg, self.token.as_ref()));
+            c.lose_session(self.scrub(&msg));
         }
+    }
+
+    fn scrub(&self, msg: &str) -> String {
+        scrub(msg, self.token.as_ref(), &self.headers)
     }
 
     async fn write_line(&self, line: &str) {
@@ -150,7 +155,7 @@ impl Adapter {
         let line = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
-            "error": {"code": -32000, "message": scrub(&msg, self.token.as_ref())},
+            "error": {"code": -32000, "message": self.scrub(&msg)},
         });
         self.write_line(&line.to_string()).await;
     }
@@ -409,11 +414,17 @@ fn too_large(name: &str) -> String {
 
 /// Any accidental echo of the token (a server quoting the header back) is
 /// struck from a message before it can be shown.
-fn scrub(msg: &str, token: Option<&Secret>) -> String {
-    match token {
+fn scrub(msg: &str, token: Option<&Secret>, headers: &[(String, String)]) -> String {
+    let mut out = match token {
         Some(t) if !t.expose().is_empty() => msg.replace(t.expose(), "[redacted]"),
         _ => msg.to_string(),
+    };
+    for (_, value) in headers {
+        if value.len() >= HEADER_SCRUB_MIN {
+            out = out.replace(value.as_str(), "[redacted]");
+        }
     }
+    out
 }
 
 /// The host of a URL, without port or brackets — what the egress policy is
@@ -429,7 +440,7 @@ pub fn url_host(url: &str) -> &str {
 }
 
 /// `scheme://host[:port]` of a URL.
-fn origin(url: &str) -> &str {
+pub(crate) fn origin(url: &str) -> &str {
     let Some(scheme_end) = url.find("://") else {
         return url;
     };
@@ -560,9 +571,16 @@ async fn outgoing_loop(adapter: Arc<Adapter>, read: tokio::io::ReadHalf<tokio::i
         let mut req = adapter
             .http
             .delete(&adapter.url)
-            .header("Mcp-Session-Id", sid);
+            .header("Mcp-Session-Id", sid)
+            .header(
+                "MCP-Protocol-Version",
+                Adapter::lock(&adapter.protocol_version).clone(),
+            );
         if let Some(t) = &adapter.token {
             req = req.header("Authorization", format!("Bearer {}", t.expose()));
+        }
+        for (k, v) in &adapter.headers {
+            req = req.header(k, v);
         }
         let _ = tokio::time::timeout(Duration::from_secs(DELETE_TIMEOUT_SECS), req.send()).await;
     }
@@ -1375,6 +1393,65 @@ mod tests {
             live_posts.load(Ordering::SeqCst) == 0
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_header_value_echoed_by_the_server_is_removed() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("notifications/initialized") => Resp::accepted(),
+                _ => Resp::plain(
+                    500,
+                    &format!(
+                        "bad key {} for team {}",
+                        req.header("x-api-key").unwrap_or(""),
+                        req.header("x-team").unwrap_or("")
+                    ),
+                ),
+            }
+        });
+        let f = fake(handler).await;
+        let cfg = ServerConfig {
+            headers: vec![
+                ("X-Api-Key".into(), "key-PLANTED-4242".into()),
+                ("X-Team".into(), "core".into()),
+            ],
+            ..cfg(&f.url)
+        };
+        let client = connect_http(&cfg, None).unwrap();
+        client.initialize().await.unwrap();
+        let err = client.list_tools().await.unwrap_err();
+        assert!(err.contains("500"), "{err}");
+        assert!(!err.contains("key-PLANTED-4242"), "{err}");
+        assert!(err.contains("bad key [redacted] for team core"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_closing_delete_carries_the_configured_headers() {
+        let f = fake(standard_handler()).await;
+        let cfg = ServerConfig {
+            headers: vec![("X-Team".into(), "core".into())],
+            ..cfg(&f.url)
+        };
+        let client = connect_http(&cfg, Some(Secret::new("tok-1".into()))).unwrap();
+        client.initialize().await.unwrap();
+        drop(client);
+        wait_for("a DELETE", || {
+            f.requests().iter().any(|r| r.method == "DELETE")
+        })
+        .await;
+        let del = f
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "DELETE")
+            .expect("a DELETE");
+        assert_eq!(del.header("x-team"), Some("core"));
+        assert_eq!(del.header("authorization"), Some("Bearer tok-1"));
+        assert_eq!(del.header("mcp-protocol-version"), Some("2025-11-25"));
+        assert_eq!(del.header("mcp-session-id"), Some("sess-1"));
     }
 
     #[test]
