@@ -44,6 +44,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub mod console;
 pub mod entropy;
 pub mod filelock;
+pub mod git;
 pub mod ipc;
 pub mod openat;
 pub mod paths;
