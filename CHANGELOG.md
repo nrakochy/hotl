@@ -300,6 +300,11 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- A repository cloned over SSH and the same one cloned over HTTPS are now
+  one project, so they share project memory and the plan file. The origin
+  URL is read as `host/path` before it names the project. A `MEMORY.md`
+  kept under the name an older hotl gave the project is moved to the new
+  name the first time a session starts there.
 - A new session log's folder is now saved to disk right after the log is
   created, so a power cut cannot lose a session whose first lines were
   already reported as saved.

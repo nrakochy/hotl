@@ -791,7 +791,7 @@ Two files load into every session's starting context, each under its own
 | File | Who writes it |
 |---|---|
 | `~/.config/hotl/memory/MEMORY.md` | You, by hand. Per user. |
-| `<xdg-data>/hotl/memory/<project-id>/MEMORY.md` | `/remember`, after your yes. Per project — the same id the plan artifact uses, so two worktrees of one repo share it. Hand-editable. |
+| `<xdg-data>/hotl/memory/<project-id>/MEMORY.md` | `/remember`, after your yes. Per project — the same id the plan artifact uses, so two worktrees of one repo share it. A memory file kept under the id an older hotl gave the project is moved to the new id the first time a session starts there, unless the new id already has one. Hand-editable. |
 
 ```toml
 [memory]
@@ -824,7 +824,7 @@ and the dial; `hotl doctor` reports the same.
 
 ### Plan artifact (`[plan]`)
 
-The `todo_write` checklist is a durable per-project plan. Every write renders `<xdg-data>/hotl/plans/<project-id>/current.json` (machine) and `current.md` (human), temp-then-rename, alongside the decisions the model recorded. The project id is the `origin` remote's URL when there is one, else the canonical working directory — so two worktrees of the same repo share one plan, and two unrelated checkouts do not.
+The `todo_write` checklist is a durable per-project plan. Every write renders `<xdg-data>/hotl/plans/<project-id>/current.json` (machine) and `current.md` (human), temp-then-rename, alongside the decisions the model recorded. The project id is the `origin` remote's URL when there is one, else the canonical working directory — so two worktrees of the same repo share one plan, and two unrelated checkouts do not. The URL is read as `host/path` first: the `https://` or `ssh://` part, any user name, any port, a trailing `/` and a trailing `.git` are dropped and the host is lower-cased, so `git@github.com:o/r.git` and `https://github.com/o/r` are one project. A remote that is a plain folder path is used as it is.
 
 A fresh session in a project whose plan still has open steps gets one reminder naming the file. A resumed session does not: it already carries the list.
 

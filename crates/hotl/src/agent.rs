@@ -1801,7 +1801,7 @@ async fn scaffold(
         max_agents: wf_max_agents,
     };
     let workflow_gate = Arc::new(tokio::sync::Semaphore::new(wf_concurrency));
-    let project = hotl_store::project::id(&cwd);
+    let project = project_id_for(&cwd);
     let plan_files = plan_files_at(&project, cfg.plan.repo_dir.as_deref(), &cwd);
     // The memory dial (0069): on the session config, read once here.
     let (memory_files, memory_warning) = memory_files_for(&cfg, project);
@@ -2207,6 +2207,26 @@ fn memory_files_for(
     (memory_files_at(project, mode), warning)
 }
 
+fn project_id_for(root: &std::path::Path) -> String {
+    let ids = hotl_store::project::ids(root);
+    if let Some(old) = &ids.previous {
+        move_old_memory(&data_dir().join("memory"), old, &ids.current);
+    }
+    ids.current
+}
+
+fn move_old_memory(memory: &std::path::Path, old: &str, new: &str) {
+    let file = hotl_context::memory::MEMORY_FILE;
+    let (old_dir, new_dir) = (memory.join(old), memory.join(new));
+    if new_dir.join(file).exists() || !old_dir.join(file).is_file() {
+        return;
+    }
+    let _ = std::fs::remove_dir(&new_dir);
+    if std::fs::rename(&old_dir, &new_dir).is_err() {
+        let _ = std::fs::rename(old_dir.join(file), new_dir.join(file));
+    }
+}
+
 fn memory_files_at(
     project: String,
     mode: hotl_engine::MemoryMode,
@@ -2230,7 +2250,7 @@ fn files_for_root(
     if plan.is_none() && memory.is_none() {
         return (None, None);
     }
-    let project = hotl_store::project::id(root);
+    let project = project_id_for(root);
     (
         plan.and_then(|_| plan_files_at(&project, plan_repo_dir, root)),
         memory.and_then(|m| memory_files_at(project.clone(), m.mode)),
@@ -10277,6 +10297,48 @@ mod tests {
             "{path} is not under {}",
             under_root.display()
         );
+    }
+
+    #[test]
+    fn memory_under_the_old_id_is_moved_to_the_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let memory = root.path();
+        let file = hotl_context::memory::MEMORY_FILE;
+        std::fs::create_dir_all(memory.join("old1")).unwrap();
+        std::fs::write(memory.join("old1").join(file), "kept note\n").unwrap();
+        move_old_memory(memory, "old1", "new1");
+        assert_eq!(
+            std::fs::read_to_string(memory.join("new1").join(file)).unwrap(),
+            "kept note\n"
+        );
+        assert!(!memory.join("old1").exists());
+        move_old_memory(memory, "old1", "new1");
+        assert!(memory.join("new1").join(file).is_file());
+
+        std::fs::create_dir_all(memory.join("old2")).unwrap();
+        std::fs::write(memory.join("old2").join(file), "old\n").unwrap();
+        std::fs::create_dir_all(memory.join("new2")).unwrap();
+        std::fs::write(memory.join("new2").join(file), "new\n").unwrap();
+        move_old_memory(memory, "old2", "new2");
+        assert_eq!(
+            std::fs::read_to_string(memory.join("new2").join(file)).unwrap(),
+            "new\n"
+        );
+        assert!(memory.join("old2").join(file).is_file());
+
+        std::fs::create_dir_all(memory.join("old3")).unwrap();
+        std::fs::write(memory.join("old3").join(file), "moved\n").unwrap();
+        std::fs::create_dir_all(memory.join("new3")).unwrap();
+        std::fs::write(memory.join("new3").join("other"), "x").unwrap();
+        move_old_memory(memory, "old3", "new3");
+        assert_eq!(
+            std::fs::read_to_string(memory.join("new3").join(file)).unwrap(),
+            "moved\n"
+        );
+        assert!(!memory.join("old3").join(file).exists());
+
+        move_old_memory(memory, "absent", "new4");
+        assert!(!memory.join("new4").exists());
     }
 
     #[test]

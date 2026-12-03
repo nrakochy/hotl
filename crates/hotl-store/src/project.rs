@@ -15,13 +15,69 @@ const GIT_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Stable hex id for the project rooted at `cwd`.
 pub fn id(cwd: &Path) -> String {
-    let key = origin_url(cwd).unwrap_or_else(|| {
-        dunce::canonicalize(cwd)
-            .unwrap_or_else(|_| cwd.to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    });
+    ids(cwd).current
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ids {
+    pub current: String,
+    pub previous: Option<String>,
+}
+
+pub fn ids(cwd: &Path) -> Ids {
+    match origin_url(cwd) {
+        Some(url) => {
+            let key = origin_key(&url);
+            Ids {
+                current: hex_id(&key),
+                previous: (key != url).then(|| hex_id(&url)),
+            }
+        }
+        None => {
+            let path = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            Ids {
+                current: hex_id(&path.to_string_lossy()),
+                previous: None,
+            }
+        }
+    }
+}
+
+fn hex_id(key: &str) -> String {
     format!("{:016x}", fnv1a64(key.as_bytes()))
+}
+
+fn origin_key(url: &str) -> String {
+    let with_scheme = url.split_once("://").filter(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    let (authority, path) = match with_scheme {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return url.to_string(),
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        None => match url.split_once(':') {
+            Some((host, path)) if host.len() > 1 && !host.contains('/') && !host.contains('\\') => {
+                (host, path)
+            }
+            _ => return url.to_string(),
+        },
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host.rsplit_once(':') {
+        Some((h, port)) if with_scheme.is_some() && port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    if host.is_empty() {
+        return url.to_string();
+    }
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    format!("{}/{path}", host.to_ascii_lowercase())
 }
 
 /// `git remote get-url origin`, trimmed. `None` on any failure — not a repo,
@@ -69,6 +125,9 @@ mod tests {
             .current_dir(dir)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.join(".no-global-config"))
             .output()
             .expect("git");
         assert!(out.status.success(), "git {args:?} failed");
@@ -99,5 +158,61 @@ mod tests {
         }
         assert_eq!(id(one.path()), id(two.path()));
         assert_ne!(id(one.path()), a, "the remote id is not the cwd id");
+    }
+
+    #[test]
+    fn ssh_and_https_urls_of_one_repository_share_an_id() {
+        let urls = [
+            "git@github.com:o/r.git",
+            "https://github.com/o/r",
+            "https://github.com/o/r/",
+            "https://user@GitHub.com:443/o/r.git",
+            "ssh://git@github.com:22/o/r.git",
+            "github.com:o/r",
+        ];
+        for url in urls {
+            assert_eq!(origin_key(url), "github.com/o/r", "{url}");
+        }
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        git(a.path(), &["init", "-q"]);
+        git(
+            a.path(),
+            &["remote", "add", "origin", "git@host.invalid:o/r.git"],
+        );
+        git(b.path(), &["init", "-q"]);
+        git(
+            b.path(),
+            &["remote", "add", "origin", "https://host.invalid/o/r"],
+        );
+        let (ia, ib) = (ids(a.path()), ids(b.path()));
+        assert_eq!(ia.current, ib.current);
+        assert_eq!(ia.current, id(a.path()));
+        assert!(ia.previous.is_some());
+        assert!(ib.previous.is_some());
+        assert_ne!(ia.previous, ib.previous);
+        assert_ne!(ia.previous.as_deref(), Some(ia.current.as_str()));
+    }
+
+    #[test]
+    fn a_path_only_project_keeps_its_id() {
+        let plain = tempfile::tempdir().expect("tempdir");
+        let canon = dunce::canonicalize(plain.path()).expect("canonical");
+        let before = format!("{:016x}", fnv1a64(canon.to_string_lossy().as_bytes()));
+        let got = ids(plain.path());
+        assert_eq!(got.current, before);
+        assert_eq!(got.previous, None);
+        for url in [
+            "/srv/git/r.git",
+            "./r",
+            "file:///srv/git/r.git",
+            r"C:\repos\r.git",
+        ] {
+            assert_eq!(origin_key(url), url, "{url}");
+        }
+        let local = tempfile::tempdir().expect("tempdir");
+        git(local.path(), &["init", "-q"]);
+        git(local.path(), &["remote", "add", "origin", "/srv/git/r.git"]);
+        assert_eq!(ids(local.path()).previous, None);
     }
 }
