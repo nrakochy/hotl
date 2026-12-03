@@ -378,7 +378,10 @@ semver promise of their own.
   now expires after `[behavior] ask_expiry_secs` like an ask, and is left
   unanswered the way a headless run leaves it; the notice reads
   `<n> parked item(s) expired after <s> s with no human: asks were denied,
-  questions were left unanswered`. When the start of an id matches more
+  questions were left unanswered`. This includes a workflow's
+  `human_input` step in a background session: it now ends with no answer
+  after `ask_expiry_secs` (one hour by default) even when its own
+  `timeout_secs` is longer. When the start of an id matches more
   than one live session, `hotl attach` and `hotl approve` list the matches
   and exit 2 instead of picking the first. Attach's compacted and todo
   lines now read as headless ones do.
