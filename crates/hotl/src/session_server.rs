@@ -20,7 +20,7 @@ use std::task::{Context, Poll};
 
 use hotl_engine::SessionHandle;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, BufReader};
+use tokio::io::AsyncWrite;
 
 use crate::acp::{ClientCaps, Connection, Hosted, HostedOpen, RunSignal};
 use crate::acp_ext::codes;
@@ -34,7 +34,9 @@ type Stream = <hotl_platform::ActiveIpc as hotl_platform::Ipc>::Stream;
 type Listener = <hotl_platform::ActiveIpc as hotl_platform::Ipc>::Listener;
 type ReadHalf = tokio::io::ReadHalf<Stream>;
 type WriteHalf = tokio::io::WriteHalf<Stream>;
-type Lines = tokio::io::Lines<BufReader<ReadHalf>>;
+type Lines = hotl_rpc::LineReader<ReadHalf>;
+
+const FIRST_LINE_MAX: usize = 64 * 1024;
 
 pub const META_SOCKET_TOKEN: &str = crate::acp_ext::META_SOCKET_TOKEN;
 
@@ -134,14 +136,14 @@ async fn authenticate(stream: Stream, token: &str) -> Option<(Lines, WriteHalf, 
         return None;
     }
     let (read, write) = tokio::io::split(stream);
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = hotl_rpc::LineReader::new(read, FIRST_LINE_MAX);
     // Bound the handshake so a silent connect cannot stall the accept loop.
-    let line =
-        match tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line()).await {
-            Ok(Ok(Some(line))) => line,
-            _ => return None,
-        };
-    let msg = serde_json::from_str::<Value>(&line).ok()?;
+    let line = match tokio::time::timeout(std::time::Duration::from_secs(5), lines.next()).await {
+        Ok(Ok(hotl_rpc::Line::Message(line))) => line,
+        _ => return None,
+    };
+    let msg = serde_json::from_slice::<Value>(&line).ok()?;
+    lines.set_max(hotl_rpc::SERVER_LINE_MAX);
     initialize_carries(&msg, token).then_some((lines, write, msg))
 }
 
@@ -522,12 +524,14 @@ async fn accept_loop(
                 reader = Some(new_reader);
                 connection.on_message(&init).await;
             }
-            // Lines::next_line is cancel-safe: a frame half-read when the
-            // accept arm wins stays buffered.
             line = next_line(&mut reader), if reader.is_some() => {
-                let action = match line {
-                    Some(line) => on_line(&line, &mut connection).await,
-                    None => ClientAction::Detach,
+                let action = match crate::acp::incoming(line) {
+                    crate::acp::Incoming::Message(msg) => on_line(msg, &mut connection).await,
+                    crate::acp::Incoming::Refused(reply) => {
+                        crate::acp::send(connection.writer(), &reply).await;
+                        ClientAction::Continue
+                    }
+                    crate::acp::Incoming::End => ClientAction::Detach,
                 };
                 match action {
                     ClientAction::Continue => {}
@@ -547,18 +551,15 @@ async fn accept_loop(
     }
 }
 
-async fn next_line(reader: &mut Option<Lines>) -> Option<String> {
+async fn next_line(reader: &mut Option<Lines>) -> std::io::Result<hotl_rpc::Line> {
     match reader {
-        Some(lines) => lines.next_line().await.ok().flatten(),
+        Some(lines) => lines.next().await,
         // Unreachable behind the select guard; never resolve regardless.
         None => std::future::pending().await,
     }
 }
 
-async fn on_line(line: &str, connection: &mut Connection) -> ClientAction {
-    let Ok(msg) = serde_json::from_str::<Value>(line) else {
-        return ClientAction::Continue;
-    };
+async fn on_line(msg: Value, connection: &mut Connection) -> ClientAction {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     let writer = connection.writer().clone();
     let session_id = connection.session_id().unwrap_or_default().to_string();
@@ -631,7 +632,7 @@ mod tests {
     use hotl_provider::ScriptedProvider;
     use hotl_store::{Masker, SessionLog};
     use hotl_tools::{rules::Rules, Registry};
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn endpoint_id(tag: &str) -> String {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -937,6 +938,46 @@ mod tests {
             quiet.is_err(),
             "nothing rendered while detached reaches the next client: {quiet:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_bad_byte_from_the_attached_client_does_not_detach_it() {
+        let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        client.write.write_all(b"\xff\n").await.unwrap();
+        client.write.flush().await.unwrap();
+        let refused = client.next().await.expect("the client is still attached");
+        assert_eq!(
+            refused,
+            json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error: the line is not valid JSON"}})
+        );
+        let asked = client.request("session/new", json!({})).await;
+        let reply = client.reply_to(asked).await;
+        assert_eq!(
+            reply["error"]["code"],
+            json!(codes::INVALID_PARAMS),
+            "{reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_endless_first_line_from_an_unknown_peer_is_dropped() {
+        let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
+        let mut peer = Client::connect(&id).await;
+        peer.write
+            .write_all(&vec![b'x'; 1024 * 1024])
+            .await
+            .unwrap();
+        peer.write.flush().await.unwrap();
+        let closed =
+            tokio::time::timeout(std::time::Duration::from_secs(15), peer.lines.next_line())
+                .await
+                .expect("the peer is dropped in time");
+        assert!(matches!(closed, Ok(None) | Err(_)), "{closed:?}");
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        let asked = client.request("session/new", json!({})).await;
+        let reply = client.reply_to(asked).await;
+        assert!(reply.get("error").is_some(), "{reply}");
     }
 
     #[tokio::test]

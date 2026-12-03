@@ -40,6 +40,10 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
         }
     }
 
+    pub fn set_max(&mut self, max: usize) {
+        self.max = max;
+    }
+
     pub async fn next(&mut self) -> std::io::Result<Line> {
         loop {
             let buf = self.inner.fill_buf().await?;
@@ -283,5 +287,19 @@ mod tests {
             }
         }
         assert_eq!(lines, vec![None, Some(b"next".to_vec()), None]);
+    }
+
+    #[tokio::test]
+    async fn a_raised_limit_applies_to_the_lines_after_it() {
+        let mut input = b"first\n".to_vec();
+        input.extend(std::iter::repeat_n(b'x', 100));
+        input.push(b'\n');
+        let mut reader = LineReader::new(&input[..], 16);
+        assert_eq!(
+            reader.next().await.unwrap(),
+            Line::Message(b"first".to_vec())
+        );
+        reader.set_max(1000);
+        assert_eq!(reader.next().await.unwrap(), Line::Message(vec![b'x'; 100]));
     }
 }

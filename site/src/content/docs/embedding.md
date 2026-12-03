@@ -68,6 +68,13 @@ session fails to start for another reason, the reason is in the log file
 **`hotl serve`.** This is the process `hotl bg` starts. Run it yourself when
 your program wants to own the process and choose its run id.
 
+Both answer a line they cannot read with a JSON-RPC error whose `id` is `null`
+(`-32700` for a line that is not JSON, `-32600` for a batch, for a value that
+is not an object, or for a line over 64 MiB) and then read the next line. A
+connected program stays connected. On a socket, the first line must be the
+`initialize` with the session token and at most 64 KiB; anything else closes
+the connection with no answer.
+
 | Flag | What it does |
 |---|---|
 | `--id <id>` | The run id. Without it, hotl uses `bg-` and its own process number. Pick an id no running session uses. If one does, hotl exits with code 1 and says ``session `<id>` is already running``. It checks this first, so nothing is opened or written. |

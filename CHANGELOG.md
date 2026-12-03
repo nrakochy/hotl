@@ -411,6 +411,9 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- `hotl acp` and `hotl serve` no longer stop reading at one byte that is not
+  UTF-8. Before this, `hotl acp` quietly exited with code 0 and a program
+  attached to `hotl serve` was detached. A line hotl cannot read is now
   answered with a JSON-RPC error with `"id": null` (`-32700` for a line that
   is not JSON, `-32600` for a batch, for a value that is not an object, or
   for a line over 64 MiB), and the next line is read as usual.
