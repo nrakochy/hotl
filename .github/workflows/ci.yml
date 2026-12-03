@@ -221,6 +221,37 @@ jobs:
           $env:HOTL_SHELL = ''
           cargo test -p hotl-tools --locked shell_
 
+  harness-macos:
+    name: harness-macos
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: harness-macos
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Install ripgrep and tmux
+        run: |
+          brew install ripgrep tmux
+          rg --version
+          tmux -V
+      - name: Install cargo-nextest
+        run: |
+          curl -LsSf https://get.nexte.st/0.9.143/mac | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Test (harness crates + binary)
+        env:
+          HOTL_TMUX_SMOKE: required
+          HOTL_SANDBOX_TESTS: required
+        run: cargo nextest run ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
+
   # MSRV floor gate.
   # This matters beyond tidiness: if MSRV climbs past what a nixpkgs stable
   # release ships, hotl gets dropped from that channel.
