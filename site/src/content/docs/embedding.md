@@ -264,7 +264,7 @@ Models measure text in tokens, roughly three-quarters of a word.
 | `usage.input_tokens`, `usage.output_tokens` | Tokens sent and received. |
 | `usage.cache_read_input_tokens`, `usage.cache_creation_input_tokens` | Tokens read from and written to the provider's prompt cache. The cache stores text the model saw recently, and reading from it costs less. |
 | `usage.hit_ratio` | The share of input tokens read from the cache. Left out when the cache was not used. |
-| `usage.cost_usd` | The cost in US dollars. Left out when hotl has no price for the model. |
+| `usage.cost_usd` | The cost in US dollars, from the catalog or your `[[provider.prices]]` entry. Left out when hotl has no price for the model. |
 
 The cost is priced at the session's main model. If the task fell back to
 another model part way through, the figure does not reflect that model's

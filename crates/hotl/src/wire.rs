@@ -720,11 +720,11 @@ impl UsageFrame {
     /// events) at a different rate — this is accepted imprecision, not a bug:
     /// the alternative (pricing per-sample) would need usage attribution this
     /// wire shape doesn't carry.
-    pub fn of(model: &str, usage: &TokenUsage) -> UsageFrame {
+    pub fn of(prices: &catalog::PriceBook, model: &str, usage: &TokenUsage) -> UsageFrame {
         UsageFrame {
             usage: *usage,
             hit_ratio: usage.hit_ratio(),
-            cost_usd: catalog::cost_usd(model, usage),
+            cost_usd: prices.cost_usd(model, usage),
         }
     }
 }
@@ -739,7 +739,7 @@ impl UsageFrame {
 ///
 /// `model` is the session's primary model, needed only for the `TurnDone`
 /// arm's `cost_usd` — see `UsageFrame::of`.
-pub fn json_frame(event: &EngineEvent, model: &str) -> Value {
+pub fn json_frame(event: &EngineEvent, model: &str, prices: &catalog::PriceBook) -> Value {
     let frame = Frame::stream(event).unwrap_or_else(|| match event {
         EngineEvent::TurnDone {
             outcome,
@@ -747,7 +747,7 @@ pub fn json_frame(event: &EngineEvent, model: &str) -> Value {
             mispredictions,
         } => Frame::TurnDone {
             outcome: OutcomeFrame::of(outcome),
-            usage: UsageFrame::of(model, usage),
+            usage: UsageFrame::of(prices, model, usage),
             // Omitted at zero rather than written as `0`/`null`.
             mispredictions: (*mispredictions > 0).then_some(*mispredictions),
         },

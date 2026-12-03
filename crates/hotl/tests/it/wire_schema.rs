@@ -188,7 +188,7 @@ fn every_pinned_frame_validates_against_the_published_schema() {
     ];
     for e in &events {
         for model in ["test-model", "claude-opus-5"] {
-            let frame = wire::json_frame(e, model);
+            let frame = wire::json_frame(e, model, &hotl_provider::catalog::PriceBook::default());
             assert!(
                 v.is_valid(&frame),
                 "{frame} does not validate: {:?}",
@@ -267,7 +267,7 @@ fn every_hotl_meta_payload_validates_against_the_published_schema() {
         serde_json::to_value(acp::initialize_response(&server_info(), caps)).unwrap(),
         json!({"stopReason": "end_turn", "_meta": {acp::META_TURN: acp::TurnMeta {
             outcome: wire::OutcomeFrame::of(&Outcome::Done { text: "x".into() }),
-            usage: wire::UsageFrame::of("claude-opus-5", &TokenUsage { input_tokens: 3, ..Default::default() }),
+            usage: wire::UsageFrame::of(&hotl_provider::catalog::PriceBook::default(), "claude-opus-5", &TokenUsage { input_tokens: 3, ..Default::default() }),
             mispredictions: Some(1),
         }, acp::META_OUTPUT: {"n": 3}}}),
         json!({"prompt": [], "_meta": {acp::META_OUTPUT_SCHEMA: {"type": "object"}}}),

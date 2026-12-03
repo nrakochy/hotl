@@ -875,7 +875,9 @@ semver promise of their own.
   missing cache price is charged at the input price. A `/model` switch or a
   sub-agent on a model with no price says so once per model, as
   ``hotl has no price for `<model>`; what it spends is not counted towards max_cost_usd``,
-  and the JSON stream carries it as a new `unpriced_model` frame.
+  and the JSON stream carries it as a new `unpriced_model` frame. The
+  `usage.cost_usd` on `turn_done` (JSON stream and ACP) uses the same prices;
+  `hotl stats` still uses the catalog only.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:
@@ -980,8 +982,9 @@ hotl does.
   `retry::HEADER_TIMEOUT_RESENDS` and `retry::gave_up(err, tries)`.
 - New: `hotl_provider::catalog::PriceBook` and `catalog::Prices`. A price
   book looks a model up in the user's own prices first and the built-in
-  table second. `hotl_engine::EngineConfig` has a new `prices` field, and
-  `EngineEvent::UnpricedModel` is new.
+  table second. `hotl_engine::EngineConfig` has a new `prices` field,
+  `SessionHandle::prices()` returns it, and `EngineEvent::UnpricedModel` is
+  new.
 - `hotl_provider::ScriptedProvider`, the fake provider that plays back
   scripted replies in tests, is no longer in the default `hotl-provider`
   library. Turn on the new `testing` feature

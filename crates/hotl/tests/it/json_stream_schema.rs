@@ -198,7 +198,11 @@ fn every_frame_is_tagged_and_versioned() {
         },
     ];
     for e in events {
-        let f = wire::json_frame(&e, "test-model");
+        let f = wire::json_frame(
+            &e,
+            "test-model",
+            &hotl_provider::catalog::PriceBook::default(),
+        );
         assert!(f["type"].is_string(), "untagged frame: {f}");
         assert_eq!(f["schema_version"], json!(wire::JSON_STREAM_SCHEMA_VERSION));
         // No frame value may be a Rust Debug rendering.
@@ -224,6 +228,7 @@ fn plan_presented_carries_the_summary_nodes_and_path() {
             path: Some("/tmp/plans/x/current.md".into()),
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert_eq!(f["type"], "plan_presented");
     assert_eq!(f["summary"], "swap the parser");
@@ -244,6 +249,7 @@ fn turn_done_carries_a_structured_outcome() {
             mispredictions: 0,
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert_eq!(f["type"], "turn_done");
     assert_eq!(f["outcome"]["kind"], "doom_loop");
@@ -888,7 +894,11 @@ fn cache_warm_frames_are_streamable_and_versioned() {
     assert_eq!(u["usage"]["cache_read_input_tokens"], json!(120_000));
     assert_eq!(u["usage"]["output_tokens"], json!(1));
     assert_eq!(u["cost_usd"], json!(0.06));
-    let f = wire::json_frame(&ev, "test-model");
+    let f = wire::json_frame(
+        &ev,
+        "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
+    );
     assert_eq!(f["schema_version"], json!(wire::JSON_STREAM_SCHEMA_VERSION));
     // No price, no key — the additive rule `UsageFrame::of` follows.
     let unpriced = wire::update_frame(&EngineEvent::CacheWarmed {
@@ -906,6 +916,7 @@ fn thinking_deltas_carry_their_text() {
     let f = wire::json_frame(
         &EngineEvent::ThinkingDelta("reasoning".into()),
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert_eq!(f["type"], "thinking_delta");
     assert_eq!(f["text"], "reasoning");
@@ -927,6 +938,7 @@ fn turn_done_usage_carries_hit_ratio_when_cache_activity_is_present() {
             mispredictions: 0,
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert_eq!(f["usage"]["hit_ratio"], json!(0.5));
 }
@@ -943,6 +955,7 @@ fn turn_done_usage_omits_hit_ratio_without_cache_activity() {
             mispredictions: 0,
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert!(
         f["usage"].get("hit_ratio").is_none(),
@@ -962,6 +975,7 @@ fn turn_done_carries_mispredictions_only_when_there_were_any() {
             mispredictions: 1,
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert_eq!(with["mispredictions"], json!(1));
     let without = wire::json_frame(
@@ -971,6 +985,7 @@ fn turn_done_carries_mispredictions_only_when_there_were_any() {
             mispredictions: 0,
         },
         "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert!(
         without.get("mispredictions").is_none(),
@@ -997,12 +1012,47 @@ fn turn_done_usage_carries_cost_usd_for_a_catalogued_model() {
             mispredictions: 0,
         },
         "claude-opus-4-8",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     // Opus 4.8: 5.00 input + 25.00 output per million tokens.
     let cost = f["usage"]["cost_usd"]
         .as_f64()
         .expect("a catalogued model must carry cost_usd");
     assert!((cost - 30.0).abs() < 1e-9, "was {cost}");
+}
+
+#[test]
+fn turn_done_usage_prices_a_model_from_the_users_price_table() {
+    let usage = TokenUsage {
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        ..Default::default()
+    };
+    let prices = hotl_provider::catalog::PriceBook::new(vec![
+        (
+            "gateway-alias".into(),
+            hotl_provider::catalog::Prices::from_user(1.0, 2.0, None, None),
+        ),
+        (
+            "claude-opus-4-8".into(),
+            hotl_provider::catalog::Prices::from_user(1.0, 2.0, None, None),
+        ),
+    ]);
+    for model in ["gateway-alias", "claude-opus-4-8"] {
+        let f = wire::json_frame(
+            &EngineEvent::TurnDone {
+                outcome: Outcome::Done { text: "ok".into() },
+                usage,
+                mispredictions: 0,
+            },
+            model,
+            &prices,
+        );
+        let cost = f["usage"]["cost_usd"]
+            .as_f64()
+            .expect("a user price is a price");
+        assert!((cost - 3.0).abs() < 1e-9, "{model} was {cost}");
+    }
 }
 
 /// The acceptance instrument's other half: an uncatalogued model must never
@@ -1020,6 +1070,7 @@ fn turn_done_usage_omits_cost_usd_for_an_uncatalogued_model() {
             mispredictions: 0,
         },
         "totally-unheard-of-model",
+        &hotl_provider::catalog::PriceBook::default(),
     );
     assert!(
         f["usage"].get("cost_usd").is_none(),
@@ -1060,7 +1111,11 @@ fn ledger_report_frame_carries_phase_deltas() {
 fn the_schema_version_reflects_the_breaking_outcome_change() {
     // Read off a real frame rather than the constant: what a consumer pins to
     // is the stamped value, and this way the stamping itself is under test.
-    let stamped = wire::json_frame(&EngineEvent::PromptQueued, "test-model")["schema_version"]
+    let stamped = wire::json_frame(
+        &EngineEvent::PromptQueued,
+        "test-model",
+        &hotl_provider::catalog::PriceBook::default(),
+    )["schema_version"]
         .as_u64()
         .expect("every frame carries a numeric schema_version");
     assert!(

@@ -3080,6 +3080,7 @@ fn start_session(
     signal: Option<RunSignal>,
 ) -> SessionState {
     let events = std::mem::replace(&mut handle.events, mpsc::channel(1).1);
+    let prices = handle.prices();
     let handle = Arc::new(handle);
     let sid = id.clone();
     let drain_config = Arc::clone(&config);
@@ -3101,6 +3102,7 @@ fn start_session(
                 pending_prompt,
                 sid,
                 model,
+                prices,
                 drain_config,
                 link,
                 drain_caps,
@@ -3185,6 +3187,7 @@ async fn drain_events(
     pending_prompt: PendingPrompt,
     session_id: String,
     model: String,
+    prices: Arc<hotl_provider::catalog::PriceBook>,
     config: SharedConfig,
     link: EngineLink,
     shared_caps: SharedCaps,
@@ -3513,7 +3516,7 @@ async fn drain_events(
                     }
                     let turn = TurnMeta {
                         outcome: crate::wire::OutcomeFrame::of(&outcome),
-                        usage: crate::wire::UsageFrame::of(&model, &total),
+                        usage: crate::wire::UsageFrame::of(&prices, &model, &total),
                         mispredictions: misses,
                     };
                     match invalid {
@@ -3765,6 +3768,7 @@ mod drain_tests {
             queue,
             "acp-test".into(),
             "test-model".into(),
+            Arc::default(),
             config,
             EngineLink {
                 meter: hotl_engine::Meter::default(),
@@ -3806,6 +3810,7 @@ mod drain_tests {
             book,
             "acp-test".into(),
             "test-model".into(),
+            Arc::default(),
             test_config(),
             EngineLink {
                 meter: hotl_engine::Meter::default(),

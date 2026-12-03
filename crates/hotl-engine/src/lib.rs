@@ -1666,9 +1666,14 @@ pub struct SessionHandle {
     /// instead of just dropping the handle and hoping the actor gets another
     /// scheduler turn before the runtime goes away.
     actor: tokio::task::JoinHandle<()>,
+    prices: Arc<hotl_provider::catalog::PriceBook>,
 }
 
 impl SessionHandle {
+    pub fn prices(&self) -> Arc<hotl_provider::catalog::PriceBook> {
+        Arc::clone(&self.prices)
+    }
+
     /// A read-only view of the actor's published projection head
     /// (commit-protocol.md §Read invariant). Only a `watch::Receiver` is ever
     /// handed out: the `Sender` never leaves the actor, so this grants a
@@ -2193,6 +2198,7 @@ pub fn spawn_session_with_channels(
     let (head_tx, head_rx) = actor::head_channel();
     let meter = Meter::default();
     let cancels = Arc::new(CancelEpochs::default());
+    let prices = Arc::clone(&deps.config.prices);
     // The actor gets only a weak sender: strong senders are the handle and
     // any in-flight turn task, so dropping the handle lets the command
     // channel close and the actor task exit instead of leaking.
@@ -2216,6 +2222,7 @@ pub fn spawn_session_with_channels(
         notifications,
         head: head_rx,
         actor,
+        prices,
     }
 }
 

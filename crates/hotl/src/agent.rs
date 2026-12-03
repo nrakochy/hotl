@@ -5106,7 +5106,10 @@ impl Surface {
             EngineEvent::TurnStarted { .. } => return,
             other => other,
         };
-        println!("{}", crate::wire::json_frame(&event, &self.model));
+        println!(
+            "{}",
+            crate::wire::json_frame(&event, &self.model, &self.handle.prices())
+        );
     }
 }
 
