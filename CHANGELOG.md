@@ -81,6 +81,10 @@ semver promise of their own.
   waits on you with nothing running, the console no longer redraws 30 times
   a second; it draws when a key or a message arrives. A goal's clock still
   counts only while a turn runs.
+- Keys that arrive faster than the console draws, such as fast typing over a
+  slow link or a paste the terminal sends as keys, are all applied before the
+  next frame, up to 257 at a time. The console used to draw once per key, so
+  5,000 keys drew 5,000 frames; now they draw 20.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

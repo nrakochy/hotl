@@ -126,14 +126,12 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
             o = &mut open => break o,
             ev = keys.recv() => match ev {
                 Some(ev) => {
-                    let msg = if is_paste_key(&ev) {
-                        clipboard_msg(&mut state)
-                    } else {
-                        terminal_msg(ev, settings.copy_on_select)
-                    };
-                    let cmds = msg
-                        .map(|msg| hotl_tui::app::pre_open_input(&mut state, msg))
-                        .unwrap_or_default();
+                    let mut cmds = Vec::new();
+                    key_burst(ev, &mut keys, |ev| {
+                        if let Some(msg) = key_msg(&mut state, ev, settings.copy_on_select) {
+                            cmds.extend(hotl_tui::app::pre_open_input(&mut state, msg));
+                        }
+                    });
                     for cmd in cmds {
                         match cmd {
                             Cmd::PreviewTheme(name) => {
@@ -955,10 +953,13 @@ async fn run_loop(
                 .draw(|f| paint(f, &state, &palette, &mut cache, depth))?;
             read_viewports(&mut state, &cache);
         }
+        let mut first_key = None;
         let msg = tokio::select! {
             ev = keys.recv() => match ev {
-                Some(ev) if is_paste_key(&ev) => clipboard_msg(&mut state),
-                Some(ev) => terminal_msg(ev, copy_on_select), // `None` = redraw-only (resize, mouse motion)
+                Some(ev) => {
+                    first_key = Some(ev);
+                    None
+                }
                 // 0061 T27: both used to return `Ok(1)` — the screen was
                 // restored and the shell got a bare exit code with no word
                 // about why. `tui_main` drops the guard before printing, so
@@ -996,6 +997,16 @@ async fn run_loop(
                 }
             }
         };
+        if let Some(first) = first_key {
+            key_burst(first, &mut keys, |ev| {
+                if let Some(msg) = key_msg(&mut state, ev, copy_on_select) {
+                    queue.extend(update(&mut state, msg));
+                }
+            });
+            needs_draw = true;
+            held_draw = false;
+            continue;
+        }
         let Some(msg) = msg else {
             needs_draw = true; // redraw-only: resize, mouse motion
             continue;
@@ -1308,6 +1319,26 @@ fn is_paste_key(ev: &Event) -> bool {
                 && k.code == KeyCode::Char('v')
                 && k.modifiers == KeyModifiers::CONTROL
     )
+}
+
+fn key_msg(state: &mut State, ev: Event, copy_on_select: bool) -> Option<Msg> {
+    if is_paste_key(&ev) {
+        clipboard_msg(state)
+    } else {
+        terminal_msg(ev, copy_on_select)
+    }
+}
+
+const KEY_BURST: usize = 256;
+
+fn key_burst(first: Event, keys: &mut mpsc::Receiver<Event>, mut apply: impl FnMut(Event)) {
+    apply(first);
+    for _ in 0..KEY_BURST {
+        match keys.try_recv() {
+            Ok(ev) => apply(ev),
+            Err(_) => break,
+        }
+    }
 }
 
 /// What `Ctrl-V` injects (tracker #39). An image is written to a temp file
@@ -2276,6 +2307,81 @@ mod tests {
         assert_eq!((info.width, info.height), (2, 1));
         assert_eq!(&buf[..info.buffer_size()], &rgba);
         assert_eq!(super::encode_png(2, 2, &rgba), None, "dimensions disagree");
+    }
+
+    fn char_key(c: char) -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    fn run_bursts(
+        state: &mut State,
+        keys: &mut tokio::sync::mpsc::Receiver<Event>,
+    ) -> (usize, Vec<hotl_tui::app::Cmd>) {
+        let mut draws = 0;
+        let mut queue = Vec::new();
+        while let Ok(first) = keys.try_recv() {
+            super::key_burst(first, keys, |ev| {
+                if let Some(msg) = super::key_msg(state, ev, false) {
+                    queue.extend(update(state, msg));
+                }
+            });
+            draws += 1;
+        }
+        (draws, queue)
+    }
+
+    fn filled(events: impl IntoIterator<Item = Event>) -> tokio::sync::mpsc::Receiver<Event> {
+        let events: Vec<Event> = events.into_iter().collect();
+        let (tx, rx) = tokio::sync::mpsc::channel(events.len().max(1));
+        for ev in events {
+            tx.try_send(ev).expect("room in the channel");
+        }
+        rx
+    }
+
+    #[test]
+    fn a_burst_of_keys_is_applied_in_order_before_one_draw() {
+        let typed: String = (0..200).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let mut keys = filled(typed.chars().map(char_key));
+        let mut state = State::new(false, String::new());
+        let (draws, _) = run_bursts(&mut state, &mut keys);
+        assert_eq!(state.editor.text(), typed);
+        assert_eq!(draws, 1);
+    }
+
+    #[test]
+    fn a_burst_longer_than_the_cap_still_draws() {
+        let mut keys = filled((0..300).map(|_| char_key('x')));
+        let mut state = State::new(false, String::new());
+        let (draws, _) = run_bursts(&mut state, &mut keys);
+        assert_eq!(state.editor.text(), "x".repeat(300));
+        assert_eq!(draws, 2);
+    }
+
+    #[test]
+    fn commands_from_a_burst_run_in_key_order() {
+        let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let mut keys = filled([
+            char_key('a'),
+            enter.clone(),
+            char_key('b'),
+            enter.clone(),
+            char_key('c'),
+            enter,
+        ]);
+        let mut state = State::new(false, String::new());
+        let (draws, cmds) = run_bursts(&mut state, &mut keys);
+        let sent: Vec<&str> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                hotl_tui::app::Cmd::SendPrompt(p) | hotl_tui::app::Cmd::SendSteer(p) => {
+                    Some(p.text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["a", "b", "c"], "{cmds:?}");
+        assert_eq!(draws, 1);
     }
 
     #[test]
