@@ -15,9 +15,11 @@ on:
     branches: [master]
     tags-ignore: ["**"] # tag pushes are handled by publish.yml
   pull_request:
+  schedule:
+    - cron: "17 6 * * *"
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -35,6 +37,7 @@ jobs:
   # Workspace-wide formatting gate. Separate from the build jobs so a
   # style-only failure is legible at a glance, and cheap (no build cache).
   fmt:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -276,8 +279,7 @@ jobs:
         run: npm ci && npm run build
         working-directory: site
 
-  # Decides which jobs a push needs. Fail-open: any doubt — a non-push event,
-  # a base that cannot be found — runs everything. First-party only
+  # Decides which jobs a push needs. First-party only
   # (checkout + git + gh).
   #
   # `rust` and `site` diff against the last green CI run on master, not the
@@ -296,6 +298,7 @@ jobs:
       build-inputs: ${{ steps.diff.outputs.build-inputs }}
       rust: ${{ steps.diff.outputs.rust }}
       site: ${{ steps.diff.outputs.site }}
+      lock: ${{ steps.diff.outputs.lock }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -307,6 +310,12 @@ jobs:
           set -euo pipefail
           sha="${{ github.sha }}"
           usable() { [ -n "$1" ] && ! printf '%s' "$1" | grep -q '^0*$' && git cat-file -e "$1" 2>/dev/null; }
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            printf '%s\n' build-inputs=false rust=false site=false lock=true >> "$GITHUB_OUTPUT"
+            echo "schedule: only audit runs"
+            exit 0
+          fi
 
           before="${{ github.event.before }}"
           verdict=true
@@ -320,9 +329,10 @@ jobs:
 
           rust=true
           site=true
+          lock=true
           if [ "${{ github.event_name }}" = "push" ]; then
             green="$(gh run list -R "${{ github.repository }}" --workflow ci.yml --branch master \
-              --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)"
+              --event push --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)"
             if usable "$green" && git merge-base --is-ancestor "$green" "$sha"; then
               files="$(git diff --name-only "$green" "$sha")"
               if ! printf '%s\n' "$files" | grep -qvE \
@@ -333,11 +343,13 @@ jobs:
               if ! printf '%s\n' "$files" | grep -qE '^site/|^\.github/workflows/ci\.yml$'; then
                 site=false
               fi
+              if ! printf '%s\n' "$files" | grep -qE '^Cargo\.lock$|^conformance/acp/Cargo\.lock$|^\.github/workflows/ci\.yml$'; then
+                lock=false
+              fi
             fi
           fi
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "site=$site" >> "$GITHUB_OUTPUT"
-          echo "build-inputs=$verdict rust=$rust site=$site"
+          printf '%s\n' "rust=$rust" "site=$site" "lock=$lock" >> "$GITHUB_OUTPUT"
+          echo "build-inputs=$verdict rust=$rust site=$site lock=$lock"
 
   # Flake evaluation + build gate. `nix flake check` builds every workspace
   # crate as its own Nix step (crate2nix, flake.nix `checks`) and runs each
@@ -383,6 +395,8 @@ jobs:
   # needs network access this repo's authors do the pin from, and Dependabot
   # keeps SHAs current after. Tracked in the evaluation response.
   audit:
+    needs: changes
+    if: github.event_name == 'schedule' || needs.changes.outputs.lock == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
