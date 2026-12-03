@@ -194,9 +194,9 @@ pub struct EngineConfig {
     /// an accounting ledger.
     pub max_tool_calls: u64,
     /// USD this **session** may spend before a sample is refused pre-flight
-    /// (`[behavior] max_cost_usd`). `0.0` = no cap, and an uncatalogued model
-    /// has no price, so no cap applies there either (warned once at startup).
+    /// (`[behavior] max_cost_usd`). `0.0` = no cap.
     pub max_cost_usd: f64,
+    pub prices: Arc<hotl_provider::catalog::PriceBook>,
     /// Model context window in tokens; compaction triggers at 80% (M2).
     pub context_window: u64,
     /// How long an open thinking block may go without a delta before the
@@ -293,6 +293,7 @@ impl Default for EngineConfig {
             tool_failure_budget: 5,
             max_tool_calls: 0,
             max_cost_usd: 0.0,
+            prices: Arc::new(hotl_provider::catalog::PriceBook::default()),
             context_window: 200_000,
             thinking_stall: hotl_provider::timeouts::THINKING_STALL,
             auto_title: false,
@@ -743,6 +744,9 @@ pub enum EngineEvent {
         message: String,
     },
     PromptQueued,
+    UnpricedModel {
+        model: String,
+    },
     /// A session spend budget crossed one of its thresholds (0059 T5).
     /// Fires once per threshold per session; `pct` is 50, 80 or 100.
     BudgetNotice {
@@ -942,6 +946,7 @@ impl std::fmt::Debug for EngineEvent {
             Self::Notice { message } => write!(f, "Notice({message})"),
             Self::PromptQueued => write!(f, "PromptQueued"),
             Self::BudgetNotice { pct, .. } => write!(f, "BudgetNotice({pct}%)"),
+            Self::UnpricedModel { model } => write!(f, "UnpricedModel({model})"),
             Self::Compacted { degraded, .. } => write!(f, "Compacted({degraded})"),
             Self::FoldSkipped { reason } => write!(f, "FoldSkipped({reason})"),
             Self::Cleared { count } => write!(f, "Cleared({count})"),

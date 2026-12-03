@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use hotl_provider::catalog::PriceBook;
 use hotl_provider::{CachePolicy, CacheTtl, Provider, ProviderError, SamplingRequest, StreamEvent};
 use hotl_types::TokenUsage;
 use tokio::sync::watch;
@@ -38,16 +39,16 @@ pub(crate) fn prefix_tokens(usage: &TokenUsage) -> u64 {
 /// `prefix × (write − read) − (prefix × read + one output token)`, in USD.
 /// `None` for an uncatalogued model: no price, no ping (the `max_cost_usd`
 /// rule, fail closed).
-pub(crate) fn projected_saving_usd(model: &str, prefix: u64) -> Option<f64> {
-    let m = hotl_provider::catalog::lookup(model)?;
+pub(crate) fn projected_saving_usd(book: &PriceBook, model: &str, prefix: u64) -> Option<f64> {
+    let m = book.prices(model)?;
     let per = |tokens: u64, rate: f64| (tokens as f64 / 1_000_000.0) * rate;
     let miss = per(prefix, m.cache_write_usd_per_mtok) - per(prefix, m.cache_read_usd_per_mtok);
-    Some(miss - ping_cost_usd(model, prefix).unwrap_or(0.0))
+    Some(miss - ping_cost_usd(book, model, prefix).unwrap_or(0.0))
 }
 
 /// What one ping bills: the prefix at read price plus one output token.
-pub(crate) fn ping_cost_usd(model: &str, prefix: u64) -> Option<f64> {
-    let m = hotl_provider::catalog::lookup(model)?;
+pub(crate) fn ping_cost_usd(book: &PriceBook, model: &str, prefix: u64) -> Option<f64> {
+    let m = book.prices(model)?;
     let per = |tokens: u64, rate: f64| (tokens as f64 / 1_000_000.0) * rate;
     Some(per(prefix, m.cache_read_usd_per_mtok) + per(1, m.output_usd_per_mtok))
 }
@@ -242,16 +243,19 @@ mod tests {
 
     #[test]
     fn projected_saving_is_none_for_an_uncatalogued_model() {
-        assert_eq!(projected_saving_usd("sol-fast", 1_000_000), None);
-        assert_eq!(ping_cost_usd("sol-fast", 10), None);
+        assert_eq!(
+            projected_saving_usd(&PriceBook::default(), "sol-fast", 1_000_000),
+            None
+        );
+        assert_eq!(ping_cost_usd(&PriceBook::default(), "sol-fast", 10), None);
     }
 
     /// Opus 5: write 6.25, read 0.50 per Mtok, one output token 0.000025.
     /// Saving = prefix × (5.75 − 0.50)/1M − 0.000025 → crosses $0.05 near 9.5k.
     #[test]
     fn projected_saving_crosses_the_threshold_near_ten_thousand_opus_5_tokens() {
-        let below = projected_saving_usd("claude-opus-5", 9_000).unwrap();
-        let above = projected_saving_usd("claude-opus-5", 10_000).unwrap();
+        let below = projected_saving_usd(&PriceBook::default(), "claude-opus-5", 9_000).unwrap();
+        let above = projected_saving_usd(&PriceBook::default(), "claude-opus-5", 10_000).unwrap();
         assert!(below < KEEPALIVE_MIN_SAVING_USD, "{below}");
         assert!(above >= KEEPALIVE_MIN_SAVING_USD, "{above}");
         assert!(

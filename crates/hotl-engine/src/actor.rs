@@ -719,6 +719,7 @@ pub(crate) struct SharedDeps {
     /// Which budget thresholds have already been announced (bit 0 = 50%,
     /// 1 = 80%, 2 = 100%), so each fires once per session.
     budget_notices: AtomicU8,
+    unpriced_told: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The endpoint refused a `max_tokens: 1` keep-alive (0073 D7): the
     /// session pings once, not forever.
     pub(crate) keepalive_rejected: Arc<AtomicBool>,
@@ -893,6 +894,7 @@ impl SharedDeps {
             meter: crate::Meter::default(),
             cancels: Arc::new(crate::CancelEpochs::default()),
             budget_notices,
+            unpriced_told: std::sync::Mutex::default(),
             keepalive_rejected,
             last_batch_verified,
             sandbox_enforced: deps.sandbox_enforced,
@@ -1088,8 +1090,26 @@ impl SharedDeps {
     /// notice `add_spend` gives a sample.
     pub(crate) fn charge_child(&self, charge: &hotl_tools::children::ChildCharge) -> Option<u8> {
         self.count_tool_calls(charge.tool_calls);
-        let cost = hotl_provider::catalog::cost_usd(&charge.model, &charge.usage).unwrap_or(0.0);
+        let cost = self
+            .config
+            .prices
+            .cost_usd(&charge.model, &charge.usage)
+            .unwrap_or(0.0);
         self.add_spend(cost)
+    }
+
+    pub(crate) fn unpriced_notice(&self, model: &str) -> Option<EngineEvent> {
+        if self.config.max_cost_usd <= 0.0 || self.config.prices.prices(model).is_some() {
+            return None;
+        }
+        let mut told = self
+            .unpriced_told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        told.insert(model.to_owned())
+            .then(|| EngineEvent::UnpricedModel {
+                model: model.to_owned(),
+            })
     }
 
     /// Session spend so far, in USD.
@@ -1604,6 +1624,9 @@ pub(crate) async fn run(
                 // A child's bill is spend the moment it is known (0072 D11),
                 // whether the text lands now or at the next boundary.
                 if let Some(c) = charge {
+                    if let Some(notice) = shared.unpriced_notice(&c.model) {
+                        let _ = events.try_send(notice);
+                    }
                     if let Some(pct) = shared.charge_child(&c) {
                         let _ = events.try_send(EngineEvent::BudgetNotice {
                             pct,
@@ -2258,6 +2281,7 @@ async fn apply_model_switch(
         dialect_changed,
     });
     let context_window = next.profile.context_window;
+    let unpriced = shared.unpriced_notice(&next.model);
     shared.set_active(Arc::clone(&next));
     let _ = shared
         .append(
@@ -2277,6 +2301,9 @@ async fn apply_model_switch(
             context_window,
         })
         .await;
+    if let Some(notice) = unpriced {
+        let _ = events.send(notice).await;
+    }
 }
 
 /// A human fold parked until the turn boundary (0066). Distinct from "nothing

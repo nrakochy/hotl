@@ -832,3 +832,39 @@ async fn a_refused_switch_is_reported_as_a_model_event() {
     assert!(!names.iter().any(|n| n == "ModelChanged"), "{names:?}");
     assert!(model_sets(&s.log_path).is_empty());
 }
+
+#[tokio::test]
+async fn a_switch_to_a_model_with_no_price_is_announced_once_under_a_cap() {
+    let mut s = session_with(
+        vec![ScriptedProvider::text_reply("one")],
+        EngineConfig {
+            model: "claude-opus-4-8".into(),
+            max_cost_usd: 100.0,
+            ..Default::default()
+        },
+        false,
+    );
+    let mut unpriced = Vec::new();
+    for spec in [
+        "anthropic/gateway-alias",
+        "anthropic/claude-opus-4-8",
+        "anthropic/gateway-alias",
+    ] {
+        assert_eq!(s.handle.set_model(switch(spec, None)).await, Ok(true));
+        loop {
+            match next_event(&mut s).await {
+                EngineEvent::ModelChanged { .. } => break,
+                EngineEvent::UnpricedModel { model } => unpriced.push(model),
+                _ => {}
+            }
+        }
+    }
+    while let Ok(Some(ev)) =
+        tokio::time::timeout(Duration::from_millis(200), s.handle.events.recv()).await
+    {
+        if let EngineEvent::UnpricedModel { model } = ev {
+            unpriced.push(model);
+        }
+    }
+    assert_eq!(unpriced, vec!["gateway-alias".to_string()]);
+}

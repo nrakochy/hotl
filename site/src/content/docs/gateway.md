@@ -71,8 +71,9 @@ same way: hotl re-sends with `max_tokens` once and keeps that spelling for the
 session. The same
 rule reaches two more features: an alias hotl cannot find in its model
 catalog has no price and no capability row, so it gets no cache keep-alive
-and no `output_config.format` on `--json-schema` retries — the `max_cost_usd`
-posture. Name the real model (or add it to the catalog) to get both.
+and no `output_config.format` on `--json-schema` retries. Name the real model
+(or add it to the catalog) to get both. A `[[provider.prices]]` entry for the
+alias gives it a price, which `max_cost_usd` and the keep-alive both use.
 
 ## Worked example: Bifrost with a virtual key
 

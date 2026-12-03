@@ -97,7 +97,8 @@ verify_commands = []       # extra command prefixes that count as verification
                            # when [provider] effort is a per-phase table
 max_tool_calls = 0         # tool calls one SESSION may run; 0 = no cap
 max_cost_usd = 0.0         # USD one SESSION may spend; 0 = no cap. Needs a
-                           # catalogued model — hotl never guesses a price
+                           # price for the model: the catalog or a
+                           # [[provider.prices]] entry — hotl never guesses one
 ask_expiry_secs = 3600     # a parked permission ask nobody answers is denied
                            # after this many seconds; 0 = wait forever
 max_jobs = 8               # background bash jobs one SESSION may run at once
@@ -362,7 +363,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_CA_FILE` | `[network].ca_file` | A PEM file holding one or more root certificates hotl trusts for model provider connections, on top of its own list. For a company proxy that re-signs HTTPS. See [company root certificates](#company-root-certificates-network-ca_file). |
 | `HOTL_MAX_TURNS` | `[behavior].max_turns` | Model steps per prompt (default 100); `-1` = unlimited. A value that is not a whole number stops hotl before it starts, so a typo never leaves the cap off. So does a variable that is set but empty (`HOTL_MAX_TURNS=$STEPS` with `STEPS` unset). |
 | `HOTL_MAX_TOOL_CALLS` | `[behavior].max_tool_calls` | Tool calls one **session** may run before a batch is refused. Absent or `0` = no cap. A value that is not a whole number stops hotl before it starts, and so does a variable that is set but empty. |
-| `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap. A value that is not a plain amount (`5`, `2.50`), or is negative, stops hotl before it starts. So does a variable that is set but empty (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset); to run without a cap, leave the variable out or set it to `0`. An uncatalogued model has no price and so no cap (warned at start, on `/model`, and for each fallback model). |
+| `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap. A value that is not a plain amount (`5`, `2.50`), or is negative, stops hotl before it starts. So does a variable that is set but empty (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset); to run without a cap, leave the variable out or set it to `0`. If hotl has no price for the session model or a fallback model, hotl does not start; add a `[[provider.prices]]` entry for it. |
 | `HOTL_MAX_TOKENS` | `[provider].max_tokens` | Per-sample output-token cap, thinking included (default 64000); always clamped to the model's catalogued maximum. A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_CONCURRENCY_REQUESTS` | `[concurrency].requests` | Concurrent `web_fetch`/`web_search` HTTP requests (default 4). A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_CONCURRENCY_AGENTS` | `[concurrency].agents` | Concurrent sub-agent (`spawn`) sessions (default 4) — global across the parent and every child. A value that is not a whole number, spaces included, is ignored with a warning. |
@@ -771,13 +772,26 @@ max_cost_usd = 5.0
 
 `max_tool_calls` is checked once per tool batch, before any call in it runs. A single wide batch may therefore cross the cap by its own width: this is a runaway backstop, the same posture `max_turns` takes, not an accounting ledger.
 
-`max_cost_usd` is checked **before** each sample goes out, priced at the worst case that sample could bill — the whole prompt at input rates plus a full `max_tokens` of output. The cap needs a price, and hotl allowlists no model names, so an **uncatalogued model is never refused**: the whole OpenAI-compatible family and every gateway alias run uncapped, and hotl warns rather than guessing a rate: at start for the session model and for each `fallback_models` entry with no price, and again when `/model` switches to one. The warning reads:
+`max_cost_usd` is checked **before** each sample goes out, priced at the worst case that sample could bill — the whole prompt at input rates plus a full `max_tokens` of output. The cap needs a price. hotl's catalog prices the Claude models; for any other model (the OpenAI-compatible family, a local server, a gateway alias) give the price yourself, in US dollars per million tokens:
+
+```toml
+[[provider.prices]]
+model = "gpt-5.6-sol"      # the model name as hotl sends it
+input = 1.25
+output = 10.0
+cache_read = 0.125         # optional; absent = the input price
+cache_write = 1.25         # optional; absent = the input price
+```
+
+Your entry wins over the catalog's. A missing cache price is charged at the input price, so the cap stops a little early rather than late. A price that is negative or not a number stops hotl before it starts.
+
+With `max_cost_usd` set, hotl will not start when it has no price for the session model or for any `fallback_models` entry, because the cap could not stop anything:
 
 ```
-`<model>` has no price in hotl's catalog, so [behavior] max_cost_usd cannot stop this session. [behavior] max_tool_calls still can.
+hotl: [behavior] max_cost_usd is set, but hotl has no price for `<model>`, so the cap could not stop anything. Add a [[provider.prices]] entry for it, or remove max_cost_usd ([behavior] max_tool_calls still caps a session).
 ```
 
-Cap those sessions with `max_tool_calls`, which needs no price.
+If a session later uses a model with no price — `/model` switches to one, or a sub-agent runs on one — hotl says so once per model and goes on: ``hotl has no price for `<model>`; what it spends is not counted towards max_cost_usd``. `max_tool_calls` needs no price and still caps those sessions.
 
 A model call that never finishes is still billed. A call you cancel, a call hotl sends again after it broke off, and a call hotl sent ahead and then threw away are counted toward `max_cost_usd` and the session totals from what the provider reported before the call stopped. Anthropic reports the size of the prompt as soon as a call starts, so on Anthropic models the prompt of such a call is counted, but the reply it was writing is not. The OpenAI dialects report nothing until a call finishes, so on them a call that never finished is not counted.
 

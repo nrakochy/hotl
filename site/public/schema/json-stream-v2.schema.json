@@ -963,6 +963,22 @@
       "type": "object"
     },
     {
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "type": {
+          "const": "unpriced_model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "model"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Session spend crossed `pct` of `max_cost_usd`.",
       "properties": {
         "cap_usd": {

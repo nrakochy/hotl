@@ -317,3 +317,83 @@ async fn a_completed_sample_is_not_counted_twice() {
     assert_eq!(notices[0].0, 50, "{notices:?}");
     assert!((notices[0].1 - 50.0).abs() < 0.01, "{notices:?}");
 }
+
+#[tokio::test]
+async fn the_cap_stops_a_model_priced_only_by_the_user() {
+    let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "never reached",
+    )]));
+    let prices = hotl_provider::catalog::PriceBook::new(vec![(
+        "some-gateway-alias".into(),
+        hotl_provider::catalog::Prices::from_user(5.0, 25.0, None, None),
+    )]);
+    let mut s = session(
+        Arc::clone(&provider),
+        EngineConfig {
+            model: "some-gateway-alias".into(),
+            max_cost_usd: 0.05,
+            prices: Arc::new(prices),
+            ..Default::default()
+        },
+    );
+    let (outcome, _) = run(&mut s).await;
+    assert_eq!(
+        outcome,
+        Outcome::Budget {
+            kind: "cost_usd".into(),
+            used: 0.0,
+            cap: 0.05,
+        }
+    );
+    assert!(provider.requests().is_empty(), "nothing was sent");
+}
+
+#[tokio::test]
+async fn an_unpriced_child_model_is_announced_once() {
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("one"),
+        ScriptedProvider::text_reply("two"),
+        ScriptedProvider::text_reply("three"),
+    ]));
+    let mut s = session(
+        provider,
+        EngineConfig {
+            model: "claude-opus-4-8".into(),
+            max_tokens: 100,
+            context_window: 1_000_000_000,
+            max_cost_usd: 100.0,
+            ..Default::default()
+        },
+    );
+    let cmds = s.handle.commands().upgrade().expect("actor alive");
+    let mut unpriced = Vec::new();
+    for model in ["child-alias", "child-alias", "claude-haiku-4-5"] {
+        cmds.send(hotl_engine::SessionCmd::Notify {
+            text: "child done".into(),
+            synthetic: hotl_types::SyntheticReason::SubagentResult,
+            key: None,
+            charge: Some(hotl_tools::children::ChildCharge {
+                usage: hotl_types::TokenUsage {
+                    output_tokens: 1_000,
+                    ..Default::default()
+                },
+                model: model.into(),
+                tool_calls: 1,
+            }),
+        })
+        .await
+        .expect("notify");
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
+                .await
+                .expect("event timeout")
+                .expect("event channel closed");
+            match ev {
+                EngineEvent::UnpricedModel { model } => unpriced.push(model),
+                EngineEvent::TurnDone { .. } => break,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(unpriced, vec!["child-alias".to_string()]);
+}

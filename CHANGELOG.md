@@ -868,6 +868,17 @@ semver promise of their own.
   questions and network asks) now count up from 1 for the whole connection
   instead of starting at large numbers such as 1000001. Answer each request
   with the id it came with; do not rely on its value.
+- With `[behavior] max_cost_usd` set, hotl no longer starts when it has no
+  price for the session model or a fallback model. Before this it warned and
+  ran with a cap that could not stop anything. Now it stops with
+  ``hotl: [behavior] max_cost_usd is set, but hotl has no price for `<model>`, so the cap could not stop anything. Add a [[provider.prices]] entry for it, or remove max_cost_usd ([behavior] max_tool_calls still caps a session).``
+  A new `[[provider.prices]]` table gives a model its price (`model`,
+  `input`, `output`, and optional `cache_read` and `cache_write`, in US
+  dollars per million tokens); it wins over the built-in catalog, and a
+  missing cache price is charged at the input price. A `/model` switch or a
+  sub-agent on a model with no price says so once per model, as
+  ``hotl has no price for `<model>`; what it spends is not counted towards max_cost_usd``,
+  and the JSON stream carries it as a new `unpriced_model` frame.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

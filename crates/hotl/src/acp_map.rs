@@ -839,6 +839,11 @@ fn standard(
             format!("Spend is at {pct}% of the session budget"),
             format!("${used_usd:.2} of ${cap_usd:.2}"),
         ),
+        EngineEvent::UnpricedModel { model } if caps.notices => notice(
+            NoticeSeverity::Warning,
+            format!("hotl has no price for `{model}`"),
+            "what it spends is not counted towards max_cost_usd".into(),
+        ),
         EngineEvent::FoldSkipped { reason } if caps.notices => notice(
             NoticeSeverity::Info,
             "Nothing was folded".into(),
@@ -2329,6 +2334,7 @@ mod tests {
             EngineEvent::Notice { .. } => "Notice",
             EngineEvent::PromptQueued => "PromptQueued",
             EngineEvent::BudgetNotice { .. } => "BudgetNotice",
+            EngineEvent::UnpricedModel { .. } => "UnpricedModel",
             EngineEvent::Compacted { .. } => "Compacted",
             EngineEvent::FoldSkipped { .. } => "FoldSkipped",
             EngineEvent::Cleared { .. } => "Cleared",
@@ -2351,7 +2357,7 @@ mod tests {
         }
     }
 
-    const VARIANTS: usize = 42;
+    const VARIANTS: usize = 43;
 
     fn every_event() -> Vec<EngineEvent> {
         let usage = hotl_types::TokenUsage::default();
@@ -2453,6 +2459,9 @@ mod tests {
                 message: "heads up".into(),
             },
             EngineEvent::PromptQueued,
+            EngineEvent::UnpricedModel {
+                model: "gateway-alias".into(),
+            },
             EngineEvent::BudgetNotice {
                 pct: 80,
                 used_usd: 8.0,

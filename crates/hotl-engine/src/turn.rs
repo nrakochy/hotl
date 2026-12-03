@@ -1950,6 +1950,9 @@ impl Turn {
                 model: d.model.clone(),
                 tool_calls: d.tool_calls,
             };
+            if let Some(notice) = self.shared.unpriced_notice(&charge.model) {
+                self.emit(notice).await;
+            }
             if let Some(pct) = self.shared.charge_child(&charge) {
                 self.emit(EngineEvent::BudgetNotice {
                     pct,
@@ -2613,15 +2616,17 @@ impl Turn {
 
     /// Would this sample cross `max_cost_usd`? Prices the request the way it
     /// will actually be billed at worst — the whole prompt at input rates plus
-    /// a full `max_tokens` of output. An uncatalogued model has no price and
-    /// therefore no cap (the startup warning says so): guessing a price to
-    /// refuse someone's work would be worse than not capping it.
+    /// a full `max_tokens` of output.
     fn cost_preflight(&self, estimate: u64) -> Option<(f64, f64)> {
         let cap = self.shared.config.max_cost_usd;
         if cap <= 0.0 {
             return None;
         }
-        let info = hotl_provider::catalog::lookup(&self.models[self.model_idx])?;
+        let info = self
+            .shared
+            .config
+            .prices
+            .prices(&self.models[self.model_idx])?;
         let projected = self.shared.spent_usd()
             + (estimate as f64 * info.input_usd_per_mtok
                 + self.active.profile.max_tokens as f64 * info.output_usd_per_mtok)
@@ -3109,7 +3114,11 @@ impl Turn {
 
     async fn bill(&mut self, usage: TokenUsage) -> Option<f64> {
         self.usage += usage;
-        let cost = hotl_provider::catalog::cost_usd(&self.models[self.model_idx], &usage);
+        let cost = self
+            .shared
+            .config
+            .prices
+            .cost_usd(&self.models[self.model_idx], &usage);
         if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
             self.emit(EngineEvent::BudgetNotice {
                 pct,
@@ -3249,8 +3258,9 @@ impl Turn {
         let dispatched = self.last_dispatched?;
         let model = &self.models[self.model_idx];
         let prefix = keepalive::prefix_tokens(&self.last_usage);
-        let saving = keepalive::projected_saving_usd(model, prefix);
-        let ping_cost = keepalive::ping_cost_usd(model, prefix).unwrap_or(0.0);
+        let book = &self.shared.config.prices;
+        let saving = keepalive::projected_saving_usd(book, model, prefix);
+        let ping_cost = keepalive::ping_cost_usd(book, model, prefix).unwrap_or(0.0);
         if !keepalive::should_ping(
             last.cache,
             self.shared.config.cache_warming,

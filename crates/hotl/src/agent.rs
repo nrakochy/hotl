@@ -2415,9 +2415,6 @@ pub(crate) fn model_profile(
     let mut max_tokens = env_number(secrets, "HOTL_MAX_TOKENS", &mut warnings)
         .or(cfg.provider.max_tokens)
         .unwrap_or(EngineConfig::default().max_tokens);
-    if spend_cap(secrets, cfg).map_or(true, |cap| cap > 0.0) {
-        warnings.extend(no_price_warning(model));
-    }
     // Never ask a model for more output than its catalog says it can emit.
     if let Some(cap) = hotl_provider::catalog::max_output_tokens(model) {
         max_tokens = max_tokens.min(cap);
@@ -4832,6 +4829,10 @@ impl Surface {
                 used_usd,
                 cap_usd,
             } => eprintln!("· session spend {pct}% of budget (${used_usd:.2} of ${cap_usd:.2})"),
+            EngineEvent::UnpricedModel { model } => eprintln!(
+                "· hotl has no price for `{model}`; what it spends is not counted towards \
+                 max_cost_usd"
+            ),
             EngineEvent::Compacted {
                 degraded, focus, ..
             } => {
@@ -5575,6 +5576,7 @@ fn engine_config(
         None => cfg.behavior.max_tool_calls,
     };
     let max_cost_usd = spend_cap(secrets, cfg)?;
+    config.prices = std::sync::Arc::new(price_book(cfg)?);
     // Everything the model name decides, derived once here and again on a
     // `/model` switch through the same function (0067).
     let (profile, profile_warnings) = model_profile(model, secrets, cfg);
@@ -5609,8 +5611,15 @@ fn engine_config(
         config.fallback_models = fallback_chain(raw, &session_provider, model, &mut warnings);
     }
     if max_cost_usd > 0.0 {
-        for fallback in &config.fallback_models {
-            warnings.extend(no_price_warning(fallback));
+        let unpriced = std::iter::once(model)
+            .chain(config.fallback_models.iter().map(String::as_str))
+            .find(|m| config.prices.prices(m).is_none());
+        if let Some(m) = unpriced {
+            return Err(format!(
+                "hotl: [behavior] max_cost_usd is set, but hotl has no price for `{m}`, so the \
+                 cap could not stop anything. Add a [[provider.prices]] entry for it, or remove \
+                 max_cost_usd ([behavior] max_tool_calls still caps a session)."
+            ));
         }
     }
     if let Some(t) =
@@ -5724,13 +5733,36 @@ fn spend_cap(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Result<f
     }
 }
 
-fn no_price_warning(model: &str) -> Option<String> {
-    hotl_provider::catalog::lookup(model).is_none().then(|| {
-        format!(
-            "`{model}` has no price in hotl's catalog, so [behavior] max_cost_usd cannot stop \
-             this session. [behavior] max_tool_calls still can."
-        )
-    })
+fn price_book(cfg: &crate::config::Config) -> Result<hotl_provider::catalog::PriceBook, String> {
+    const RULE: &str = "is not an amount in dollars (write 5 or 2.50), so hotl did not start: \
+                        the spend cap would be off.";
+    let mut user = Vec::new();
+    for p in cfg.provider.prices.iter().flatten() {
+        let rates = [
+            ("input", Some(p.input)),
+            ("output", Some(p.output)),
+            ("cache_read", p.cache_read),
+            ("cache_write", p.cache_write),
+        ];
+        for (key, value) in rates {
+            if let Some(n) = value.filter(|n| !(n.is_finite() && *n >= 0.0)) {
+                return Err(format!(
+                    "[[provider.prices]] `{}` {key} = {n} {RULE}",
+                    p.model
+                ));
+            }
+        }
+        user.push((
+            p.model.clone(),
+            hotl_provider::catalog::Prices::from_user(
+                p.input,
+                p.output,
+                p.cache_read,
+                p.cache_write,
+            ),
+        ));
+    }
+    Ok(hotl_provider::catalog::PriceBook::new(user))
 }
 
 /// `[concurrency]` Layer-B budget: precedence is env (`HOTL_CONCURRENCY_*`),
@@ -9193,8 +9225,13 @@ mod tests {
         );
     }
 
-    const NO_PRICE: &str = "`gateway-alias` has no price in hotl's catalog, so [behavior] \
-        max_cost_usd cannot stop this session. [behavior] max_tool_calls still can.";
+    fn no_price(model: &str) -> String {
+        format!(
+            "hotl: [behavior] max_cost_usd is set, but hotl has no price for `{model}`, so the cap \
+             could not stop anything. Add a [[provider.prices]] entry for it, or remove \
+             max_cost_usd ([behavior] max_tool_calls still caps a session)."
+        )
+    }
 
     #[test]
     fn a_bad_spend_cap_refuses_start() {
@@ -9223,7 +9260,8 @@ mod tests {
             );
         }
         let secrets = MapSecrets::from([("HOTL_MAX_COST_USD", "2.50")]);
-        let (config, _) = engine_config("m", &secrets, &config_from_toml("")).unwrap();
+        let (config, _) =
+            engine_config("claude-opus-4-8", &secrets, &config_from_toml("")).unwrap();
         assert_eq!(config.max_cost_usd, 2.5);
     }
 
@@ -9294,15 +9332,6 @@ mod tests {
             warnings,
             vec!["HOTL_CONCURRENCY_AGENTS=` 9` is not a number — ignored".to_string()]
         );
-    }
-
-    #[test]
-    fn a_bad_spend_cap_in_config_still_shows_the_no_price_notice_on_switch() {
-        let mut cfg = config_from_toml("[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n");
-        cfg.behavior.max_cost_usd = Some(f64::NAN);
-        let (_, warnings) =
-            resolve_switch(&cfg, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
-        assert!(warnings.iter().any(|w| w == NO_PRICE), "{warnings:?}");
     }
 
     #[test]
@@ -9379,52 +9408,56 @@ mod tests {
     }
 
     #[test]
-    fn the_no_price_warning_is_one_clean_line() {
+    fn a_cap_with_no_price_refuses_to_start_and_names_both_ways_out() {
         let cfg = config_from_toml("[behavior]\nmax_cost_usd = 5\n");
-        let (_, warnings) = engine_config("gateway-alias", &MapSecrets::default(), &cfg).unwrap();
-        let line = warnings
-            .iter()
-            .find(|w| w.contains("has no price"))
-            .expect("a cap is set and the model has no price");
-        assert_eq!(line, NO_PRICE);
-        assert!(!line.contains("  "), "{line}");
-        assert!(!line.contains('\n'), "{line}");
-        assert!(!line.starts_with("hotl:"), "{line}");
-        assert_eq!(
-            warnings
-                .iter()
-                .filter(|w| w.contains("has no price"))
-                .count(),
-            1,
-            "{warnings:?}"
-        );
+        let err = engine_config("gateway-alias", &MapSecrets::default(), &cfg).unwrap_err();
+        assert_eq!(err, no_price("gateway-alias"));
+        assert!(err.contains("[[provider.prices]]"), "{err}");
+        assert!(err.contains("remove max_cost_usd"), "{err}");
+        assert!(!err.contains("  "), "{err}");
+        assert!(!err.contains('\n'), "{err}");
+        let secrets = MapSecrets::from([("HOTL_MAX_COST_USD", "5")]);
+        let err = engine_config("gateway-alias", &secrets, &config_from_toml("")).unwrap_err();
+        assert_eq!(err, no_price("gateway-alias"));
     }
 
     #[test]
-    fn switching_to_a_model_with_no_price_warns_when_a_cap_is_set() {
+    fn a_cap_with_a_user_price_starts() {
         let cfg = config_from_toml(
-            "[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n[behavior]\nmax_cost_usd = 5\n",
+            "[behavior]\nmax_cost_usd = 5\n[[provider.prices]]\nmodel = \"gateway-alias\"\n\
+             input = 1.5\noutput = 6\ncache_read = 0.15\n",
         );
-        let (_, warnings) =
-            resolve_switch(&cfg, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
-        assert!(warnings.iter().any(|w| w == NO_PRICE), "{warnings:?}");
-        let (_, warnings) =
-            resolve_switch(&cfg, &MapSecrets::default(), "claude-haiku-4-5").unwrap();
+        let (config, warnings) =
+            engine_config("gateway-alias", &MapSecrets::default(), &cfg).unwrap();
+        assert_eq!(config.max_cost_usd, 5.0);
+        let p = config.prices.prices("gateway-alias").expect("priced");
+        assert_eq!(p.input_usd_per_mtok, 1.5);
+        assert_eq!(p.output_usd_per_mtok, 6.0);
+        assert_eq!(p.cache_read_usd_per_mtok, 0.15);
+        assert_eq!(p.cache_write_usd_per_mtok, 1.5);
         assert!(
-            !warnings.iter().any(|w| w.contains("has no price")),
-            "{warnings:?}"
-        );
-        let uncapped = config_from_toml("[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n");
-        let (_, warnings) =
-            resolve_switch(&uncapped, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
-        assert!(
-            !warnings.iter().any(|w| w.contains("has no price")),
+            !warnings.iter().any(|w| w.contains("no price")),
             "{warnings:?}"
         );
     }
 
     #[test]
-    fn a_fallback_model_with_no_price_warns_when_a_cap_is_set() {
+    fn a_bad_user_price_refuses_start() {
+        for value in ["-1.0", "nan", "inf"] {
+            let cfg = config_from_toml(&format!(
+                "[[provider.prices]]\nmodel = \"gateway-alias\"\ninput = {value}\noutput = 6\n"
+            ));
+            let err = engine_config("gateway-alias", &MapSecrets::default(), &cfg).unwrap_err();
+            assert!(
+                err.starts_with("[[provider.prices]] `gateway-alias` input = "),
+                "{value}: {err}"
+            );
+            assert!(err.contains("did not start"), "{value}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_fallback_model_with_no_price_refuses_to_start_when_a_cap_is_set() {
         let toml = |cap: &str| {
             config_from_toml(&format!(
                 "[provider]\nmodel = \"anthropic/claude-opus-5\"\nfallback_models = \
@@ -9432,27 +9465,16 @@ mod tests {
             ))
         };
         let cfg = toml("[behavior]\nmax_cost_usd = 5\n");
+        let err = engine_config("claude-opus-5", &MapSecrets::default(), &cfg).unwrap_err();
+        assert_eq!(err, no_price("gateway-alias"));
         let (config, warnings) =
-            engine_config("claude-opus-5", &MapSecrets::default(), &cfg).unwrap();
+            engine_config("claude-opus-5", &MapSecrets::default(), &toml("")).unwrap();
         assert_eq!(
             config.fallback_models,
             vec!["claude-sonnet-5", "gateway-alias"]
         );
-        assert_eq!(
-            warnings.iter().filter(|w| *w == NO_PRICE).count(),
-            1,
-            "{warnings:?}"
-        );
         assert!(
-            !warnings
-                .iter()
-                .any(|w| w.contains("has no price") && w.contains("claude-sonnet-5")),
-            "{warnings:?}"
-        );
-        let (_, warnings) =
-            engine_config("claude-opus-5", &MapSecrets::default(), &toml("")).unwrap();
-        assert!(
-            !warnings.iter().any(|w| w.contains("has no price")),
+            !warnings.iter().any(|w| w.contains("max_cost_usd")),
             "{warnings:?}"
         );
     }

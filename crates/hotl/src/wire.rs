@@ -144,6 +144,8 @@ pub enum Frame {
     FallbackModel { model: String },
     /// A prompt was queued behind the running turn.
     PromptQueued,
+    #[serde(rename = "unpriced_model")]
+    UnpricedModel { model: String },
     /// Session spend crossed `pct` of `max_cost_usd`.
     BudgetNotice {
         pct: u8,
@@ -493,6 +495,9 @@ impl Frame {
                 model: model.clone(),
             },
             EngineEvent::PromptQueued => Frame::PromptQueued,
+            EngineEvent::UnpricedModel { model } => Frame::UnpricedModel {
+                model: model.clone(),
+            },
             EngineEvent::BudgetNotice {
                 pct,
                 used_usd,

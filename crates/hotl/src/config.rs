@@ -690,6 +690,16 @@ pub struct ProviderCfg {
     /// floor 15; `0` is ignored with a warning (0071 T2).
     pub thinking_stall_secs: Option<u64>,
     pub headers_secs: Option<u64>,
+    pub prices: Option<Vec<PriceCfg>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PriceCfg {
+    pub model: String,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
 }
 
 impl ProviderCfg {
@@ -915,8 +925,7 @@ pub struct BehaviorCfg {
     /// `0` = no cap.
     pub max_tool_calls: Option<u64>,
     /// USD one session may spend before a sample is refused pre-flight.
-    /// Absent or `0` = no cap; an uncatalogued model has no price and so no
-    /// cap either (warned once at startup).
+    /// Absent or `0` = no cap.
     pub max_cost_usd: Option<f64>,
     /// Seconds a parked permission ask waits for a human before it is denied.
     /// Resolve via [`BehaviorCfg::ask_expiry`] — absent means one hour.
