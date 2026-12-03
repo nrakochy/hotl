@@ -214,7 +214,7 @@ impl SubprocQueue {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => None,
-            permit = self.subprocs.clone().acquire_owned() => permit.ok(),
+            permit = self.subprocs.clone().acquire_owned() => Some(permit.unwrap()),
         }
     }
 }
@@ -264,7 +264,7 @@ mod tests {
             requests: 1,
             subprocs: 1,
         });
-        let _held = c.try_subproc().expect("the only permit is free");
+        let held = c.try_subproc().expect("the only permit is free");
         let cancel = tokio_util::sync::CancellationToken::new();
         let queue = c.subproc_queued();
         let wait = tokio::spawn({
@@ -281,6 +281,11 @@ mod tests {
             c.subproc_queued().ahead,
             0,
             "the stopped wait left the queue"
+        );
+        drop(held);
+        assert!(
+            c.try_subproc().is_some(),
+            "the stopped wait kept no permit, so the released one can be taken"
         );
     }
 
