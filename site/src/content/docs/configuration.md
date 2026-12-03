@@ -18,7 +18,7 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl bg [prompt]` | Background a session as a detached socket server; `hotl attach` to reach it. See [backgrounding.md](../backgrounding/). |
 | `hotl attach [id]` | Connect to a backgrounded session (bare: list live ones). |
 | `hotl gc [--dry-run\|-n] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
-| `hotl setup [--force]` | Write a commented starter `config.toml` (never replaces an existing file without `--force`; a file holding only `[settings]` gets the defaults added around it). |
+| `hotl setup [--force]` | Write a commented starter `config.toml` (never replaces an existing file without `--force`, and `--force` first keeps the old file as `config.toml.bak-<date>-<time>` beside it; a file holding only `[settings]` gets the defaults added around it). |
 | `hotl doctor` | Non-mutating checks: provider/keys, sandbox, config, allow-rules, session store, MCP trust, memory, secrets audit. Exit 1 if any check FAILs. `--args [--days N]` (`--days` only with `--args`) instead replays recent sessions and prints how many builtin tool calls had arguments that do not fit their schema, per tool and class, plus the turns a tool body ended unparsed — the measurement behind the (not built) argument coercion. |
 | `hotl init zsh\|bash\|fish` | Shell integration to stdout. zsh: the `:` prefix plugin plus tab completion (`eval "$(hotl init zsh)"` in `~/.zshrc`); bash and fish: completion only. See [shell.md](../shell/). |
 | `hotl export <id\|name\|@last> [--md\|--html]` | Print a past session's transcript — what the model saw, in order — as Markdown (default) or a self-contained HTML page, secrets masked. |
@@ -223,7 +223,7 @@ feel; it's opt-in, the default stays `tokyo-night`.
 
 **You don't have to edit `preset` by hand.** The first time you open the console with no `[settings.theme]` table, a picker offers the six palettes and saves your choice as `preset`. It asks once per machine: hotl records that in a `palette-asked` file in the data directory, `<xdg-data>/hotl/`. `/theme` opens the same picker later, and `/theme <name>` sets a palette directly. Saving changes only `preset`; comments, other keys and your per-slot colors stay. On Windows (with `XDG_CONFIG_HOME` unset) the palette is read from and saved to `%USERPROFILE%\.config\hotl\config.toml`, a different file from the `%LOCALAPPDATA%\hotl\config\config.toml` that `hotl setup` writes. Keys and details are in [tui.md](../tui/#picking-a-palette).
 
-`hotl setup` writes the starter file with no theme block. If `config.toml` holds nothing but `[settings]` (what a first-run pick leaves), `hotl setup` adds the defaults around it and keeps your palette. With anything else in the file it keeps the file as it is; `--force` replaces the whole file with the starter.
+`hotl setup` writes the starter file with no theme block. If `config.toml` holds nothing but `[settings]` (what a first-run pick leaves), `hotl setup` adds the defaults around it and keeps your palette. With anything else in the file it keeps the file as it is; `--force` replaces the whole file with the starter and keeps your old file beside it as `config.toml.bak-<date>-<time>`; if that copy cannot be made, nothing is changed.
 
 **Precedence for the scalar settings: environment variable > config.toml > default.** So a `HOTL_MODEL` in the shell overrides `[provider].model`, and CI can override anything without editing the file.
 

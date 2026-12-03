@@ -7,6 +7,7 @@
 //! `hotl` prints a one-line hint on first run rather than writing anything
 //! itself.
 
+use hotl_platform::PrivateFs;
 use std::path::Path;
 
 /// The shipped default allow-rules. Read-only
@@ -177,13 +178,27 @@ pub fn setup_main(config_dir: &Path, force: bool) -> i32 {
         return 1;
     }
     let cfg = config_dir.join("config.toml");
-    match write_if_absent(&cfg, DEFAULT_CONFIG, force) {
+    match write_if_absent(&cfg, DEFAULT_CONFIG, force, &backup_stamp()) {
         Wrote::Created => println!("wrote {}", cfg.display()),
         Wrote::KeptSettings => println!(
             "wrote {} (defaults added, your [settings] kept)",
             cfg.display()
         ),
-        Wrote::Exists => println!("kept existing {} (use --force to overwrite)", cfg.display()),
+        Wrote::Replaced(backup) => {
+            println!("wrote {}", cfg.display());
+            println!("your previous config is at {}", backup.display());
+        }
+        Wrote::Exists => println!(
+            "kept existing {} (--force replaces it and keeps a dated copy)",
+            cfg.display()
+        ),
+        Wrote::BackupFailed(e) => {
+            eprintln!(
+                "hotl: could not keep a copy of {} ({e}) — nothing was changed",
+                cfg.display()
+            );
+            return 1;
+        }
         Wrote::Failed(e) => {
             eprintln!("hotl: could not write {}: {e}", cfg.display());
             return 1;
@@ -200,11 +215,39 @@ pub fn setup_main(config_dir: &Path, force: bool) -> i32 {
 enum Wrote {
     Created,
     KeptSettings,
+    Replaced(std::path::PathBuf),
     Exists,
+    BackupFailed(std::io::Error),
     Failed(std::io::Error),
 }
 
-fn write_if_absent(path: &Path, content: &str, force: bool) -> Wrote {
+fn backup_stamp() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let secs = ms / 1000 % 86_400;
+    format!(
+        "{}-{:02}{:02}{:02}",
+        hotl_context::civil_date_utc(ms).replace('-', ""),
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+fn keep_copy(path: &Path, stamp: &str) -> std::io::Result<std::path::PathBuf> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".bak-{stamp}"));
+    let backup = path.with_file_name(name);
+    let mut src = std::fs::File::open(path)?;
+    let mut dst =
+        hotl_platform::PRIVATE_FS.create_file_new(&backup, hotl_platform::Writes::FromStart)?;
+    std::io::copy(&mut src, &mut dst)?;
+    dst.sync_all()?;
+    Ok(backup)
+}
+
+fn write_if_absent(path: &Path, content: &str, force: bool, stamp: &str) -> Wrote {
     if path.exists() && !force {
         let Some(filled) = std::fs::read_to_string(path)
             .ok()
@@ -217,8 +260,16 @@ fn write_if_absent(path: &Path, content: &str, force: bool) -> Wrote {
             Err(e) => Wrote::Failed(e),
         };
     }
-    match std::fs::write(path, content) {
-        Ok(()) => Wrote::Created,
+    let backup = if path.exists() {
+        match keep_copy(path, stamp) {
+            Ok(b) => Some(b),
+            Err(e) => return Wrote::BackupFailed(e),
+        }
+    } else {
+        None
+    };
+    match crate::settings_write::write_atomic(path, content) {
+        Ok(()) => backup.map_or(Wrote::Created, Wrote::Replaced),
         Err(e) => Wrote::Failed(e),
     }
 }
@@ -305,6 +356,38 @@ mod tests {
         assert!(std::fs::read_to_string(cfg.join("config.toml"))
             .unwrap()
             .contains("allow"));
+    }
+
+    #[test]
+    fn force_keeps_a_dated_copy_of_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "# mine\n").unwrap();
+        let wrote = write_if_absent(&cfg, DEFAULT_CONFIG, true, "20261202-101500");
+        let backup = dir.path().join("config.toml.bak-20261202-101500");
+        assert!(matches!(&wrote, Wrote::Replaced(b) if *b == backup));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "# mine\n");
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), DEFAULT_CONFIG);
+    }
+
+    #[test]
+    fn force_writes_nothing_when_the_copy_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "# mine\n").unwrap();
+        std::fs::create_dir(dir.path().join("config.toml.bak-20261202-101500")).unwrap();
+        let wrote = write_if_absent(&cfg, DEFAULT_CONFIG, true, "20261202-101500");
+        assert!(matches!(wrote, Wrote::BackupFailed(_)));
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "# mine\n");
+    }
+
+    #[test]
+    fn force_with_no_existing_file_makes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        let wrote = write_if_absent(&cfg, DEFAULT_CONFIG, true, "20261202-101500");
+        assert!(matches!(wrote, Wrote::Created));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

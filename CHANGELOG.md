@@ -8,6 +8,10 @@ semver promise of their own.
 
 ### Fixed
 
+- `hotl setup --force` now keeps your old `config.toml` as
+  `config.toml.bak-<date>-<time>` before writing the starter file, and says
+  where the copy is. If the copy cannot be made, nothing is changed. Before
+  this, `--force` overwrote the file with no way back.
 - A `pre_tool` hook that fails now blocks the call instead of letting it
   through. A non-zero exit, no answer within 10 seconds, a command that
   cannot start, or more than 64 KB of output each refuse the call with a
