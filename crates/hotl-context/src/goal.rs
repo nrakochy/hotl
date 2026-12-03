@@ -409,7 +409,6 @@ fn lex(text: &str) -> Vec<Tok> {
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut depth = 0usize;
-    let chars = text.chars();
     let flush = |cur: &mut String, out: &mut Vec<Tok>| {
         let t = cur.trim();
         if !t.is_empty() {
@@ -417,7 +416,7 @@ fn lex(text: &str) -> Vec<Tok> {
         }
         cur.clear();
     };
-    for c in chars {
+    for (at, c) in text.char_indices() {
         match (quote, c) {
             (Some(q), c) if c == q => {
                 quote = None;
@@ -427,6 +426,10 @@ fn lex(text: &str) -> Vec<Tok> {
             (None, c @ ('\'' | '"')) if depth > 0 => {
                 quote = Some(c);
                 cur.push(c);
+            }
+            (None, '"') if text[at + 1..].contains('"') => {
+                quote = Some('"');
+                cur.push('"');
             }
             // A paren inside a leaf's own argument list belongs to the atom.
             (None, '(') if !cur.trim().is_empty() => {
@@ -930,13 +933,42 @@ mod tests {
             "the leaf is machine-checked"
         );
         assert_eq!(
-            cond("it's done and \"quoted words\" or the user's tests pass"),
+            cond("it's done and \"quoted and words\" or the user's tests pass"),
             Condition::Or(vec![
                 Condition::And(vec![
                     Condition::Leaf(Leaf::Prose("it's done".into())),
-                    Condition::Leaf(Leaf::Prose("\"quoted words\"".into())),
+                    Condition::Leaf(Leaf::Prose("\"quoted and words\"".into())),
                 ]),
                 Condition::Leaf(Leaf::Prose("the user's tests pass".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_double_quoted_or_in_prose_does_not_regroup_the_condition() {
+        let c = cond("the summary says \"pass or skip\" and tests_green(\"cargo test\")");
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = CommandLedger::default();
+        ledger.record_run(argv_words("cargo test").unwrap(), Some(1), "boom");
+        assert_eq!(
+            evaluate_machine(&c, &oracle(&ledger, dir.path(), 1)).decided,
+            Some(false)
+        );
+        assert_eq!(
+            c,
+            Condition::And(vec![
+                Condition::Leaf(Leaf::Prose("the summary says \"pass or skip\"".into())),
+                Condition::Leaf(Leaf::TestsGreen("cargo test".into())),
+            ])
+        );
+        assert_eq!(
+            cond("tests_green(\"x\") and the 5\" screen fits or it's done"),
+            Condition::Or(vec![
+                Condition::And(vec![
+                    Condition::Leaf(Leaf::TestsGreen("x".into())),
+                    Condition::Leaf(Leaf::Prose("the 5\" screen fits".into())),
+                ]),
+                Condition::Leaf(Leaf::Prose("it's done".into())),
             ])
         );
     }
