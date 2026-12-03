@@ -178,3 +178,52 @@ async fn a_spawn_class_tool_never_queues() {
         assert_eq!(tool, Some(false), "{name} must draw a leaf permit");
     }
 }
+
+fn result_text(s: &Session, id: &str) -> Option<String> {
+    s.handle
+        .head()
+        .borrow()
+        .snapshot()
+        .durable
+        .iter()
+        .find_map(|item| match &**item {
+            hotl_types::Item::ToolResults { results } => results
+                .iter()
+                .find(|r| r.tool_use_id == id)
+                .map(|r| r.content.clone()),
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn a_queued_call_is_released_by_esc_and_never_starts() {
+    let concurrency = SessionConcurrency::new(ConcurrencyLimits {
+        agents: 1,
+        requests: 1,
+        subprocs: 1,
+    });
+    let _held = concurrency.subproc().await;
+    let mut s = session(one_bash(), concurrency.clone());
+    s.handle.prompt("go".into()).await;
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match next_event(&mut s).await {
+                EngineEvent::Ask { reply, .. } => {
+                    let _ = reply.send(AskReply::Allow);
+                }
+                EngineEvent::ToolQueued { .. } => s.handle.interrupt(),
+                EngineEvent::ToolStart { .. } => panic!("a stopped call started"),
+                EngineEvent::TurnDone { outcome, .. } => return outcome,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("Esc must end the wait for a slot");
+    assert_eq!(outcome, hotl_engine::Outcome::Cancelled);
+    assert_eq!(
+        result_text(&s, "t1").as_deref(),
+        Some("Not executed (turn stopped).")
+    );
+}

@@ -8,6 +8,17 @@ semver promise of their own.
 
 ### Fixed
 
+- `Esc` now works in every wait a turn can sit in. Before this, `Esc`
+  pressed while a `user_prompt` hook ran was lost, and the turn went on to
+  ask the model anyway; a `stop` hook and a tool call waiting for a free
+  process slot ignored it until they finished on their own; and `Esc` while
+  `/goal` judged the condition was reported as `goal evaluation returned no
+  verdict`. Now each of them stops at once: a stopped prompt hook asks the
+  model nothing, a stopped `stop` hook ends the turn, a call still waiting
+  for a slot is not run, and a stopped goal check ends the turn as stopped
+  with the goal still set. In a batch of calls, a call reached after `Esc`
+  is no longer started. A network ask from a background job after an
+  interrupted turn now reaches you, where before it was refused at once.
 - `Esc` during a fold can no longer leave the session log and the history in
   memory telling two different stories. Before this, a stop that landed
   while the fold's entry was being written could leave the entry on disk

@@ -201,3 +201,100 @@ async fn no_hooks_means_no_injected_reminder() {
         }
     )));
 }
+
+struct HungUserPrompt {
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+impl hotl_engine::hooks::Hooks for HungUserPrompt {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn on_user_prompt<'a>(
+        &'a self,
+        _actor: &'a str,
+        _prompt: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        let _ = self.entered.send(());
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn esc_during_the_prompt_hook_starts_no_sample() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let log_path = log.path().to_path_buf();
+    let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "must never be sampled",
+    )]));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: provider.clone(),
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "sys".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: Some(Arc::new(HungUserPrompt {
+            entered: entered_tx,
+        })),
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+
+    handle.prompt("go".into()).await;
+    tokio::time::timeout(Duration::from_secs(30), entered_rx.recv())
+        .await
+        .expect("the prompt hook never ran")
+        .expect("signal channel closed");
+    let pressed = std::time::Instant::now();
+    handle.interrupt();
+    let outcome = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event channel closed");
+        if let EngineEvent::TurnDone { outcome, .. } = ev {
+            break outcome;
+        }
+    };
+    assert!(
+        pressed.elapsed() < hotl_engine::hooks::HOOK_CALL_TIMEOUT / 3,
+        "the hook was waited out instead of stopped: {:?}",
+        pressed.elapsed()
+    );
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(provider.request_count(), 0, "no sample after Esc");
+    let replayed = hotl_store::replay(&log_path).expect("replay");
+    assert!(
+        replayed
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::User { text, synthetic: None, .. } if text == "go")),
+        "the prompt stays in the log"
+    );
+}

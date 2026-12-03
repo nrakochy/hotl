@@ -271,3 +271,91 @@ async fn a_denied_call_shows_nothing() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
     assert!(!saw.load(Ordering::SeqCst));
 }
+
+struct SilentProvider;
+
+impl hotl_provider::Provider for SilentProvider {
+    fn stream(
+        &self,
+        _req: hotl_provider::SamplingRequest,
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>,
+    > {
+        Box::pin(futures_util::stream::pending())
+    }
+}
+
+#[tokio::test]
+async fn an_idle_session_after_an_interrupt_still_asks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let (cmd_tx, cmd_rx) = hotl_engine::session_channel();
+    let (event_tx, event_rx) = hotl_engine::event_channel();
+    let weak_events = event_tx.downgrade();
+    let mut handle = hotl_engine::spawn_session_with_channels(
+        SessionDeps {
+            concurrency: Default::default(),
+            provider: Arc::new(SilentProvider),
+            registry: Arc::new(Registry::builtin()),
+            rules: Arc::new(Rules::default()),
+            sandbox_enforced: false,
+            clock: Arc::new(SystemClock),
+            log,
+            system: "sys".into(),
+            cwd: dir.path().to_path_buf(),
+            hooks: None,
+            initial_items: Vec::new(),
+            initial_todos: Vec::new(),
+            initial_decisions: Vec::new(),
+            plan_files: None,
+            initial_goal: None,
+            config,
+        },
+        cmd_tx,
+        cmd_rx,
+        event_tx,
+        event_rx,
+        hotl_engine::hooks::NotificationDrain::new(),
+    );
+    let sink = hotl_engine::egress_ask_sink(weak_events, handle.turn_cancel());
+
+    handle.prompt("go".into()).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match handle.events.recv().await.expect("event channel closed") {
+                EngineEvent::TurnStarted { .. } => handle.interrupt(),
+                EngineEvent::TurnDone { outcome, .. } => return outcome,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the interrupted turn must end");
+    assert_eq!(outcome, Outcome::Cancelled);
+
+    let decision = tokio::spawn(sink(hotl_tools::net::EgressAsk {
+        host: "idle-after-interrupt.example.com".into(),
+    }));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::EgressAsk { reply, .. } =
+                handle.events.recv().await.expect("event channel closed")
+            {
+                let _ = reply.send(hotl_tools::net::EgressDecision::Allow);
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the idle session must still ask the human");
+    let decision = tokio::time::timeout(Duration::from_secs(10), decision)
+        .await
+        .expect("the ask must resolve")
+        .expect("sink task");
+    assert!(
+        matches!(decision, hotl_tools::net::EgressDecision::Allow),
+        "{decision:?}"
+    );
+}

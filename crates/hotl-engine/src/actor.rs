@@ -1497,10 +1497,11 @@ pub(crate) async fn run(
             }
             SessionCmd::Continue => {
                 if !running && crate::needs_continuation(head.items()) {
+                    let token = install_turn_token(&current_turn);
                     let _ = events
                         .send(EngineEvent::TurnStarted { tags: Vec::new() })
                         .await;
-                    spawn_turn(&shared, &cmd_tx, &events, &current_turn, None, None);
+                    spawn_turn(&shared, &cmd_tx, &events, token, None, None);
                     running = true;
                 }
             }
@@ -2607,7 +2608,7 @@ async fn on_turn_finished(
     if let Some(state) = ctx.goal.as_mut() {
         state.spent += folded;
     }
-    if let Some(outcome) = outcome {
+    if let Some(mut outcome) = outcome {
         land_parked_switch(
             ctx.shared,
             ctx.log,
@@ -2675,9 +2676,6 @@ async fn on_turn_finished(
                 state.spent += usage;
                 let now_ms = ctx.shared.clock.now_ms();
                 let progress = state.progress(now_ms);
-                // Esc during the evaluation returns control immediately: the
-                // eval races the turn's cancel token (`try_compact`'s
-                // pattern); cancel and timeout both fail open.
                 let cancel = ctx
                     .current_turn
                     .lock()
@@ -2726,6 +2724,7 @@ async fn on_turn_finished(
                     )),
                     _ => None,
                 };
+                let mut stopped = false;
                 let (verdict, eval_usage) = if let Some(v) = settled {
                     (Some(v), TokenUsage::default())
                 } else {
@@ -2743,7 +2742,10 @@ async fn on_turn_finished(
                         .await;
                     tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => (None, TokenUsage::default()),
+                        _ = cancel.cancelled() => {
+                            stopped = true;
+                            (None, TokenUsage::default())
+                        }
                         v = tokio::time::timeout(
                             GOAL_EVAL_TIMEOUT,
                             evaluate_goal(
@@ -2897,6 +2899,7 @@ async fn on_turn_finished(
                             })
                             .await;
                     }
+                    None if stopped => outcome = Outcome::Cancelled,
                     None => {
                         // Fail open: keep the goal, end the turn — never
                         // trap the user in a loop on a broken evaluator.
@@ -3158,6 +3161,7 @@ async fn end_turn(
             .await
         }
         None => {
+            install_turn_token(current_turn);
             // Notification: nothing queued behind it — the session goes
             // idle awaiting the next prompt.
             crate::hooks::hook_gate!(
@@ -4292,6 +4296,7 @@ async fn start_turn(
     steers_held: bool,
     announce: bool,
 ) -> bool {
+    let token = install_turn_token(current_turn);
     if announce {
         let _ = events
             .send(EngineEvent::TurnStarted {
@@ -4351,7 +4356,7 @@ async fn start_turn(
                         shared,
                         cmd_tx,
                         events,
-                        current_turn,
+                        token,
                         Some(crate::Admission { ticket, predicted }),
                         output_format.clone(),
                     );
@@ -4401,7 +4406,7 @@ async fn start_turn(
         shared.hook_mask(),
         crate::hooks::EventMask::USER_PROMPT,
         |hooks| {
-            if let Some(context) = crate::hooks::call_user_prompt(hooks, crate::hooks::ACTOR_MAIN, &prompt_for_hooks).await {
+            if let Some(context) = crate::hooks::call_user_prompt(hooks, crate::hooks::ACTOR_MAIN, &prompt_for_hooks, &token).await {
                 let reminder = EntryPayload::Item {
                     item: Item::User {
                         text: format!("<system-reminder>{context}</system-reminder>"),
@@ -4413,7 +4418,24 @@ async fn start_turn(
         },
         else {}
     );
-    spawn_turn(shared, cmd_tx, events, current_turn, None, output_format);
+    if token.is_cancelled() {
+        let Some(tx) = cmd_tx.upgrade() else {
+            return false;
+        };
+        tokio::spawn(async move {
+            let _ = tx
+                .send(SessionCmd::TurnFinished {
+                    end: TurnEnd::Outcome(Outcome::Cancelled),
+                    usage: TokenUsage::default(),
+                    mispredictions: 0,
+                    tools_ran: 0,
+                    unrecoverable: false,
+                })
+                .await;
+        });
+        return true;
+    }
+    spawn_turn(shared, cmd_tx, events, token, None, output_format);
     true
 }
 
@@ -4425,17 +4447,14 @@ fn install_turn_token(current_turn: &Arc<Mutex<CancellationToken>>) -> Cancellat
     token
 }
 
-/// Spawn a fresh turn task against the current projection, installing a new
-/// interrupt token for it.
 fn spawn_turn(
     shared: &Arc<SharedDeps>,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<CancellationToken>>,
+    token: CancellationToken,
     admission: Option<crate::Admission>,
     output_format: Option<Arc<serde_json::Value>>,
 ) {
-    let token = install_turn_token(current_turn);
     // Turn start is the only place the phase schedule moves the rung —
     // `respawn_turn` below is a continuation of the same turn and must not.
     shared.apply_effort_schedule();

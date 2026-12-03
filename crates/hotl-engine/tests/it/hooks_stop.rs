@@ -222,3 +222,84 @@ async fn no_hooks_means_stop_never_fires_and_todo_gate_is_unaffected() {
     let outcome = run_to_done(&mut handle).await;
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
 }
+
+struct HungStop {
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+impl hotl_engine::hooks::Hooks for HungStop {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn on_stop<'a>(
+        &'a self,
+        _actor: &'a str,
+        _outcome: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, StopDecision> {
+        let _ = self.entered.send(());
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn esc_during_the_stop_hook_ends_the_turn_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("done"),
+        ScriptedProvider::text_reply("must never be sampled"),
+    ]));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: provider.clone(),
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "sys".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: Some(Arc::new(HungStop {
+            entered: entered_tx,
+        })),
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+
+    handle.prompt("go".into()).await;
+    tokio::time::timeout(Duration::from_secs(30), entered_rx.recv())
+        .await
+        .expect("the stop hook never ran")
+        .expect("signal channel closed");
+    let pressed = std::time::Instant::now();
+    handle.interrupt();
+    let outcome = run_to_done(&mut handle).await;
+    assert!(
+        pressed.elapsed() < hotl_engine::hooks::HOOK_CALL_TIMEOUT / 3,
+        "the stop hook was waited out instead of stopped: {:?}",
+        pressed.elapsed()
+    );
+    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    assert_eq!(provider.request_count(), 1, "the turn was not extended");
+}

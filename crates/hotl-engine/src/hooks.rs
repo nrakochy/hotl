@@ -29,17 +29,21 @@ pub async fn call_pre_tool(
     input: &Value,
     cancel: &CancellationToken,
 ) -> PreToolDecision {
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => PreToolDecision::Continue,
-        decision = tokio::time::timeout(HOOK_CALL_TIMEOUT, hooks.pre_tool(actor, name, input)) => {
-            decision.unwrap_or_else(|_| PreToolDecision::Deny {
-                message: format!(
-                    "a pre_tool hook did not answer within {} seconds, so this call was not run",
-                    HOOK_CALL_TIMEOUT.as_secs()
-                ),
-            })
-        }
+    let answer = bounded(
+        async { Some(hooks.pre_tool(actor, name, input).await) },
+        cancel,
+        None,
+    )
+    .await;
+    match answer {
+        Some(decision) => decision,
+        None if cancel.is_cancelled() => PreToolDecision::Continue,
+        None => PreToolDecision::Deny {
+            message: format!(
+                "a pre_tool hook did not answer within {} seconds, so this call was not run",
+                HOOK_CALL_TIMEOUT.as_secs()
+            ),
+        },
     }
 }
 
@@ -54,23 +58,23 @@ pub async fn call_post_tool(
     result: &str,
     cancel: &CancellationToken,
 ) -> Option<String> {
-    let capped = cap_payload(result);
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => None,
-        replacement = tokio::time::timeout(HOOK_CALL_TIMEOUT, hooks.post_tool(actor, name, capped)) => {
-            replacement.ok().flatten()
-        }
-    }
+    bounded(
+        hooks.post_tool(actor, name, cap_payload(result)),
+        cancel,
+        None,
+    )
+    .await
 }
 
 /// Await [`Hooks::on_user_prompt`] under [`HOOK_CALL_TIMEOUT`]; a timeout
 /// behaves exactly like `None` — no context, never a crash.
-pub async fn call_user_prompt(hooks: &Arc<dyn Hooks>, actor: &str, prompt: &str) -> Option<String> {
-    tokio::time::timeout(HOOK_CALL_TIMEOUT, hooks.on_user_prompt(actor, prompt))
-        .await
-        .ok()
-        .flatten()
+pub async fn call_user_prompt(
+    hooks: &Arc<dyn Hooks>,
+    actor: &str,
+    prompt: &str,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    bounded(hooks.on_user_prompt(actor, prompt), cancel, None).await
 }
 
 /// Budget for a background (`on_notification`/`on_session_end`) hook call —
@@ -156,10 +160,13 @@ pub fn notify(
 /// Await [`Hooks::on_stop`] under [`HOOK_CALL_TIMEOUT`]; a timeout behaves
 /// exactly like `Allow` — a hung hook can never wedge a turn (it's a no-op,
 /// not a block).
-pub async fn call_stop(hooks: &Arc<dyn Hooks>, actor: &str, outcome: &str) -> StopDecision {
-    tokio::time::timeout(HOOK_CALL_TIMEOUT, hooks.on_stop(actor, outcome))
-        .await
-        .unwrap_or(StopDecision::Allow)
+pub async fn call_stop(
+    hooks: &Arc<dyn Hooks>,
+    actor: &str,
+    outcome: &str,
+    cancel: &CancellationToken,
+) -> StopDecision {
+    bounded(hooks.on_stop(actor, outcome), cancel, StopDecision::Allow).await
 }
 
 /// `SessionEnd`: run AWAITED, under its own bounded timeout, at actor

@@ -499,3 +499,123 @@ async fn a_hung_pre_compact_hook_ends_on_esc() {
     assert_eq!(compaction_entries(&s.log_path), 0);
     assert_eq!(replayed_items(&s), live_items(&s));
 }
+
+struct BatchProbe {
+    name: &'static str,
+    asks: bool,
+}
+
+impl hotl_tools::Tool for BatchProbe {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "test probe"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object"})
+    }
+    fn permission(&self, _input: &serde_json::Value) -> hotl_tools::Permission {
+        if self.asks {
+            hotl_tools::Permission::Ask {
+                summary: self.name.to_string(),
+            }
+        } else {
+            hotl_tools::Permission::None
+        }
+    }
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn run<'a>(
+        &'a self,
+        _input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, hotl_tools::ToolOutcome> {
+        Box::pin(std::future::ready(hotl_tools::ToolOutcome::ok("ran")))
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_between_gates_starts_none_of_the_rest() {
+    let mut registry = Registry::builtin();
+    registry.register(Box::new(BatchProbe {
+        name: "asker",
+        asks: true,
+    }));
+    registry.register(Box::new(BatchProbe {
+        name: "free",
+        asks: false,
+    }));
+    let batch = vec![
+        Ok(StreamEvent::Started { request_id: None }),
+        Ok(StreamEvent::Completed {
+            stop: hotl_types::StopReason::ToolUse,
+            usage: hotl_types::TokenUsage::default(),
+            blocks: vec![
+                json!({"type": "tool_use", "id": "a1", "name": "asker", "input": {}}),
+                json!({"type": "tool_use", "id": "f1", "name": "free", "input": {}}),
+            ],
+        }),
+    ];
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        batch,
+        ScriptedProvider::text_reply("must never be sampled"),
+    ]));
+    let config = EngineConfig::default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider,
+        registry: Arc::new(registry),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: None,
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    let mut s = Session { handle, dir };
+    s.handle.prompt("go".into()).await;
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match next_event(&mut s).await {
+                EngineEvent::Ask { .. } => s.handle.interrupt(),
+                EngineEvent::ToolStart { id, .. } => panic!("{id} started after the cancel"),
+                EngineEvent::TurnDone { outcome, .. } => return outcome,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the cancelled batch must end");
+    assert_eq!(outcome, Outcome::Cancelled);
+    let free = s
+        .handle
+        .head()
+        .borrow()
+        .snapshot()
+        .durable
+        .iter()
+        .find_map(|item| match &**item {
+            hotl_types::Item::ToolResults { results } => results
+                .iter()
+                .find(|r| r.tool_use_id == "f1")
+                .map(|r| r.content.clone()),
+            _ => None,
+        });
+    assert_eq!(free.as_deref(), Some("Not executed (turn stopped)."));
+}

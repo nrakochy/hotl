@@ -109,7 +109,7 @@ The hook sees the whole call: `input` is never cut short, so a long `bash` comma
 ```json
 {"hookSpecificOutput":{"additionalContext":"remember: use pnpm, not npm"}}
 ```
-(the same nested shape Claude Code uses, so an existing `additionalContext` hook script ports unmodified). The text becomes one reminder committed right after the prompt it answers — never a system-prompt edit, so the prefix cache stays stable. Several matching hooks' context is concatenated into that one reminder, in the order they're listed.
+(the same nested shape Claude Code uses, so an existing `additionalContext` hook script ports unmodified). The text becomes one reminder committed right after the prompt it answers — never a system-prompt edit, so the prefix cache stays stable. Several matching hooks' context is concatenated into that one reminder, in the order they're listed. `Esc` while it runs stops the wait: the turn ends as stopped before the model is asked anything, your prompt stays in the history, and the hook's answer is not used.
 
 **notification** — stdin `{"event":"notification","hookEventName":"Notification","actor":"main","kind":"blocked"|"idle"|"done","detail":"..."}`. Fire-and-forget: your command's stdout is ignored, and a slow or hung notifier is spawned detached with its own timeout — it can never stall the agent. This is the seam behind `hotl watch`/desktop notifiers. `blocked` also fires from the structured `ask_user` question surface, not just the permission ask.
 
@@ -117,7 +117,7 @@ The hook sees the whole call: `input` is never cut short, so a long `bash` comma
 ```json
 {"decision":"block","reason":"tests haven't been run yet"}
 ```
-or `{"decision":"allow"}` (the default for anything else). A `block` injects your `reason` as a reminder and lets the model keep going — **bounded**: `stop` shares one per-prompt budget of eight extensions (Claude Code's Stop-hook cap) with hotl's own todo-list nudge, so a hook that always blocks can never wedge a turn forever.
+or `{"decision":"allow"}` (the default for anything else). A `block` injects your `reason` as a reminder and lets the model keep going — **bounded**: `stop` shares one per-prompt budget of eight extensions (Claude Code's Stop-hook cap) with hotl's own todo-list nudge, so a hook that always blocks can never wedge a turn forever. `Esc` while it runs ends the turn at once, as if the hook had answered `allow`.
 
 **session_end** — stdin `{"event":"session_end","hookEventName":"SessionEnd","actor":"main"}`. Runs to completion at actor shutdown (bounded by its own timeout) rather than fire-and-forget — the process waits for it, so it's guaranteed to actually run before `hotl` exits.
 

@@ -313,6 +313,8 @@ struct Executed {
     chargeable: bool,
 }
 
+struct TurnStopped;
+
 /// Unresolved commit tickets a turn may hold before it must wait on the
 /// oldest (commit-protocol.md §Pipelined commits). Counted in **tickets**,
 /// not entries: a proposal yields exactly one ticket today, and a `Group`
@@ -1273,7 +1275,7 @@ impl Turn {
             self.shared.hook_mask(),
             crate::hooks::EventMask::STOP,
             |hooks| {
-                match crate::hooks::call_stop(hooks, crate::hooks::ACTOR_MAIN, outcome_text).await {
+                match crate::hooks::call_stop(hooks, crate::hooks::ACTOR_MAIN, outcome_text, &self.cancel).await {
                     crate::hooks::StopDecision::Block { reason } => Some(reason),
                     crate::hooks::StopDecision::Allow => None,
                 }
@@ -1704,7 +1706,14 @@ impl Turn {
                 }
                 let mut gates = Vec::with_capacity(chunk.len());
                 for tu in chunk {
-                    gates.push(self.gate(tu).await);
+                    if self.cancel.is_cancelled() {
+                        gates.push(Gate::Resolved {
+                            outcome: ToolOutcome::err("Not executed (turn stopped)."),
+                            chargeable: false,
+                        });
+                    } else {
+                        gates.push(self.gate(tu).await);
+                    }
                 }
                 // A chunk is one serial call or a run of parallel-safe calls
                 // that overlap; join_all returns outcomes in source order
@@ -2187,17 +2196,17 @@ impl Turn {
         &self,
         tu: &ToolUse,
         summary: &str,
-    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, TurnStopped> {
         if self
             .shared
             .registry
             .get(&tu.name)
             .is_some_and(hotl_tools::Tool::awaits_child_session)
         {
-            return None;
+            return Ok(None);
         }
         if let Some(permit) = self.shared.concurrency.try_subproc() {
-            return Some(permit);
+            return Ok(Some(permit));
         }
         // Joined the queue before the announcement, so `ahead` is the depth
         // the caller really found and not a later re-read.
@@ -2209,7 +2218,11 @@ impl Turn {
             ahead: queue.ahead,
         })
         .await;
-        Some(queue.acquire().await)
+        queue
+            .acquire_until(&self.cancel)
+            .await
+            .map(Some)
+            .ok_or(TurnStopped)
     }
 
     /// Execute an approved call: ToolStart → run → PostToolUse hook →
@@ -2242,7 +2255,12 @@ impl Turn {
         // denied or hook-refused call used to take one and never run, and the
         // summary a queued card shows is only in hand once the gate is past.
         // `ToolStart` still marks the real start, so no card's clock moves.
-        let _permit = self.subproc_permit(tu, &summary).await;
+        let Ok(_permit) = self.subproc_permit(tu, &summary).await else {
+            return Executed {
+                outcome: ToolOutcome::err("Not executed (turn stopped)."),
+                chargeable: false,
+            };
+        };
         self.emit(EngineEvent::ToolStart {
             id: tu.id.clone(),
             name: tu.name.clone(),

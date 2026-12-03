@@ -2443,7 +2443,7 @@ pub fn egress_ask_sink(
                 eprintln!("egress: allowed \"{host}\" — shown in an approved call");
                 return EgressDecision::Allow;
             }
-            let Some(events) = events_tx.upgrade() else {
+            let Some(events) = events_tx.upgrade().filter(|_| !cancel.is_cancelled()) else {
                 eprintln!("egress: denied \"{host}\" — no answer");
                 return EgressDecision::NoAnswer;
             };

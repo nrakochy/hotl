@@ -311,7 +311,7 @@ impl Provider for HangingEvaluator {
 }
 
 #[tokio::test]
-async fn an_interrupt_during_the_evaluation_fails_open() {
+async fn esc_during_goal_evaluation_reports_cancelled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (eval_started_tx, mut eval_started_rx) = tokio::sync::mpsc::unbounded_channel();
     let provider = Arc::new(HangingEvaluator {
@@ -324,22 +324,20 @@ async fn an_interrupt_during_the_evaluation_fails_open() {
     handle.set_goal(Some("finish the work".into())).await;
     handle.prompt("go".into()).await;
 
-    // The evaluator is in flight and will never answer: Esc must return
-    // control immediately (the eval races the turn's cancel token).
     tokio::time::timeout(Duration::from_secs(30), eval_started_rx.recv())
         .await
         .expect("the evaluation never started")
         .expect("signal channel closed");
     handle.interrupt();
 
-    let seen = events_until_turn_done(&mut handle).await;
-    // The turn itself had already resolved Done; the cancelled eval fails
-    // open — EvalFailed, goal kept, control returned.
+    let seen = tokio::time::timeout(Duration::from_secs(10), events_until_turn_done(&mut handle))
+        .await
+        .expect("Esc must end the evaluation");
     let Some(EngineEvent::TurnDone { outcome, .. }) = seen.last() else {
         unreachable!()
     };
-    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
-    assert_eq!(verdicts(&seen), vec![(GoalVerdictKind::EvalFailed, 1)]);
+    assert_eq!(*outcome, Outcome::Cancelled);
+    assert_eq!(verdicts(&seen), Vec::new());
     assert_eq!(
         hotl_store::replay(&log_path)
             .expect("replay")
