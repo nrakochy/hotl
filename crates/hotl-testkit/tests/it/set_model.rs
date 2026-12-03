@@ -764,6 +764,7 @@ async fn a_refused_switch_is_reported_as_a_model_event() {
     let mut small = switch("anthropic/small", None);
     small.profile.context_window = 1_000;
     assert_eq!(s.handle.set_model(small).await, Ok(false));
+    s.gate.release();
     let mut skipped = Vec::new();
     let mut names = Vec::new();
     loop {
