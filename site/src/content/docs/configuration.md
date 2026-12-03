@@ -728,6 +728,8 @@ max_cost_usd = 5.0
 
 Cap those sessions with `max_tool_calls`, which needs no price.
 
+A model call that never finishes is still billed. A call you cancel, a call hotl sends again after it broke off, and a call hotl sent ahead and then threw away are counted toward `max_cost_usd` and the session totals from what the provider reported before the call stopped. Anthropic reports the size of the prompt as soon as a call starts, so on Anthropic models the prompt of such a call is counted, but the reply it was writing is not. The OpenAI dialects report nothing until a call finishes, so on them a call that never finished is not counted.
+
 A cap that cannot be read stops hotl before it starts instead of running without it. `HOTL_MAX_COST_USD=$5`, `5,00`, `nan`, `inf` or `-1` (or the same in `max_cost_usd`) is refused with the reason; so is a `HOTL_MAX_TOOL_CALLS` or `HOTL_MAX_TURNS` that is not a whole number. Spaces around a value make it unreadable too. `0` still means no cap. Compaction digests and `/goal` evaluations are billed but do not yet move this meter.
 
 Crossing 50%, 80% or 100% of the spend budget raises one notice each — a transcript line and the console's strip meter. Either cap ending a turn produces a typed outcome (`budget` on the JSON stream) whose message names the knob to raise.

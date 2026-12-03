@@ -21,6 +21,14 @@ struct Session {
 }
 
 fn session(provider: Arc<dyn Provider>, config: EngineConfig) -> Session {
+    session_with_hooks(provider, config, None)
+}
+
+fn session_with_hooks(
+    provider: Arc<dyn Provider>,
+    config: EngineConfig,
+    hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
+) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
@@ -34,7 +42,7 @@ fn session(provider: Arc<dyn Provider>, config: EngineConfig) -> Session {
         log,
         system: "test-system".into(),
         cwd: dir.path().to_path_buf(),
-        hooks: None,
+        hooks,
         initial_items: Vec::new(),
         initial_todos: Vec::new(),
         initial_decisions: Vec::new(),
@@ -77,6 +85,179 @@ async fn interrupt_ends_the_turn_while_an_ask_is_pending() {
     };
     assert_eq!(outcome, Outcome::Cancelled);
     drop(held_reply);
+}
+
+#[tokio::test]
+async fn a_cancelled_sample_adds_its_reported_input_tokens() {
+    let mut script = vec![Ok(StreamEvent::UsageSoFar {
+        usage: hotl_types::TokenUsage {
+            input_tokens: 10_000_000,
+            ..Default::default()
+        },
+    })];
+    script.extend(ScriptedProvider::partial_text("half"));
+    let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::hang_after(
+        script,
+    )]));
+    let mut s = session(
+        provider,
+        EngineConfig {
+            model: "claude-opus-4-8".into(),
+            max_tokens: 100,
+            context_window: 1_000_000_000,
+            max_cost_usd: 100.0,
+            ..Default::default()
+        },
+    );
+    s.handle.prompt("go".into()).await;
+    let mut spend = Vec::new();
+    let (outcome, usage) = loop {
+        match next_event(&mut s).await {
+            EngineEvent::TextDelta(_) => s.handle.interrupt(),
+            EngineEvent::BudgetNotice { used_usd, .. } => spend.push(used_usd),
+            EngineEvent::TurnDone { outcome, usage, .. } => break (outcome, usage),
+            _ => {}
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(usage.input_tokens, 10_000_000, "{usage:?}");
+    assert_eq!(spend.len(), 1, "{spend:?}");
+    assert!((spend[0] - 50.0).abs() < 0.01, "{spend:?}");
+}
+
+#[tokio::test]
+async fn an_abandoned_speculative_digest_is_counted() {
+    let main = Arc::new(ScriptedProvider::new(Vec::new()));
+    let provider = Arc::new(ReportingHungSummarize {
+        main: Arc::clone(&main),
+    });
+    let mut s = session(
+        provider,
+        EngineConfig {
+            context_window: 1000,
+            max_turns: 10,
+            ..Default::default()
+        },
+    );
+    let file = s.dir.path().join("f.txt");
+    std::fs::write(&file, "small file body").expect("fixture");
+    let path = file.to_str().expect("utf8 path").to_string();
+    let with_usage = |id: &str, input_tokens: u64| {
+        let mut script = ScriptedProvider::tool_call(id, "read", json!({"path": path}));
+        if let Some(Ok(StreamEvent::Completed { usage, .. })) = script.last_mut() {
+            usage.input_tokens = input_tokens;
+        }
+        script
+    };
+    main.push_script(with_usage("t1", 650));
+    main.push_script(with_usage("t2", 850));
+    main.push_script(ScriptedProvider::text_reply("must never be reached"));
+
+    s.handle.prompt("start the long task".into()).await;
+    let mut tools_done = 0;
+    while tools_done < 2 {
+        match next_event(&mut s).await {
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(AskReply::Allow);
+            }
+            EngineEvent::ToolDone { .. } => tools_done += 1,
+            _ => {}
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.handle.interrupt();
+    let (outcome, usage) = loop {
+        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
+            break (outcome, usage);
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(usage.input_tokens, 650 + 850 + 4_321, "{usage:?}");
+}
+
+#[tokio::test]
+async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
+    let main = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut digest = ScriptedProvider::text_reply("GOAL: keep going");
+    if let Some(Ok(StreamEvent::Completed { usage, .. })) = digest.last_mut() {
+        usage.input_tokens = 4_321;
+    }
+    let provider = Arc::new(GatedDigest {
+        main: Arc::clone(&main),
+        digest: Arc::new(ScriptedProvider::new(vec![digest])),
+        open: Arc::new(tokio::sync::Notify::new()),
+    });
+    let open = Arc::clone(&provider.open);
+    open.notify_one();
+    let mut s = session_with_hooks(
+        provider,
+        EngineConfig {
+            context_window: 1000,
+            max_turns: 10,
+            ..Default::default()
+        },
+        Some(Arc::new(HungPreCompact)),
+    );
+    let file = s.dir.path().join("f.txt");
+    std::fs::write(&file, "small file body").expect("fixture");
+    let path = file.to_str().expect("utf8 path").to_string();
+    let with_usage = |id: &str, input_tokens: u64| {
+        let mut script = ScriptedProvider::tool_call(id, "read", json!({"path": path}));
+        if let Some(Ok(StreamEvent::Completed { usage, .. })) = script.last_mut() {
+            usage.input_tokens = input_tokens;
+        }
+        script
+    };
+    main.push_script(with_usage("t1", 650));
+    main.push_script(with_usage("t2", 850));
+    main.push_script(ScriptedProvider::text_reply("must never be reached"));
+
+    s.handle.prompt("start the long task".into()).await;
+    let mut tools_done = 0;
+    while tools_done < 2 {
+        match next_event(&mut s).await {
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(AskReply::Allow);
+            }
+            EngineEvent::ToolDone { .. } => tools_done += 1,
+            _ => {}
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.handle.interrupt();
+    let (outcome, usage) = loop {
+        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
+            break (outcome, usage);
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(usage.input_tokens, 650 + 850 + 4_321, "{usage:?}");
+}
+
+struct ReportingHungSummarize {
+    main: Arc<ScriptedProvider>,
+}
+
+impl Provider for ReportingHungSummarize {
+    fn stream(
+        &self,
+        req: SamplingRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        use futures_util::StreamExt;
+        if req.system.contains("compress") {
+            Box::pin(
+                futures_util::stream::iter(vec![Ok(StreamEvent::UsageSoFar {
+                    usage: hotl_types::TokenUsage {
+                        input_tokens: 4_321,
+                        ..Default::default()
+                    },
+                })])
+                .chain(futures_util::stream::pending()),
+            )
+        } else {
+            self.main.stream(req)
+        }
+    }
 }
 
 /// Routes compaction summarize requests into a stream that never completes;

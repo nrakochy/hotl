@@ -190,6 +190,7 @@ pub(crate) async fn run(
         turn.admit(admission).await;
     }
     let end = turn.drive().await;
+    turn.settle_leftovers().await;
     // Barrier (c) (commit-protocol.md §Pipelined commits): "a turn does not
     // finish while it still holds an unresolved claim on the log." Every exit
     // path from `drive` passes through here, cancellation and panic-free
@@ -632,20 +633,22 @@ fn spawn_speculation(
     shared: &Arc<SharedDeps>,
     snapshot: &Arc<Vec<Arc<Item>>>,
     cancel: &CancellationToken,
-) -> Option<tokio::task::JoinHandle<Option<crate::SpecDigest>>> {
+) -> Option<SpecTask> {
     let tail_budget =
         (shared.active().profile.context_window as f64 * crate::actor::TAIL_RATIO) as u64;
     let plan = hotl_context::compaction::plan(snapshot, tail_budget, hotl_types::IMAGE_B64_BUDGET)?;
     let shared = Arc::clone(shared);
     let snapshot = Arc::clone(snapshot);
     let cancel = cancel.clone();
-    Some(tokio::spawn(async move {
+    let billed = Arc::new(std::sync::Mutex::new(TokenUsage::default()));
+    let task_billed = Arc::clone(&billed);
+    let handle = tokio::spawn(async move {
         let folded = &snapshot[plan.prefix_end..plan.kept_from];
         // A cancelled turn stops paying for a digest nobody will fold.
         let (text, usage) = tokio::select! {
             biased;
             _ = cancel.cancelled() => (None, hotl_types::TokenUsage::default()),
-            summarized = crate::actor::summarize(&shared, folded, None, None) => summarized,
+            summarized = crate::actor::summarize(&shared, folded, None, None, &task_billed) => summarized,
         };
         Some(crate::SpecDigest {
             prefix_end: plan.prefix_end,
@@ -653,7 +656,22 @@ fn spawn_speculation(
             text: text?,
             usage,
         })
-    }))
+    });
+    Some(SpecTask { handle, billed })
+}
+
+struct SpecTask {
+    handle: tokio::task::JoinHandle<Option<crate::SpecDigest>>,
+    billed: Arc<std::sync::Mutex<TokenUsage>>,
+}
+
+impl SpecTask {
+    fn billed(&self) -> TokenUsage {
+        *self
+            .billed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// Race a speculative digest against the turn's cancellation and a wall-clock
@@ -831,6 +849,26 @@ impl Speculation {
     fn adopt(self) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
         Box::pin(futures_util::stream::iter(self.buffered).chain(self.stream.into_inner()))
     }
+
+    fn reported(&mut self) -> Option<TokenUsage> {
+        use futures_util::FutureExt;
+        while !self.terminal {
+            match self.stream.get_mut().next().now_or_never() {
+                Some(Some(event)) => {
+                    self.terminal = matches!(event, Ok(StreamEvent::Completed { .. }) | Err(_));
+                    self.buffered.push(event);
+                }
+                Some(None) => self.terminal = true,
+                None => break,
+            }
+        }
+        self.buffered.iter().rev().find_map(|event| match event {
+            Ok(StreamEvent::Completed { usage, .. } | StreamEvent::UsageSoFar { usage }) => {
+                Some(*usage)
+            }
+            _ => None,
+        })
+    }
 }
 
 /// A sample's terminal result, or why it couldn't produce one.
@@ -917,7 +955,7 @@ struct Turn {
     /// In-flight speculative compaction digest: fired once the estimate
     /// crosses [`SPECULATE_TRIGGER`], consumed when the turn ends in
     /// `Compact`, aborted otherwise.
-    speculation: Option<tokio::task::JoinHandle<Option<crate::SpecDigest>>>,
+    speculation: Option<SpecTask>,
     /// Shared per-prompt "reminder and continue" budget (index E4) — see
     /// [`TURN_EXTENSION_MAX`]. Carried across a compaction respawn (one logical
     /// *prompt*, not one `drive()` call); the TodoGate is the only consumer
@@ -981,6 +1019,7 @@ struct Turn {
     /// what makes the adopted request byte-identical to the sequential
     /// rebuild.
     projected_tail: Vec<Arc<Item>>,
+    usage_so_far: Option<TokenUsage>,
 }
 
 impl Drop for Turn {
@@ -991,8 +1030,8 @@ impl Drop for Turn {
     /// `interrupt_lands_during_the_speculative_summarize` on the cancel path;
     /// structural on the unwind path.
     fn drop(&mut self) {
-        if let Some(handle) = self.speculation.take() {
-            handle.abort();
+        if let Some(task) = self.speculation.take() {
+            task.handle.abort();
         }
     }
 }
@@ -1066,6 +1105,7 @@ impl Turn {
             head,
             speculative: None,
             projected_tail: Vec::new(),
+            usage_so_far: None,
         }
     }
 
@@ -1125,7 +1165,7 @@ impl Turn {
                     self.cleared = true;
                     return TurnEnd::Clear {
                         ids,
-                        spec_usage: self.abandon_speculation().await,
+                        spec_usage: self.abandon_speculation(),
                         cont: Box::new(self.continuation()),
                     };
                 }
@@ -1368,9 +1408,9 @@ impl Turn {
         self.ledger.stamp(Phase::BoundaryStart);
         let (commit, head) = self.boundary().await;
         if !commit.ok() {
-            // The speculative stream (if any) is dropped with `self` at the
-            // end of the turn; it was never adopted, so it produced nothing.
-            self.speculative = None;
+            if let Some(spec) = self.speculative.take() {
+                self.drop_speculative(spec).await;
+            }
             return match commit {
                 Commit::Aborted => SampleEnd::Cancelled,
                 other => SampleEnd::Fatal(other.message().into()),
@@ -1388,11 +1428,14 @@ impl Turn {
         // prompt, no todo write, no compaction, no branch move. Anything else
         // cancels (by dropping) and the turn rebuilds through the sequential
         // path.
-        let adopted = self
-            .speculative
-            .take()
-            .filter(|spec| head.leaf() == Some(spec.expected_leaf.as_str()))
-            .map(Speculation::adopt);
+        let adopted = match self.speculative.take() {
+            Some(spec) if head.leaf() == Some(spec.expected_leaf.as_str()) => Some(spec.adopt()),
+            Some(spec) => {
+                self.drop_speculative(spec).await;
+                None
+            }
+            None => None,
+        };
         let stream = match adopted {
             Some(adopted) => {
                 // The adopted request was built (and its threshold checked)
@@ -1424,7 +1467,11 @@ impl Turn {
         let mut stream = stream;
         let mut attempt = 1;
         let (stop, usage, mut blocks, request_id, cut_off) = loop {
-            match self.collect_stream(stream, attempt).await {
+            let collected = self.collect_stream(stream, attempt).await;
+            if collected.is_err() {
+                self.bill_unfinished().await;
+            }
+            match collected {
                 Ok(completed) => break completed,
                 Err(SampleEnd::Interrupted {
                     attempt: failed,
@@ -1471,18 +1518,9 @@ impl Turn {
         self.shared.meter.set_context_tokens(
             usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
         );
-        self.usage += usage;
         // Session spend, and the one-per-threshold notice it may cross
         // (0059 T5). Priced at the model this sample actually used.
-        let cost = hotl_provider::catalog::cost_usd(&self.models[self.model_idx], &usage);
-        if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
-            self.emit(EngineEvent::BudgetNotice {
-                pct,
-                used_usd: self.shared.spent_usd(),
-                cap_usd: self.shared.config.max_cost_usd,
-            })
-            .await;
-        }
+        self.bill(usage).await;
         // A completed sample is the "intervening progress" the compaction
         // streak is defined against (T2-3).
         self.samples_since_compact += 1;
@@ -1783,20 +1821,12 @@ impl Turn {
         // The keep-alive's bill (0073 D6): into the turn's usage and the cost
         // meter, labelled on the wire, committed with this batch's results.
         let mut ping_entries = Vec::new();
-        for u in keepalive
-            .map(crate::keepalive::KeepAliveGuard::drain)
-            .unwrap_or_default()
-        {
-            self.usage += u;
-            let cost = hotl_provider::catalog::cost_usd(&self.models[self.model_idx], &u);
-            if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
-                self.emit(EngineEvent::BudgetNotice {
-                    pct,
-                    used_usd: self.shared.spent_usd(),
-                    cap_usd: self.shared.config.max_cost_usd,
-                })
-                .await;
-            }
+        let pings = match keepalive {
+            Some(guard) => guard.drain().await,
+            None => Vec::new(),
+        };
+        for u in pings {
+            let cost = self.bill(u).await;
             self.emit(EngineEvent::CacheWarmed {
                 usage: u,
                 cost_usd: cost,
@@ -2740,6 +2770,7 @@ impl Turn {
     > {
         let mut stream = stream;
         let mut completed = None;
+        self.usage_so_far = None;
         let mut cut_off: Vec<String> = Vec::new();
         // The provider's request id for this attempt, from `Started`.
         let mut request_id: Option<String> = None;
@@ -2812,6 +2843,9 @@ impl Turn {
                             StreamEvent::ToolInputCutOff { id } => {
                                 cut_off.push(id.clone());
                             }
+                            StreamEvent::UsageSoFar { usage } => {
+                                self.usage_so_far = Some(*usage);
+                            }
                             StreamEvent::BlockEnd { index } if open_tool_use == Some(*index) => {
                                 sealed_tool_use = true;
                             }
@@ -2847,6 +2881,7 @@ impl Turn {
                             }
                         }
                         if let StreamEvent::Completed { stop, usage, blocks } = event {
+                            self.usage_so_far = None;
                             self.ledger.stamp(Phase::LastBlockEnd);
                             completed = Some((
                                 stop,
@@ -3048,32 +3083,62 @@ impl Turn {
 
     /// The speculative digest, if one was fired and finished in time.
     async fn take_speculation(&mut self) -> Option<crate::SpecDigest> {
-        let handle = self.speculation.take()?;
-        await_speculation(handle, &self.cancel, SPECULATION_WAIT).await
+        let task = self.speculation.take()?;
+        let billed = Arc::clone(&task.billed);
+        let digest = await_speculation(task.handle, &self.cancel, SPECULATION_WAIT).await;
+        if digest.is_none() {
+            self.usage += *billed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        digest
     }
 
     /// Give up a speculative digest and report only what it cost (0051
     /// decision 6). The clearing rung, unlike a fold, has no use for the
     /// digest — reclaiming results drops the estimate back below
     /// [`SPECULATE_TRIGGER`], so the fold it was computed for is not going to
-    /// happen. Deliberately does NOT wait: a digest still in flight is
-    /// abandoned with its spend unknown, exactly as `SPECULATION_WAIT`
-    /// already abandons a stalled one on the fold path. One that has already
-    /// landed is free to read, and its tokens are real.
-    async fn abandon_speculation(&mut self) -> TokenUsage {
-        let Some(handle) = self.speculation.take() else {
+    /// happen. Deliberately does NOT wait.
+    fn abandon_speculation(&mut self) -> TokenUsage {
+        let Some(task) = self.speculation.take() else {
             return TokenUsage::default();
         };
-        if !handle.is_finished() {
-            handle.abort();
-            return TokenUsage::default();
+        task.handle.abort();
+        task.billed()
+    }
+
+    async fn bill(&mut self, usage: TokenUsage) -> Option<f64> {
+        self.usage += usage;
+        let cost = hotl_provider::catalog::cost_usd(&self.models[self.model_idx], &usage);
+        if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
+            self.emit(EngineEvent::BudgetNotice {
+                pct,
+                used_usd: self.shared.spent_usd(),
+                cap_usd: self.shared.config.max_cost_usd,
+            })
+            .await;
         }
-        handle
-            .await
-            .ok()
-            .flatten()
-            .map(|digest| digest.usage)
-            .unwrap_or_default()
+        cost
+    }
+
+    async fn bill_unfinished(&mut self) {
+        if let Some(usage) = self.usage_so_far.take() {
+            self.bill(usage).await;
+        }
+    }
+
+    async fn drop_speculative(&mut self, mut spec: Speculation) {
+        if let Some(usage) = spec.reported() {
+            self.bill(usage).await;
+        }
+    }
+
+    async fn settle_leftovers(&mut self) {
+        if let Some(spec) = self.speculative.take() {
+            self.drop_speculative(spec).await;
+        }
+        let abandoned = self.abandon_speculation();
+        self.usage += abandoned;
     }
 
     /// The sample boundary: barrier (b)'s ticket drain, then the refresh —

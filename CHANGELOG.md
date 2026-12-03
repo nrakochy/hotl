@@ -16,6 +16,16 @@ semver promise of their own.
 
 ### Fixed
 
+- A model call that never finished now counts toward `max_cost_usd` and the
+  session totals. On Anthropic models, a call you cancel, a call sent again
+  after it broke off, a call sent ahead and then thrown away, and a
+  compaction summary that was stopped or given up on are counted from the
+  prompt size the provider reported when the call started; a call that
+  finishes is counted once, at its final figure. A cache keep-alive call
+  still running when its tool ends gets up to 200 ms to report before it is
+  stopped. The OpenAI dialects report nothing until a call finishes, so
+  there such calls are still not counted.
+
 - The list of prompts waiting behind a running turn can no longer grow
   without limit. Past 64 waiting prompts a new one joins the last waiting
   prompt of its own kind, but prompts of two kinds sent in turn (an editor's

@@ -453,3 +453,104 @@ async fn reset_mode_compaction_stays_inline() {
     let (digest, _) = compaction_digest(&s.log_path).expect("compaction entry");
     assert!(digest.contains("RESET DIGEST"), "digest was: {digest}");
 }
+
+struct Dawdle;
+
+impl hotl_tools::Tool for Dawdle {
+    fn name(&self) -> &'static str {
+        "dawdle"
+    }
+    fn description(&self) -> &str {
+        "waits, then answers"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object"})
+    }
+    fn permission(&self, _: &serde_json::Value) -> hotl_tools::Permission {
+        hotl_tools::Permission::None
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn run<'a>(
+        &'a self,
+        _input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, hotl_tools::ToolOutcome> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            hotl_tools::ToolOutcome::ok("waited")
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_speculative_sample_is_counted() {
+    let mut next = ScriptedProvider::text_reply("after the steer");
+    next.insert(
+        1,
+        Ok(StreamEvent::UsageSoFar {
+            usage: hotl_types::TokenUsage {
+                input_tokens: 10_000_000,
+                ..Default::default()
+            },
+        }),
+    );
+    if let Some(Ok(StreamEvent::Completed { usage, .. })) = next.last_mut() {
+        usage.input_tokens = 10_000_000;
+    }
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "dawdle", json!({})),
+        next,
+    ]));
+    let config = EngineConfig {
+        model: "claude-opus-4-8".into(),
+        max_tokens: 100,
+        context_window: 1_000_000_000,
+        max_cost_usd: 1000.0,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let mut registry = Registry::builtin();
+    registry.register(Box::new(Dawdle));
+    let mut handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider: provider.clone(),
+        registry: Arc::new(registry),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: None,
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    handle.prompt("go".into()).await;
+    let (outcome, usage) = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event channel closed");
+        match ev {
+            EngineEvent::ToolStart { .. } => handle.steer("one more thing".into()).await,
+            EngineEvent::TurnDone { outcome, usage, .. } => break (outcome, usage),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "after the steer".into()
+        }
+    );
+    assert_eq!(provider.request_count(), 3, "{:#?}", provider.requests());
+    assert_eq!(usage.input_tokens, 10 + 2 * 10_000_000, "{usage:?}");
+}

@@ -54,7 +54,7 @@ const FOLD_STOPPED: &str = "compaction stopped";
 
 #[derive(Debug)]
 enum FoldError {
-    Stopped,
+    Stopped(TokenUsage),
     Failed(String),
 }
 
@@ -2323,7 +2323,8 @@ async fn fold_now(
                 })
                 .await;
         }
-        Err(FoldError::Stopped) => {
+        Err(FoldError::Stopped(spent)) => {
+            *carry_usage += spent;
             let _ = events
                 .send(EngineEvent::FoldSkipped {
                     reason: FOLD_STOPPED.into(),
@@ -3043,6 +3044,8 @@ async fn try_compact(
     pending_fold: &mut Option<FoldRequest>,
 ) -> Option<Outcome> {
     let focus = pending_fold.take().and_then(|r| r.focus);
+    let spec_usage = spec.as_ref().map(|s| s.usage).unwrap_or_default();
+    *folded += spec_usage;
     let spec = if focus.is_none() { spec } else { None };
     // INVARIANT: the streak counts folds with no intervening completed sample
     // — a long, productive turn folds as often as it needs to, and only a
@@ -3083,11 +3086,13 @@ async fn try_compact(
     match compacted {
         Ok(f) => {
             *folded += f.usage;
+            let mut usage = f.usage;
+            usage += spec_usage;
             let _ = events
                 .send(EngineEvent::Compacted {
                     degraded: f.degraded,
                     focus,
-                    usage: f.usage,
+                    usage,
                     estimate: f.estimate,
                 })
                 .await;
@@ -3097,7 +3102,10 @@ async fn try_compact(
             respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
             None // still running: same logical turn continues
         }
-        Err(FoldError::Stopped) => Some(Outcome::Cancelled),
+        Err(FoldError::Stopped(spent)) => {
+            *folded += spent;
+            Some(Outcome::Cancelled)
+        }
         Err(FoldError::Failed(message)) => Some(Outcome::Error { message }),
     }
 }
@@ -3892,7 +3900,6 @@ async fn compact(
     // A spec digest never saw a focus, so a focused fold pays for a fresh one.
     if !shared.config.compaction_reset && focus.is_none() {
         if let Some(spec) = spec {
-            let spec_usage = spec.usage;
             if spec.prefix_end < spec.kept_from && spec.kept_from <= head.items().len() {
                 let plan = compaction::Plan {
                     prefix_end: spec.prefix_end,
@@ -3900,7 +3907,7 @@ async fn compact(
                 };
                 let pins = pre_compact_pins(shared, head, &plan, None, cancel).await;
                 if cancel.is_cancelled() {
-                    return Err(FoldError::Stopped);
+                    return Err(FoldError::Stopped(TokenUsage::default()));
                 }
                 let digest = vec![compaction::digest_item(&spec.text)];
                 let payload = EntryPayload::Compaction {
@@ -3920,7 +3927,7 @@ async fn compact(
                 post_compact(shared, &spec.text).await;
                 return Ok(Folded {
                     degraded: false,
-                    usage: spec_usage,
+                    usage: TokenUsage::default(),
                     estimate: head.estimated,
                 });
             }
@@ -3954,19 +3961,26 @@ async fn compact(
     let folded = &snapshot[plan.prefix_end..plan.kept_from];
     let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
     if cancel.is_cancelled() {
-        return Err(FoldError::Stopped);
+        return Err(FoldError::Stopped(TokenUsage::default()));
     }
+    let billed = std::sync::Mutex::new(TokenUsage::default());
+    let spent = || {
+        *billed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     // Timeout or two failed attempts: the floor digest keeps the session moving
     // rather than ending the turn on housekeeping.
-    let Some((summary, fold_usage)) = cancel
+    let Some((summary, _)) = cancel
         .run_until_cancelled(summarize_bounded(
-            summarize(shared, folded, Some(events), focus),
+            summarize(shared, folded, Some(events), focus, &billed),
             COMPACT_SUMMARIZE_TIMEOUT,
         ))
         .await
     else {
-        return Err(FoldError::Stopped);
+        return Err(FoldError::Stopped(spent()));
     };
+    let fold_usage = spent();
     // `text` is the digest body the `PostCompact` hook reads; the floor
     // digest has no summary to hand it, so it hands the empty string.
     let (digest, degraded, text) = match summary {
@@ -4072,6 +4086,7 @@ pub(crate) async fn summarize(
     events: Option<&mpsc::Sender<EngineEvent>>,
     // A human fold's focus (0066); the ladder and the speculation pass `None`.
     focus: Option<&str>,
+    billed: &std::sync::Mutex<TokenUsage>,
 ) -> (Option<String>, TokenUsage) {
     let model = shared.housekeeping_model();
     let request = SamplingRequest {
@@ -4103,13 +4118,27 @@ pub(crate) async fn summarize(
         output_format: None,
     };
     let mut spent = TokenUsage::default();
+    let publish = |usage: TokenUsage| {
+        *billed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage;
+    };
     for _ in 0..SUMMARIZE_ATTEMPTS {
         let mut stream = shared.active().provider.stream(request.clone());
         let mut text: Option<String> = None;
+        let mut so_far = None;
         while let Some(event) = stream.next().await {
             match event {
+                Ok(StreamEvent::UsageSoFar { usage }) => {
+                    so_far = Some(usage);
+                    let mut total = spent;
+                    total += usage;
+                    publish(total);
+                }
                 Ok(StreamEvent::Completed { blocks, usage, .. }) => {
+                    so_far = None;
                     spent += usage;
+                    publish(spent);
                     text = Some(assistant_text(&blocks));
                 }
                 // The utility model's ladder is a wait like any other, and
@@ -4149,6 +4178,10 @@ pub(crate) async fn summarize(
                     break;
                 }
             }
+        }
+        if let Some(usage) = so_far {
+            spent += usage;
+            publish(spent);
         }
         if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             // 0075 D4: the FILES section is the harness's list or it is

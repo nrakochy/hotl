@@ -271,3 +271,49 @@ async fn a_spent_budget_refuses_the_next_turn() {
         "{outcome:?}"
     );
 }
+
+#[tokio::test]
+async fn a_completed_sample_is_not_counted_twice() {
+    let mut script = ScriptedProvider::text_reply("ok");
+    script.insert(
+        1,
+        Ok(StreamEvent::UsageSoFar {
+            usage: hotl_types::TokenUsage {
+                input_tokens: 10_000_000,
+                ..Default::default()
+            },
+        }),
+    );
+    if let Some(Ok(StreamEvent::Completed { usage, .. })) = script.last_mut() {
+        usage.input_tokens = 10_000_000;
+    }
+    let provider = Arc::new(ScriptedProvider::new(vec![script]));
+    let mut s = session(
+        provider,
+        EngineConfig {
+            model: "claude-opus-4-8".into(),
+            max_tokens: 100,
+            context_window: 1_000_000_000,
+            max_cost_usd: 100.0,
+            ..Default::default()
+        },
+    );
+    s.handle.prompt("go".into()).await;
+    let mut notices = Vec::new();
+    let (outcome, usage) = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event channel closed");
+        match ev {
+            EngineEvent::BudgetNotice { pct, used_usd, .. } => notices.push((pct, used_usd)),
+            EngineEvent::TurnDone { outcome, usage, .. } => break (outcome, usage),
+            _ => {}
+        }
+    };
+    assert_eq!(outcome, Outcome::Done { text: "ok".into() });
+    assert_eq!(usage.input_tokens, 10_000_000, "{usage:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].0, 50, "{notices:?}");
+    assert!((notices[0].1 - 50.0).abs() < 0.01, "{notices:?}");
+}

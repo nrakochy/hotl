@@ -28,6 +28,8 @@ struct Ran {
     text: String,
     log: String,
     requests: usize,
+    usage: TokenUsage,
+    spend: Vec<f64>,
 }
 
 fn overloaded() -> ProviderError {
@@ -75,7 +77,8 @@ async fn run_with(
     let mut reported = Vec::new();
     let mut retry_ids = Vec::new();
     let mut text = String::new();
-    let outcome = loop {
+    let mut spend = Vec::new();
+    let (outcome, usage) = loop {
         let event = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
             .await
             .expect("event timeout")
@@ -96,7 +99,8 @@ async fn run_with(
                 retry_ids.push(request_id);
             }
             EngineEvent::TextDelta(t) => text.push_str(&t),
-            EngineEvent::TurnDone { outcome, .. } => break outcome,
+            EngineEvent::BudgetNotice { used_usd, .. } => spend.push(used_usd),
+            EngineEvent::TurnDone { outcome, usage, .. } => break (outcome, usage),
             _ => {}
         }
     };
@@ -117,6 +121,8 @@ async fn run_with(
         text,
         log: std::fs::read_to_string(&log_path).expect("read log"),
         requests,
+        usage,
+        spend,
     }
 }
 
@@ -492,6 +498,44 @@ async fn a_resampled_turn_bills_only_the_sample_that_completed() {
         })
         .collect();
     assert_eq!(usages.len(), 1, "{usages:?}");
+}
+
+#[tokio::test]
+async fn a_retried_sample_adds_its_reported_input_tokens() {
+    let mut first = vec![Ok(StreamEvent::UsageSoFar {
+        usage: TokenUsage {
+            input_tokens: 10_000_000,
+            ..Default::default()
+        },
+    })];
+    first.extend(ScriptedProvider::partial_text("half a th"));
+    let mut second = ScriptedProvider::text_reply("the whole answer");
+    second.insert(
+        1,
+        Ok(StreamEvent::UsageSoFar {
+            usage: TokenUsage {
+                input_tokens: 10,
+                ..Default::default()
+            },
+        }),
+    );
+    let r = run_with(
+        vec![ScriptedProvider::error_after(first, overloaded()), second],
+        EngineConfig {
+            model: "claude-opus-4-8".into(),
+            max_tokens: 100,
+            context_window: 1_000_000_000,
+            max_cost_usd: 100.0,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(r.outcome, Outcome::Done { .. }), "{:?}", r.outcome);
+    assert_eq!(r.retries.len(), 1, "{:?}", r.retries);
+    assert_eq!(r.usage.input_tokens, 10_000_010, "{:?}", r.usage);
+    assert_eq!(r.usage.output_tokens, 5, "{:?}", r.usage);
+    assert_eq!(r.spend.len(), 1, "{:?}", r.spend);
+    assert!((r.spend[0] - 50.0).abs() < 0.01, "{:?}", r.spend);
 }
 
 /// Ctrl-C during the backoff. A sleep that only raced the timer would hold

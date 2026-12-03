@@ -10,13 +10,13 @@
 //! for the ping (Pi's $0.05 rule).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use hotl_provider::{CachePolicy, CacheTtl, Provider, ProviderError, SamplingRequest, StreamEvent};
 use hotl_types::TokenUsage;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 /// Anthropic's default breakpoint lifetime, counted from the start of the
 /// request that last touched the entry.
@@ -93,22 +93,37 @@ pub(crate) fn should_ping(
     cap_usd <= 0.0 || spent_usd + ping_cost <= cap_usd
 }
 
+pub(crate) const PING_REPORT_WAIT: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+struct Bill {
+    billed: Vec<TokenUsage>,
+    so_far: Option<TokenUsage>,
+}
+
+fn lock(bill: &Mutex<Bill>) -> std::sync::MutexGuard<'_, Bill> {
+    bill.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Aborts the ping task on drop (the `ArmGuard` shape): a batch that finished
 /// before the deadline costs nothing.
 #[must_use]
 pub(crate) struct KeepAliveGuard {
     task: tokio::task::JoinHandle<()>,
-    report: mpsc::UnboundedReceiver<TokenUsage>,
+    bill: Arc<Mutex<Bill>>,
+    busy: watch::Receiver<bool>,
 }
 
 impl KeepAliveGuard {
     /// Stop pinging and collect what the pings so far were billed.
-    pub(crate) fn drain(mut self) -> Vec<TokenUsage> {
+    pub(crate) async fn drain(mut self) -> Vec<TokenUsage> {
+        let _ = tokio::time::timeout(PING_REPORT_WAIT, self.busy.wait_for(|busy| !*busy)).await;
         self.task.abort();
-        let mut out = Vec::new();
-        while let Ok(u) = self.report.try_recv() {
-            out.push(u);
-        }
+        let _ = (&mut self.task).await;
+        let mut bill = lock(&self.bill);
+        let mut out = std::mem::take(&mut bill.billed);
+        out.extend(bill.so_far.take());
         out
     }
 }
@@ -134,41 +149,54 @@ impl KeepAlive {
         after: Duration,
         rejected: Arc<AtomicBool>,
     ) -> KeepAliveGuard {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let bill = Arc::new(Mutex::new(Bill::default()));
+        let (busy_tx, busy) = watch::channel(false);
+        let task_bill = Arc::clone(&bill);
         let task = tokio::spawn(async move {
             let mut deadline = first_deadline;
             loop {
                 tokio::time::sleep_until(deadline).await;
                 let started = tokio::time::Instant::now();
+                busy_tx.send_replace(true);
                 let mut stream = provider.stream(request.clone());
                 // Driven to the end, not dropped at `Completed`: a stream
                 // abandoned early is "unconsumed" to the scripted provider,
                 // which hands its script back to the next sample.
-                let mut billed = None;
                 while let Some(ev) = stream.next().await {
                     match ev {
-                        Ok(StreamEvent::Completed { usage, .. }) => billed = Some(usage),
+                        Ok(StreamEvent::UsageSoFar { usage }) => {
+                            lock(&task_bill).so_far = Some(usage);
+                        }
+                        Ok(StreamEvent::Completed { usage, .. }) => {
+                            let mut bill = lock(&task_bill);
+                            bill.so_far = None;
+                            bill.billed.push(usage);
+                        }
                         Ok(StreamEvent::Retrying { .. }) => break,
                         Err(ProviderError::Http { status, .. })
                             if status == 400 || status == 422 =>
                         {
                             rejected.store(true, Ordering::Relaxed);
-                            return;
+                            break;
                         }
                         Err(_) => break,
                         Ok(_) => {}
                     }
                 }
-                if let Some(usage) = billed {
-                    let _ = tx.send(usage);
+                {
+                    let mut bill = lock(&task_bill);
+                    if let Some(usage) = bill.so_far.take() {
+                        bill.billed.push(usage);
+                    }
                 }
+                busy_tx.send_replace(false);
                 if rejected.load(Ordering::Relaxed) {
                     return;
                 }
                 deadline = started + after;
             }
         });
-        KeepAliveGuard { task, report: rx }
+        KeepAliveGuard { task, bill, busy }
     }
 }
 
@@ -303,7 +331,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(300)).await;
         tokio::task::yield_now().await;
         assert_eq!(provider.request_count(), 2);
-        let pings = guard.drain();
+        let pings = guard.drain().await;
         assert_eq!(pings.len(), 2);
         assert_eq!(pings[0].cache_read_input_tokens, 100_000);
     }
@@ -342,7 +370,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(provider.request_count(), 2);
         assert!(
-            guard.drain().is_empty(),
+            guard.drain().await.is_empty(),
             "a ping that gave up reports no usage"
         );
     }
@@ -371,7 +399,64 @@ mod tests {
         tokio::time::advance(Duration::from_millis(300)).await;
         tokio::task::yield_now().await;
         assert_eq!(provider.request_count(), 1, "latched: no second request");
-        assert!(guard.drain().is_empty());
+        assert!(guard.drain().await.is_empty());
+    }
+
+    struct SlowPing(Duration);
+
+    impl Provider for SlowPing {
+        fn stream(
+            &self,
+            _req: SamplingRequest,
+        ) -> futures_util::stream::BoxStream<'static, Result<StreamEvent, ProviderError>> {
+            let wait = self.0;
+            let so_far = TokenUsage {
+                cache_read_input_tokens: 100_000,
+                ..Default::default()
+            };
+            Box::pin(
+                futures_util::stream::iter(vec![Ok(StreamEvent::UsageSoFar { usage: so_far })])
+                    .chain(futures_util::stream::once(async move {
+                        tokio::time::sleep(wait).await;
+                        Ok(StreamEvent::Completed {
+                            stop: StopReason::MaxTokens,
+                            usage: TokenUsage {
+                                cache_read_input_tokens: 100_000,
+                                output_tokens: 1,
+                                ..Default::default()
+                            },
+                            blocks: Vec::new(),
+                        })
+                    })),
+            )
+        }
+    }
+
+    async fn ping_in_flight(finishes_after: Duration) -> Vec<TokenUsage> {
+        let guard = KeepAlive::arm(
+            Arc::new(SlowPing(finishes_after)),
+            ping_request(&req()),
+            tokio::time::Instant::now() + Duration::from_millis(100),
+            CACHE_TTL_5M,
+            Arc::new(AtomicBool::new(false)),
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        guard.drain().await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_in_flight_is_given_time_to_finish() {
+        let pings = ping_in_flight(Duration::from_millis(100)).await;
+        assert_eq!(pings.len(), 1, "{pings:?}");
+        assert_eq!(pings[0].output_tokens, 1, "the finished bill: {pings:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_still_in_flight_after_the_wait_reports_its_usage_so_far() {
+        let pings = ping_in_flight(Duration::from_secs(60)).await;
+        assert_eq!(pings.len(), 1, "{pings:?}");
+        assert_eq!(pings[0].cache_read_input_tokens, 100_000);
+        assert_eq!(pings[0].output_tokens, 0, "{pings:?}");
     }
 
     #[tokio::test(start_paused = true)]
