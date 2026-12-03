@@ -398,15 +398,13 @@ fn record_fresh_seed(
     items: &[hotl_types::Item],
     now_ms: u64,
 ) -> Result<(), String> {
-    for item in items {
-        log_or_stop(
-            log,
-            &hotl_types::EntryPayload::Item { item: item.clone() },
-            now_ms,
-            "the opening context",
-        )?;
-    }
-    Ok(())
+    let payloads: Vec<hotl_types::EntryPayload> = items
+        .iter()
+        .map(|item| hotl_types::EntryPayload::Item { item: item.clone() })
+        .collect();
+    log.append_all(&payloads, now_ms)
+        .map(|_| ())
+        .map_err(|e| format!("could not write the opening context to the session log: {e}"))
 }
 
 fn log_or_stop(
@@ -7360,6 +7358,26 @@ mod fork_tests {
             !src.contains(needle),
             "a start-up write to the session log must stop the open when it fails"
         );
+    }
+
+    #[test]
+    fn a_fresh_seed_costs_one_fsync() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed: Vec<Item> = (0..4)
+            .map(|n| Item::User {
+                text: format!("<context>block {n}</context>"),
+                synthetic: Some(hotl_types::SyntheticReason::SubagentResult),
+                images: Vec::new(),
+            })
+            .collect();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        let before = log.fsync_count();
+
+        record_fresh_seed(&mut log, &seed, 2).unwrap();
+
+        assert_eq!(log.fsync_count(), before + 1);
+        let replayed = hotl_store::replay_chain(dir.path(), &log.session_id).unwrap();
+        assert_eq!(replayed.items, seed);
     }
 
     #[test]
