@@ -22,6 +22,8 @@ pub(crate) mod minified;
 pub mod net;
 pub mod path;
 pub mod plugins;
+#[cfg(test)]
+mod prop_matcher;
 pub mod remember;
 pub mod report_tool;
 pub mod rules;

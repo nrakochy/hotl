@@ -415,7 +415,9 @@ jobs:
       - name: Property tests with many cases
         env:
           PROPTEST_CASES: "20000"
-        run: cargo test --workspace --locked --test 'prop_*'
+        run: |
+          cargo test --workspace --locked --test 'prop_*'
+          cargo test -p hotl-tools --locked --lib prop_matcher::
 
   # Flake evaluation + build gate. `nix flake check` builds every workspace
   # crate as its own Nix step (crate2nix, flake.nix `checks`) and runs each
