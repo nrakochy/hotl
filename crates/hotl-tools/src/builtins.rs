@@ -3835,6 +3835,51 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_write_leaves_a_second_hard_link_with_the_old_bytes() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let p = root.join("notes.txt");
+        let other = root.join("other-name.txt");
+        std::fs::write(&p, "old\n").unwrap();
+        std::fs::hard_link(&p, &other).unwrap();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "notes.txt", "content": "new\n"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_replaces_a_read_only_file_and_keeps_it_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let p = root.join("locked.txt");
+        std::fs::write(&p, "old\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let out = done(
+            write_in(
+                &root,
+                &[],
+                &json!({"path": "locked.txt", "content": "new\n"}),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+            0o444
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_new_file_written_by_write_has_the_default_mode() {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let (_o, root, _home) = fsguard::tests::fixture();

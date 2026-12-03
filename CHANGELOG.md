@@ -253,7 +253,12 @@ semver promise of their own.
   directory or a granted writable folder, the new contents go to a temporary
   file that then replaces the old one in one step, as `edit` already did, so
   a crash or a full disk leaves the old file whole, and the file keeps its
-  permissions. A `write` over an existing file in a folder hotl cannot add
+  permissions. Because the file is replaced, not rewritten: a second hard
+  link to it keeps the old contents; a read-only file in a folder hotl can
+  write to is replaced (and stays read-only), so `chmod a-w` no longer stops
+  `write`, as it already did not stop `edit`; and the file is a new file on
+  disk after every `write`, so a tool watching the old one loses it and a
+  file mounted on its own into a container cannot be written. A `write` over an existing file in a folder hotl cannot add
   files to now fails instead of overwriting it in place. Outside those
   folders, `write` and `edit` still write in place but now flush the file to
   disk before they report success.
