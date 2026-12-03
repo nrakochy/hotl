@@ -1749,13 +1749,15 @@ mod tests {
 
         let (read, write) = tokio::io::split(hotl_platform::IPC.connect(&id).await.unwrap());
         let mut client = hotl_tui::client::AcpClient::new(write);
-        let mut lines = BufReader::new(read).lines();
+        let mut lines = crate::attach::line_reader(read);
         assert!(matches!(
             crate::attach::open(&mut client, &mut lines, &id, "tok").await,
             crate::attach::Opened::Attached
         ));
-        let line = lines.next_line().await.unwrap().unwrap();
-        let msg: Value = serde_json::from_str(&line).unwrap();
+        let msg: Value = crate::attach::next_message(&mut lines)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(
             matches!(
                 hotl_tui::client::decode(&msg),
@@ -1771,7 +1773,7 @@ mod tests {
         for (token, attached) in [("tok", true), ("WRONG", false)] {
             let (read, write) = tokio::io::split(hotl_platform::IPC.connect(&id).await.unwrap());
             let mut client = hotl_tui::client::AcpClient::new(write);
-            let mut lines = BufReader::new(read).lines();
+            let mut lines = crate::attach::line_reader(read);
             let opened = crate::attach::open(&mut client, &mut lines, &id, token).await;
             match opened {
                 crate::attach::Opened::Attached => assert!(attached, "{token}"),

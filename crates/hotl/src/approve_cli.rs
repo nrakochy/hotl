@@ -9,8 +9,7 @@
 
 use hotl_platform::Ipc as _;
 use hotl_tui::client::{AcpClient, ServerMsg};
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use serde_json::json;
 
 pub const USAGE: &str = "usage:\n  \
      hotl approve <session>                       list what it is waiting on\n  \
@@ -134,7 +133,7 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
         }
     };
     let mut client = AcpClient::new(write);
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = crate::attach::line_reader(read);
     match crate::attach::open(&mut client, &mut lines, id, token.trim()).await {
         crate::attach::Opened::Attached => {}
         crate::attach::Opened::Refused(e) => {
@@ -152,10 +151,10 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
     let mut parked: Vec<ServerMsg> = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
     loop {
-        let next = tokio::time::timeout_at(deadline, lines.next_line()).await;
+        let next = tokio::time::timeout_at(deadline, crate::attach::next_message(&mut lines)).await;
         match next {
-            Ok(Ok(Some(line))) => {
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            Ok(Some(msg)) => {
+                let Some(msg) = msg else {
                     continue;
                 };
                 if let Some(
@@ -238,6 +237,7 @@ fn describe(msg: &ServerMsg) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn parse_reads_the_answer_and_refuses_anything_else() {

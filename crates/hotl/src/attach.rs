@@ -6,7 +6,6 @@
 
 use hotl_tui::client::{AcpClient, ServerMsg};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::session_server::list_live;
@@ -15,7 +14,7 @@ use hotl_platform::Ipc as _;
 type WriteHalf = tokio::io::WriteHalf<<hotl_platform::ActiveIpc as hotl_platform::Ipc>::Stream>;
 type ReadHalf = tokio::io::ReadHalf<<hotl_platform::ActiveIpc as hotl_platform::Ipc>::Stream>;
 type Client = AcpClient<WriteHalf>;
-type Lines = tokio::io::Lines<BufReader<ReadHalf>>;
+pub(crate) type Lines = hotl_rpc::LineReader<ReadHalf>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AttachArgs {
@@ -123,10 +122,23 @@ pub(crate) async fn open(client: &mut Client, lines: &mut Lines, id: &str, token
     }
 }
 
+pub(crate) fn line_reader<R: tokio::io::AsyncRead + Unpin>(read: R) -> hotl_rpc::LineReader<R> {
+    hotl_rpc::LineReader::new(read, hotl_rpc::SERVER_LINE_MAX)
+}
+
+pub(crate) async fn next_message<R: tokio::io::AsyncRead + Unpin>(
+    lines: &mut hotl_rpc::LineReader<R>,
+) -> Option<Option<Value>> {
+    match lines.next().await {
+        Ok(hotl_rpc::Line::Message(line)) => Some(serde_json::from_slice(&line).ok()),
+        Ok(hotl_rpc::Line::TooLong { .. }) => Some(None),
+        Ok(hotl_rpc::Line::Eof) | Err(_) => None,
+    }
+}
+
 async fn response(lines: &mut Lines, id: u64) -> Option<Result<Value, String>> {
     loop {
-        let line = lines.next_line().await.ok()??;
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let Some(msg) = next_message(lines).await? else {
             continue;
         };
         if let Some(ServerMsg::Response { id: got, result }) = hotl_tui::client::decode(&msg) {
@@ -155,7 +167,7 @@ async fn connect(id: &str) -> i32 {
         }
     };
     let mut client = AcpClient::new(write);
-    let mut server = BufReader::new(read).lines();
+    let mut server = line_reader(read);
     match open(&mut client, &mut server, id, token.trim()).await {
         Opened::Attached => {}
         Opened::Refused(e) => {
@@ -200,13 +212,13 @@ async fn connect(id: &str) -> i32 {
 
 async fn drive<W, R>(
     client: &mut AcpClient<W>,
-    server: &mut tokio::io::Lines<R>,
+    server: &mut hotl_rpc::LineReader<R>,
     stdin_rx: &mut mpsc::Receiver<String>,
     interrupts: &mut mpsc::Receiver<()>,
 ) -> i32
 where
     W: tokio::io::AsyncWrite + Unpin,
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: tokio::io::AsyncRead + Unpin,
 {
     let mut state = Attached::default();
     let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellDone>();
@@ -235,13 +247,10 @@ where
                 detach(client).await;
                 return 130;
             }
-            line = server.next_line() => match line {
-                Ok(Some(line)) => {
-                    if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-                        state.on_server(&msg);
-                    }
-                }
-                _ => { println!("{}", closed_message(&state)); return 0; }
+            msg = next_message(server) => match msg {
+                Some(Some(msg)) => state.on_server(&msg),
+                Some(None) => {}
+                None => { println!("{}", closed_message(&state)); return 0; }
             },
             line = stdin_rx.recv(), if stdin_open => {
                 let Some(line) = line else {
@@ -1211,7 +1220,7 @@ mod tests {
         let (_server_far, server_near) = tokio::io::duplex(1 << 16);
         let mut client = AcpClient::new(client_w);
         client.set_session_id("s");
-        let mut server = BufReader::new(server_near).lines();
+        let mut server = line_reader(server_near);
         let (tx, mut rx) = mpsc::channel::<String>(8);
         for line in lines {
             tx.send(format!("{line}\n")).await.unwrap();
@@ -1245,7 +1254,7 @@ mod tests {
         let (_server_far, server_near) = tokio::io::duplex(1 << 16);
         let mut client = AcpClient::new(client_w);
         client.set_session_id("s");
-        let mut server = BufReader::new(server_near).lines();
+        let mut server = line_reader(server_near);
         let (tx, mut rx) = mpsc::channel::<String>(8);
         for line in lines {
             tx.send(format!("{line}\n")).await.unwrap();
