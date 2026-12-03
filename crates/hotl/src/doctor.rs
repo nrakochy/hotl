@@ -1072,6 +1072,17 @@ mod tests {
     }
 
     #[test]
+    fn rules_check_fails_when_a_deny_entry_matches_nothing() {
+        let report = rules_rows("[[deny]]\ntool = \"bash\"\nprefx = \"curl \"\n");
+        assert_eq!(
+            report,
+            "FAIL rules: config.toml [[deny]] could not be read, so hotl did not start: the rule \
+             for `bash` has unknown key `prefx`; valid keys are tool, prefix, path_prefix, field, \
+             args_must_not_contain. A deny rule that is not loaded blocks nothing.\n"
+        );
+    }
+
+    #[test]
     fn rules_check_warns_once_when_allow_does_not_parse() {
         let report = rules_rows(
             "[[allow]]\ntool = \"bash\"\nprefix = 5\n\n[[deny]]\ntool = \"read\"\npath_prefix = \"/x\"\n",

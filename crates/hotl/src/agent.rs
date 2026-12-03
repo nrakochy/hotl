@@ -4342,6 +4342,15 @@ fn load_rules_checked(
             Ok(None) => {}
             Err(refused) => return Err(refused.message(path)),
         }
+        if let Some(why) = rules.admin_deny_fault() {
+            return Err(AdminRefused::Unreadable(why).message(path));
+        }
+    }
+    if let Some(why) = rules.deny_fault() {
+        return Err(format!(
+            "config.toml [[deny]] could not be read, so hotl did not start: {why}. \
+             A deny rule that is not loaded blocks nothing."
+        ));
     }
     // After the admin merge, so the lint sees the full set. A rule that matches
     // nothing, or that the kernel cannot reach, used to be silent — and a silent
@@ -8570,6 +8579,94 @@ mod tests {
         assert!(
             why.ends_with(". A deny rule that is not loaded blocks nothing."),
             "{why}"
+        );
+    }
+
+    fn deny_refusal(toml: &str) -> String {
+        let cfg = config_from_toml(toml);
+        match load_rules_with(&cfg, None, None, None) {
+            Err(why) => why,
+            Ok((_, warnings)) => panic!("this [[deny]] should stop start-up: {warnings:?}"),
+        }
+    }
+
+    #[test]
+    fn a_deny_entry_with_a_misspelled_key_refuses_start() {
+        let why = deny_refusal("[[deny]]\ntool = \"bash\"\nprefx = \"curl \"\n");
+        assert_eq!(
+            why,
+            "config.toml [[deny]] could not be read, so hotl did not start: the rule for `bash` \
+             has unknown key `prefx`; valid keys are tool, prefix, path_prefix, field, \
+             args_must_not_contain. A deny rule that is not loaded blocks nothing."
+        );
+    }
+
+    #[test]
+    fn a_deny_entry_with_no_prefix_refuses_start() {
+        let why = deny_refusal("[[deny]]\ntool = \"bash\"\n");
+        assert_eq!(
+            why,
+            "config.toml [[deny]] could not be read, so hotl did not start: the rule for `bash` \
+             has no `prefix` or `path_prefix`. A deny rule that is not loaded blocks nothing."
+        );
+    }
+
+    fn admin_deny_refusal(admin_toml: &str) -> (std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("preapproved.toml");
+        std::fs::write(&admin, admin_toml).unwrap();
+        match load_rules_checked(
+            &crate::config::Config::default(),
+            Some(&admin),
+            &read_admin,
+            None,
+            None,
+        ) {
+            Err(why) => (admin, why),
+            Ok((_, warnings)) => panic!("this admin [[deny]] should stop start-up: {warnings:?}"),
+        }
+    }
+
+    #[test]
+    fn an_admin_deny_entry_with_a_misspelled_key_refuses_start() {
+        let (admin, why) = admin_deny_refusal("[[deny]]\ntool = \"bash\"\npath_prefx = \"/etc\"\n");
+        assert_eq!(
+            why,
+            format!(
+                "the admin rules file {} exists but was not loaded (the rule for `bash` has \
+                 unknown key `path_prefx`; valid keys are tool, prefix, path_prefix, field, \
+                 args_must_not_contain), so hotl did not start: its deny rules would be missing.",
+                admin.display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_admin_deny_entry_with_no_prefix_refuses_start() {
+        let (admin, why) = admin_deny_refusal("[[deny]]\ntool = \"write\"\n");
+        assert_eq!(
+            why,
+            format!(
+                "the admin rules file {} exists but was not loaded (the rule for `write` has no \
+                 `prefix` or `path_prefix`), so hotl did not start: its deny rules would be \
+                 missing.",
+                admin.display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_allow_entry_with_a_misspelled_key_only_warns() {
+        let cfg = config_from_toml(
+            "[[allow]]\ntool = \"bash\"\nprefx = \"cargo \"\n\n[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n",
+        );
+        let (_, warnings) = load_rules_with(&cfg, None, None, None)
+            .expect("a dead allow rule does not stop start-up");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("[[allow]] rule for `bash` has unknown key `prefx`")),
+            "{warnings:?}"
         );
     }
 

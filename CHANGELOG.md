@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- A `[[deny]]` entry that could never match now stops hotl before it starts:
+  one with a misspelled key (`prefx = "curl "`) or with neither `prefix` nor
+  `path_prefix`. The message names the entry and the key, and `hotl doctor`
+  shows it as a `FAIL` row. The same goes for a `[[deny]]` entry in the admin
+  rules file. Before this, such an entry loaded with one warning line and
+  blocked nothing. A dead `[[allow]]` entry still only warns.
 - The README, quickstart, configuration page, starter `config.toml`, `hotl doctor`
   and `hotl --help` no longer say protected paths always ask. Under `ask`,
   `dontask` and plan mode they do; under the default `bypass` nothing asks, and

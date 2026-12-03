@@ -383,6 +383,14 @@ tool = "bash"
 prefix = "curl "                   # hotl's bash tool only
 ```
 
+A `[[deny]]` entry that could never match stops hotl before it starts: one with a
+key hotl does not know (`prefx` for `prefix`), or with neither `prefix` nor
+`path_prefix`. The message names the entry, for example
+``config.toml [[deny]] could not be read, so hotl did not start: the rule for `bash` has unknown key `prefx`; …``,
+and `hotl doctor` shows it as a `FAIL` row. The same holds for a `[[deny]]` entry
+in the admin rules file. An `[[allow]]` entry like that only warns, because a
+dead allow rule makes the session stricter, not looser.
+
 **A deny rule that names a real directory also becomes a kernel read-deny**, so
 it reaches `bash` and not just hotl's own file tools — the third tier of
 [the read carve](../permissions-and-sandbox/#the-read-carve). Which shapes reach

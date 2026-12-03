@@ -247,6 +247,24 @@ pub struct AllowRule {
     extra: std::collections::BTreeMap<String, toml::Value>,
 }
 
+fn dead_rule(set: &[AllowRule]) -> Option<String> {
+    set.iter().find_map(|rule| {
+        if let Some(key) = rule.extra.keys().next() {
+            return Some(format!(
+                "the rule for `{}` has unknown key `{key}`; valid keys are tool, prefix, \
+                 path_prefix, field, args_must_not_contain",
+                rule.tool
+            ));
+        }
+        (rule.prefix.is_none() && rule.path_prefix.is_none()).then(|| {
+            format!(
+                "the rule for `{}` has no `prefix` or `path_prefix`",
+                rule.tool
+            )
+        })
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// A rule matched; skip the ask (the surface still narrates it).
@@ -375,6 +393,14 @@ impl Rules {
             }
         }
         out
+    }
+
+    pub fn deny_fault(&self) -> Option<String> {
+        dead_rule(&self.deny)
+    }
+
+    pub fn admin_deny_fault(&self) -> Option<String> {
+        dead_rule(&self.admin_deny)
     }
 
     /// [`Rules::lint`] plus the kernel-reach diagnostics: which deny rules do
