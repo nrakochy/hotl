@@ -17,6 +17,7 @@ const READ_MAX_LINES: usize = 2000;
 /// The most one "line" may ever occupy. A minified bundle is one line.
 const READ_MAX_LINE: usize = 8 * 1024;
 const BASH_DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const BASH_MIN_TIMEOUT_MS: u64 = 100;
 const BASH_MAX_TIMEOUT_MS: u64 = 600_000;
 pub(crate) const BASH_MAX_OUTPUT: usize = 50 * 1024;
 /// Slack past the truncation point so `combined_output` still sees "over the
@@ -1834,7 +1835,7 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
         .get("timeout_ms")
         .and_then(Value::as_u64)
         .unwrap_or(BASH_DEFAULT_TIMEOUT_MS)
-        .min(BASH_MAX_TIMEOUT_MS);
+        .clamp(BASH_MIN_TIMEOUT_MS, BASH_MAX_TIMEOUT_MS);
 
     let egress = crate::net::egress_state().await;
     let mut cmd = prepare_command(command, root, &egress);
@@ -1863,27 +1864,43 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     // would re-open a finished card.
     let settled = Arc::new(AtomicBool::new(false));
     let _settle = SettleGuard(settled.clone());
-    let wait = collect_merged(
+    let run = crate::capture::run_merged(
         child,
         pipe,
-        BASH_MAX_OUTPUT + BASH_OUTPUT_SLACK,
+        &reaper,
+        std::time::Duration::from_millis(timeout_ms),
+        &cancel,
         sink.map(|s| (s, settled)),
-    );
-    tokio::pin!(wait);
+    )
+    .await;
+    Ok(shell_outcome(
+        run,
+        timeout_ms,
+        reaper.is_some(),
+        sandbox_status(),
+    ))
+}
 
-    tokio::select! {
-        result = &mut wait => Ok(shell_outcome(result, sandbox_status())),
-        _ = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms)) => {
-            kill_tree(&reaper);
-            Err(ToolOutcome::err(format!(
-                "Command timed out after {}s and its process group was killed. Re-run with a larger `timeout_ms` or a narrower command.",
-                timeout_ms / 1000
-            )))
-        }
-        _ = cancel.cancelled() => {
-            kill_tree(&reaper);
-            Err(ToolOutcome::err("Command cancelled by the user."))
-        }
+fn stopped_outcome(bytes: &[u8], reason: &str, tree_killed: bool, next: &str) -> ToolOutcome {
+    let text = clip_output(bytes);
+    let text = if text.is_empty() {
+        "(no output)".to_string()
+    } else {
+        text
+    };
+    let killed = if tree_killed {
+        "the command and its child processes were killed"
+    } else {
+        "the command was killed; processes it started may still be running"
+    };
+    ToolOutcome::err(format!("{text}\n[{reason}; {killed}]{next}"))
+}
+
+fn timeout_words(timeout_ms: u64) -> String {
+    if timeout_ms < 1000 {
+        format!("{timeout_ms}ms")
+    } else {
+        format!("{}s", timeout_ms / 1000)
     }
 }
 
@@ -1920,25 +1937,6 @@ pub(crate) fn merged_pipe() -> std::io::Result<(
 /// Drain the merged pipe to EOF (capped at `cap` bytes), then reap the child.
 /// Draining first is what keeps a chatty command from blocking on a full pipe
 /// while we wait for it to exit.
-///
-/// Additive beside `collect_output`, whose signature is shared with the
-/// diagnostics runner and is deliberately left alone.
-pub(crate) async fn collect_merged(
-    child: tokio::process::Child,
-    pipe: std::io::PipeReader,
-    cap: usize,
-    progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
-) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
-    let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let status = collect_merged_into(child, pipe, cap, progress, buf.clone()).await?;
-    let bytes = std::mem::take(
-        &mut *buf
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    Ok((status, bytes))
-}
-
 pub(crate) async fn collect_merged_into(
     mut child: tokio::process::Child,
     pipe: std::io::PipeReader,
@@ -1946,10 +1944,6 @@ pub(crate) async fn collect_merged_into(
     progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
     buf: Arc<std::sync::Mutex<Vec<u8>>>,
 ) -> std::io::Result<std::process::ExitStatus> {
-    // `std::io::pipe` has no async reader, so the drain moves to a blocking
-    // thread and `bash_impl`'s `select!` keeps the timeout and cancel arms
-    // responsive around it.
-    //
     // TRADE, stated because it is a real one: a dropped future used to close
     // the read end outright. A blocking read cannot be interrupted, so the
     // thread now lives until every writer is gone. `kill_group` reaps the whole
@@ -2224,12 +2218,28 @@ fn sandbox_denial_hint(text: &str, status: &SandboxStatus) -> Option<&'static st
 }
 
 fn shell_outcome(
-    result: std::io::Result<(std::process::ExitStatus, Vec<u8>)>,
+    run: crate::capture::MergedRun,
+    timeout_ms: u64,
+    tree_killed: bool,
     sandbox: &SandboxStatus,
 ) -> ToolOutcome {
-    let (status, bytes) = match result {
-        Ok(o) => o,
-        Err(e) => return ToolOutcome::err(format!("Failed waiting on command: {e}.")),
+    let bytes = run.bytes;
+    let status = match run.end {
+        crate::capture::RunEnd::Exited(status) => status,
+        crate::capture::RunEnd::WaitFailed(e) => {
+            return ToolOutcome::err(format!("Failed waiting on command: {e}."))
+        }
+        crate::capture::RunEnd::TimedOut => {
+            return stopped_outcome(
+                &bytes,
+                &format!("timed out after {}", timeout_words(timeout_ms)),
+                tree_killed,
+                "\nRe-run with a larger `timeout_ms` or a narrower command.",
+            )
+        }
+        crate::capture::RunEnd::Cancelled => {
+            return stopped_outcome(&bytes, "cancelled by the user", tree_killed, "")
+        }
     };
     let text = clip_output(&bytes);
     // The typed half of the `[exit N]` trailer below (0050 T5). The trailer
@@ -4186,6 +4196,97 @@ mod tests {
             json!({"command": "sleep 5", "timeout_ms": 200}),
         );
         assert!(t.is_error && t.content.contains("timed out"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_bash_returns_what_it_printed() {
+        let t = run(
+            &BashTool::default(),
+            json!({"command": "echo before; sleep 5", "timeout_ms": 300}),
+        );
+        assert!(t.is_error, "{}", t.content);
+        assert_eq!(t.facts.exit, None);
+        assert!(t.content.contains("before"), "{}", t.content);
+        assert!(
+            t.content.contains("[timed out after 300ms;"),
+            "{}",
+            t.content
+        );
+        assert!(
+            t.content.contains("Re-run with a larger `timeout_ms`"),
+            "{}",
+            t.content
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_bash_returns_what_it_printed() {
+        let cancel = CancellationToken::new();
+        let sink: crate::ProgressSink = {
+            let cancel = cancel.clone();
+            Arc::new(move |p: crate::Progress| {
+                if p.tail == "before" {
+                    cancel.cancel();
+                }
+            })
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = rt
+            .block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(20),
+                    crate::PROGRESS_SINK.scope(
+                        sink,
+                        BashTool::default().run(
+                            json!({"command": "echo before; sleep 10", "timeout_ms": 15000}),
+                            cancel.clone(),
+                        ),
+                    ),
+                )
+                .await
+            })
+            .expect("the cancel did not end the call");
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("before"), "{}", out.content);
+        assert!(
+            out.content.contains(
+                "[cancelled by the user; the command and its child processes were killed]"
+            ),
+            "{}",
+            out.content
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_timeout_zero_is_clamped_not_instant() {
+        let out = run(
+            &BashTool::default(),
+            json!({"command": "echo hi", "timeout_ms": 0}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("hi"), "{}", out.content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_bash_with_no_output_says_so() {
+        let t = run(
+            &BashTool::default(),
+            json!({"command": "sleep 5", "timeout_ms": 200}),
+        );
+        assert!(t.is_error, "{}", t.content);
+        assert!(
+            t.content
+                .starts_with("(no output)\n[timed out after 200ms;"),
+            "{}",
+            t.content
+        );
     }
 
     #[test]

@@ -173,6 +173,12 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- A `bash` call that runs past its time limit, or that you cancel, now
+  returns what the command printed before it was stopped, followed by the
+  reason (`[timed out after 30s; the command and its child processes were
+  killed]` or `[cancelled by the user; …]`). Before this, everything it had
+  printed was thrown away. A `timeout_ms` below 100 now counts as 100, so
+  `timeout_ms: 0` no longer stops the command before it starts.
 - An `edit` whose text matched only after hotl allowed for different
   indentation no longer leaves an extra blank line when the text ends in a
   newline, and deleting a line that way now removes the whole line. A file

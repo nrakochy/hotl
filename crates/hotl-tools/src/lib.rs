@@ -9,6 +9,7 @@ pub mod agents;
 pub mod ask;
 pub mod b64;
 mod builtins;
+mod capture;
 pub mod children;
 pub mod coerce;
 pub mod concurrency;

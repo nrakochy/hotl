@@ -1,13 +1,13 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use crate::builtins::{
-    adopt, clip_output, collect_merged_into, kill_tree, merged_pipe, new_reaper, BASH_MAX_OUTPUT,
-    BASH_OUTPUT_SLACK, TRUNCATION_MARKER,
+    adopt, clip_output, merged_pipe, new_reaper, BASH_MAX_OUTPUT, BASH_OUTPUT_SLACK,
+    TRUNCATION_MARKER,
 };
+use crate::capture::RunEnd;
 
 pub const USER_SHELL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -207,32 +207,19 @@ pub async fn run(
     };
     adopt(&reaper, &child);
     drop(cmd);
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let wait = collect_merged_into(child, pipe, RAW_CAP, None, buf.clone());
-    tokio::pin!(wait);
-    let end = tokio::select! {
-        result = &mut wait => return match result {
-            Ok(status) => UserShellRun {
-                output: decode(&take(&buf)),
-                end: ShellEnd::from_status(status),
-            },
-            Err(e) => UserShellRun::failed(format!("Failed waiting on command: {e}.")),
-        },
-        _ = tokio::time::sleep(timeout) => ShellEnd::TimedOut,
-        _ = cancel.cancelled() => ShellEnd::Cancelled,
+    let run = crate::capture::run_merged(child, pipe, &reaper, timeout, &cancel, None).await;
+    let end = match run.end {
+        RunEnd::Exited(status) => ShellEnd::from_status(status),
+        RunEnd::TimedOut => ShellEnd::TimedOut,
+        RunEnd::Cancelled => ShellEnd::Cancelled,
+        RunEnd::WaitFailed(e) => {
+            return UserShellRun::failed(format!("Failed waiting on command: {e}."))
+        }
     };
-    kill_tree(&reaper);
-    let _ = tokio::time::timeout(KILLED_DRAIN_GRACE, &mut wait).await;
     UserShellRun {
-        output: decode(&take(&buf)),
+        output: decode(&run.bytes),
         end,
     }
-}
-
-const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
-
-fn take(buf: &Mutex<Vec<u8>>) -> Vec<u8> {
-    std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 #[cfg(all(test, unix))]
