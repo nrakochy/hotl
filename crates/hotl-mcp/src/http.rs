@@ -1221,12 +1221,10 @@ mod tests {
         assert!(err.contains("500"), "{err}");
         assert!(err.contains(&"e".repeat(BODY_EXCERPT_BYTES)), "{err}");
         assert!(!err.contains(&"e".repeat(BODY_EXCERPT_BYTES + 1)), "{err}");
-        for _ in 0..50 {
-            if f.hung_up.load(Ordering::SeqCst) > 0 {
-                break;
-            }
-            settle().await;
-        }
+        hotl_platform::testing::wait::until("the server to see hotl hang up", || {
+            f.hung_up.load(Ordering::SeqCst) > 0
+        })
+        .await;
         assert_eq!(
             f.hung_up.load(Ordering::SeqCst),
             1,
@@ -1283,9 +1281,17 @@ mod tests {
         });
         let f = fake(handler).await;
         let client = connected(&f, None).await;
-        settle().await;
-        assert!(!client.is_dead(), "{:?}", client.last_error());
+        hotl_platform::testing::wait::until(
+            "the initialized notification to reach the server",
+            || {
+                f.rpc_methods()
+                    .iter()
+                    .any(|m| m == "notifications/initialized")
+            },
+        )
+        .await;
         client.list_tools().await.unwrap();
+        assert!(!client.is_dead(), "{:?}", client.last_error());
     }
 
     #[tokio::test]
