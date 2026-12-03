@@ -71,7 +71,7 @@ What it records:
 - Notes: a `note` named `egress` for each decision about a host outside `[network].allow` (detail such as `allowed "example.com" — human`, `denied "example.com" — no answer`, or `denied "example.com" — sub-agent`), `hook.evicted` when a hook failed three times and stops running for the session, `spawn.brief` when a sub-agent's brief file could not be written, `agents` for a problem in an `agents/*.md` file found when a sub-agent starts, and `actor` when a fault inside hotl ended the session (detail `the session stopped unexpectedly: <message>`).
 - Errors hotl sets aside: an `ignored_error` named `plan.artifact` or `plan.mirror` when the plan file could not be written, `workflow.result` when a workflow's `result.json` could not be written, and `editor.draft` when the text you wrote in `$EDITOR` could not be read back.
 
-The log never holds what you or the model wrote, tool input or output, file contents, environment values, request or response headers, or your key helper's command. A shell command the model runs is recorded only as its first word and its length. Programs hotl runs for itself (`git`, `tmux`, `ps`, the sandbox check) are recorded with their arguments. Any text that matches the value of a secret in your environment is replaced with `«masked:NAME»` before it is written.
+The log never holds what you or the model wrote, tool input or output, file contents, environment values, request or response headers, or your key helper's command. A shell command the model runs is recorded only as its first word and its length. The `git` calls for worktrees and the sandbox check are recorded with their arguments. Other programs hotl runs for itself are not recorded yet: the `git` reads at start-up, formatters and diagnostics, `!` commands, `$EDITOR` and the clipboard helpers. `hotl watch` does not write to the log. Any text that matches the value of a secret in your environment is replaced with `«masked:NAME»` before it is written.
 
 The file is readable only by you (mode `0600`; on Windows, only your account). Log files in `<data dir>/logs/` older than 14 days are removed when hotl opens a new one.
 
@@ -105,7 +105,7 @@ What to send with a bug report:
 - the output of `hotl --version` and `hotl doctor`;
 - what you were doing, and roughly what time it was.
 
-What is never in the log: what you or the model wrote, tool input or output, file contents, environment values, request or response headers, and your key helper's command and key. A shell command the model runs appears only as its first word and its length, and any text that matches a secret in your environment is replaced with `«masked:NAME»`. Programs hotl runs for itself appear with their arguments, which can include folder names; look through the file before you send it if that matters to you.
+What is never in the log: what you or the model wrote, tool input or output, file contents, environment values, request or response headers, and your key helper's command and key. A shell command the model runs appears only as its first word and its length, and any text that matches a secret in your environment is replaced with `«masked:NAME»`. The `git` calls for worktrees and the sandbox check appear with their arguments, which can include folder names; look through the file before you send it if that matters to you.
 
 ## Settings in `config.toml` and the environment
 
