@@ -33,6 +33,7 @@ pub mod sandbox;
 #[cfg(target_os = "linux")]
 pub(crate) mod seccomp;
 pub mod shell;
+pub mod shlex;
 pub mod skills;
 #[cfg(test)]
 pub(crate) mod testsupport;

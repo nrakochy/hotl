@@ -423,6 +423,22 @@ tool = "bash"
 prefix = "curl "                   # hotl's bash tool only
 ```
 
+A `bash` deny rule matches the command the shell will run, not the text of the
+call. `c\url`, `"curl"`, `/usr/bin/curl`, `X=1 curl`, `sh -c 'curl …'` and
+`find . -exec curl …` all count as `curl`, and so does `curl` behind `env`,
+`sudo`, `nice`, `timeout`, `nohup`, `time`, `exec`, `eval`, `builtin` or
+`ionice`. A rule of two words (`git push`) also catches `git -c x=y push`,
+`timeout 5 git push`, and a wildcard that could stand for the second word
+(`git pus?`). Behind one of those front commands, every later word is tried as
+the start of a command, so `env echo git push` is refused too. While any `bash`
+deny rule is set, a command is refused, with a message asking for the plain
+command, when its name comes from `$` or a backquote, when its name is a
+wildcard (`/usr/bin/cur? x`), or when it holds a brace list (`{curl,x}`).
+Wildcards in arguments (`ls *.rs`) still run.
+
+[[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
+`hotl doctor` prints the same sentence when you have a `bash` deny rule.
+
 A `[[deny]]` entry that could never match stops hotl before it starts: one with a
 key hotl does not know (`prefx` for `prefix`), or with neither `prefix` nor
 `path_prefix`. The message names the entry, for example

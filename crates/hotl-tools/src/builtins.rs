@@ -1976,60 +1976,19 @@ impl Default for BashTool {
 /// The `>`/`>>` redirect targets in a command line, quote-aware. Skips fd
 /// duplications (`2>&1`, `>&2`), which name a descriptor, not a file.
 fn redirect_targets(cmd: &str) -> Vec<String> {
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut targets = Vec::new();
-    let mut i = 0;
-    let mut quote: Option<char> = None;
-    while i < chars.len() {
-        let c = chars[i];
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        match c {
-            '\'' | '"' => {
-                quote = Some(c);
-                i += 1;
-            }
-            '>' => {
-                i += 1;
-                if i < chars.len() && chars[i] == '>' {
-                    i += 1; // `>>`
-                }
-                while i < chars.len() && chars[i].is_whitespace() {
-                    i += 1;
-                }
-                if i < chars.len() && chars[i] == '&' {
-                    continue; // `>&fd` / `2>&1` — no file named
-                }
-                let mut t = String::new();
-                let mut tq: Option<char> = None;
-                while i < chars.len() {
-                    let ch = chars[i];
-                    match tq {
-                        Some(q) if ch == q => tq = None,
-                        Some(_) => t.push(ch),
-                        None if ch == '\'' || ch == '"' => tq = Some(ch),
-                        None if ch.is_whitespace()
-                            || matches!(ch, '|' | ';' | '&' | '<' | '>' | '(' | ')') =>
-                        {
-                            break
-                        }
-                        None => t.push(ch),
-                    }
-                    i += 1;
-                }
-                if !t.is_empty() {
-                    targets.push(t);
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    targets
+    crate::shlex::read(cmd)
+        .windows(2)
+        .filter(|pair| {
+            pair[0].operator
+                && matches!(
+                    pair[0].text.as_str(),
+                    ">" | ">>" | ">|" | "&>" | "&>>" | "<>"
+                )
+                && !pair[1].operator
+                && !pair[1].text.is_empty()
+        })
+        .map(|pair| pair[1].text.clone())
+        .collect()
 }
 
 /// The paths a bash command *writes*: `>`/`>>` redirect targets plus the file
@@ -2040,9 +1999,9 @@ fn redirect_targets(cmd: &str) -> Vec<String> {
 fn bash_write_targets(cmd: &str) -> Vec<String> {
     let mut targets = redirect_targets(cmd);
     for seg in crate::rules::shell_segments(cmd) {
-        let toks: Vec<String> = crate::rules::tokenize(seg)
+        let toks: Vec<String> = crate::shlex::read(seg)
             .into_iter()
-            .map(|(t, _)| t)
+            .map(|t| t.text)
             .collect();
         let Some(first) = toks.first() else { continue };
         match crate::path::basename(first) {

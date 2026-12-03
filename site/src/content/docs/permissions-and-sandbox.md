@@ -214,6 +214,12 @@ Each of those is still enforced in full for `read`/`write`/`edit`/`glob`/`grep`.
 write instead, and names the rule behind every path it *does* deny. `[[allow]]`
 rules never move the kernel floor in either direction.
 
+**A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
+The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
+`find . -exec curl`), and while one is set a command named by a wildcard
+(`/usr/bin/cur?`) or holding a brace list (`{curl,x}`) is refused; see
+[deny rules](../configuration/#deny-rules-deny).
+
 **It denies contents, not existence.** `ls ~` and `ls -la ~` keep working — the carve blocks reading file data, not `stat`. One honest platform difference: on Linux `ls ~/.ssh` still lists filenames (Landlock has no sub-path carve-out, so the parent's directory-listing right is hierarchical) where macOS hides them. File contents are denied on both.
 
 *(Opinion:* with the default open egress, the honest rule is: don't run hotl against secrets you wouldn't paste into a terminal command yourself — or close the door: see the next section.*)*

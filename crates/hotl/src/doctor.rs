@@ -1372,6 +1372,21 @@ mod tests {
     }
 
     #[test]
+    fn doctor_says_bash_deny_rules_stop_a_spelling_not_a_program() {
+        let report = rules_rows("[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n");
+        assert!(
+            report.contains(
+                "warn rules: [[deny]] bash rules stop the plain spelling of a command. A script \
+                 file, an interpreter one-liner (python -c, awk) or a copied binary gets past \
+                 them. The kernel sandbox and [network] limits are the boundary.\n"
+            ),
+            "{report}"
+        );
+        let report = rules_rows("[[deny]]\ntool = \"read\"\npath_prefix = \"/x\"\n");
+        assert!(!report.contains("[[deny]] bash rules"), "{report}");
+    }
+
+    #[test]
     fn rules_check_is_ok_for_rules_that_load() {
         let report = rules_rows("[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n");
         assert!(
