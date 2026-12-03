@@ -1157,8 +1157,10 @@ semver promise of their own.
   walking into a folder such a rule covers. When a deny rule covers any part
   of the search, the result ends with one fixed line,
   `(a deny rule covers part of this search; files it covers are never shown)`,
-  whether or not anything there matched, so the reply never tells whether a
-  covered file holds the pattern. Before
+  whether or not anything there matched, so the reply does not tell whether
+  a covered file holds the pattern (matches there still count toward the
+  50 KB output cap, so hundreds of them can make the search stop early).
+  Before
   this, only the `path` you searched was checked, so `grep TOKEN` over the
   whole project printed the lines of a `.env` that `read` was not allowed to
   open.

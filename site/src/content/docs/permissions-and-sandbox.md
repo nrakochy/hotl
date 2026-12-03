@@ -223,10 +223,12 @@ rule for `glob` covers, and does not walk into a folder such a rule covers.
 When a deny rule covers any part of what you searched, the result ends with
 `(a deny rule covers part of this search; files it covers are never shown)`,
 whether or not anything there matched. The line depends only on your rules
-and the `path` searched, never on what the covered files hold, so a run of
-searches cannot be used to learn their contents. `grep` still reads a covered
-file when the kernel sandbox does not block it (a relative `path_prefix`, or
-no sandbox); only its results are dropped.
+and the `path` searched, never on what the covered files hold. `grep` still
+reads a covered file when the kernel sandbox does not block it (a relative
+`path_prefix`, or no sandbox); only its results are dropped. One limit
+remains: matches in covered files still count toward `grep`'s 50 KB output
+cap, so when covered files match hundreds of lines the search can stop early,
+and say so, with fewer results shown.
 
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
