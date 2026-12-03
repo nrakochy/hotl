@@ -835,11 +835,13 @@ pub async fn serve(
         let line = tokio::select! {
             biased;
             () = &mut closing, if watching => {
-                if outbox.dead().is_some_and(|why| why.starts_with(INPUT_CLOSED)) {
-                    watching = false;
-                    continue;
+                match serve_end(outbox.closed()) {
+                    Some(end) => break end,
+                    None => {
+                        watching = false;
+                        continue;
+                    }
                 }
-                break ServeEnd::ClientNotReading;
             }
             line = reader.next() => line,
         };
@@ -858,12 +860,17 @@ pub async fn serve(
 
 pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-const INPUT_CLOSED: &str = "the other side closed its input";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServeEnd {
     InputClosed,
     ClientNotReading,
+}
+
+fn serve_end(closed: Option<hotl_rpc::Closed>) -> Option<ServeEnd> {
+    match closed {
+        Some(hotl_rpc::Closed::InputClosed(_)) => None,
+        _ => Some(ServeEnd::ClientNotReading),
+    }
 }
 
 pub(crate) enum Incoming {

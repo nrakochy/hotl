@@ -11,6 +11,28 @@ use crate::peer::RpcError;
 
 const NOT_READING: &str = "the other side is not reading";
 
+const INPUT_CLOSED: &str = "the other side closed its input";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    WriteTimedOut(Duration),
+    InputClosed(Option<String>),
+    NotReading,
+    ByCaller,
+}
+
+impl Closed {
+    fn text(&self) -> String {
+        match self {
+            Closed::WriteTimedOut(after) => write_timeout_text(*after),
+            Closed::InputClosed(None) => INPUT_CLOSED.to_string(),
+            Closed::InputClosed(Some(e)) => format!("{INPUT_CLOSED}: {e}"),
+            Closed::NotReading => NOT_READING.to_string(),
+            Closed::ByCaller => String::new(),
+        }
+    }
+}
+
 pub struct OutboxConfig {
     pub stream_queue: usize,
     pub reply_queue_bytes: usize,
@@ -31,7 +53,7 @@ enum Item {
 }
 
 struct State {
-    reason: Mutex<Option<String>>,
+    reason: Mutex<Option<(Closed, String)>>,
     closed: CancellationToken,
     reply_bytes: AtomicUsize,
     reply_limit: usize,
@@ -43,14 +65,28 @@ impl State {
         self.reason
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|(_, text)| text.clone())
     }
 
-    fn close(&self, reason: String) {
+    fn closed(&self) -> Option<Closed> {
         self.reason
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(reason);
+            .as_ref()
+            .map(|(why, _)| why.clone())
+    }
+
+    fn close_for(&self, why: Closed) {
+        let text = why.text();
+        self.close(why, text);
+    }
+
+    fn close(&self, why: Closed, reason: String) {
+        self.reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert((why, reason));
         self.stream_room.close();
         self.closed.cancel();
     }
@@ -129,8 +165,12 @@ impl Outbox {
         self.state.dead()
     }
 
+    pub fn closed(&self) -> Option<Closed> {
+        self.state.closed()
+    }
+
     pub fn close(&self, reason: String) {
-        self.state.close(reason);
+        self.state.close(Closed::ByCaller, reason);
     }
 
     pub fn closing(&self) -> WaitForCancellationFutureOwned {
@@ -150,7 +190,7 @@ impl Outbox {
             self.state
                 .reply_bytes
                 .fetch_sub(reply_bytes, Ordering::SeqCst);
-            self.state.close(NOT_READING.to_string());
+            self.state.close_for(Closed::NotReading);
             return Err(self.state.gone());
         }
         let item = Item::Line {
@@ -203,12 +243,12 @@ struct Writer<W> {
 }
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
-    async fn line(&mut self, bytes: &[u8]) -> Result<(), String> {
+    async fn line(&mut self, bytes: &[u8]) -> Result<(), Closed> {
         let mut at = 0;
         while at < bytes.len() {
             let n = guarded(&self.state, self.timeout, self.write.write(&bytes[at..])).await?;
             if n == 0 {
-                return Err("the other side closed its input".to_string());
+                return Err(Closed::InputClosed(None));
             }
             at += n;
             self.dirty = true;
@@ -216,7 +256,7 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
         Ok(())
     }
 
-    async fn flush(&mut self) -> Result<(), String> {
+    async fn flush(&mut self) -> Result<(), Closed> {
         if !self.dirty {
             return Ok(());
         }
@@ -230,19 +270,19 @@ async fn guarded<T>(
     state: &State,
     timeout: Option<Duration>,
     step: impl std::future::Future<Output = std::io::Result<T>>,
-) -> Result<T, String> {
+) -> Result<T, Closed> {
     let step = async {
         let done = match timeout {
             Some(after) => tokio::time::timeout(after, step)
                 .await
-                .map_err(|_| write_timeout_text(after))?,
+                .map_err(|_| Closed::WriteTimedOut(after))?,
             None => step.await,
         };
-        done.map_err(|e| format!("the other side closed its input: {e}"))
+        done.map_err(|e| Closed::InputClosed(Some(e.to_string())))
     };
     tokio::select! {
         biased;
-        _ = state.closed.cancelled() => Err(String::new()),
+        _ = state.closed.cancelled() => Err(Closed::ByCaller),
         r = step => r,
     }
 }
@@ -265,7 +305,7 @@ async fn writer_task(
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => {
                 if let Err(e) = writer.flush().await {
-                    state.close(e);
+                    state.close_for(e);
                     break;
                 }
                 tokio::select! {
@@ -311,7 +351,7 @@ async fn writer_task(
             }
         };
         if let Err(e) = done {
-            state.close(e);
+            state.close_for(e);
             break;
         }
     }
@@ -480,6 +520,10 @@ mod tests {
             "the other side stopped reading (write timed out after 100ms)"
         );
         assert_eq!(
+            outbox.closed(),
+            Some(Closed::WriteTimedOut(Duration::from_millis(100)))
+        );
+        assert_eq!(
             outbox.send(line("more")),
             Err(RpcError::Dead(reason.clone()))
         );
@@ -584,6 +628,32 @@ mod tests {
             outbox.dead().as_deref(),
             Some("the other side is not reading")
         );
+        assert_eq!(outbox.closed(), Some(Closed::NotReading));
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_hangs_up_closes_the_connection_as_input_closed() {
+        let (write, read) = tokio::io::duplex(16);
+        drop(read);
+        let outbox = Outbox::start(write, config(4, 1 << 20));
+        assert_eq!(outbox.closed(), None);
+        outbox.send(line("hello")).unwrap();
+        tokio::time::timeout(LIMIT, outbox.closing())
+            .await
+            .expect("a failed write closes the connection");
+        assert!(
+            matches!(outbox.closed(), Some(Closed::InputClosed(_))),
+            "{:?}",
+            outbox.closed()
+        );
+        assert!(
+            outbox
+                .dead()
+                .unwrap()
+                .starts_with("the other side closed its input"),
+            "{:?}",
+            outbox.dead()
+        );
     }
 
     #[tokio::test]
@@ -621,6 +691,7 @@ mod tests {
         outbox.send(line("never")).unwrap();
         outbox.close("stopped".into());
         outbox.close("second reason".into());
+        assert_eq!(outbox.closed(), Some(Closed::ByCaller));
         let gone = Err(RpcError::Dead("stopped".into()));
         assert_eq!(outbox.send(line("x")), gone);
         assert_eq!(outbox.send_if(line("x"), || true), gone);

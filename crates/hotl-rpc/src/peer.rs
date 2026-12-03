@@ -12,7 +12,7 @@ use crate::line::{Line, LineReader};
 use crate::message::{
     decode, encode, ErrorObject, ErrorResponse, Id, Incoming, Notification, Request, Response,
 };
-use crate::outbox::{Outbox, OutboxConfig};
+use crate::outbox::{Closed, Outbox, OutboxConfig};
 use crate::pending::{Pending, PendingGuard};
 use crate::stderr::StderrTail;
 
@@ -64,6 +64,8 @@ pub struct PeerWords {
     pub too_long: String,
     pub read_error: String,
     pub stderr_label: String,
+    pub stopped_reading: String,
+    pub input_closed: String,
 }
 
 impl Default for PeerWords {
@@ -73,6 +75,8 @@ impl Default for PeerWords {
             too_long: "the other side sent a line that is too long".into(),
             read_error: "read error from the other side".into(),
             stderr_label: "stderr:".into(),
+            stopped_reading: "the other side stopped reading".into(),
+            input_closed: "the other side closed its input".into(),
         }
     }
 }
@@ -97,7 +101,7 @@ struct Shared {
     outbox: Outbox,
     dead: Mutex<Option<String>>,
     stderr: Option<StderrTail>,
-    stderr_label: String,
+    words: PeerWords,
     gone: CancellationToken,
 }
 
@@ -146,7 +150,7 @@ impl Peer {
             outbox: Outbox::start(write, cfg.outbox),
             dead: Mutex::new(None),
             stderr: cfg.stderr,
-            stderr_label: cfg.words.stderr_label.clone(),
+            words: cfg.words.clone(),
             gone: gone.clone(),
         });
         let (inbound, incoming) = mpsc::channel(INBOUND_QUEUE);
@@ -229,8 +233,26 @@ impl Peer {
         self.shared.dead()
     }
 
+    pub fn closed(&self) -> Option<Closed> {
+        self.shared.outbox.closed()
+    }
+
+    pub fn dead_in_words(&self) -> Option<String> {
+        let reason = self.dead()?;
+        if self.shared.outbox.dead().as_deref() != Some(reason.as_str()) {
+            return Some(reason);
+        }
+        let words = &self.shared.words;
+        Some(match self.closed() {
+            Some(Closed::WriteTimedOut(_)) => words.stopped_reading.clone(),
+            Some(Closed::InputClosed(Some(e))) => format!("{}: {e}", words.input_closed),
+            Some(Closed::InputClosed(None)) => words.input_closed.clone(),
+            _ => reason,
+        })
+    }
+
     pub async fn death_note(&self, fallback: &str) -> String {
-        let reason = self.dead().unwrap_or_else(|| fallback.to_string());
+        let reason = self.dead_in_words().unwrap_or_else(|| fallback.to_string());
         let Some(tail) = &self.shared.stderr else {
             return reason;
         };
@@ -239,7 +261,7 @@ impl Peer {
         }
         match tail.text() {
             t if t.is_empty() => reason,
-            t => format!("{reason}\n{}\n{t}", self.shared.stderr_label),
+            t => format!("{reason}\n{}\n{t}", self.shared.words.stderr_label),
         }
     }
 
@@ -729,5 +751,33 @@ mod tests {
         let (bare, _inbound, _remote) = pair();
         bare.die("gone".into());
         assert_eq!(bare.death_note("unused").await, "gone");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_write_is_told_in_the_callers_words_whatever_its_text() {
+        let (near, far) = tokio::io::duplex(16);
+        let (read, write) = tokio::io::split(near);
+        let mut cfg = config(None);
+        cfg.outbox.write_timeout = Some(Duration::from_millis(100));
+        cfg.words.stopped_reading = "the server stopped reading".into();
+        let (peer, _inbound) = Peer::start(read, write, cfg);
+        peer.notify("big", &json!({"blob": "x".repeat(4096)}))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while peer.dead().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the stalled write ends the peer");
+        assert_eq!(
+            peer.closed(),
+            Some(Closed::WriteTimedOut(Duration::from_millis(100)))
+        );
+        assert_eq!(
+            peer.death_note("unused").await,
+            "the server stopped reading"
+        );
+        drop(far);
     }
 }

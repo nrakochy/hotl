@@ -66,20 +66,12 @@ fn mcp_words() -> PeerWords {
         ),
         read_error: "read error from the server".into(),
         stderr_label: "server stderr:".into(),
-    }
-}
-
-fn in_mcp_words(reason: String) -> String {
-    if reason.starts_with("the other side stopped reading (write timed out") {
-        return format!(
+        stopped_reading: format!(
             "the server stopped reading its stdin (write timed out after \
              {WRITE_TIMEOUT_SECS}s); the connection is now closed. Retry — hotl will start \
              a fresh server process."
-        );
-    }
-    match reason.strip_prefix("the other side closed its input") {
-        Some(rest) => format!("server pipe closed{rest}"),
-        None => reason,
+        ),
+        input_closed: "server pipe closed".into(),
     }
 }
 
@@ -149,7 +141,7 @@ impl Client {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        let reason = in_mcp_words(self.peer.dead()?);
+        let reason = self.peer.dead_in_words()?;
         let tail = self.stderr.text();
         Some(if tail.is_empty() {
             reason

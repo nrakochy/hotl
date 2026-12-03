@@ -197,16 +197,8 @@ fn agent_words() -> PeerWords {
         ),
         read_error: "read error from the agent".into(),
         stderr_label: "agent stderr:".into(),
-    }
-}
-
-fn in_agent_words(reason: String) -> String {
-    if reason.starts_with("the other side stopped reading (write timed out") {
-        return "the agent stopped reading its stdin".into();
-    }
-    match reason.strip_prefix("the other side closed its input") {
-        Some(rest) => format!("agent pipe closed{rest}"),
-        None => reason,
+        stopped_reading: "the agent stopped reading its stdin".into(),
+        input_closed: "agent pipe closed".into(),
     }
 }
 
@@ -227,7 +219,7 @@ impl Shared {
 
     async fn gone(&self, fallback: &str) -> String {
         match self.link.get() {
-            Some(l) => in_agent_words(l.peer.death_note(fallback).await),
+            Some(l) => l.peer.death_note(fallback).await,
             None => self.with_tail(fallback.to_string()),
         }
     }
