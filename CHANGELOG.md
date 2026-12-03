@@ -567,7 +567,9 @@ semver promise of their own.
   their own opening words. A failure that used up all five tries ends with
   `— gave up after 5 tries; wait a minute and send again, or switch model with /model`.
   The old `authentication failed:`, `HTTP <n>:`, `transport error:` and
-  `stream parse error:` openings are gone.
+  `stream parse error:` openings are gone, and so is the
+  `stream interrupted:` opening on the notice for a reply that is sampled
+  again after it broke off.
 - A network failure no longer prints the provider's whole address. Before
   this, a `base_url` holding a password or a key in its query string was
   shown in the retry notice, the error and the session log. Now the message

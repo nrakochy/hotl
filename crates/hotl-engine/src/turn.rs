@@ -2916,7 +2916,7 @@ impl Turn {
                                 return Err(SampleEnd::Interrupted {
                                     attempt,
                                     delay,
-                                    reason: format!("stream interrupted: {e}"),
+                                    reason: e.to_string(),
                                     status: retry::status_of(&e),
                                     request_id: request_id.clone(),
                                     discarded_partial: forwarded_answer,

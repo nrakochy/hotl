@@ -160,7 +160,7 @@ async fn a_529_after_the_first_byte_is_resampled() {
     assert_eq!(r.retries.len(), 1, "{:?}", r.retries);
     assert_eq!(r.retries[0].0, 1);
     assert!(
-        r.retries[0].1.contains("stream interrupted"),
+        r.retries[0].1 == "the provider is overloaded (HTTP 529): overloaded_error",
         "{:?}",
         r.retries
     );
