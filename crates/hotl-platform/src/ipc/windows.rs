@@ -214,7 +214,14 @@ impl Ipc for WindowsIpc {
         }
         let peer = token_user(true);
         // SAFETY: paired with the impersonation above, on every path.
-        unsafe { RevertToSelf() };
+        if unsafe { RevertToSelf() } == 0 {
+            eprintln!(
+                "hotl: could not stop acting as the connecting program after checking who it is \
+                 ({}); stopping hotl rather than keep running under its identity",
+                io::Error::last_os_error()
+            );
+            std::process::abort();
+        }
         let peer = peer.map_err(|e| PeerReject(format!("the peer's token is unreadable: {e}")))?;
         let me = token_user(false)
             .map_err(|e| PeerReject(format!("our own token is unreadable: {e}")))?;

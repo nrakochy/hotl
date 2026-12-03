@@ -1037,6 +1037,11 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- On Windows, if hotl cannot stop acting as a program that connected to its
+  session pipe after checking who that program is, hotl now stops at once
+  with a message. Before this, the failure was ignored and hotl could keep
+  running under the other program's identity.
+
 - The first-use prompt for an MCP server started by a launcher (`npx`,
   `uvx`, `bunx`, `node`, `deno`, `python -m`) now says
   `This check covers <launcher> only, not the package it loads.` The hash it
