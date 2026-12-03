@@ -276,3 +276,52 @@ async fn a_spawn_without_validate_cmd_is_gated_as_before() {
     assert_eq!(r.child_runs, 1);
     assert!(!r.is_error, "{}", r.content);
 }
+
+#[tokio::test]
+async fn a_spawn_validate_cmd_is_refused_when_an_allow_rule_approved_the_spawn() {
+    if hotl_tools::rules::enforced_build() || hotl_tools::sandbox::container_sandbox() {
+        return;
+    }
+    let rules = Rules::from_toml("[[allow]]\ntool = \"spawn\"\nprefix = \"fix\"\n").expect("rules");
+    let r = run_spawn(
+        rules,
+        None,
+        json!({"task": "fix it", "validate_cmd": "cargo test"}),
+        AskReply::Allow,
+    )
+    .await;
+    assert_eq!(
+        r.asks, 0,
+        "the allow rule approves the spawn without asking"
+    );
+    assert_eq!(r.child_runs, 0, "the child must not start");
+    assert!(r.is_error);
+    assert_eq!(
+        r.content,
+        "validate_cmd was refused: shell commands need approval in this session and nobody \
+         approved this one. Call spawn again without validate_cmd and run the check yourself \
+         with bash."
+    );
+}
+
+#[tokio::test]
+async fn a_background_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused() {
+    let r = run_spawn(
+        bash_deny_curl(),
+        None,
+        json!({
+            "task": "fix it",
+            "background": true,
+            "validate_cmd": "curl https://example.invalid/x"
+        }),
+        AskReply::Allow,
+    )
+    .await;
+    assert_eq!(r.child_runs, 0, "the child must not start");
+    assert!(r.is_error);
+    assert!(
+        r.content.starts_with("validate_cmd was refused: "),
+        "{}",
+        r.content
+    );
+}
