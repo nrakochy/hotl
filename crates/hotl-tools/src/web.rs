@@ -250,7 +250,12 @@ pub fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
                 .unwrap_or(lower.len() - name_start);
         let name = &lower[name_start..name_end];
         let close_at = tag_end(bytes, name_end);
-        let attrs = &html[name_end..close_at.saturating_sub(1).max(name_end)];
+        let attrs_end = if close_at > name_end && bytes[close_at - 1] == b'>' {
+            close_at - 1
+        } else {
+            close_at
+        };
+        let attrs = &html[name_end..attrs_end];
         i = close_at;
         text_start = i;
         if name.is_empty() {
@@ -301,7 +306,7 @@ pub fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
             }
             "a" => {
                 if let Some((Some(href), start)) = link.take() {
-                    let shown = out.buf[start.min(out.buf.len())..].trim().to_string();
+                    let shown = out.buf[start..].trim().to_string();
                     if let Some(target) = link_target(&href, &shown, base) {
                         out.push_raw(&format!(" ({target})"));
                     }
@@ -310,6 +315,9 @@ pub fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
             _ if BLOCK_TAGS.contains(&name) => out.line_break(),
             _ if pre_depth == 0 => out.space(),
             _ => {}
+        }
+        if let Some((_, start)) = link.as_mut() {
+            *start = (*start).min(out.buf.len());
         }
     }
     if text_start < bytes.len() {
@@ -1387,6 +1395,31 @@ mod tests {
                     <template>tpl</template><svg><text>pic</text></svg> too</body></html>";
         let t = html_to_text(html, None);
         assert_eq!(t, "kept too");
+    }
+
+    #[test]
+    fn an_unclosed_tag_ending_in_a_wide_character_does_not_panic() {
+        assert_eq!(html_to_text("<p>hi</p><a href=\"\u{e9}", None), "hi");
+    }
+
+    #[test]
+    fn a_line_break_inside_a_link_does_not_cut_a_wide_character() {
+        let base = reqwest::Url::parse("https://example.com/").unwrap();
+        let t = html_to_text(
+            "<pre>a  <a href=\"u\"><p>\u{e9}\u{e9}</p></a></pre>",
+            Some(&base),
+        );
+        assert_eq!(t, "a\n\u{e9}\u{e9}\n (https://example.com/u)");
+    }
+
+    #[test]
+    fn a_page_cut_at_the_download_cap_inside_a_tag_does_not_panic() {
+        let mut page = "<p>".to_string();
+        page.push_str(&"x".repeat(2 * 1024 * 1024 - 16));
+        page.push_str("</p><a href=\"\u{e9}");
+        let cut = &page.as_bytes()[..page.len() - 1];
+        let text = html_to_text(&String::from_utf8_lossy(cut), None);
+        assert!(text.ends_with('x'), "{}", &text[text.len() - 20..]);
     }
 
     #[test]
