@@ -451,24 +451,26 @@ struct PromptBook {
 
 struct SchemaAsk {
     schema: Arc<Value>,
+    validator: jsonschema::Validator,
     retries: u32,
     usage: hotl_types::TokenUsage,
 }
 
-fn output_schema(meta: Option<&crate::acp_types::Meta>) -> Result<Option<Value>, String> {
+fn output_schema(
+    meta: Option<&crate::acp_types::Meta>,
+) -> Result<Option<(Value, jsonschema::Validator)>, String> {
     let Some(schema) = meta.and_then(|m| m.get(META_OUTPUT_SCHEMA)) else {
         return Ok(None);
     };
     if !schema.is_object() {
         return Err("a schema must be a JSON object".into());
     }
-    jsonschema::validator_for(schema).map_err(|e| e.to_string())?;
-    Ok(Some(schema.clone()))
+    let validator = jsonschema::validator_for(schema).map_err(|e| e.to_string())?;
+    Ok(Some((schema.clone(), validator)))
 }
 
-fn check_output(schema: &Value, text: &str) -> Result<Value, String> {
-    let validator = jsonschema::validator_for(schema).map_err(|e| e.to_string())?;
-    hotl_workflow::structured::validate(&validator, text)
+fn check_output(validator: &jsonschema::Validator, text: &str) -> Result<Value, String> {
+    hotl_workflow::structured::validate(validator, text)
 }
 
 fn lock_prompts(book: &PendingPrompt) -> std::sync::MutexGuard<'_, PromptBook> {
@@ -1644,7 +1646,7 @@ async fn handle_request(
                 }
             };
             let text = match &schema {
-                Some(schema) => format!(
+                Some((schema, _)) => format!(
                     "{text}\n\n{}",
                     hotl_workflow::structured::contract_text(schema)
                 ),
@@ -1655,11 +1657,12 @@ async fn handle_request(
                 book.next_tag += 1;
                 let tag = book.next_tag;
                 book.ids.insert(tag, id);
-                if let Some(schema) = schema {
+                if let Some((schema, validator)) = schema {
                     book.schemas.insert(
                         tag,
                         SchemaAsk {
                             schema: Arc::new(schema),
+                            validator,
                             retries: 0,
                             usage: hotl_types::TokenUsage::default(),
                         },
@@ -3462,7 +3465,7 @@ async fn drain_events(
                         ask.usage += usage;
                         total = ask.usage;
                         if let (false, Outcome::Done { text }) = (cancelled, &outcome) {
-                            match check_output(&ask.schema, text) {
+                            match check_output(&ask.validator, text) {
                                 Ok(value) => output = Some(value),
                                 Err(e) if ask.retries < hotl_workflow::structured::MAX_RETRIES => {
                                     ask.retries += 1;
