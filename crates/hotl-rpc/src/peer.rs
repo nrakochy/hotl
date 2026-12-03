@@ -198,6 +198,10 @@ impl Peer {
         Ok(Issued { id, reply })
     }
 
+    pub fn forget(&self, id: u64) {
+        let _ = self.shared.pending.take(id);
+    }
+
     pub fn notify<P: Serialize>(&self, method: &str, params: &P) -> Result<(), RpcError> {
         self.shared
             .outbox
@@ -445,6 +449,18 @@ mod tests {
         let reply = tokio::time::timeout(LIMIT, asking).await.unwrap().unwrap();
         assert_eq!(reply, Ok(json!({"tools": []})));
         assert_eq!(peer.shared.pending.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_request_leaves_nothing_waiting() {
+        let (peer, _inbound, mut remote) = pair();
+        let issued = peer.issue("tools/call", &json!({})).unwrap();
+        remote.next().await;
+        assert_eq!(peer.shared.pending.len(), 1);
+        peer.forget(issued.id);
+        assert_eq!(peer.shared.pending.len(), 0);
+        let gone = tokio::time::timeout(LIMIT, issued.reply).await.unwrap();
+        assert!(gone.is_err());
     }
 
     #[tokio::test]

@@ -1,100 +1,29 @@
-//! Newline-delimited JSON-RPC 2.0 over stdio (the MCP stdio transport).
-//!
-//! One reader task per connection routes responses to pending requests by
-//! id, flips the staleness flag on `tools/list_changed`, and answers any
-//! server→client request with "method not found" so a chatty server can't
-//! wedge the pipe. A dead server surfaces as errors on pending requests —
-//! never a harness crash.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-
+use hotl_rpc::{Inbound, OutboxConfig, Peer, PeerConfig, PeerWords, RpcError};
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::oneshot;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Resolves when the caller cancels; never, when there is no token to watch.
-async fn wait_for_cancel(cancel: Option<&CancellationToken>) {
-    match cancel {
-        Some(c) => c.cancelled().await,
-        None => std::future::pending().await,
-    }
-}
-
-const REQUEST_TIMEOUT_SECS: u64 = 30;
-/// `tools/call` runs real work (builds, migrations, browser automation) and
-/// gets a far longer leash than the protocol chatter above.
-const TOOL_CALL_TIMEOUT_SECS: u64 = 600;
-/// A write that has not completed in this long means the server has stopped
-/// reading its stdin. The writer mutex is a single serialization point for the
-/// whole server, so an unbounded write inside it hangs *every* request to that
-/// server — including the `notifications/cancelled` that would have unblocked
-/// the situation. The timeout covers lock acquisition too.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 #[cfg(not(test))]
 const WRITE_TIMEOUT_SECS: u64 = 20;
-/// Same timeout path in tests, where the stuck peer is deliberate: 2s is
-/// ample to prove the write times out, and 20s of sleep was most of the
-/// suite's wall clock.
 #[cfg(test)]
 const WRITE_TIMEOUT_SECS: u64 = 2;
-/// A single JSON-RPC message. Generous (`tools/list` with large schemas is
-/// real) but finite: an endless line without `\n` used to grow a String until
-/// OOM, and the 50 KiB sanitizer cap applies only after the message is in
-/// memory.
 pub(crate) const MAX_LINE_BYTES: u64 = hotl_rpc::CLIENT_LINE_MAX as u64;
-/// A dying server writes its diagnostics and exits; stdout EOF and the stderr
-/// drain race. One short, bounded wait so the server's own last words make it
-/// into the error we hand back.
-const STDERR_GRACE_MS: u64 = 100;
+const STDERR_GRACE: Duration = Duration::from_millis(100);
+const CANCELLED: &str = "the user cancelled this call";
+const DISCONNECTED: &str = "server disconnected";
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-type Pending = Mutex<HashMap<u64, oneshot::Sender<Value>>>;
-type Writer = tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>;
-
-/// JSON-RPC 2.0 ids may be a number *or* a string, and many servers echo the
-/// type they received. We always *send* integers; we must accept and echo back
-/// whatever a server uses (T2-13d).
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Id {
-    Num(u64),
-    Str(String),
-}
-
-impl Id {
-    fn from_json(v: &Value) -> Option<Self> {
-        match v {
-            Value::Number(n) => n.as_u64().map(Id::Num),
-            // A string id we sent as a number: match it back to the number.
-            Value::String(s) => Some(
-                s.parse::<u64>()
-                    .map(Id::Num)
-                    .unwrap_or_else(|_| Id::Str(s.clone())),
-            ),
-            _ => None,
-        }
-    }
-    fn to_json(&self) -> Value {
-        match self {
-            Id::Num(n) => json!(n),
-            Id::Str(s) => json!(s),
-        }
-    }
-}
-
 pub struct Client {
-    next_id: AtomicU64,
-    pending: Pending,
-    writer: Writer,
-    /// Set by `notifications/tools/list_changed`; the tool re-lists on next use.
-    pub tools_stale: AtomicBool,
-    /// Once set, the connection is unusable: EOF, read error, oversized
-    /// message, or write timeout. Callers check it instead of waiting out a
-    /// timeout for a reply that can never arrive.
-    dead: AtomicBool,
+    peer: Peer,
+    tools_stale: AtomicBool,
     lost_session: AtomicBool,
-    last_error: Mutex<Option<String>>,
     stderr: hotl_rpc::StderrTail,
     _child: Option<tokio::process::Child>,
 }
@@ -106,25 +35,56 @@ pub struct RemoteTool {
     pub input_schema: Value,
 }
 
+struct Waiting<'a> {
+    peer: &'a Peer,
+    id: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.peer.forget(self.id);
+    }
+}
+
+fn mcp_words() -> PeerWords {
+    PeerWords {
+        closed: "the server disconnected (it closed its stdout or exited)".into(),
+        too_long: format!(
+            "the server sent a message that is too large (over {MAX_LINE_BYTES} bytes with \
+             no newline terminator); the connection is now closed. Retry — hotl will start \
+             a fresh server process."
+        ),
+        read_error: "read error from the server".into(),
+        stderr_label: "server stderr:".into(),
+    }
+}
+
+fn in_mcp_words(reason: String) -> String {
+    if reason.starts_with("the other side stopped reading (write timed out") {
+        return format!(
+            "the server stopped reading its stdin (write timed out after \
+             {WRITE_TIMEOUT_SECS}s); the connection is now closed. Retry — hotl will start \
+             a fresh server process."
+        );
+    }
+    match reason.strip_prefix("the other side closed its input") {
+        Some(rest) => format!("server pipe closed{rest}"),
+        None => reason,
+    }
+}
+
 impl Client {
-    /// Spawn the server process and connect over its stdio. Plain
-    /// command+args — servers with an env overlay or cwd come through
-    /// [`Self::connect_command`] with `ServerConfig::build_command`.
     pub fn connect(command: &str, args: &[String]) -> Result<Arc<Self>, String> {
         let mut cmd = tokio::process::Command::new(command);
         cmd.args(args);
         Self::connect_command(cmd)
     }
 
-    /// Spawn a prepared command (program/args/env/cwd already applied)
-    /// and connect over its stdio.
     pub fn connect_command(mut cmd: tokio::process::Command) -> Result<Arc<Self>, String> {
         let command = cmd.as_std().get_program().to_string_lossy().into_owned();
         let mut child = cmd
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            // T2-13e: a crashing server's own error output is the most useful
-            // diagnostic there is; it used to go to /dev/null.
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -139,7 +99,6 @@ impl Client {
         Ok(client)
     }
 
-    /// Connect over arbitrary streams (tests use in-process duplex pipes).
     pub fn from_streams(
         read: impl AsyncRead + Send + Unpin + 'static,
         write: impl AsyncWrite + Send + Unpin + 'static,
@@ -152,26 +111,33 @@ impl Client {
         write: impl AsyncWrite + Send + Unpin + 'static,
         child: Option<tokio::process::Child>,
     ) -> Arc<Self> {
+        let (peer, inbound) = Peer::start(
+            read,
+            write,
+            PeerConfig {
+                line_max: hotl_rpc::CLIENT_LINE_MAX,
+                outbox: OutboxConfig {
+                    stream_queue: 1,
+                    reply_queue_bytes: usize::MAX,
+                    write_timeout: Some(Duration::from_secs(WRITE_TIMEOUT_SECS)),
+                },
+                stderr: None,
+                words: mcp_words(),
+            },
+        );
         let client = Arc::new(Self {
-            next_id: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-            writer: tokio::sync::Mutex::new(Box::new(write) as Box<_>),
+            peer,
             tools_stale: AtomicBool::new(false),
-            dead: AtomicBool::new(false),
             lost_session: AtomicBool::new(false),
-            last_error: Mutex::new(None),
             stderr: hotl_rpc::StderrTail::new(),
             _child: child,
         });
-        // The reader holds only a Weak: when the last user drops the client,
-        // the child's stdin drops with it (a server that exits on stdin EOF
-        // sees it) and the reader task winds down instead of pinning both.
-        tokio::spawn(reader_task(read, Arc::downgrade(&client)));
+        tokio::spawn(answer_the_server(inbound, Arc::downgrade(&client)));
         client
     }
 
     pub fn is_dead(&self) -> bool {
-        self.dead.load(Ordering::Relaxed)
+        self.peer.dead().is_some()
     }
 
     pub fn lost_session(&self) -> bool {
@@ -183,16 +149,9 @@ impl Client {
         self.die(reason);
     }
 
-    /// The reason this connection died, with the server's own stderr tail
-    /// appended. Composed at read time so a late-arriving diagnostic still
-    /// lands in the message the model sees.
     pub fn last_error(&self) -> Option<String> {
-        let reason = self
-            .last_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
-        let tail = self.stderr_tail();
+        let reason = in_mcp_words(self.peer.dead()?);
+        let tail = self.stderr.text();
         Some(if tail.is_empty() {
             reason
         } else {
@@ -200,87 +159,23 @@ impl Client {
         })
     }
 
-    /// The read side `tools_stale` never had: takes the flag, so a change is
-    /// announced once rather than on every later call.
     pub fn tools_changed(&self) -> bool {
         self.tools_stale.swap(false, Ordering::Relaxed)
     }
 
-    fn stderr_tail(&self) -> String {
-        self.stderr.text()
-    }
-
-    /// Mark the connection unusable and fail everything waiting on it. Called
-    /// on EOF, read error, oversized message, and write timeout.
-    ///
-    /// INVARIANT: after `die`, no caller waits on a timeout for a reply that
-    /// can never arrive. Enforced by `an_unbounded_line_is_bounded`,
-    /// `a_blocked_writer_does_not_hang_forever`, and
-    /// `eof_fails_pending_immediately`.
     pub(crate) fn die(&self, reason: String) {
-        self.dead.store(true, Ordering::Relaxed);
-        *self
-            .last_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(reason);
-        // Dropping the senders wakes every pending receiver with a RecvError,
-        // which `request_with_timeout` already maps to "server disconnected".
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.peer.die(reason);
     }
 
-    /// The error a dead connection reports, after one bounded chance for the
-    /// stderr drain to catch up.
     async fn death_note(&self, fallback: &str) -> String {
-        if self.stderr_tail().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(STDERR_GRACE_MS)).await;
+        if self.stderr.is_empty() {
+            tokio::time::sleep(STDERR_GRACE).await;
         }
         self.last_error().unwrap_or_else(|| fallback.to_string())
     }
 
-    async fn send(&self, msg: &Value) -> Result<(), String> {
-        let mut line = msg.to_string();
-        line.push('\n');
-        // The timeout covers lock acquisition too — timing out only the inner
-        // write would leave callers queued behind a stuck holder (T2-13b).
-        let write = async {
-            let mut w = self.writer.lock().await;
-            w.write_all(line.as_bytes())
-                .await
-                .map_err(|e| format!("server pipe closed: {e}"))?;
-            w.flush()
-                .await
-                .map_err(|e| format!("server pipe closed: {e}"))
-        };
-        match tokio::time::timeout(std::time::Duration::from_secs(WRITE_TIMEOUT_SECS), write).await
-        {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
-                // A write failure is the EPIPE flavor of a server crash: the
-                // process died before this request reached it. Its stderr is
-                // the diagnostic that matters, so compose the error the same
-                // way the EOF path does — with the tail, after its grace.
-                self.die(e.clone());
-                Err(self.death_note(&e).await)
-            }
-            Err(_) => {
-                // The write may have partially landed, so the stream is
-                // desynced: the connection is not reusable.
-                let e = format!(
-                    "the server stopped reading its stdin (write timed out after \
-                     {WRITE_TIMEOUT_SECS}s); the connection is now closed. Retry — \
-                     hotl will start a fresh server process."
-                );
-                self.die(e.clone());
-                Err(e)
-            }
-        }
-    }
-
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_with_timeout(method, params, REQUEST_TIMEOUT_SECS, None)
+        self.request_with_timeout(method, params, REQUEST_TIMEOUT, None)
             .await
     }
 
@@ -288,82 +183,68 @@ impl Client {
         &self,
         method: &str,
         params: Value,
-        timeout_secs: u64,
+        timeout: Duration,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, String> {
-        // T2-13a: a request is never issued to a connection already known dead
-        // — that is what turned a crashed server into a full 600s wait.
         if self.is_dead() {
-            return Err(self.death_note("server disconnected").await);
+            return Err(self.death_note(DISCONNECTED).await);
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, tx);
-        // Every early return (send failure, timeout) must remove the entry
-        // again or it leaks forever; the guard makes that unskippable.
-        let guard = PendingGuard {
-            pending: &self.pending,
-            id: Some(id),
+        let issued = match self.peer.issue(method, &params) {
+            Ok(issued) => issued,
+            Err(RpcError::Dead(_)) => return Err(self.death_note(DISCONNECTED).await),
+            Err(e) => return Err(e.to_string()),
         };
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-            .await?;
-        // `biased` so an already-cancelled token wins deterministically rather
-        // than racing the timeout branch. `PendingGuard` removes the pending
-        // entry when the dropped branch's future dies — which is exactly what
-        // makes the select-drop safe.
-        let reply = tokio::select! {
-            biased;
-            _ = wait_for_cancel(cancel) => {
-                // Same reasoning as the timeout arm: without this the server
-                // keeps computing work nobody is waiting for, and a user
-                // pressing ESC repeatedly accumulates orphan server-side work.
-                self.cancel_server_side(id, "the user cancelled this call").await;
-                return Err("the user cancelled this call".to_string());
+        let id = issued.id;
+        let _waiting = Waiting {
+            peer: &self.peer,
+            id,
+        };
+        let cancelled = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
             }
-            r = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx) => match r {
-                Ok(Ok(reply)) => reply,
-                // The sender was dropped: the reader died and cleared pending.
-                Ok(Err(_)) => return Err(self.death_note("server disconnected").await),
-                Err(_) => {
-                    self.cancel_server_side(id, &format!("timed out after {timeout_secs}s"))
-                        .await;
-                    return Err(format!("`{method}` timed out after {timeout_secs}s"));
-                }
-            },
         };
-        // A reply means the reader already removed the entry.
-        guard.disarm();
-        if let Some(err) = reply.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error");
-            return Err(format!("server error on `{method}`: {msg}"));
+        let answer = tokio::select! {
+            biased;
+            _ = cancelled => {
+                self.cancel_server_side(id, CANCELLED);
+                return Err(CANCELLED.to_string());
+            }
+            answer = tokio::time::timeout(timeout, issued.reply) => answer,
+        };
+        match answer {
+            Ok(Ok(Ok(result))) => Ok(result),
+            Ok(Ok(Err(RpcError::Remote { message, .. }))) => {
+                Err(format!("server error on `{method}`: {message}"))
+            }
+            Ok(_) => Err(self.death_note(DISCONNECTED).await),
+            Err(_) => {
+                let secs = timeout.as_secs();
+                self.cancel_server_side(id, &format!("timed out after {secs}s"));
+                Err(format!("`{method}` timed out after {secs}s"))
+            }
         }
-        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    /// Tell the server to stop the work — without this a timed-out or
-    /// cancelled call keeps running server-side while the model, told it
-    /// failed, retries it into a duplicate.
-    async fn cancel_server_side(&self, id: u64, reason: &str) {
-        let _ = self
-            .send(&json!({
-                "jsonrpc": "2.0", "method": "notifications/cancelled",
-                "params": {"requestId": id, "reason": reason},
-            }))
-            .await;
+    fn cancel_server_side(&self, id: u64, reason: &str) {
+        let _ = self.peer.notify(
+            "notifications/cancelled",
+            &json!({"requestId": id, "reason": reason}),
+        );
     }
 
     pub async fn notify(&self, method: &str) -> Result<(), String> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method}))
-            .await
+        if self.is_dead() {
+            return Err(self.death_note(DISCONNECTED).await);
+        }
+        match self.peer.notify(method, &json!({})) {
+            Ok(()) => Ok(()),
+            Err(RpcError::Dead(_)) => Err(self.death_note(DISCONNECTED).await),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
-    /// The MCP handshake: `initialize` request, then the initialized notice.
     pub async fn initialize(&self) -> Result<(), String> {
         self.request(
             "initialize",
@@ -399,13 +280,10 @@ impl Client {
             .unwrap_or_default())
     }
 
-    /// Returns (joined text content, is_error).
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<(String, bool), String> {
         self.call_tool_inner(name, arguments, None).await
     }
 
-    /// `call_tool` that honours the user's cancellation token (T2-13c): ESC
-    /// used to wait out the full 600s `tools/call` leash.
     pub async fn call_tool_cancellable(
         &self,
         name: &str,
@@ -425,7 +303,7 @@ impl Client {
             .request_with_timeout(
                 "tools/call",
                 json!({"name": name, "arguments": arguments}),
-                TOOL_CALL_TIMEOUT_SECS,
+                TOOL_CALL_TIMEOUT,
                 cancel,
             )
             .await?;
@@ -456,102 +334,23 @@ fn str_field(v: &Value, field: &str) -> String {
         .to_string()
 }
 
-/// Removes its id from the pending map on drop unless disarmed — so no early
-/// return out of `request` can leak the entry.
-struct PendingGuard<'a> {
-    pending: &'a Pending,
-    id: Option<u64>,
-}
-
-impl PendingGuard<'_> {
-    fn disarm(mut self) {
-        self.id = None;
-    }
-}
-
-impl Drop for PendingGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(id) = self.id {
-            self.pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
-        }
-    }
-}
-
-async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) {
-    let mut reader = hotl_rpc::LineReader::early(read, hotl_rpc::CLIENT_LINE_MAX);
-    loop {
-        let buf = match reader.next().await {
-            Ok(hotl_rpc::Line::Message(buf)) => buf,
-            Ok(hotl_rpc::Line::Eof) => break,
-            Ok(hotl_rpc::Line::TooLong { .. }) => {
-                if let Some(client) = client.upgrade() {
-                    client.die(format!(
-                        "the server sent a message that is too large (over \
-                         {MAX_LINE_BYTES} bytes with no newline terminator); the \
-                         connection is now closed. Retry — hotl will start a fresh \
-                         server process."
-                    ));
-                }
-                return;
-            }
-            Err(e) => {
-                if let Some(client) = client.upgrade() {
-                    client.die(format!("read error from the server: {e}"));
-                }
-                return;
-            }
-        };
-        // Upgrade per message: a Weak here means the last user is gone and
-        // the task must not keep the client (and the child's stdin) alive.
+async fn answer_the_server(mut inbound: mpsc::Receiver<Inbound>, client: Weak<Client>) {
+    while let Some(message) = inbound.recv().await {
         let Some(client) = client.upgrade() else {
             return;
         };
-        let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
-            continue;
-        };
-        let id = msg
-            .get("id")
-            .filter(|v| !v.is_null())
-            .and_then(Id::from_json);
-        let method = msg.get("method").and_then(Value::as_str);
-        match (id, method) {
-            // Response to one of our requests. We only ever issue numeric ids,
-            // so a string id that parses as one routes back to it (T2-13d).
-            (Some(Id::Num(id)), None) => {
-                if let Some(tx) = client
-                    .pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&id)
-                {
-                    let _ = tx.send(msg);
+        match message {
+            Inbound::Request { id, .. } => {
+                let _ = client
+                    .peer
+                    .respond_err(&id, -32601, "hotl does not serve requests");
+            }
+            Inbound::Notification { method, .. } => {
+                if method == "notifications/tools/list_changed" {
+                    client.tools_stale.store(true, Ordering::Relaxed);
                 }
             }
-            // A response carrying an id we never issued: nothing to route to.
-            (Some(Id::Str(_)), None) => {}
-            // Server→client request: refuse politely so nothing hangs, echoing
-            // the id back in the JSON type it arrived in.
-            (Some(id), Some(_)) => {
-                let _ = client
-                    .send(&json!({
-                        "jsonrpc": "2.0", "id": id.to_json(),
-                        "error": {"code": -32601, "message": "hotl does not serve requests"},
-                    }))
-                    .await;
-            }
-            // Notification.
-            (None, Some("notifications/tools/list_changed")) => {
-                client.tools_stale.store(true, Ordering::Relaxed);
-            }
-            _ => {}
         }
-    }
-    // EOF: fail everything pending so callers see a clean error.
-    if let Some(client) = client.upgrade() {
-        client.die("the server disconnected (it closed its stdout or exited)".into());
     }
 }
 
@@ -559,7 +358,7 @@ async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) 
 mod tests {
     use super::*;
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     /// Reads one line from a raw half without a `BufReader` wrapper, so the
     /// caller keeps ownership of the stream for the rest of the exchange.
