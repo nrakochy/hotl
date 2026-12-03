@@ -3749,6 +3749,7 @@ mod tests {
         assert!(plain.is_ok(), "an ordinary file must still open");
     }
 
+    #[cfg(unix)]
     #[test]
     fn edit_refuses_a_hard_link_to_a_file_in_hotls_own_folder() {
         let (_o, root, home) = fsguard::tests::fixture();
