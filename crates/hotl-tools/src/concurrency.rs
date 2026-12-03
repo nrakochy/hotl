@@ -206,6 +206,17 @@ impl SubprocQueue {
     pub async fn acquire(self) -> OwnedSemaphorePermit {
         self.subprocs.clone().acquire_owned().await.unwrap()
     }
+
+    pub async fn acquire_until(
+        self,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<OwnedSemaphorePermit> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            permit = self.subprocs.clone().acquire_owned() => permit.ok(),
+        }
+    }
 }
 
 impl Drop for SubprocQueue {
@@ -244,6 +255,33 @@ mod tests {
 
         drop(held);
         let _permit = first.acquire().await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_wait_ends_when_its_turn_is_stopped() {
+        let c = SessionConcurrency::new(ConcurrencyLimits {
+            agents: 1,
+            requests: 1,
+            subprocs: 1,
+        });
+        let _held = c.try_subproc().expect("the only permit is free");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let queue = c.subproc_queued();
+        let wait = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { queue.acquire_until(&cancel).await.is_some() }
+        });
+        cancel.cancel();
+        let got = tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("a stopped wait must end")
+            .expect("wait task");
+        assert!(!got, "a stopped wait takes no permit");
+        assert_eq!(
+            c.subproc_queued().ahead,
+            0,
+            "the stopped wait left the queue"
+        );
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};
