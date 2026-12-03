@@ -37,6 +37,7 @@ type WriteHalf = tokio::io::WriteHalf<Stream>;
 type Lines = hotl_rpc::LineReader<ReadHalf>;
 
 const FIRST_LINE_MAX: usize = 64 * 1024;
+const HANDSHAKES_MAX: usize = 8;
 
 pub const META_SOCKET_TOKEN: &str = crate::acp_ext::META_SOCKET_TOKEN;
 
@@ -137,7 +138,6 @@ async fn authenticate(stream: Stream, token: &str) -> Option<(Lines, WriteHalf, 
     }
     let (read, write) = tokio::io::split(stream);
     let mut lines = hotl_rpc::LineReader::new(read, FIRST_LINE_MAX);
-    // Bound the handshake so a silent connect cannot stall the accept loop.
     let line = match tokio::time::timeout(std::time::Duration::from_secs(5), lines.next()).await {
         Ok(Ok(hotl_rpc::Line::Message(line))) => line,
         _ => return None,
@@ -481,6 +481,9 @@ async fn accept_loop(
     signal: RunSignal,
 ) {
     let mut reader: Option<Lines> = None;
+    let token: Arc<str> = token.into();
+    let handshakes = Arc::new(tokio::sync::Semaphore::new(HANDSHAKES_MAX));
+    let (shaken_tx, mut shaken) = tokio::sync::mpsc::channel(HANDSHAKES_MAX);
     let mut sweep = tokio::time::interval(sweep_period(ask_expiry));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -514,12 +517,23 @@ async fn accept_loop(
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 };
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let token = token.clone();
+                let shaken_tx = shaken_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(shaken) = authenticate(stream, &token).await {
+                        let _ = shaken_tx.send(shaken).await;
+                    }
+                    drop(permit);
+                });
+            }
+            Some((new_reader, write, init)) = shaken.recv() => {
                 // Authenticate before touching the incumbent (Vuln 1): an
                 // unauthenticated connect can neither drive the session nor
                 // evict the attached human.
-                let Some((new_reader, write, init)) = authenticate(stream, &token).await else {
-                    continue;
-                };
                 let caps = crate::acp::caps_of_initialize(&init);
                 switch_client(&mut connection, &slot, Some(Some(write)), caps).await;
                 reader = Some(new_reader);
@@ -1026,6 +1040,58 @@ mod tests {
             incumbent.reply_to(prompt).await["result"]["stopReason"],
             "end_turn"
         );
+    }
+
+    async fn allowed_in_time(client: &mut Client, prompt: u64, ask: &Value) {
+        let started = std::time::Instant::now();
+        client.allow(&ask["id"]).await;
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            client.reply_to(prompt),
+        )
+        .await
+        .expect("the attached client's reply is handled within 500 ms");
+        assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn a_silent_connect_does_not_delay_a_permission_reply() {
+        let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        let prompt = client.prompt("go").await;
+        let ask = client.request_of("session/request_permission").await;
+        let _silent = Client::connect(&id).await;
+        settle().await;
+        allowed_in_time(&mut client, prompt, &ask).await;
+    }
+
+    #[tokio::test]
+    async fn nine_silent_connects_leave_the_attached_client_working() {
+        let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
+        let mut client = Client::attach(&id, hotl_caps()).await;
+        let prompt = client.prompt("go").await;
+        let ask = client.request_of("session/request_permission").await;
+        let mut silent = Vec::new();
+        for _ in 0..8 {
+            silent.push(Client::connect(&id).await);
+            settle().await;
+        }
+        let mut ninth = Client::connect(&id).await;
+        let closed = tokio::time::timeout(
+            std::time::Duration::from_millis(1000),
+            ninth.lines.next_line(),
+        )
+        .await
+        .expect("the ninth connect is closed at once");
+        assert!(matches!(closed, Ok(None) | Err(_)), "{closed:?}");
+        allowed_in_time(&mut client, prompt, &ask).await;
+        for mut peer in silent {
+            assert!(
+                peer.hung_up().await,
+                "a silent connect is dropped after 5 s"
+            );
+        }
     }
 
     #[tokio::test]
