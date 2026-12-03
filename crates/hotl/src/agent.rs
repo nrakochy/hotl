@@ -5257,7 +5257,7 @@ fn initial_items_capped(
             notices.extend(notice);
         }
     }
-    if let Some((instructions, notice)) = project_instructions(cwd, instructions_max) {
+    for (instructions, notice) in project_instructions(cwd, instructions_max) {
         items.push(instructions);
         notices.extend(notice);
     }

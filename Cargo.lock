@@ -1033,6 +1033,7 @@ dependencies = [
 name = "hotl-context"
 version = "0.36.0"
 dependencies = [
+ "dunce",
  "hotl-platform",
  "hotl-types",
  "serde_json",

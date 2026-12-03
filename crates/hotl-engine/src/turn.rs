@@ -2940,7 +2940,7 @@ impl Turn {
             };
             // The human half of a truncation notice has no channel mid-turn;
             // the model half rides inside the envelope.
-            if let Some((marker, item, _notice)) = hotl_context::nested_instructions_unless(
+            for (marker, item, _notice) in hotl_context::nested_instructions_unless(
                 &self.shared.cwd,
                 Path::new(path),
                 self.shared.config.instructions_max_bytes,

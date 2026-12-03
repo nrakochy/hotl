@@ -256,6 +256,22 @@ These are fixed for the life of the process; restart to change them:
 | `agents/*.md` | One sub-agent definition per file — `tools`/`model`/`effort`/`isolation`/`max_turns` frontmatter, body = system prompt. `backend: acp` with `command`, `state_dirs`, `timeout` and `mode` runs an external ACP agent instead; such a def is read from this directory only, and is dropped if it also sets `tools`/`model`/`effort`/`max_turns`. See [agents.md](../agents/#external-agents-over-acp-backend-acp). |
 | `trust.toml` | Written by hotl, not you: approved MCP server fingerprints — `fp3:` for a program (binary hash, args, env, cwd), `fpu1:` for a URL server (address, headers, the token's variable name). |
 
+### Repo instruction files (`AGENTS.md`, `CLAUDE.md`)
+
+These live in your repo, not in the config folder. In each folder hotl looks
+at, `AGENTS.md` wins over `CLAUDE.md`; an empty file counts as missing.
+
+- **At start.** hotl loads the file at the repo root (the nearest folder at or
+  above the one you started in that holds a `.git` folder or file), then, if
+  you started in a subfolder, the file in that subfolder too. Root first. Outside
+  any repo, only the file in the starting folder loads.
+- **While working.** The first time a tool touches a file below the starting
+  folder, hotl adds the instruction file of every folder between the two, the
+  outermost first, each once per session. A path that leaves the starting
+  folder, through `..` or a symbolic link, adds nothing.
+- Each file is cut at `[context] instructions_max_bytes` (32 KB by default),
+  and hotl reads no more of it than that.
+
 ### Skills (`[skills]`)
 
 Five keys. Everything else about skills — the grouped index the agent sees,

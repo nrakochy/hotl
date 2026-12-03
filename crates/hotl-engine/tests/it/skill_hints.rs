@@ -176,3 +176,41 @@ async fn a_hint_already_in_history_is_not_read_again() {
     assert_eq!(results, [true, true]);
     assert_eq!(subdir_hints(&provider), 1);
 }
+
+fn subdir_hint_texts(provider: &ScriptedProvider) -> Vec<String> {
+    let last = provider.requests().pop().expect("at least one request");
+    last.items
+        .iter()
+        .filter_map(|i| match &**i {
+            Item::User {
+                text,
+                synthetic: Some(SyntheticReason::SubdirInstructions),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn two_nested_instruction_files_are_injected_once_each() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+    std::fs::write(dir.path().join("a/AGENTS.md"), "Outer rules.\n").unwrap();
+    std::fs::write(dir.path().join("a/b/AGENTS.md"), "Inner rules.\n").unwrap();
+    for name in ["a/b/c.rs", "a/b/d.rs", "a/e.rs"] {
+        std::fs::write(dir.path().join(name), "fn f() {}\n").unwrap();
+    }
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("r1", "read", json!({"path": "a/b/c.rs"})),
+        ScriptedProvider::tool_call("r2", "read", json!({"path": "a/b/d.rs"})),
+        ScriptedProvider::tool_call("r3", "read", json!({"path": "a/e.rs"})),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let mut handle = session(Arc::clone(&provider), dir.path());
+    run(&mut handle).await;
+    let texts = subdir_hint_texts(&provider);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Outer rules."), "{texts:?}");
+    assert!(texts[1].contains("Inner rules."), "{texts:?}");
+}

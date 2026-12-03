@@ -257,6 +257,14 @@ semver promise of their own.
   long tasks slow, expensive and prone to going in circles.
 - After a session reaches the main screen, a palette picked in the first-run
   picker is saved before the picker closes on screen.
+- Starting hotl in a subfolder of a repo now loads the repo root's
+  `AGENTS.md` or `CLAUDE.md`, then the subfolder's own file if it has one,
+  and the session is reported as inside a git repo. Before, only the
+  starting folder was looked at. When a tool touches a file several folders
+  down, every instruction file on the way is added, outermost first, not only
+  the deepest one. A path that leaves the starting folder through `..` or a
+  symbolic link no longer loads an instruction file from outside it, and a
+  very large instruction file is no longer read whole before it is cut.
 
 ### Changed
 
