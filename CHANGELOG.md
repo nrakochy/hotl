@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Fixed
 
+- A tool call that the model's reply cut off part way through, most often at
+  the output-token limit, is no longer run. Before this, hotl closed the
+  unfinished input and ran it, so a `write` could save half a file and a shell
+  command could run with a shortened path. Now that call gets an error result
+  that tells the model to send it again in full, calls after it in the same
+  reply are not run, and calls before it run as before. Four cut-off calls in
+  one turn end the turn with a message that names the output-token limit.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty

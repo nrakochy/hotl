@@ -120,6 +120,12 @@ const TODO_GATE_MAX: u32 = 2;
 /// budget's invariant is "end-turn intercept gates", and truncation recovery
 /// must not starve the TodoGate (or vice versa).
 const MAX_TOKENS_CONTINUE_MAX: u32 = 3;
+
+const CUT_OFF_CALL_TEXT: &str = "Not executed: this call's arguments were cut off before they \
+were complete, so nothing was run. Send the call again in full. If the content is long, split \
+it into several smaller calls.";
+
+const AFTER_CUT_OFF_CALL_TEXT: &str = "Not executed (an earlier call in this reply was cut off).";
 /// Mid-stream re-samples one sample may spend (0050 T3). Deliberately far
 /// short of the provider's pre-stream `MAX_ATTEMPTS`: a stream that dies
 /// after producing bytes has already cost the output tokens it emitted, and
@@ -778,6 +784,7 @@ enum SampleEnd {
     Completed {
         stop: StopReason,
         blocks: Vec<Value>,
+        cut_off: Vec<String>,
     },
     Cancelled,
     /// Availability-class failure: eligible for a model fallback.
@@ -1057,8 +1064,12 @@ impl Turn {
             // with `BoundaryStart` — stamped at every way this iteration can
             // end (return or `continue`), never by falling off the loop body,
             // since a `return` from inside `while` skips straight past it.
-            let (stop, blocks) = match self.sample().await {
-                SampleEnd::Completed { stop, blocks } => (stop, blocks),
+            let (stop, blocks, cut_off) = match self.sample().await {
+                SampleEnd::Completed {
+                    stop,
+                    blocks,
+                    cut_off,
+                } => (stop, blocks, cut_off),
                 SampleEnd::Cancelled => {
                     self.ledger.stamp(Phase::BoundaryEnd);
                     return TurnEnd::Outcome(Outcome::Cancelled);
@@ -1104,9 +1115,29 @@ impl Turn {
                     return TurnEnd::Outcome(Outcome::Error { message: reason });
                 }
             };
+            if !cut_off.is_empty() {
+                let end_with = if self.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
+                    self.max_tokens_continues += 1;
+                    None
+                } else {
+                    Some(Outcome::Error {
+                        message: format!(
+                            "the model's tool call was cut off by the output-token limit {} \
+                             times in a row. Raise the output-token limit or ask for smaller steps.",
+                            MAX_TOKENS_CONTINUE_MAX + 1
+                        ),
+                    })
+                };
+                let outcome = self.run_tool_phase(&blocks, &cut_off, end_with).await;
+                self.ledger.stamp(Phase::BoundaryEnd);
+                if let Some(outcome) = outcome {
+                    return TurnEnd::Outcome(outcome);
+                }
+                continue;
+            }
             match stop {
                 StopReason::ToolUse => {
-                    let outcome = self.run_tool_phase(&blocks).await;
+                    let outcome = self.run_tool_phase(&blocks, &[], None).await;
                     self.ledger.stamp(Phase::BoundaryEnd);
                     if let Some(outcome) = outcome {
                         return TurnEnd::Outcome(outcome);
@@ -1120,7 +1151,7 @@ impl Turn {
                     // Truncated AFTER complete tool calls: run them — the
                     // results are the natural continuation.
                     if !assistant_tool_uses(&blocks).is_empty() {
-                        let outcome = self.run_tool_phase(&blocks).await;
+                        let outcome = self.run_tool_phase(&blocks, &[], None).await;
                         self.ledger.stamp(Phase::BoundaryEnd);
                         if let Some(outcome) = outcome {
                             return TurnEnd::Outcome(outcome);
@@ -1348,7 +1379,7 @@ impl Turn {
         // projection exactly as the boundary published it.
         let mut stream = stream;
         let mut attempt = 1;
-        let (stop, usage, mut blocks, request_id) = loop {
+        let (stop, usage, mut blocks, request_id, cut_off) = loop {
             match self.collect_stream(stream, attempt).await {
                 Ok(completed) => break completed,
                 Err(SampleEnd::Interrupted {
@@ -1455,7 +1486,11 @@ impl Turn {
         if !commit.ok() {
             return SampleEnd::Fatal(commit.message().into());
         }
-        SampleEnd::Completed { stop, blocks }
+        SampleEnd::Completed {
+            stop,
+            blocks,
+            cut_off,
+        }
     }
 
     /// Extract this sample's tool calls and dispatch them. The doom-loop
@@ -1463,9 +1498,18 @@ impl Turn {
     /// diet 2) — folded in at dispatch time rather than a separate
     /// pre-dispatch pass here, since a call's args are already final the
     /// moment `uses` exists.
-    async fn run_tool_phase(&mut self, blocks: &[Value]) -> Option<Outcome> {
+    async fn run_tool_phase(
+        &mut self,
+        blocks: &[Value],
+        cut_off: &[String],
+        end_with: Option<Outcome>,
+    ) -> Option<Outcome> {
         let uses = assistant_tool_uses(blocks);
-        self.run_tool_batch(&uses).await
+        let runnable = uses
+            .iter()
+            .position(|tu| cut_off.contains(&tu.id))
+            .unwrap_or(uses.len());
+        self.run_tool_batch(&uses, runnable, end_with).await
     }
 
     /// Fold this batch's new call signatures into the trailing window and
@@ -1530,7 +1574,13 @@ impl Turn {
     /// chunks: contiguous runs of parallel-safe calls (pure reads, isolated
     /// children) execute concurrently; everything else runs alone, in
     /// order. Gating stays serial — asks are one-at-a-time human moments.
-    async fn run_tool_batch(&mut self, uses: &[ToolUse]) -> Option<Outcome> {
+    async fn run_tool_batch(
+        &mut self,
+        all_uses: &[ToolUse],
+        runnable: usize,
+        end_with: Option<Outcome>,
+    ) -> Option<Outcome> {
+        let (uses, refused) = all_uses.split_at(runnable);
         // Barrier (a) (commit-protocol.md §Pipelined commits): write-ahead
         // semantics — no external side effect until the `tool_use` blocks
         // that caused it are durable. It is absolute for anything this
@@ -1549,7 +1599,7 @@ impl Turn {
         ));
         if let Some((used, cap)) = self.shared.tool_call_budget() {
             let commit = self
-                .abort_batch(uses, &crate::budget_refusal("tool_calls", used, cap))
+                .abort_batch(all_uses, &crate::budget_refusal("tool_calls", used, cap))
                 .await;
             if !commit.ok() {
                 return Some(commit.outcome());
@@ -1562,7 +1612,7 @@ impl Turn {
         }
         self.shared.count_tool_calls(uses.len() as u64);
         if let Some(pattern) = self.fold_doom_window(uses) {
-            if let Some(outcome) = self.handle_doom_loop(uses, pattern).await {
+            if let Some(outcome) = self.handle_doom_loop(all_uses, pattern).await {
                 return Some(outcome);
             }
             // The human allowed continuing past the warning; `handle_doom_
@@ -1695,6 +1745,14 @@ impl Turn {
         // the next dispatch's doom check can tell repetition from polling.
         backfill_result_hashes(&mut self.call_sigs, &results);
         let nudge_calls = nudge_ledger(uses, &results, &self.shared.registry);
+        if let Some((cut, after)) = refused.split_first() {
+            results.push(pair(cut, CUT_OFF_CALL_TEXT, true));
+            results.extend(
+                after
+                    .iter()
+                    .map(|tu| pair(tu, AFTER_CUT_OFF_CALL_TEXT, true)),
+            );
+        }
         let cancelled = self.cancel.is_cancelled();
         let not_run = results
             .iter()
@@ -1776,7 +1834,8 @@ impl Turn {
                 self.denial_spiral
                     .take()
                     .map(|(consecutive, total)| Outcome::DenialSpiral { consecutive, total })
-            });
+            })
+            .or(end_with);
         if outcome.is_none() {
             // This is the sample boundary §Causal groups (b) names: the
             // group carrying the blocks and results is forwarded, its id is
@@ -2588,9 +2647,19 @@ impl Turn {
         &mut self,
         stream: BoxStream<'static, Result<StreamEvent, ProviderError>>,
         attempt: u32,
-    ) -> Result<(StopReason, TokenUsage, Vec<Value>, Option<String>), SampleEnd> {
+    ) -> Result<
+        (
+            StopReason,
+            TokenUsage,
+            Vec<Value>,
+            Option<String>,
+            Vec<String>,
+        ),
+        SampleEnd,
+    > {
         let mut stream = stream;
         let mut completed = None;
+        let mut cut_off: Vec<String> = Vec::new();
         // The provider's request id for this attempt, from `Started`.
         let mut request_id: Option<String> = None;
         // The two facts the re-sample decision needs. `saw_first_byte`
@@ -2659,6 +2728,9 @@ impl Turn {
                             StreamEvent::ToolInputDelta { json, .. } => {
                                 input_bytes += json.len() as u64;
                             }
+                            StreamEvent::ToolInputCutOff { id } => {
+                                cut_off.push(id.clone());
+                            }
                             StreamEvent::BlockEnd { index } if open_tool_use == Some(*index) => {
                                 sealed_tool_use = true;
                             }
@@ -2695,7 +2767,13 @@ impl Turn {
                         }
                         if let StreamEvent::Completed { stop, usage, blocks } = event {
                             self.ledger.stamp(Phase::LastBlockEnd);
-                            completed = Some((stop, usage, blocks, request_id.clone()));
+                            completed = Some((
+                                stop,
+                                usage,
+                                blocks,
+                                request_id.clone(),
+                                std::mem::take(&mut cut_off),
+                            ));
                         } else {
                             self.forward(event).await;
                         }

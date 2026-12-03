@@ -293,3 +293,165 @@ async fn pause_turn_resamples_without_a_reminder() {
     assert_eq!(reminders_containing(&s.log_path, ""), 0);
     assert_eq!(provider.request_count(), 2);
 }
+
+const CUT_OFF_TEXT: &str = "Not executed: this call's arguments were cut off before they were complete, so nothing was run. Send the call again in full. If the content is long, split it into several smaller calls.";
+const AFTER_CUT_OFF_TEXT: &str = "Not executed (an earlier call in this reply was cut off).";
+
+fn calls_with_cut_off(
+    calls: &[(&str, &str, serde_json::Value, bool)],
+    stop: StopReason,
+) -> Vec<Result<StreamEvent, ProviderError>> {
+    let mut script = vec![Ok(StreamEvent::Started { request_id: None })];
+    let mut blocks = Vec::new();
+    for (index, (id, name, input, cut)) in calls.iter().enumerate() {
+        script.push(Ok(StreamEvent::BlockStart {
+            index,
+            kind: "tool_use".into(),
+        }));
+        if *cut {
+            script.push(Ok(StreamEvent::ToolInputCutOff {
+                id: (*id).to_string(),
+            }));
+        }
+        script.push(Ok(StreamEvent::BlockEnd { index }));
+        blocks.push(json!({"type": "tool_use", "id": id, "name": name, "input": input}));
+    }
+    script.push(Ok(StreamEvent::Completed {
+        stop,
+        usage: hotl_types::TokenUsage {
+            input_tokens: 10,
+            output_tokens: 8,
+            ..Default::default()
+        },
+        blocks,
+    }));
+    script
+}
+
+fn results_by_id(path: &std::path::Path) -> std::collections::HashMap<String, (String, bool)> {
+    let replayed = hotl_store::replay(path).expect("replay");
+    replayed
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResults { results } => Some(results.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|r| (r.tool_use_id, (r.content, r.is_error)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_cut_off_write_is_not_executed() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let target = s.dir.path().join("half.rs");
+    let path = target.to_str().expect("utf8 path").to_string();
+    provider.push_script(calls_with_cut_off(
+        &[(
+            "w1",
+            "write",
+            json!({"path": path, "content": "fn main() { println!(\"hel"}),
+            true,
+        )],
+        StopReason::MaxTokens,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("done"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done".into()
+        }
+    );
+    assert!(!target.exists(), "a cut-off write must not save anything");
+    let results = results_by_id(&s.log_path);
+    assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
+    assert_eq!(provider.request_count(), 2);
+}
+
+#[tokio::test]
+async fn complete_calls_before_a_cut_off_call_still_run() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let file = s.dir.path().join("f.txt");
+    std::fs::write(&file, "file body").expect("fixture");
+    let read_path = file.to_str().expect("utf8 path").to_string();
+    let target = s.dir.path().join("half.rs");
+    let write_path = target.to_str().expect("utf8 path").to_string();
+    provider.push_script(calls_with_cut_off(
+        &[
+            ("r1", "read", json!({"path": read_path}), false),
+            (
+                "w1",
+                "write",
+                json!({"path": write_path, "content": "fn ma"}),
+                true,
+            ),
+            ("r2", "read", json!({"path": read_path}), false),
+        ],
+        StopReason::ToolUse,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("done"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done".into()
+        }
+    );
+    assert!(!target.exists());
+    let results = results_by_id(&s.log_path);
+    let (first, first_failed) = results.get("r1").expect("r1 result");
+    assert!(!first_failed && first.contains("file body"), "{first}");
+    assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
+    assert_eq!(
+        results.get("r2"),
+        Some(&(AFTER_CUT_OFF_TEXT.to_string(), true))
+    );
+    assert_eq!(provider.request_count(), 2);
+}
+
+#[tokio::test]
+async fn four_cut_off_calls_in_a_row_end_the_turn() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let target = s.dir.path().join("half.rs");
+    let path = target.to_str().expect("utf8 path").to_string();
+    for i in 1..=4 {
+        provider.push_script(calls_with_cut_off(
+            &[(
+                &format!("w{i}"),
+                "write",
+                json!({"path": path, "content": "fn ma"}),
+                true,
+            )],
+            StopReason::MaxTokens,
+        ));
+    }
+    provider.push_script(ScriptedProvider::text_reply("never reached"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Error {
+            message: "the model's tool call was cut off by the output-token limit 4 times in a row. Raise the output-token limit or ask for smaller steps.".into()
+        }
+    );
+    assert_eq!(provider.request_count(), 4);
+    assert!(!target.exists());
+    let results = results_by_id(&s.log_path);
+    for i in 1..=4 {
+        assert_eq!(
+            results.get(&format!("w{i}")),
+            Some(&(CUT_OFF_TEXT.to_string(), true)),
+            "every cut-off call is paired with its refusal"
+        );
+    }
+}
