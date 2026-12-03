@@ -1,15 +1,18 @@
 # hotl completion for fish — the ':' prefix plugin is zsh-only today (hotl init zsh)
-# Subcommands: watch fleet doctor resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
+# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
 function __hotl_sessions
   hotl __sessions 2>/dev/null | string replace -r '\t' '\t'
 end
 function __hotl_no_subcommand
-  not __fish_seen_subcommand_from watch doctor resume acp bg attach approve setup gc mcp plugins skills workflows update init export stats schema features help version
+  not __fish_seen_subcommand_from watch doctor config resume acp bg attach approve setup gc mcp plugins skills workflows update init export stats schema features help version
 end
 
 complete -c hotl -f
 complete -c hotl -n __hotl_no_subcommand -a watch -d 'tmux agent dashboard'
 complete -c hotl -n __hotl_no_subcommand -a doctor -d 'check provider keys, sandbox, config, session store'
+complete -c hotl -n __hotl_no_subcommand -a config -d 'show the settings in force and where each came from'
+complete -c hotl -n '__fish_seen_subcommand_from config' -a 'show path'
+complete -c hotl -n '__fish_seen_subcommand_from config' -l json -d 'JSON output'
 complete -c hotl -n __hotl_no_subcommand -a resume -d 'resume a session (same as -r)'
 complete -c hotl -n __hotl_no_subcommand -a acp -d 'serve the ACP protocol over stdio'
 complete -c hotl -n __hotl_no_subcommand -a bg -d 'background a session'

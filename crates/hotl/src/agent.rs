@@ -5465,7 +5465,7 @@ const DEFAULT_FAST_MODEL: &str = "claude-haiku-4-5";
 /// Build the engine config for `model`, plus any startup warnings it
 /// produced (today: an uncatalogued model whose context window had to be
 /// guessed). `scaffold()` folds those into its own warnings channel.
-fn engine_config(
+pub(crate) fn engine_config(
     model: &str,
     secrets: &dyn SecretStore,
     cfg: &crate::config::Config,
@@ -5780,7 +5780,7 @@ fn sigint_escalation(interrupt_pending: bool) -> Option<i32> {
 
 /// Helper-wins precedence: a configured api-key-helper (env > config.toml)
 /// beats static key env vars. `fallback_key` is the provider's static env key.
-fn key_source_for(
+pub(crate) fn key_source_for(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
     fallback_key: Option<String>,

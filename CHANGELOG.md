@@ -77,6 +77,11 @@ semver promise of their own.
   `hotl <version>`. A build made outside a git checkout of hotl shows
   `unknown` for the commit, unless `HOTL_BUILD_COMMIT` is set when it is
   built.
+- `hotl config show` prints each setting in force and where it came from:
+  `default`, `config.toml`, `env <NAME>`, or `build` for a security-enforced
+  build. `--json` prints the same as one JSON object. It never prints a key,
+  only whether one is set. `hotl config path` prints where hotl reads
+  `config.toml`.
 - Tab completion in zsh, bash and fish now offers `-w`/`--worktree`,
   `--no-worktree`, `--sandbox` and `--shell-trace`.
 

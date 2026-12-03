@@ -30,6 +30,7 @@ mod bg;
 mod children_tools;
 mod clipboard;
 mod config;
+mod config_show;
 mod debug_log;
 mod diffgen;
 mod doctor;
@@ -169,12 +170,16 @@ add-zsh-hook preexec hotl-preexec
 /// `print_help` stays a hand-set literal; the tests tie the two together and
 /// tie both to the completion scripts, so a new verb cannot land in one place
 /// only. `__sessions` is the completions' session source, hidden from help.
-const SUBCOMMANDS: [(&str, &str); 24] = [
+const SUBCOMMANDS: [(&str, &str); 25] = [
     ("watch", "tmux agent dashboard"),
     ("fleet", "reserved (orchestrate)"),
     (
         "doctor",
         "check provider keys, sandbox, config, session store",
+    ),
+    (
+        "config",
+        "show the settings in force and where each came from",
     ),
     ("resume", "resume a session (same as -r)"),
     ("acp", "serve the ACP protocol over stdio"),
@@ -238,6 +243,7 @@ const FLAGS: &[(&str, &str, bool)] = &[
     ("-p", "--no-worktree", false),
     ("doctor", "--args", false),
     ("doctor", "--days", true),
+    ("config", "--json", false),
     ("bg", "-n", true),
     ("bg", "--name", true),
     ("bg", "-w", false),
@@ -308,13 +314,14 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
+const SUBCOMMAND_USAGE: [(&str, &str); 22] = [
     ("watch", "usage: hotl watch\n  the tmux agent dashboard."),
     ("fleet", "usage: hotl fleet\n  reserved for orchestration; not built yet."),
     (
         "doctor",
         "usage: hotl doctor [--args [--days N]]\n  check keys, sandbox, config and the session store. --args counts tool-argument mismatches in recent sessions.",
     ),
+    ("config", config_show::USAGE),
     (
         "resume",
         "usage: hotl resume [n|id|name] [-p PROMPT]\n  continue an earlier session, the same as hotl -r; with -p it runs headless.",
@@ -481,6 +488,7 @@ fn main() {
                 doctor::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("doctor", &e));
             std::process::exit(doctor::doctor_main(parsed))
         }
+        Some("config") => std::process::exit(config_show::config_main(&args[1..])),
         Some("resume") => {
             let mut rest = vec!["--resume".to_string()];
             rest.extend(args[1..].iter().cloned());
@@ -647,6 +655,7 @@ COMMANDS:
   hotl acp                     serve the ACP protocol on stdio, for editors
   hotl init <shell>            shell integration: zsh, bash or fish
   hotl doctor                  check keys, sandbox, config, session store
+  hotl config show             settings in force and where each came from
   hotl setup                   write a starter config (mode: bypass)
   hotl gc                      prune old sessions per [retention]
   hotl export <s>              print a session's transcript
@@ -1535,6 +1544,7 @@ mod tests {
             "console" => crate::tui::parse_tui_flags(args).is_ok(),
             "-p" => crate::agent::headless_args_parse("hotl", args),
             "doctor" => crate::doctor::parse_args(args).is_ok(),
+            "config" => crate::config_show::parse(&with("show", &[])).is_ok(),
             "bg" => super::parse_bg_args(args).is_ok(),
             "attach" => crate::attach::parse_args(args).is_ok(),
             "approve" => crate::approve_cli::parse(args).is_ok(),

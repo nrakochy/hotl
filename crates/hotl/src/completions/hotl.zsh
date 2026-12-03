@@ -1,5 +1,5 @@
 # hotl completion for zsh — printed by `hotl init zsh` after the `:` plugin.
-# Subcommands: watch fleet doctor resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
+# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
 _hotl_sessions() {
   local -a rows
   rows=(${(f)"$(hotl __sessions 2>/dev/null)"})
@@ -16,6 +16,7 @@ _hotl() {
   subcommands=(
     'watch:tmux agent dashboard'
     'doctor:check provider keys, sandbox, config, session store'
+    'config:show the settings in force and where each came from'
     'resume:resume a session (same as -r)'
     'acp:serve the ACP protocol over stdio'
     'bg:background a session'
@@ -69,6 +70,7 @@ _hotl() {
         bg) _arguments '--resume[reopen a stored session]:session:_hotl_sessions' '(-n --name)'{-n,--name}'[name the session]:name:' '(-w --worktree)'{-w,--worktree}'[work in a git worktree]::branch:' ;;
         gc) _arguments '--dry-run[show what would be deleted]' '--days[age cutoff]:days:' '--keep[sessions to keep]:count:' ;;
         export) _arguments '1:session:_hotl_sessions' '--md[Markdown]' '--html[HTML page]' ;;
+        config) _arguments '1:verb:(show path)' '--json[JSON output]' ;;
         stats) _arguments '--days[only the last N days]:days:' '--json[JSON output]' ;;
         schema) _values 'schema' json-stream acp ;;
         features) _arguments '--md[markdown table]' ;;

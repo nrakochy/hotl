@@ -20,6 +20,7 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl gc [--dry-run\|-n] [--yes\|-y] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
 | `hotl setup [--force]` | Write a commented starter `config.toml` (never replaces an existing file without `--force`, and `--force` first keeps the old file as `config.toml.bak-<date>-<time>` beside it; a file holding only `[settings]` gets the defaults added around it). |
 | `hotl doctor` | Non-mutating checks: provider/keys, sandbox, config, allow-rules, session store, MCP trust, memory, secrets audit. Exit 1 if any check FAILs. `--args [--days N]` (`--days` only with `--args`) instead replays recent sessions and prints how many builtin tool calls had arguments that do not fit their schema, per tool and class, plus the turns a tool body ended unparsed — the measurement behind the (not built) argument coercion. |
+| `hotl config show [--json]` | Every setting in force and where it came from: `default`, `config.toml`, `env <NAME>`, or `build`. `hotl config path` prints where hotl reads `config.toml`. See [below](#hotl-config). |
 | `hotl init zsh\|bash\|fish` | Shell integration to stdout. zsh: the `:` prefix plugin plus tab completion (`eval "$(hotl init zsh)"` in `~/.zshrc`); bash and fish: completion only. See [shell.md](../shell/). |
 | `hotl export <id\|name\|@last> [--md\|--html]` | Print a past session's transcript — what the model saw, in order — as Markdown (default) or a self-contained HTML page, secrets masked. |
 | `hotl stats [--days N] [--json]` | Sessions, turns, tool calls, tokens and cost across every saved session, by model and by day. Cost reads `—` when any session's model is not in the price catalog; `[[provider.prices]]` entries are not used here. |
@@ -959,6 +960,38 @@ cannot replace one: when `/etc/hotl/preapproved.toml` exists, the variable is
 ignored with a warning, and a build with `--features security-enforced`
 always ignores it. A variable that names a missing file warns that no admin
 rules are loaded.
+
+## hotl config
+
+`hotl config show` prints each setting a new session would use and where it came from. It works each value out with the same code a session uses when it starts, so the two cannot disagree.
+
+```
+config file: /home/you/.config/hotl/config.toml (loaded)
+provider.model          = anthropic/claude-opus-4-8   (default)
+permissions.mode        = ask                         (env HOTL_PERMISSIONS)
+behavior.max_turns      = 100                         (default)
+…
+not shown: flags on a run (--plan, --sandbox) and a resumed session's own mode, model and effort
+```
+
+The first line names the file and says `loaded`, `none` (there is no file, so hotl uses its defaults) or `NOT loaded: <reason>`. Each row after it ends with where the value came from:
+
+- `default`: nothing set it, so hotl's own value is in force.
+- `config.toml`: your config file set it.
+- `env <NAME>`: an environment variable set it. An environment variable beats `config.toml`.
+- `build`: a security-enforced build overrode it (for example, `permissions.mode = bypass` becomes `ask`).
+
+The rows, in order: `provider.model`, `provider.base_url`, `provider.auth`, `provider key`, `provider.effort`, `provider.max_tokens`, `provider.fast_model`, `permissions.mode`, `permissions.plan`, `sandbox`, `network.egress`, `behavior.max_turns`, `behavior.max_tool_calls`, `behavior.max_cost_usd`, `context.evict_tokens`, `memory.mode`, `agents.max_depth`, `agents.max_children`, `retention.max_age_days`, `retention.max_sessions`, then how many `allow rules`, `deny rules`, `MCP servers` and `hooks` are configured. An `admin rules` row names the [admin rules file](#admin-preapproved-rules) when one exists.
+
+- `provider key` says only `set`, `set (api_key_helper)`, `not set` or `not needed (subscription)`. It never prints the key.
+- `sandbox` combines the setting with what this machine can do: `on, enforced (<how>)`, `on, but not available here: <reason>`, `off`, or `container-sandbox`.
+- A value hotl would refuse or ignore when a session starts shows as `not valid`, or as the value hotl falls back to, and a `problem:` line after the table says why.
+
+The last line lists what the table cannot know: flags given to one run, such as `--plan` and `--sandbox`, and the mode, model and effort a resumed session keeps from before.
+
+`hotl config show --json` prints the same table as one JSON object: `{"schema_version":1,"config_file":"…","loaded":true,"settings":[{"key":"…","value":"…","source":"…"}],"problems":[]}`. `loaded` is `false` when there is no file or it did not load; in the second case an `error` field holds the reason.
+
+`hotl config show` exits 0, or 1 when `config.toml` exists but did not load (then no rows are printed, since a session would not start). `hotl config path` prints the path of `config.toml`, whether or not the file exists. `hotl config` with nothing after it prints the usage and exits 2.
 
 ## hotl gc
 
