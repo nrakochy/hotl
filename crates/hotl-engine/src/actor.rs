@@ -77,6 +77,7 @@ const GOAL_STALL_TURNS: u32 = 8;
 const GOAL_EVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Queued prompts before new ones coalesce into the last entry (T3-7).
 const QUEUE_MAX: usize = 64;
+const QUEUE_HARD_MAX: usize = 2 * QUEUE_MAX;
 /// Bytes of held steering (or coalesced prompt) text before folding truncates
 /// with a marker.
 const HELD_BYTES_MAX: usize = 64 * 1024;
@@ -1456,6 +1457,7 @@ pub(crate) async fn run(
                 images,
                 tag,
                 epoch,
+                refused,
             } => {
                 running = admit_prompt(
                     &shared,
@@ -1476,6 +1478,7 @@ pub(crate) async fn run(
                     &events,
                     &current_turn,
                     !held_steers.is_empty(),
+                    refused,
                 )
                 .await;
             }
@@ -1485,6 +1488,7 @@ pub(crate) async fn run(
                 output_format,
                 tag,
                 epoch,
+                refused,
             } => {
                 running = admit_prompt(
                     &shared,
@@ -1505,6 +1509,7 @@ pub(crate) async fn run(
                     &events,
                     &current_turn,
                     !held_steers.is_empty(),
+                    refused,
                 )
                 .await;
             }
@@ -1616,6 +1621,7 @@ pub(crate) async fn run(
                         &events,
                         &current_turn,
                         !held_steers.is_empty(),
+                        None,
                     )
                     .await;
                 }
@@ -4283,13 +4289,24 @@ async fn admit_prompt(
     events: &mpsc::Sender<EngineEvent>,
     current_turn: &Arc<Mutex<crate::TurnSlot>>,
     steers_held: bool,
+    refused: Option<tokio::sync::oneshot::Sender<String>>,
 ) -> bool {
     if running {
         let full = queue.len() >= QUEUE_MAX;
-        let joins = queue
-            .back_mut()
-            .filter(|last| full && last.folds_with(&prompt));
-        match joins {
+        let folds = full && queue.back().is_some_and(|last| last.folds_with(&prompt));
+        if !folds && queue.len() >= QUEUE_HARD_MAX {
+            let message = format!(
+                "prompt not queued: {} prompts are already waiting. Wait for the current \
+                 turn, or press Esc to stop it.",
+                queue.len()
+            );
+            if let Some(refused) = refused {
+                let _ = refused.send(message.clone());
+            }
+            let _ = events.send(EngineEvent::Notice { message }).await;
+            return true;
+        }
+        match queue.back_mut().filter(|_| folds) {
             // Past the cap the prompt is folded into the last pending entry,
             // when it is of the same kind, rather than pushed: memory is bounded and nothing
             // vanishes without the model being told. It *was* absorbed, so the

@@ -427,6 +427,30 @@ fn answer_dropped(
     }
 }
 
+fn answer_refused(
+    writer: &Writer,
+    book: PendingPrompt,
+    tag: u64,
+    refused: oneshot::Receiver<String>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let writer = writer.linked();
+    async move {
+        let Ok(reason) = refused.await else {
+            return;
+        };
+        let id = {
+            let mut b = lock_prompts(&book);
+            b.cancelled.remove(&tag);
+            b.schemas.remove(&tag);
+            b.current.retain(|t| *t != tag);
+            b.ids.remove(&tag)
+        };
+        if let Some(id) = id {
+            reply_err(&writer, id, codes::INTERNAL, &reason).await;
+        }
+    }
+}
+
 async fn reply_cancelled(writer: &Writer, id: Value) {
     reply_ok(
         writer,
@@ -1569,7 +1593,11 @@ async fn handle_request(
                 }
                 tag
             };
-            state.handle.prompt_answering(tag, text, images).await;
+            let refused = state
+                .handle
+                .prompt_answering_or_refused(tag, text, images)
+                .await;
+            tokio::spawn(answer_refused(writer, state.book.clone(), tag, refused));
         }
         "_hotl/session/rename" => {
             let Some(state) = session.as_ref() else {
@@ -3452,15 +3480,19 @@ async fn drain_events(
                                     }
                                     let engine = link.engine.clone();
                                     let feedback = hotl_workflow::structured::retry_feedback(&e);
+                                    let book = pending_prompt.clone();
+                                    let refusal_writer = replies.linked();
                                     tokio::spawn(async move {
                                         if let Some(engine) = engine.upgrade() {
-                                            engine
-                                                .prompt_structured_answering(
+                                            let refused = engine
+                                                .prompt_structured_answering_or_refused(
                                                     tag,
                                                     feedback,
                                                     hotl_types::SyntheticReason::RetryFeedback,
                                                     format,
                                                 )
+                                                .await;
+                                            answer_refused(&refusal_writer, book, tag, refused)
                                                 .await;
                                         }
                                     });
@@ -3762,6 +3794,35 @@ mod drain_tests {
             serde_json::from_str::<Value>(buf.trim()).unwrap(),
             json!({"jsonrpc": "2.0", "id": 8, "result": {"stopReason": "cancelled"}})
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_prompt_is_answered_with_the_reason() {
+        let book = PendingPrompt::default();
+        {
+            let mut b = lock_prompts(&book);
+            b.ids.insert(3, json!(9));
+            b.ids.insert(4, json!(10));
+        }
+        let (write, mut read) = tokio::io::duplex(1 << 20);
+        let writer = Writer::new(write);
+        let (refuse, refused) = oneshot::channel();
+        let (accept, accepted) = oneshot::channel::<String>();
+        let reason = "prompt not queued: 128 prompts are already waiting. Wait for the current turn, or press Esc to stop it.";
+        refuse.send(reason.to_string()).unwrap();
+        drop(accept);
+        answer_refused(&writer, book.clone(), 3, refused).await;
+        answer_refused(&writer, book.clone(), 4, accepted).await;
+        drop(writer);
+        let mut buf = String::new();
+        read.read_to_string(&mut buf).await.unwrap();
+        let reply: Value = serde_json::from_str(buf.trim()).unwrap();
+        assert_eq!(reply["id"], json!(9));
+        assert_eq!(reply["error"]["code"], json!(codes::INTERNAL));
+        assert_eq!(reply["error"]["message"], json!(reason));
+        let b = lock_prompts(&book);
+        assert!(!b.ids.contains_key(&3));
+        assert!(b.ids.contains_key(&4));
     }
 
     fn turn_done() -> EngineEvent {

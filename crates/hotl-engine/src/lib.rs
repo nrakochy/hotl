@@ -1267,6 +1267,7 @@ pub enum SessionCmd {
         images: Vec<hotl_types::UserImage>,
         tag: Option<u64>,
         epoch: u64,
+        refused: Option<oneshot::Sender<String>>,
     },
     DropQueued {
         upto: u64,
@@ -1284,6 +1285,7 @@ pub enum SessionCmd {
         output_format: Option<Arc<serde_json::Value>>,
         tag: Option<u64>,
         epoch: u64,
+        refused: Option<oneshot::Sender<String>>,
     },
     /// Continue an interrupted turn (M4/#8): sample against the current
     /// projection with no new user item — used on resume when the last item
@@ -1685,6 +1687,7 @@ impl SessionHandle {
                 images,
                 tag: None,
                 epoch: self.cancels.requested(),
+                refused: None,
             })
             .await;
     }
@@ -1702,8 +1705,51 @@ impl SessionHandle {
                 images,
                 tag: Some(tag),
                 epoch: self.cancels.requested(),
+                refused: None,
             })
             .await;
+    }
+
+    pub async fn prompt_answering_or_refused(
+        &self,
+        tag: u64,
+        text: String,
+        images: Vec<hotl_types::UserImage>,
+    ) -> oneshot::Receiver<String> {
+        let (refused, rx) = oneshot::channel();
+        let _ = self
+            .cmd
+            .send(SessionCmd::Prompt {
+                text,
+                images,
+                tag: Some(tag),
+                epoch: self.cancels.requested(),
+                refused: Some(refused),
+            })
+            .await;
+        rx
+    }
+
+    pub async fn prompt_structured_answering_or_refused(
+        &self,
+        tag: u64,
+        text: String,
+        synthetic: hotl_types::SyntheticReason,
+        schema: Option<Arc<serde_json::Value>>,
+    ) -> oneshot::Receiver<String> {
+        let (refused, rx) = oneshot::channel();
+        let _ = self
+            .cmd
+            .send(SessionCmd::PromptTagged {
+                text,
+                synthetic,
+                output_format: schema,
+                tag: Some(tag),
+                epoch: self.cancels.requested(),
+                refused: Some(refused),
+            })
+            .await;
+        rx
     }
 
     pub fn drop_queued(&self) -> oneshot::Receiver<Vec<u64>> {
@@ -1730,6 +1776,7 @@ impl SessionHandle {
                 output_format: None,
                 tag: None,
                 epoch: 0,
+                refused: None,
             })
             .await;
     }
@@ -1750,6 +1797,7 @@ impl SessionHandle {
                 output_format: Some(schema),
                 tag: None,
                 epoch: 0,
+                refused: None,
             })
             .await;
     }
@@ -1768,6 +1816,7 @@ impl SessionHandle {
                 output_format: schema,
                 tag: Some(tag),
                 epoch: self.cancels.requested(),
+                refused: None,
             })
             .await;
     }

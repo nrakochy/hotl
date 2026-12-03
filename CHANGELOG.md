@@ -16,6 +16,14 @@ semver promise of their own.
 
 ### Fixed
 
+- The list of prompts waiting behind a running turn can no longer grow
+  without limit. Past 64 waiting prompts a new one joins the last waiting
+  prompt of its own kind, but prompts of two kinds sent in turn (an editor's
+  prompts and hotl's own follow-ups) kept adding new entries. Now, with 128
+  waiting, a prompt that cannot join the last one is not queued, and hotl
+  shows `prompt not queued: 128 prompts are already waiting. Wait for the
+  current turn, or press Esc to stop it.` An ACP client gets that text back
+  as the error answer to its `session/prompt` instead of waiting forever.
 - A message you send while a turn runs is no longer lost without a word
   when the session log can no longer be written. Before this, the message
   was held until the next step and then quietly dropped. Now hotl shows

@@ -229,3 +229,49 @@ async fn a_prompt_past_the_cap_never_jumps_ahead_of_a_newer_entry_of_the_other_k
     expected.push(vec![1000]);
     assert_eq!(started, expected);
 }
+
+#[tokio::test]
+async fn prompts_of_alternating_kinds_stop_growing_the_queue_at_the_hard_cap() {
+    let waiting = 2 * QUEUE_MAX;
+    let (mut s, ask) = parked_at_an_ask(waiting as usize + 4).await;
+    let mut expected: Vec<Vec<u64>> = Vec::new();
+    for i in 0..waiting {
+        if i % 2 == 0 {
+            s.handle
+                .prompt_answering(10 + i, format!("p{i}"), Vec::new())
+                .await;
+            expected.push(vec![10 + i]);
+        } else {
+            s.handle.prompt(format!("p{i}")).await;
+            expected.push(Vec::new());
+        }
+    }
+    let refused = s
+        .handle
+        .prompt_answering_or_refused(9999, "one too many".into(), Vec::new())
+        .await;
+    s.handle.prompt("joins the last entry".into()).await;
+    let reason = tokio::time::timeout(Duration::from_secs(30), refused)
+        .await
+        .expect("refusal timeout")
+        .expect("the refused prompt was answered");
+    let want = format!(
+        "prompt not queued: {waiting} prompts are already waiting. Wait for the current turn, or press Esc to stop it."
+    );
+    assert_eq!(reason, want);
+    let _ = ask.send(AskReply::Allow);
+    let mut started = Vec::new();
+    let mut notices = Vec::new();
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), s.events.recv()).await {
+        match ev {
+            EngineEvent::TurnStarted { tags } => started.push(tags),
+            EngineEvent::Notice { message } => notices.push(message),
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(AskReply::Allow);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(notices, vec![want]);
+    assert_eq!(started, expected);
+}
