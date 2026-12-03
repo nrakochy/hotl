@@ -2,7 +2,6 @@
 //! scripted provider ↔ in-process duplex ↔ the TUI's ACP client codec ↔ the
 //! pure Elm core, rendered into a `TestBackend` after each step.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -20,12 +19,12 @@ use hotl_tui::view::{view, TranscriptCache};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use serde_json::{json, Value};
-use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{DuplexStream, ReadHalf};
 
 use crate::acp;
 
 type Reader = FrameReader<ReadHalf<DuplexStream>>;
-type Client = AcpClient<WriteHalf<DuplexStream>>;
+type Client = AcpClient;
 
 /// A `read-write` memory session (0069) with its project file under `mem`;
 /// the script never runs — `/remember` is a slash command, not a prompt.
@@ -94,49 +93,18 @@ async fn remember_confirm_allow_golden() {
     let (mut client, mut reader) = start_with(memory_factory(mem.clone())).await;
     let mut state = State::new(true, "m".into());
     state.memory_mode = Some("read-write".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "/remember the tests need nextest",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "/remember the tests need nextest").await;
     assert_eq!(state.phase, Phase::Idle, "a slash command starts no turn");
 
     let mut saw_notice = false;
     for _ in 0..12 {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         let is_ask = matches!(msg, Msg::PermissionRequest { .. });
         let cmds = update(&mut state, msg);
-        exec(
-            cmds,
-            &mut client,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        )
-        .await;
+        exec(cmds, &mut client).await;
         if is_ask {
             assert!(matches!(state.phase, Phase::WaitingAsk { .. }));
             let rows = draw(&state);
@@ -149,16 +117,7 @@ async fn remember_confirm_allow_golden() {
                 cmds[..],
                 [Cmd::ReplyPermission { allow: true, .. }, ..]
             ));
-            exec(
-                cmds,
-                &mut client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await;
+            exec(cmds, &mut client).await;
         }
         if draw(&state)
             .iter()
@@ -358,7 +317,6 @@ async fn start_with(factory: acp::SessionFactory) -> (Client, Reader) {
                 "clientCapabilities": {"elicitation": {"form": {}}, "_meta": {"hotl.dev/extensions": 1}}
             }),
         )
-        .await
         .expect("write");
     wait_response(&mut reader, init).await.expect("initialize");
     let open = client
@@ -366,7 +324,6 @@ async fn start_with(factory: acp::SessionFactory) -> (Client, Reader) {
             "session/new",
             json!({"cwd": std::env::temp_dir(), "mcpServers": []}),
         )
-        .await
         .expect("write");
     wait_response(&mut reader, open).await.expect("session/new");
     (client, reader)
@@ -395,29 +352,13 @@ async fn next(reader: &mut Reader) -> ServerMsg {
 /// one.
 /// INVARIANT: this harness drives the real dispatch. Enforced by
 /// `the_e2e_harness_uses_the_real_dispatch`.
-async fn exec(
-    cmds: Vec<Cmd>,
-    client: &mut Client,
-    prompt_ids: &mut VecDeque<u64>,
-    steer_ids: &mut VecDeque<u64>,
-    model_ids: &mut VecDeque<u64>,
-    remember_ids: &mut VecDeque<u64>,
-    shell_note_ids: &mut VecDeque<u64>,
-) {
+async fn exec(cmds: Vec<Cmd>, client: &mut Client) {
     for cmd in cmds {
         // The terminal-bound remainder (title, editor, history, quit) has no
         // meaning in a headless test; the runtime handles those.
-        let _ = exec_wire_cmd(
-            cmd,
-            client,
-            prompt_ids,
-            steer_ids,
-            model_ids,
-            remember_ids,
-            shell_note_ids,
-        )
-        .await
-        .expect("the duplex write succeeded");
+        let _ = exec_wire_cmd(cmd, client)
+            .await
+            .expect("the duplex write succeeded");
     }
 }
 
@@ -466,54 +407,20 @@ fn press(state: &mut State, code: KeyCode) -> Vec<Cmd> {
     update(state, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn type_prompt(
-    state: &mut State,
-    client: &mut Client,
-    prompt_ids: &mut VecDeque<u64>,
-    steer_ids: &mut VecDeque<u64>,
-    model_ids: &mut VecDeque<u64>,
-    remember_ids: &mut VecDeque<u64>,
-    shell_note_ids: &mut VecDeque<u64>,
-    text: &str,
-) {
+async fn type_prompt(state: &mut State, client: &mut Client, text: &str) {
     for c in text.chars() {
         press(state, KeyCode::Char(c));
     }
     let cmds = press(state, KeyCode::Enter);
-    exec(
-        cmds,
-        client,
-        prompt_ids,
-        steer_ids,
-        model_ids,
-        remember_ids,
-        shell_note_ids,
-    )
-    .await;
+    exec(cmds, client).await;
 }
 
 #[tokio::test]
 async fn prompt_stream_ask_allow_done_golden() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "go",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "go").await;
     assert!(
         draw(&state).iter().any(|r| r.contains("❯ go")),
         "prompt echoes immediately"
@@ -522,29 +429,13 @@ async fn prompt_stream_ask_allow_done_golden() {
 
     let mut saw_streaming_strip = false;
     loop {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         let is_ask = matches!(msg, Msg::PermissionRequest { .. });
         let is_result = matches!(msg, Msg::PromptResult { .. });
         let cmds = update(&mut state, msg);
-        exec(
-            cmds,
-            &mut client,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        )
-        .await;
+        exec(cmds, &mut client).await;
         if is_ask {
             let rows = draw(&state);
             assert!(
@@ -563,16 +454,7 @@ async fn prompt_stream_ask_allow_done_golden() {
                 cmds[..],
                 [Cmd::ReplyPermission { allow: true, .. }, ..]
             ));
-            exec(
-                cmds,
-                &mut client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await;
+            exec(cmds, &mut client).await;
         }
         if matches!(state.phase, Phase::Streaming { chars, .. } if chars > 0)
             && !saw_streaming_strip
@@ -621,11 +503,6 @@ async fn prompt_stream_ask_allow_done_golden() {
 async fn dropped_image_paste_compacts_and_echoes_golden() {
     let (mut client, _reader) = start().await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
     update(&mut state, Msg::Paste("/tmp/shot.png ".into()));
     for c in " what is this?".chars() {
@@ -638,16 +515,7 @@ async fn dropped_image_paste_compacts_and_echoes_golden() {
     );
 
     let cmds = press(&mut state, KeyCode::Enter);
-    exec(
-        cmds,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-    )
-    .await;
+    exec(cmds, &mut client).await;
     let rows = draw(&state);
     assert!(
         rows.iter()
@@ -666,33 +534,11 @@ async fn dropped_image_paste_compacts_and_echoes_golden() {
 async fn ask_user_option_pick_golden() {
     let (mut client, mut reader) = start_with(scripted_ask_user_factory()).await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "go",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "go").await;
 
     loop {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         assert!(
@@ -702,16 +548,7 @@ async fn ask_user_option_pick_golden() {
         let is_question = matches!(msg, Msg::QuestionRequest { .. });
         let is_result = matches!(msg, Msg::PromptResult { .. });
         let cmds = update(&mut state, msg);
-        exec(
-            cmds,
-            &mut client,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        )
-        .await;
+        exec(cmds, &mut client).await;
         if is_question {
             let rows = draw(&state);
             let all = rows.join("\n");
@@ -729,16 +566,7 @@ async fn ask_user_option_pick_golden() {
                 [Cmd::ReplyQuestion { selected, free_text: None, .. }, ..]
                 if selected == &vec!["MVP".to_string()]
             ));
-            exec(
-                cmds,
-                &mut client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await;
+            exec(cmds, &mut client).await;
         }
         if is_result {
             break;
@@ -757,47 +585,16 @@ async fn ask_user_option_pick_golden() {
 async fn deny_with_reason_reaches_engine() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "go",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "go").await;
     loop {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         let is_ask = matches!(msg, Msg::PermissionRequest { .. });
         let is_result = matches!(msg, Msg::PromptResult { .. });
         let cmds = update(&mut state, msg);
-        exec(
-            cmds,
-            &mut client,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        )
-        .await;
+        exec(cmds, &mut client).await;
         if is_ask {
             press(&mut state, KeyCode::Char('n'));
             for c in "wrong dir".chars() {
@@ -806,16 +603,7 @@ async fn deny_with_reason_reaches_engine() {
             let cmds = press(&mut state, KeyCode::Enter);
             assert!(matches!(&cmds[..],
                 [Cmd::ReplyPermission { allow: false, message: Some(m), .. }, ..] if m == "wrong dir"));
-            exec(
-                cmds,
-                &mut client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await;
+            exec(cmds, &mut client).await;
         }
         if is_result {
             break;
@@ -842,59 +630,19 @@ async fn deny_with_reason_reaches_engine() {
 async fn drag_select_copies_transcript_prose_without_the_spine_golden() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
 
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "go",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "go").await;
     loop {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         let is_ask = matches!(msg, Msg::PermissionRequest { .. });
         let is_result = matches!(msg, Msg::PromptResult { .. });
         let cmds = update(&mut state, msg);
-        exec(
-            cmds,
-            &mut client,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        )
-        .await;
+        exec(cmds, &mut client).await;
         if is_ask {
             let cmds = press(&mut state, KeyCode::Char('y'));
-            exec(
-                cmds,
-                &mut client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await;
+            exec(cmds, &mut client).await;
         }
         if is_result {
             break;
@@ -929,31 +677,9 @@ async fn slash_plan_with_a_task_reaches_the_model_in_plan_mode() {
     )]));
     let (mut client, mut reader) = start_with(provider_factory(provider.clone())).await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
-    type_prompt(
-        &mut state,
-        &mut client,
-        &mut prompt_ids,
-        &mut steer_ids,
-        &mut model_ids,
-        &mut remember_ids,
-        &mut shell_note_ids,
-        "/plan draft the migration",
-    )
-    .await;
+    type_prompt(&mut state, &mut client, "/plan draft the migration").await;
     loop {
-        let Some(msg) = translate(
-            next(&mut reader).await,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) else {
+        let Some(msg) = translate(next(&mut reader).await, client.sent_mut()) else {
             continue;
         };
         let done = matches!(msg, Msg::PromptResult { .. });
@@ -1029,31 +755,18 @@ async fn a_loaded_session_replays_its_shell_note_as_a_shell_card() {
     };
     let (mut client, mut reader) = start_with(history_factory(vec![note])).await;
     let mut state = State::new(true, "m".into());
-    let mut prompt_ids = VecDeque::new();
-    let mut steer_ids = VecDeque::new();
-    let mut model_ids = VecDeque::new();
-    let mut remember_ids = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
     let load = client
         .request(
             "session/load",
             json!({"sessionId": "S1", "cwd": std::env::temp_dir(), "mcpServers": []}),
         )
-        .await
         .expect("write");
     loop {
         let msg = next(&mut reader).await;
         if matches!(&msg, ServerMsg::Response { id, .. } if *id == load) {
             break;
         }
-        if let Some(msg) = translate(
-            msg,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut model_ids,
-            &mut remember_ids,
-            &mut shell_note_ids,
-        ) {
+        if let Some(msg) = translate(msg, client.sent_mut()) {
             update(&mut state, msg);
         }
     }
@@ -1079,17 +792,9 @@ async fn run_theme_cmds(
     palette: &mut Palette,
 ) {
     for cmd in cmds {
-        let rest = exec_wire_cmd(
-            cmd,
-            client,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .await
-        .expect("the duplex write succeeded");
+        let rest = exec_wire_cmd(cmd, client)
+            .await
+            .expect("the duplex write succeeded");
         match rest {
             Some(Cmd::PreviewTheme(name)) => {
                 *palette =

@@ -411,6 +411,15 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- The console no longer stops handling keys while it sends a large prompt
+  to a session that is still writing to it. What it sends is queued and the
+  console keeps reading. Before this, a prompt with an image sent while a
+  turn was streaming could leave the console and the session waiting on
+  each other for ever.
+- When the session refuses a request the console sent, such as a mode
+  change, `/compact`, `/goal`, a rename or a color, the transcript now shows
+  `` `<request>` was refused: <reason> ``. Before this the refusal was
+  dropped without a word.
 - When its standard input closes, `hotl acp` now stops the running turn and
   gives the session up to 2 seconds to finish before it exits with code 0,
   so a `session_end` hook runs. Before this it exited at once and the hook

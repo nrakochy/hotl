@@ -23,11 +23,11 @@ use hotl_tui::view::{view, TranscriptCache};
 
 use crate::term::TerminalGuard;
 use serde_json::{json, Value};
-use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{DuplexStream, ReadHalf};
 use tokio::sync::mpsc;
 
 type ServerReader = FrameReader<ReadHalf<DuplexStream>>;
-type Client = AcpClient<WriteHalf<DuplexStream>>;
+type Client = AcpClient;
 
 pub async fn tui_main(args: Vec<String>) -> i32 {
     use std::io::IsTerminal;
@@ -497,7 +497,6 @@ async fn handshake(
                 "clientCapabilities": {"session": {"notices": {}, "compaction": {}}, "elicitation": {"form": {}}, "_meta": {"hotl.dev/extensions": 1}}
             }),
         )
-        .await
         .map_err(|e| e.to_string())?;
     let reply = wait_response(reader, init).await?;
     let hello = reply
@@ -531,31 +530,27 @@ async fn handshake(
             if let Some(w) = &worktree {
                 params["worktree"] = json!(w);
             }
-            client.request("_hotl/session/fork", params).await
+            client.request("_hotl/session/fork", params)
         }
         (None, None) => {
             let mut extras = json!({"name": name});
             if let Some(w) = &worktree {
                 extras["worktree"] = json!(w);
             }
-            client
-                .request(
-                    "session/new",
-                    json!({"cwd": cwd, "mcpServers": [], "_meta": {"hotl.dev/open": extras}}),
-                )
-                .await
+            client.request(
+                "session/new",
+                json!({"cwd": cwd, "mcpServers": [], "_meta": {"hotl.dev/open": extras}}),
+            )
         }
         (Some(sid), None) => {
             let mut extras = json!({"name": name});
             if no_worktree {
                 extras["noWorktree"] = json!(true);
             }
-            client
-                .request(
-                    "session/resume",
-                    json!({"sessionId": sid, "cwd": cwd, "_meta": {"hotl.dev/open": extras}}),
-                )
-                .await
+            client.request(
+                "session/resume",
+                json!({"sessionId": sid, "cwd": cwd, "_meta": {"hotl.dev/open": extras}}),
+            )
         }
     }
     .map_err(|e| e.to_string())?;
@@ -681,11 +676,6 @@ async fn run_loop(
     let mut shell_cancel: Option<tokio_util::sync::CancellationToken> = None;
     let mut shell_gen: u64 = 0;
     let mut shell_current: Option<u64> = None;
-    let mut prompt_ids: VecDeque<u64> = VecDeque::new();
-    let mut steer_ids: VecDeque<u64> = VecDeque::new();
-    let mut model_ids: VecDeque<u64> = VecDeque::new();
-    let mut remember_ids: VecDeque<u64> = VecDeque::new();
-    let mut shell_note_ids: VecDeque<u64> = VecDeque::new();
     // What `/resume` re-seeds a switched-to session with: the process default
     // model, and the ids its last listing numbered.
     let default_model = state.model.clone();
@@ -728,17 +718,7 @@ async fn run_loop(
                 Cmd::SendSteer(p) => Cmd::SendSteer(outbound(p).await),
                 other => other,
             };
-            let Some(cmd) = exec_wire_cmd(
-                cmd,
-                client,
-                &mut prompt_ids,
-                &mut steer_ids,
-                &mut model_ids,
-                &mut remember_ids,
-                &mut shell_note_ids,
-            )
-            .await?
-            else {
+            let Some(cmd) = exec_wire_cmd(cmd, client).await? else {
                 continue;
             };
             match cmd {
@@ -850,11 +830,7 @@ async fn run_loop(
                                     cache = TranscriptCache::default();
                                     // The server dropped the old session's
                                     // pending requests with it.
-                                    prompt_ids.clear();
-                                    steer_ids.clear();
-                                    model_ids.clear();
-                                    remember_ids.clear();
-                                    shell_note_ids.clear();
+                                    client.forget_sent();
                                     listed.clear();
                                     queue.extend(hotl_tui::app::opened_cmds(&state));
                                 }
@@ -925,14 +901,7 @@ async fn run_loop(
             sm = read_server_msg(reader) => match sm {
                 Some(m) => {
                     client.note_server_msg(&m);
-                    let msg = translate(
-                    m,
-                    &mut prompt_ids,
-                    &mut steer_ids,
-                    &mut model_ids,
-                    &mut remember_ids,
-                    &mut shell_note_ids,
-                    );
+                    let msg = translate(m, client.sent_mut());
                     if matches!(msg, Some(Msg::PromptResult { .. })) {
                         client.clear_questions();
                     }

@@ -183,7 +183,8 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
         }
         // Detaching rather than dropping: the session must not think a human
         // is still here.
-        let _ = client.request("session/close", json!({})).await;
+        let _ = client.request("session/close", json!({}));
+        let _ = client.flushed().await;
         return 0;
     };
 
@@ -193,19 +194,21 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
             "hotl approve: {id} has nothing parked with id {want} of that kind. Run `hotl approve \
              {id}` to see what it is waiting on."
         );
-        let _ = client.request("session/close", json!({})).await;
+        let _ = client.request("session/close", json!({}));
+        let _ = client.flushed().await;
         return 1;
     }
     let sent = match answer {
-        Answer::Ask { id, allow } => client.reply_permission(id, allow, false, None).await,
-        Answer::Question { id, option } => client.reply_question(id, vec![option], None).await,
+        Answer::Ask { id, allow } => client.reply_permission(id, allow, false, None),
+        Answer::Question { id, option } => client.reply_question(id, vec![option], None),
     };
-    if sent.is_err() {
+    if sent.is_err() || client.flushed().await.is_err() {
         eprintln!("hotl approve: could not send the answer to `{id}`");
         return 1;
     }
     println!("answered {id} #{want}");
-    let _ = client.request("session/close", json!({})).await;
+    let _ = client.request("session/close", json!({}));
+    let _ = client.flushed().await;
     0
 }
 

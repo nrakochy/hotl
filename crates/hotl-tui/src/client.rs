@@ -11,9 +11,9 @@ use hotl_tools::ask::{Question, QuestionOption};
 
 use crate::app::{Cmd, DiffLine, DiffOp, Msg};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::io;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
 
 /// A server-sent skill roster as `(name, description)` pairs — the `skills`
 /// array of an `initialize` result or of a `config_reloaded` update.
@@ -80,20 +80,40 @@ pub enum ServerMsg {
     },
 }
 
-pub struct AcpClient<W: AsyncWrite + Unpin> {
-    writer: W,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Prompt,
+    Steer,
+    Model,
+    Remember,
+    ShellNote,
+    Other { method: &'static str },
+}
+
+pub struct AcpClient {
+    outbox: hotl_rpc::Outbox,
     next_id: u64,
     session_id: Option<String>,
     multi_questions: std::collections::HashSet<u64>,
+    sent: HashMap<u64, Sent>,
 }
 
-impl<W: AsyncWrite + Unpin> AcpClient<W> {
-    pub fn new(writer: W) -> Self {
-        AcpClient {
+impl AcpClient {
+    pub fn new(writer: impl AsyncWrite + Send + Unpin + 'static) -> Self {
+        let outbox = hotl_rpc::Outbox::start(
             writer,
+            hotl_rpc::OutboxConfig {
+                stream_queue: 1,
+                reply_queue_bytes: usize::MAX,
+                write_timeout: None,
+            },
+        );
+        AcpClient {
+            outbox,
             next_id: 0,
             session_id: None,
             multi_questions: std::collections::HashSet::new(),
+            sent: HashMap::new(),
         }
     }
 
@@ -113,6 +133,22 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
         self.multi_questions.clear();
     }
 
+    pub fn sent_mut(&mut self) -> &mut HashMap<u64, Sent> {
+        &mut self.sent
+    }
+
+    pub fn forget_sent(&mut self) {
+        self.sent.clear();
+    }
+
+    pub async fn flushed(&self) -> io::Result<()> {
+        self.outbox.flushed().await;
+        match self.outbox.dead() {
+            Some(why) => Err(io::Error::new(io::ErrorKind::BrokenPipe, why)),
+            None => Ok(()),
+        }
+    }
+
     fn with_session(&self, mut params: Value) -> Value {
         let Some(id) = &self.session_id else {
             return params;
@@ -127,7 +163,7 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
     }
 
     /// Send a request; returns the id used so the caller can match the reply.
-    pub async fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
+    pub fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
         self.next_id += 1;
         let id = self.next_id;
         let params = self.with_session(params);
@@ -135,19 +171,29 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
         if !params.is_null() {
             msg["params"] = params;
         }
-        self.send(&msg).await?;
+        self.send(&msg)?;
         Ok(id)
     }
 
-    pub async fn notify(&mut self, method: &str, params: Value) -> io::Result<()> {
+    fn request_as(&mut self, sent: Sent, method: &'static str, params: Value) -> io::Result<u64> {
+        let id = self.request(method, params)?;
+        self.sent.insert(id, sent);
+        Ok(id)
+    }
+
+    fn request_other(&mut self, method: &'static str, params: Value) -> io::Result<u64> {
+        self.request_as(Sent::Other { method }, method, params)
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) -> io::Result<()> {
         let mut msg = json!({"jsonrpc": "2.0", "method": method});
         if !params.is_null() {
             msg["params"] = params;
         }
-        self.send(&msg).await
+        self.send(&msg)
     }
 
-    pub async fn reply_permission(
+    pub fn reply_permission(
         &mut self,
         req_id: u64,
         allow: bool,
@@ -164,22 +210,20 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
             result["_meta"] = json!({"hotl.dev/reply": {"message": m}});
         }
         self.send(&json!({"jsonrpc": "2.0", "id": req_id, "result": result}))
-            .await
     }
 
     /// Answer a network `session/request_permission` (plan 0026). Two answers, both
     /// scoped to this session; hotl never writes `config.toml`, so a
     /// permanent grant stays a deliberate edit.
-    pub async fn reply_egress(&mut self, req_id: u64, allow: bool) -> io::Result<()> {
+    pub fn reply_egress(&mut self, req_id: u64, allow: bool) -> io::Result<()> {
         let option = if allow { "allow" } else { "deny" };
         self.send(&json!({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "selected", "optionId": option}}}))
-            .await
     }
 
     /// Answer an `elicitation/create` question: exactly one of `selected`
     /// (labels) or `free_text` is set by the caller (`app::Cmd::ReplyQuestion`
     /// only ever produces one or the other).
-    pub async fn reply_question(
+    pub fn reply_question(
         &mut self,
         req_id: u64,
         selected: Vec<String>,
@@ -193,17 +237,13 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
             (None, _) => json!({"action": "accept", "content": {"answer": selected[0]}}),
         };
         self.send(&json!({"jsonrpc": "2.0", "id": req_id, "result": result}))
-            .await
     }
 
-    /// A write failure on the duplex/stdio pipe means the server is gone and
-    /// the reader would EOF next: it *is* the hangup (0061 decision 13), so
-    /// it propagates rather than being swallowed.
-    async fn send(&mut self, msg: &Value) -> io::Result<()> {
-        let mut line = msg.to_string();
-        line.push('\n');
-        self.writer.write_all(line.as_bytes()).await?;
-        self.writer.flush().await
+    fn send(&mut self, msg: &Value) -> io::Result<()> {
+        let line = hotl_rpc::encode(msg).map_err(|e| io::Error::other(e.to_string()))?;
+        self.outbox
+            .send(line)
+            .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e.to_string()))
     }
 }
 
@@ -428,14 +468,7 @@ pub fn decode(msg: &Value) -> Option<ServerMsg> {
 /// are both this crate's types. `crates/hotl/tests/tui_e2e.rs` used to keep a
 /// hand-copy that had already drifted from the real one (§7); both now call
 /// this.
-pub fn translate(
-    msg: ServerMsg,
-    prompt_ids: &mut VecDeque<u64>,
-    steer_ids: &mut VecDeque<u64>,
-    model_ids: &mut VecDeque<u64>,
-    remember_ids: &mut VecDeque<u64>,
-    shell_note_ids: &mut VecDeque<u64>,
-) -> Option<Msg> {
+pub fn translate(msg: ServerMsg, sent: &mut HashMap<u64, Sent>) -> Option<Msg> {
     match msg {
         ServerMsg::Update(v) => Some(Msg::Update(v)),
         ServerMsg::PermissionRequest {
@@ -453,39 +486,39 @@ pub fn translate(
             Some(Msg::QuestionRequest { req_id, question })
         }
         ServerMsg::EgressRequest { req_id, host } => Some(Msg::EgressRequest { req_id, host }),
-        ServerMsg::Response { id, result } => {
-            if let Some(pos) = prompt_ids.iter().position(|&p| p == id) {
-                prompt_ids.remove(pos);
-                return Some(prompt_result_msg(result));
-            }
-            if let Some(pos) = model_ids.iter().position(|&p| p == id) {
-                model_ids.remove(pos);
+        ServerMsg::Response { id, result } => match sent.remove(&id) {
+            Some(Sent::Prompt) => Some(prompt_result_msg(result)),
+            Some(Sent::Model) => {
                 let result =
                     result.map(|v| v.pointer("/_meta/hotl.dev~1model").cloned().unwrap_or(v));
-                return Some(Msg::ModelAck { result });
+                Some(Msg::ModelAck { result })
             }
-            if let Some(pos) = remember_ids.iter().position(|&p| p == id) {
-                remember_ids.remove(pos);
+            Some(Sent::Remember) => {
                 if let Some(update) = result.as_ref().ok().and_then(report_update) {
                     return Some(Msg::Update(update));
                 }
-                return Some(Msg::RememberAck {
+                Some(Msg::RememberAck {
                     result: result.map(|_| ()),
-                });
+                })
             }
-            if let Some(pos) = shell_note_ids.iter().position(|&p| p == id) {
-                shell_note_ids.remove(pos);
-                return result.err().map(|why| Msg::ShellNoteRejected { why });
-            }
-            if let Some(update) = result.as_ref().ok().and_then(report_update) {
-                return Some(Msg::Update(update));
-            }
-            let pos = steer_ids.iter().position(|&p| p == id)?;
-            steer_ids.remove(pos);
-            // An ack is still noise; a rejection is not — the transcript
-            // otherwise keeps claiming the steer is queued forever.
-            result.err().map(|why| Msg::SteerRejected { why })
-        }
+            Some(Sent::ShellNote) => result.err().map(|why| Msg::ShellNoteRejected { why }),
+            Some(Sent::Steer) => match result {
+                Ok(v) => report_update(&v).map(Msg::Update),
+                Err(why) => Some(Msg::SteerRejected { why }),
+            },
+            Some(Sent::Other { method }) => match result {
+                Ok(v) => report_update(&v).map(Msg::Update),
+                Err(why) => Some(Msg::RequestRefused {
+                    method: method.to_string(),
+                    why,
+                }),
+            },
+            None => result
+                .ok()
+                .as_ref()
+                .and_then(report_update)
+                .map(Msg::Update),
+        },
     }
 }
 
@@ -574,37 +607,21 @@ fn kind_of_stop_reason(reason: &str) -> &'static str {
 /// handle — the terminal-bound ones (title, `$EDITOR`, history, quit) the
 /// runtime owns. Shared by `hotl`'s run loop and the e2e harness so neither
 /// can test against a divergent copy.
-pub async fn exec_wire_cmd<W: AsyncWrite + Unpin>(
-    cmd: Cmd,
-    client: &mut AcpClient<W>,
-    prompt_ids: &mut VecDeque<u64>,
-    steer_ids: &mut VecDeque<u64>,
-    model_ids: &mut VecDeque<u64>,
-    remember_ids: &mut VecDeque<u64>,
-    shell_note_ids: &mut VecDeque<u64>,
-) -> io::Result<Option<Cmd>> {
+pub async fn exec_wire_cmd(cmd: Cmd, client: &mut AcpClient) -> io::Result<Option<Cmd>> {
     match cmd {
         Cmd::SendPrompt(p) => {
-            prompt_ids.push_back(client.request("session/prompt", prompt_params(&p)).await?);
+            client.request_as(Sent::Prompt, "session/prompt", prompt_params(&p))?;
         }
         Cmd::SendSteer(p) => {
-            steer_ids.push_back(
-                client
-                    .request("_hotl/session/steer", steer_params(&p))
-                    .await?,
-            );
+            client.request_as(Sent::Steer, "_hotl/session/steer", steer_params(&p))?;
         }
         Cmd::Cancel => {
             client.clear_questions();
             let params = client.with_session(json!({}));
-            client.notify("session/cancel", params).await?;
+            client.notify("session/cancel", params)?;
         }
-        // Cancel/rename acks are noise: `translate` only surfaces prompt
-        // replies and rejected steers.
         Cmd::Rename(name) => {
-            client
-                .request("_hotl/session/rename", json!({"name": name}))
-                .await?;
+            client.request_other("_hotl/session/rename", json!({"name": name}))?;
         }
         Cmd::ShellNote {
             command,
@@ -612,52 +629,38 @@ pub async fn exec_wire_cmd<W: AsyncWrite + Unpin>(
             exit_code,
             end,
         } => {
-            shell_note_ids.push_back(
-                client
-                    .request(
-                        "_hotl/session/shell_note",
-                        json!({"command": command, "output": output, "exitCode": exit_code, "end": end}),
-                    )
-                    .await?,
-            );
+            client.request_as(
+                Sent::ShellNote,
+                "_hotl/session/shell_note",
+                json!({"command": command, "output": output, "exitCode": exit_code, "end": end}),
+            )?;
         }
         Cmd::SetColor(color) => {
-            client
-                .request("_hotl/session/set_color", json!({"color": color}))
-                .await?;
+            client.request_other("_hotl/session/set_color", json!({"color": color}))?;
         }
         Cmd::SetMode(mode) => {
-            client
-                .request("session/set_mode", json!({"modeId": mode}))
-                .await?;
+            client.request_other("session/set_mode", json!({"modeId": mode}))?;
         }
         Cmd::SetPlan(plan) => {
-            client
-                .request(
-                    "session/set_config_option",
-                    json!({"configId": "plan", "type": "boolean", "value": plan}),
-                )
-                .await?;
+            client.request_other(
+                "session/set_config_option",
+                json!({"configId": "plan", "type": "boolean", "value": plan}),
+            )?;
         }
         Cmd::SetEffort(effort) => {
             let wire = effort.as_deref().unwrap_or("default");
-            client
-                .request(
-                    "session/set_config_option",
-                    json!({"configId": "effort", "value": wire}),
-                )
-                .await?;
+            client.request_other(
+                "session/set_config_option",
+                json!({"configId": "effort", "value": wire}),
+            )?;
         }
         // The ack is read (0067): queued-or-applied, warnings, or a refusal.
         Cmd::SetModel(spec) => {
-            model_ids.push_back(
-                client
-                    .request(
-                        "session/set_config_option",
-                        json!({"configId": "model", "value": spec}),
-                    )
-                    .await?,
-            );
+            client.request_as(
+                Sent::Model,
+                "session/set_config_option",
+                json!({"configId": "model", "value": spec}),
+            )?;
         }
         // The ack carries information (the refusal text), unlike set_goal's.
         Cmd::Remember(note) => {
@@ -665,73 +668,59 @@ pub async fn exec_wire_cmd<W: AsyncWrite + Unpin>(
                 Some(n) => json!({"note": n}),
                 None => json!({}),
             };
-            remember_ids.push_back(client.request("_hotl/session/remember", params).await?);
+            client.request_as(Sent::Remember, "_hotl/session/remember", params)?;
         }
         // The ack is noise like set_mode: the engine's `goal_changed`
         // broadcast is what corrects the optimistic update. `None` rides as
         // JSON null, which is the wire's "clear".
         Cmd::SetGoal(goal) => {
-            client
-                .request("_hotl/session/set_goal", json!({"goal": goal}))
-                .await?;
+            client.request_other("_hotl/session/set_goal", json!({"goal": goal}))?;
         }
         Cmd::Aside(question) => {
-            client
-                .request("_hotl/session/aside", json!({"question": question}))
-                .await?;
+            client.request_other("_hotl/session/aside", json!({"question": question}))?;
         }
         Cmd::Fold(focus) => {
             let params = match focus {
                 Some(f) => json!({"focus": f}),
                 None => json!({}),
             };
-            client.request("_hotl/session/fold", params).await?;
+            client.request_other("_hotl/session/fold", params)?;
         }
         // The reply carries the report; `translate` turns it into an update.
         Cmd::ReloadConfig => {
-            client
-                .request("_hotl/session/reload_config", Value::Null)
-                .await?;
+            client.request_other("_hotl/session/reload_config", Value::Null)?;
         }
         // The reply carries the report; `translate` turns it into an update.
         Cmd::RequestContext => {
-            client.request("_hotl/session/context", json!({})).await?;
+            client.request_other("_hotl/session/context", json!({}))?;
         }
         Cmd::RequestWorkflows => {
-            client.request("_hotl/session/workflows", json!({})).await?;
+            client.request_other("_hotl/session/workflows", json!({}))?;
         }
         Cmd::RequestJobs => {
-            client.request("_hotl/session/jobs", json!({})).await?;
+            client.request_other("_hotl/session/jobs", json!({}))?;
         }
         Cmd::StopJob(job) => {
-            client
-                .request("_hotl/session/jobs/stop", json!({"job": job}))
-                .await?;
+            client.request_other("_hotl/session/jobs/stop", json!({"job": job}))?;
         }
         Cmd::RequestChildren => {
-            client.request("_hotl/session/children", json!({})).await?;
+            client.request_other("_hotl/session/children", json!({}))?;
         }
         Cmd::StopChild(child) => {
-            client
-                .request("_hotl/session/children/stop", json!({"child": child}))
-                .await?;
+            client.request_other("_hotl/session/children/stop", json!({"child": child}))?;
         }
         Cmd::ReplyPermission {
             req_id,
             allow,
             secret_reads,
             message,
-        } => {
-            client
-                .reply_permission(req_id, allow, secret_reads, message)
-                .await?
-        }
-        Cmd::ReplyEgress { req_id, allow } => client.reply_egress(req_id, allow).await?,
+        } => client.reply_permission(req_id, allow, secret_reads, message)?,
+        Cmd::ReplyEgress { req_id, allow } => client.reply_egress(req_id, allow)?,
         Cmd::ReplyQuestion {
             req_id,
             selected,
             free_text,
-        } => client.reply_question(req_id, selected, free_text).await?,
+        } => client.reply_question(req_id, selected, free_text)?,
         // Not ours: the runtime owns the terminal and the history file.
         other => return Ok(Some(other)),
     }
@@ -775,7 +764,6 @@ fn steer_params(p: &crate::paste::PromptPayload) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
     use tokio::io::AsyncReadExt;
 
     /// The e2e harness used to keep a hand-copy of this mapping, and the copy
@@ -790,8 +778,7 @@ mod tests {
             ("pattern", "doom_loop"),
             ("tool", "tool_failure_budget"),
         ] {
-            let mut ids = VecDeque::from([7]);
-            let mut steer_ids = VecDeque::new();
+            let mut sent = HashMap::from([(7, Sent::Prompt)]);
             let msg = ServerMsg::Response {
                 id: 7,
                 result: Ok(
@@ -802,14 +789,7 @@ mod tests {
                 outcome_kind,
                 outcome_text,
                 ..
-            }) = translate(
-                msg,
-                &mut ids,
-                &mut steer_ids,
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-            )
+            }) = translate(msg, &mut sent)
             else {
                 panic!("not a prompt result")
             };
@@ -823,64 +803,38 @@ mod tests {
     /// turn results.
     #[test]
     fn translate_ignores_responses_that_are_not_prompt_replies() {
-        let mut ids = VecDeque::from([7]);
-        let mut steer_ids = VecDeque::new();
+        let mut sent = HashMap::from([(7, Sent::Prompt)]);
         let ack = ServerMsg::Response {
             id: 99,
             result: Ok(json!({"ok": true})),
         };
-        assert!(translate(
-            ack,
-            &mut ids,
-            &mut steer_ids,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .is_none());
-        assert_eq!(ids.len(), 1, "an unrelated ack consumes no prompt id");
+        assert!(translate(ack, &mut sent).is_none());
+        assert_eq!(sent.len(), 1, "an unrelated ack consumes no prompt id");
     }
 
     #[test]
     fn a_rejected_steer_surfaces_instead_of_vanishing() {
-        let mut prompt_ids = VecDeque::new();
-        let mut steer_ids = VecDeque::from([7]);
+        let mut sent = HashMap::from([(7, Sent::Steer)]);
         let msg = ServerMsg::Response {
             id: 7,
             result: Err("images[0] is empty".into()),
         };
-        let Some(Msg::SteerRejected { why }) = translate(
-            msg,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        ) else {
+        let Some(Msg::SteerRejected { why }) = translate(msg, &mut sent) else {
             panic!("a steer error must become a message");
         };
         assert!(why.contains("images[0]"));
-        assert!(steer_ids.is_empty(), "the id is consumed either way");
+        assert!(sent.is_empty(), "the id is consumed either way");
     }
 
     #[test]
     fn an_accepted_steer_stays_noise() {
-        let mut prompt_ids = VecDeque::new();
-        let mut steer_ids = VecDeque::from([7]);
+        let mut sent = HashMap::from([(7, Sent::Steer)]);
         let msg = ServerMsg::Response {
             id: 7,
             result: Ok(Value::Null),
         };
-        assert!(translate(
-            msg,
-            &mut prompt_ids,
-            &mut steer_ids,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .is_none());
-        assert!(steer_ids.is_empty(), "the id is consumed either way");
+        assert!(translate(msg, &mut sent).is_none());
+        assert!(sent.is_empty(), "the id is consumed either way");
     }
 
     /// A writer that always fails, for the hangup path.
@@ -914,37 +868,79 @@ mod tests {
     #[tokio::test]
     async fn a_failed_write_surfaces_as_an_io_error() {
         let mut client = AcpClient::new(BrokenWriter);
-        let err = client
+        client
             .request("initialize", Value::Null)
+            .expect("the first line is only queued");
+        tokio::time::timeout(std::time::Duration::from_secs(5), client.flushed())
             .await
+            .expect("the writer gives up on a broken pipe")
+            .expect_err("the flush reports the broken pipe");
+        let err = client
+            .request("session/new", Value::Null)
             .expect_err("a broken pipe must not be swallowed");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(err.to_string().contains("gone"), "{err}");
 
-        let mut ids = VecDeque::new();
-        let mut steer_ids = VecDeque::new();
-        let err = exec_wire_cmd(
-            Cmd::ReloadConfig,
-            &mut client,
-            &mut ids,
-            &mut steer_ids,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .await
-        .expect_err("the failure propagates through the dispatcher");
+        let err = exec_wire_cmd(Cmd::ReloadConfig, &mut client)
+            .await
+            .expect_err("the failure propagates through the dispatcher");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn a_large_prompt_is_queued_while_the_server_is_still_streaming() {
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let (cread, cwrite) = tokio::io::split(client_io);
+        let mut client = AcpClient::new(cwrite);
+        let mut reader = FrameReader::new(cread);
+        let line = format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": "_hotl/session/update", "params": {"update": {"type": "text_delta", "text": "x".repeat(1000)}}})
+        );
+        let count = 200 * 1024 / line.len() + 1;
+        let server = tokio::spawn(async move {
+            for _ in 0..count {
+                tokio::io::AsyncWriteExt::write_all(&mut server_io, line.as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut got = Vec::new();
+            let mut buf = vec![0; 64 * 1024];
+            while !got.ends_with(b"\n") {
+                let n = server_io.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            got.len()
+        });
+        let work = async {
+            client
+                .request(
+                    "session/prompt",
+                    json!({"prompt": [{"type": "text", "text": "p".repeat(200 * 1024)}]}),
+                )
+                .unwrap();
+            for _ in 0..count {
+                read_server_msg(&mut reader).await.expect("a streamed line");
+            }
+            server.await.unwrap()
+        };
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), work)
+            .await
+            .expect("the client and the server each waited on the other");
+        assert!(got > 200 * 1024, "the server read {got} bytes");
     }
 
     #[tokio::test]
     async fn request_writes_jsonl_with_incrementing_ids() {
         let (mut read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
-        assert_eq!(client.request("initialize", Value::Null).await.unwrap(), 1);
+        assert_eq!(client.request("initialize", Value::Null).unwrap(), 1);
         assert_eq!(
             client
                 .request("session/prompt", json!({"text": "go"}))
-                .await
                 .unwrap(),
             2
         );
@@ -1070,11 +1066,7 @@ mod tests {
                 id: 5,
                 result: Ok(result),
             },
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::from([5]),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
+            &mut HashMap::from([(5, Sent::Model)]),
         );
         assert_eq!(
             msg,
@@ -1086,17 +1078,13 @@ mod tests {
 
     #[test]
     fn a_rejected_shell_note_reply_becomes_a_message() {
-        let mut notes = VecDeque::from([9]);
+        let mut sent = HashMap::from([(9, Sent::ShellNote)]);
         let msg = translate(
             ServerMsg::Response {
                 id: 9,
                 result: Err("no such session".into()),
             },
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut notes,
+            &mut sent,
         );
         assert_eq!(
             msg,
@@ -1104,17 +1092,13 @@ mod tests {
                 why: "no such session".into()
             })
         );
-        assert!(notes.is_empty());
+        assert!(sent.is_empty());
         let ok = translate(
             ServerMsg::Response {
                 id: 10,
                 result: Ok(json!({})),
             },
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::from([10]),
+            &mut HashMap::from([(10, Sent::ShellNote)]),
         );
         assert_eq!(ok, None);
     }
@@ -1380,14 +1364,8 @@ mod tests {
             req_id: 2,
             question: ask(false),
         });
-        client
-            .reply_question(1, vec!["MVP".into()], None)
-            .await
-            .unwrap();
-        client
-            .reply_question(2, vec!["MVP".into()], None)
-            .await
-            .unwrap();
+        client.reply_question(1, vec!["MVP".into()], None).unwrap();
+        client.reply_question(2, vec!["MVP".into()], None).unwrap();
         drop(client);
         let mut out = String::new();
         read.read_to_string(&mut out).await.unwrap();
@@ -1403,19 +1381,12 @@ mod tests {
     async fn reply_question_shape_matches_server_contract() {
         let (mut read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
-        client
-            .reply_question(9, vec!["MVP".into()], None)
-            .await
-            .unwrap();
+        client.reply_question(9, vec!["MVP".into()], None).unwrap();
         client
             .reply_question(10, Vec::new(), Some("other".into()))
-            .await
             .unwrap();
-        client
-            .reply_question(11, vec!["MVP".into()], None)
-            .await
-            .unwrap();
-        client.reply_question(12, Vec::new(), None).await.unwrap();
+        client.reply_question(11, vec!["MVP".into()], None).unwrap();
+        client.reply_question(12, Vec::new(), None).unwrap();
         drop(client);
         let mut out = String::new();
         read.read_to_string(&mut out).await.unwrap();
@@ -1442,14 +1413,13 @@ mod tests {
     async fn reply_permission_shape_matches_server_contract() {
         let (mut read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
-        client.reply_permission(7, true, false, None).await.unwrap();
+        client.reply_permission(7, true, false, None).unwrap();
         client
             .reply_permission(8, false, false, Some("wrong dir".into()))
-            .await
             .unwrap();
-        client.reply_permission(9, true, true, None).await.unwrap();
-        client.reply_egress(10, true).await.unwrap();
-        client.reply_egress(11, false).await.unwrap();
+        client.reply_permission(9, true, true, None).unwrap();
+        client.reply_egress(10, true).unwrap();
+        client.reply_egress(11, false).unwrap();
         drop(client);
         let mut out = String::new();
         read.read_to_string(&mut out).await.unwrap();
@@ -1522,22 +1492,14 @@ mod tests {
         }
     }
 
-    async fn written(cmd: Cmd) -> (Vec<Value>, VecDeque<u64>) {
+    async fn written(cmd: Cmd) -> (Vec<Value>, HashMap<u64, Sent>) {
         let (mut read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
         client.set_session_id("s1");
-        let mut ids = VecDeque::new();
-        exec_wire_cmd(
-            cmd,
-            &mut client,
-            &mut ids,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .await
-        .expect("the write succeeded");
+        exec_wire_cmd(cmd, &mut client)
+            .await
+            .expect("the write succeeded");
+        let ids = std::mem::take(client.sent_mut());
         drop(client);
         let mut out = String::new();
         read.read_to_string(&mut out).await.unwrap();
@@ -1588,17 +1550,7 @@ mod tests {
                 multi: true,
             },
         });
-        exec_wire_cmd(
-            Cmd::Cancel,
-            &mut client,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        )
-        .await
-        .unwrap();
+        exec_wire_cmd(Cmd::Cancel, &mut client).await.unwrap();
         assert!(client.multi_questions.is_empty());
     }
 
@@ -1666,7 +1618,7 @@ mod tests {
                 }})
             ]
         );
-        assert_eq!(ids, [1]);
+        assert_eq!(ids, HashMap::from([(1, Sent::Prompt)]));
     }
 
     #[tokio::test]
@@ -1691,14 +1643,7 @@ mod tests {
                 }}}
         }}))
         .unwrap();
-        let got = translate(
-            msg,
-            &mut VecDeque::from([7]),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        );
+        let got = translate(msg, &mut HashMap::from([(7, Sent::Prompt)]));
         assert_eq!(
             got,
             Some(Msg::PromptResult {
@@ -1722,11 +1667,7 @@ mod tests {
                     }}}),
                 ),
             },
-            &mut VecDeque::from([7]),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
+            &mut HashMap::from([(7, Sent::Prompt)]),
         );
         assert_eq!(
             got,
@@ -1806,14 +1747,7 @@ mod tests {
             id: 4,
             result: Ok(json!({"type": "jobs_report", "jobs": []})),
         };
-        let Some(Msg::Update(v)) = translate(
-            reply,
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-            &mut VecDeque::new(),
-        ) else {
+        let Some(Msg::Update(v)) = translate(reply, &mut HashMap::new()) else {
             panic!("a report reply is an update");
         };
         assert_eq!(v["type"], "jobs_report");
@@ -1846,26 +1780,19 @@ mod tests {
     async fn reload_config_is_a_bare_wire_request() {
         let (mut read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
-        let mut ids = VecDeque::new();
-        let mut steer_ids = VecDeque::new();
         assert!(
-            exec_wire_cmd(
-                Cmd::ReloadConfig,
-                &mut client,
-                &mut ids,
-                &mut steer_ids,
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-            )
-            .await
-            .expect("the write succeeded")
-            .is_none(),
+            exec_wire_cmd(Cmd::ReloadConfig, &mut client)
+                .await
+                .expect("the write succeeded")
+                .is_none(),
             "the wire half handles it; nothing returns to the runtime"
         );
-        assert!(
-            ids.is_empty() && steer_ids.is_empty(),
-            "a reload is neither a prompt nor a steer — it must park no id"
+        assert_eq!(
+            client.sent_mut().get(&1),
+            Some(&Sent::Other {
+                method: "_hotl/session/reload_config"
+            }),
+            "a reload is neither a prompt nor a steer"
         );
         drop(client);
         let mut out = String::new();
@@ -1882,21 +1809,56 @@ mod tests {
     async fn reload_settings_is_the_runtime_half() {
         let (_read, write) = tokio::io::duplex(4096);
         let mut client = AcpClient::new(write);
-        let mut ids = VecDeque::new();
-        let mut steer_ids = VecDeque::new();
         assert_eq!(
-            exec_wire_cmd(
-                Cmd::ReloadSettings,
-                &mut client,
-                &mut ids,
-                &mut steer_ids,
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-            )
-            .await
-            .expect("the write succeeded"),
+            exec_wire_cmd(Cmd::ReloadSettings, &mut client)
+                .await
+                .expect("the write succeeded"),
             Some(Cmd::ReloadSettings)
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_mode_change_reaches_the_transcript() {
+        let (_read, write) = tokio::io::duplex(4096);
+        let mut client = AcpClient::new(write);
+        exec_wire_cmd(Cmd::SetMode("bypass".into()), &mut client)
+            .await
+            .expect("the write succeeded");
+        let msg = translate(
+            ServerMsg::Response {
+                id: 1,
+                result: Err("bypass is not allowed here".into()),
+            },
+            client.sent_mut(),
+        )
+        .expect("a refusal is not dropped");
+        assert_eq!(
+            msg,
+            Msg::RequestRefused {
+                method: "session/set_mode".into(),
+                why: "bypass is not allowed here".into(),
+            }
+        );
+        assert!(client.sent_mut().is_empty());
+        let mut state = crate::app::State::test_default();
+        crate::app::update(&mut state, msg);
+        assert!(
+            matches!(
+                state.transcript.last(),
+                Some(crate::app::TranscriptItem::Notice { text })
+                    if text.as_str() == "`session/set_mode` was refused: bypass is not allowed here"
+            ),
+            "{:?}",
+            state.transcript.last()
+        );
+    }
+
+    #[test]
+    fn a_refusal_of_an_untracked_request_stays_quiet() {
+        let reply = ServerMsg::Response {
+            id: 3,
+            result: Err("no".into()),
+        };
+        assert_eq!(translate(reply, &mut HashMap::new()), None);
     }
 }

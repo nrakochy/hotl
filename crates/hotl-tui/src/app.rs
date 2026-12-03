@@ -969,6 +969,10 @@ pub enum Msg {
     ShellNoteRejected {
         why: String,
     },
+    RequestRefused {
+        method: String,
+        why: String,
+    },
     Key(KeyEvent),
     /// Bracketed-paste payload. Literal text, never keys — see `Msg::Key`.
     /// A multi-line paste used to arrive as one `Enter` per line and submit
@@ -1237,6 +1241,7 @@ fn from_wire(msg: &Msg) -> bool {
             | Msg::ModelAck { .. }
             | Msg::RememberAck { .. }
             | Msg::ShellNoteRejected { .. }
+            | Msg::RequestRefused { .. }
     )
 }
 
@@ -1377,6 +1382,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 state,
                 format!("couldn't share the ! output with the model: {why}"),
             );
+            Vec::new()
+        }
+        Msg::RequestRefused { method, why } => {
+            notice(state, format!("`{method}` was refused: {why}"));
             Vec::new()
         }
         Msg::RememberAck { result } => {
@@ -8112,15 +8121,8 @@ mod tests {
         let mut s = State::test_default();
         let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "notice", "severity": "warning", "title": "1 parked ask(s) expired"}}});
         let decoded = crate::client::decode(&line).expect("a notice decodes");
-        let msg = crate::client::translate(
-            decoded,
-            &mut std::collections::VecDeque::new(),
-            &mut std::collections::VecDeque::new(),
-            &mut std::collections::VecDeque::new(),
-            &mut std::collections::VecDeque::new(),
-            &mut std::collections::VecDeque::new(),
-        )
-        .expect("a notice is a message for the app");
+        let msg = crate::client::translate(decoded, &mut std::collections::HashMap::new())
+            .expect("a notice is a message for the app");
         update(&mut s, msg);
         assert!(
             matches!(s.transcript.last(), Some(TranscriptItem::Notice { text }) if &**text == "1 parked ask(s) expired"),

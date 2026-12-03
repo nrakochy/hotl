@@ -11,9 +11,8 @@ use tokio::sync::mpsc;
 use crate::session_server::list_live;
 use hotl_platform::Ipc as _;
 
-type WriteHalf = tokio::io::WriteHalf<<hotl_platform::ActiveIpc as hotl_platform::Ipc>::Stream>;
 type ReadHalf = tokio::io::ReadHalf<<hotl_platform::ActiveIpc as hotl_platform::Ipc>::Stream>;
-type Client = AcpClient<WriteHalf>;
+type Client = AcpClient;
 pub(crate) type Lines = hotl_rpc::LineReader<ReadHalf>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -99,10 +98,7 @@ pub(crate) enum Opened {
 }
 
 pub(crate) async fn open(client: &mut Client, lines: &mut Lines, id: &str, token: &str) -> Opened {
-    let Ok(init) = client
-        .request("initialize", initialize_params(token, "hotl-attach"))
-        .await
-    else {
+    let Ok(init) = client.request("initialize", initialize_params(token, "hotl-attach")) else {
         return Opened::Closed;
     };
     match response(lines, init).await {
@@ -112,7 +108,7 @@ pub(crate) async fn open(client: &mut Client, lines: &mut Lines, id: &str, token
     }
     client.set_session_id(id);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
-    let Ok(resume) = client.request("session/resume", json!({"cwd": cwd})).await else {
+    let Ok(resume) = client.request("session/resume", json!({"cwd": cwd})) else {
         return Opened::Closed;
     };
     match response(lines, resume).await {
@@ -210,14 +206,13 @@ async fn connect(id: &str) -> i32 {
     drive(&mut client, &mut server, &mut stdin_rx, &mut interrupts).await
 }
 
-async fn drive<W, R>(
-    client: &mut AcpClient<W>,
+async fn drive<R>(
+    client: &mut AcpClient,
     server: &mut hotl_rpc::LineReader<R>,
     stdin_rx: &mut mpsc::Receiver<String>,
     interrupts: &mut mpsc::Receiver<()>,
 ) -> i32
 where
-    W: tokio::io::AsyncWrite + Unpin,
     R: tokio::io::AsyncRead + Unpin,
 {
     let mut state = Attached::default();
@@ -480,15 +475,16 @@ async fn bang(
     (shown, params)
 }
 
-async fn on_input<W: tokio::io::AsyncWrite + Unpin>(
+async fn on_input(
     text: &str,
-    client: &mut AcpClient<W>,
+    client: &mut AcpClient,
     state: &mut Attached,
     shell_tx: &mpsc::UnboundedSender<ShellDone>,
 ) -> bool {
     match route(text, state.turn_running, state.pending_ask.as_ref()) {
         Action::Stop => {
-            let _ = client.request("_hotl/session/stop", json!({})).await;
+            let _ = client.request("_hotl/session/stop", json!({}));
+            let _ = client.flushed().await;
             true
         }
         Action::Nothing => false,
@@ -514,8 +510,8 @@ async fn on_input<W: tokio::io::AsyncWrite + Unpin>(
             state.pending_ask = None;
             set_mid_line(false);
             let _ = match &parked.egress {
-                Some(_) => client.reply_egress(parked.id, allow).await,
-                None => client.reply_permission(parked.id, allow, false, None).await,
+                Some(_) => client.reply_egress(parked.id, allow),
+                None => client.reply_permission(parked.id, allow, false, None),
             };
             if let (Some(host), true) = (&parked.egress, allow) {
                 eprintln!("{}", crate::session_server::paste_hint(host));
@@ -554,41 +550,28 @@ fn hold(state: &mut Attached, text: String) -> String {
     }
 }
 
-async fn send_typed<W: tokio::io::AsyncWrite + Unpin>(
-    text: String,
-    client: &mut AcpClient<W>,
-    state: &mut Attached,
-) {
+async fn send_typed(text: String, client: &mut AcpClient, state: &mut Attached) {
     let text = crate::setup::expand_file_refs(&text);
     if state.turn_running {
-        let _ = client
-            .request("_hotl/session/steer", json!({"text": text}))
-            .await;
+        let _ = client.request("_hotl/session/steer", json!({"text": text}));
         return;
     }
-    if let Ok(id) = client
-        .request(
-            "session/prompt",
-            json!({"prompt": [{"type": "text", "text": text}]}),
-        )
-        .await
-    {
+    if let Ok(id) = client.request(
+        "session/prompt",
+        json!({"prompt": [{"type": "text", "text": text}]}),
+    ) {
         state.prompts.push(id);
         state.turn_running = true;
     }
 }
 
-async fn on_shell_done<W: tokio::io::AsyncWrite + Unpin>(
-    done: ShellDone,
-    client: &mut AcpClient<W>,
-    state: &mut Attached,
-) {
+async fn on_shell_done(done: ShellDone, client: &mut AcpClient, state: &mut Attached) {
     let (command, shown, params) = done;
     let mid = MID_LINE.swap(false, std::sync::atomic::Ordering::Relaxed);
     print!("{}", shell_text(&command, &shown, mid));
     let _ = std::io::Write::flush(&mut std::io::stdout());
     if params.get("end").and_then(Value::as_str) != Some("cancelled") {
-        let _ = client.request("_hotl/session/shell_note", params).await;
+        let _ = client.request("_hotl/session/shell_note", params);
     }
     state.shell_running = None;
     state.shell_cancel = None;
@@ -888,8 +871,9 @@ fn render_update(update: &Value) {
     }
 }
 
-async fn detach<W: tokio::io::AsyncWrite + Unpin>(client: &mut AcpClient<W>) -> i32 {
-    let _ = client.request("session/close", json!({})).await;
+async fn detach(client: &mut AcpClient) -> i32 {
+    let _ = client.request("session/close", json!({}));
+    let _ = client.flushed().await;
     println!("\n(detached — session still running; `hotl attach` to return)");
     0
 }
