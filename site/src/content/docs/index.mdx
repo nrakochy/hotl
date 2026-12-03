@@ -126,10 +126,11 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		- skills and sub-agent types you define yourself — tool scope, model,
 		  system prompt. Claude Code's `~/.claude/skills`, `~/.claude/agents`,
 		  and plugins load in place, no porting
-		- six hook events — `pre_tool`, `post_tool`, `user_prompt`,
-		  `notification`, `stop`, `session_end` — to block a call, rewrite its
-		  input, inject context, or ring a bell. A hook can never *grant*:
-		  crashed, malformed, or timed out is a no-op, not an auto-approval
+		- eight hook events — `pre_tool`, `post_tool`, `user_prompt`,
+		  `notification`, `stop`, `session_end`, `pre_compact`, `post_compact` —
+		  to block a call, rewrite its input, inject context, or ring a bell. A
+		  hook can never *grant*: a `pre_tool` hook that crashes or times out
+		  blocks the call, and any other hook that fails is skipped
 		- `[diagnostics] rs = "cargo check -q"` puts your compiler's output in
 		  the tool result for the edit that broke it
 		- `recall` plugs in a search backend for corpora that outgrew grep

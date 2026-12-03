@@ -599,13 +599,6 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
 /// The rule set, plus its lint. `Rules::lint` reports rules that can never
 /// match and `lint_containment` adds the ones the kernel cannot reach; a lint
 /// line nobody prints is a rule that fails silently, which is the shape of T1-7.
-fn hooks_check(cfg: &crate::config::Config) -> Option<Check> {
-    let concurrency = hotl_tools::concurrency::SessionConcurrency::new(Default::default());
-    crate::agent::load_hooks(cfg, concurrency)
-        .err()
-        .map(|why| fail(format!("hooks: {why}")))
-}
-
 fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config) -> Vec<Check> {
     let rule_warnings = match loaded {
         Ok(warnings) => warnings,
@@ -630,6 +623,13 @@ fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config)
         checks.push(warn(format!("rules: {line}")));
     }
     checks
+}
+
+fn hooks_check(cfg: &crate::config::Config) -> Option<Check> {
+    let concurrency = hotl_tools::concurrency::SessionConcurrency::new(Default::default());
+    crate::agent::load_hooks(cfg, concurrency)
+        .err()
+        .map(|why| fail(format!("hooks: {why}")))
 }
 
 /// MCP servers and what the trust gate will do with each. This is also where

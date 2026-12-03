@@ -1,14 +1,5 @@
 //! Lane 2 — the Claude-compatible shell-hook adapter (M5, tier-1 gap #7).
 //!
-//! ```toml
-//! # ~/.config/hotl/config.toml
-//! [[hook]]
-//! event = "pre_tool"          # pre_tool | post_tool | user_prompt | notification | stop | session_end
-//! command = "/usr/local/bin/guard"
-//! matcher = "bash,write"      # exact tool names, comma-separated; "*"/absent = all tools (pre_tool/post_tool only)
-//! env = { FOO = "bar" }       # optional extra env for the command — never overrides identity env (below)
-//! ```
-//!
 //! Wire protocol (stdin → the hook), unchanged for the original two events:
 //!   {"event":"pre_tool","hookEventName":"PreToolUse","tool":"bash","input":{...}}
 //!   {"event":"post_tool","hookEventName":"PostToolUse","tool":"read","result":"<capped>"}
@@ -59,6 +50,7 @@ const HOOK_TIMEOUT_SECS: u64 = 10;
 const HOOK_MAX_OUTPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HookSpec {
     event: String,
     command: String,
@@ -369,9 +361,6 @@ impl ShellHook {
                     let _ = stdin.shutdown().await;
                 } // dropped here — the hook sees stdin EOF
             };
-            // Read stdout capped rather than wait_with_output: past the cap
-            // the pipe closes, an over-chatty hook dies on SIGPIPE, and it
-            // strikes.
             let read = async {
                 use tokio::io::AsyncReadExt;
                 let mut buf = Vec::new();
@@ -1069,6 +1058,36 @@ mod tests {
             err.ends_with(". A guard hook that is not loaded blocks nothing."),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_misspelled_on_failure_key_is_a_load_error() {
+        let err = load_str(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"guard\"\non_falure = \"allow\"\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert!(
+            err.starts_with("config.toml [[hook]] could not be read, so hotl did not start: "),
+            "{err}"
+        );
+        assert!(err.contains("on_falure"), "{err}");
+    }
+
+    #[test]
+    fn a_misspelled_env_key_is_a_load_error() {
+        let err = load_str(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"guard\"\nenvs = { TOKEN = \"x\" }\n",
+            concurrency(),
+        )
+        .err()
+        .expect("a load error");
+        assert!(
+            err.starts_with("config.toml [[hook]] could not be read, so hotl did not start: "),
+            "{err}"
+        );
+        assert!(err.contains("envs"), "{err}");
     }
 
     #[test]

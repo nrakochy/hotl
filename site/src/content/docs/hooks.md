@@ -39,7 +39,7 @@ Off unless configured. Sub-agents format what they edit the way their parent doe
 
 ## Hooks (intercept tool calls, prompts, and turn-end)
 
-hotl deliberately supports six events — not Claude's ~35 — each with a concrete consumer:
+hotl deliberately supports eight events — not Claude's ~35 — each with a concrete consumer:
 
 | `event` | Fires when | Can do |
 |---|---|---|
@@ -83,7 +83,7 @@ event = "session_end"
 command = "/usr/local/bin/cleanup"
 ```
 
-`matcher` only applies to `pre_tool`/`post_tool` (the tool-scoped events); it's ignored elsewhere. `on_failure` is read only on a `pre_tool` hook; on any other event it stops hotl at start-up, as does a value other than `deny` or `allow`, an `event` that is not one of the eight above, or a `[[hook]]` entry that cannot be read (a missing `command`, a number where text belongs). When several hooks match the same event they run **concurrently**, and their results are folded **deterministically in the order they're listed in config.toml** — never by whichever finishes first — so a fast hook can never race a slower, more-restrictive one.
+`matcher` only applies to `pre_tool`/`post_tool` (the tool-scoped events); it's ignored elsewhere. `on_failure` is read only on a `pre_tool` hook; on any other event it stops hotl at start-up, as does a value other than `deny` or `allow`, an `event` that is not one of the eight above, or a `[[hook]]` entry that cannot be read (a missing `command`, a number where text belongs, or a key hotl does not know, such as `on_falure` or `envs`). When several hooks match the same event they run **concurrently**, and their results are folded **deterministically in the order they're listed in config.toml** — never by whichever finishes first — so a fast hook can never race a slower, more-restrictive one.
 
 Your command receives the event as JSON on **stdin** and returns a decision as JSON on **stdout**.
 

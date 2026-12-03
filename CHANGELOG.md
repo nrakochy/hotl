@@ -27,9 +27,10 @@ semver promise of their own.
   session after three failures. `on_failure = "allow"` on a `[[hook]]` entry
   keeps the old behaviour for that hook. A `pre_tool` hook now sees the whole
   call; before, any field longer than 2048 bytes was cut, so a guard could
-  miss what came after. A `[[hook]]` entry that cannot be read, or an
-  unknown `event`, now stops hotl before it starts, and `hotl doctor` shows
-  it as a `FAIL` row; before, it was skipped without a word.
+  miss what came after. A `[[hook]]` entry that cannot be read, has a key
+  hotl does not know, or names an unknown `event` now stops hotl before it
+  starts, and `hotl doctor` shows it as a `FAIL` row; before, it was
+  skipped without a word.
 - The admin rules file can no longer be dropped by the user it binds. When
   `/etc/hotl/preapproved.toml` exists, `HOTL_PREAPPROVED` is ignored with a
   warning instead of replacing it, and a security-enforced build always

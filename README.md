@@ -182,7 +182,7 @@ Exit codes: `0` turn completed · `130` interrupted · `1` any other outcome
 | **Sub-agents** | `spawn` with built-in types (`general-purpose`, `explore`, `plan`) or your own `agents/*.md`; plus `fork` | [agents](https://nrakochy.github.io/hotl/agents/) |
 | **MCP servers** | `[[mcp]]`, stdio transport | [mcp](https://nrakochy.github.io/hotl/mcp/) |
 | **Retrieval** | `[[retrieval]]` backends behind one `recall` tool; nothing configured by default, no built-in backend touches the network | [retrieval](https://nrakochy.github.io/hotl/retrieval/) |
-| **Hooks & diagnostics** | Six events (`pre_tool`, `post_tool`, `user_prompt`, `notification`, `stop`, `session_end`) that can block or add context but never *grant*; `[diagnostics]` commands run after edits | [hooks](https://nrakochy.github.io/hotl/hooks/) |
+| **Hooks & diagnostics** | Eight events (`pre_tool`, `post_tool`, `user_prompt`, `notification`, `stop`, `session_end`, `pre_compact`, `post_compact`) that can block or add context but never *grant*; a `pre_tool` hook that fails blocks the call; `[diagnostics]` commands run after edits | [hooks](https://nrakochy.github.io/hotl/hooks/) |
 | **Shell integration** | zsh `: ` prefix turns a shell line into an agent prompt; `@[path]` file capture, OSC-133 marks | [shell](https://nrakochy.github.io/hotl/shell/) |
 | **Gateways** | OpenAI-compatible gateways and command-sourced API keys | [gateway](https://nrakochy.github.io/hotl/gateway/) |
 

@@ -6,7 +6,6 @@
 //! The wall-clock bound itself is unit-tested in `hooks.rs` (a paused clock can
 //! no longer drive the actor's write path — 0011's standing constraint). What
 //! is proven here is the part that needs a real session: the interrupt lands,
-//! and the capped hook view never reaches the tool.
 
 use std::sync::Arc;
 use std::time::Duration;
