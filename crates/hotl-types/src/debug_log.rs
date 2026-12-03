@@ -2,7 +2,8 @@ use serde::Serialize;
 use std::fs::File;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 pub type Mask = Box<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -39,8 +40,13 @@ pub struct Fields {
     pub detail: Option<String>,
 }
 
+enum Sink {
+    File(File),
+    Memory(Mutex<Vec<u8>>),
+}
+
 struct Writer {
-    file: File,
+    sink: Sink,
     mask: Mask,
 }
 
@@ -68,11 +74,51 @@ impl Log {
     }
 
     pub fn install(&self, file: File, mask: Mask) -> bool {
-        if self.writer.set(Writer { file, mask }).is_err() {
+        if self
+            .writer
+            .set(Writer {
+                sink: Sink::File(file),
+                mask,
+            })
+            .is_err()
+        {
             return false;
         }
         self.on.store(true, Ordering::Relaxed);
         true
+    }
+
+    pub fn capture(&self) -> bool {
+        let _ = self.writer.set(Writer {
+            sink: Sink::Memory(Mutex::new(Vec::new())),
+            mask: Box::new(str::to_string),
+        });
+        let captures = matches!(
+            self.writer.get(),
+            Some(Writer {
+                sink: Sink::Memory(_),
+                ..
+            })
+        );
+        if captures {
+            self.on.store(true, Ordering::Relaxed);
+        }
+        captures
+    }
+
+    pub fn captured(&self) -> Vec<serde_json::Value> {
+        let Some(Writer {
+            sink: Sink::Memory(bytes),
+            ..
+        }) = self.writer.get()
+        else {
+            return Vec::new();
+        };
+        let bytes = bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 
     pub fn record(&self, kind: Kind, name: &str, fields: impl FnOnce() -> Fields) {
@@ -83,7 +129,15 @@ impl Log {
             return;
         };
         let line = line(now_ms(), kind, name, fields(), &writer.mask);
-        let _ = (&writer.file).write_all(&line);
+        match &writer.sink {
+            Sink::File(file) => {
+                let _ = (&*file).write_all(&line);
+            }
+            Sink::Memory(bytes) => bytes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(&line),
+        }
     }
 }
 
@@ -145,6 +199,52 @@ pub fn note(name: &str, detail: impl FnOnce() -> String) {
         detail: Some(detail()),
         ..Fields::default()
     })
+}
+
+pub fn clock() -> Option<Instant> {
+    enabled().then(Instant::now)
+}
+
+pub fn waited(name: &str, started: Option<Instant>, ok: bool, detail: impl FnOnce() -> String) {
+    let Some(started) = started else {
+        return;
+    };
+    record(Kind::Wait, name, || Fields {
+        ms: Some(started.elapsed().as_millis() as u64),
+        ok: Some(ok),
+        detail: Some(detail()),
+        ..Fields::default()
+    })
+}
+
+pub fn spawned(name: &str, pid: Option<u32>, detail: impl FnOnce() -> String) {
+    record(Kind::Spawn, name, || Fields {
+        detail: Some(match pid {
+            Some(pid) => format!("pid {pid}, {}", detail()),
+            None => format!("no pid, {}", detail()),
+        }),
+        ..Fields::default()
+    })
+}
+
+pub fn ignored_error(name: &str, error: impl std::fmt::Display) {
+    record(Kind::IgnoredError, name, || Fields {
+        ok: Some(false),
+        detail: Some(error.to_string()),
+        ..Fields::default()
+    })
+}
+
+pub fn capture() -> bool {
+    GLOBAL.capture()
+}
+
+pub fn captured(kind: Kind, name: &str) -> Vec<serde_json::Value> {
+    GLOBAL
+        .captured()
+        .into_iter()
+        .filter(|r| r["kind"] == kind.as_str() && r["name"] == name)
+        .collect()
 }
 
 pub fn shell_command(command: &str) -> String {
@@ -268,6 +368,27 @@ mod tests {
         let log = Log::new();
         assert!(log.install(appending(&path), Box::new(|s| s.to_string())));
         assert!(!log.install(appending(&path), Box::new(|s| s.to_string())));
+    }
+
+    #[test]
+    fn a_capture_keeps_records_in_memory_and_refuses_after_a_file() {
+        let log = Log::new();
+        assert!(log.capture());
+        assert!(log.capture());
+        log.record(Kind::Wait, "w", || Fields {
+            ms: Some(3),
+            ..Fields::default()
+        });
+        let records = log.captured();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["kind"], "wait");
+        assert_eq!(records[0]["ms"], 3);
+
+        let (_dir, path) = scratch("log.jsonl");
+        let log = Log::new();
+        assert!(log.install(appending(&path), Box::new(|s| s.to_string())));
+        assert!(!log.capture());
+        assert!(log.captured().is_empty());
     }
 
     #[test]
