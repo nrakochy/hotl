@@ -15,6 +15,11 @@ hotl resume [id]      # same thing, spelled as a subcommand
 hotl --fork-from [id] # NEW session seeded with that one's history (--keep-turns N for a prefix)
 ```
 
+In the `--resume` list, type a row's number and press enter. A number that is
+not on the list says `type a number from 1 to <N>, or press enter to cancel`
+and asks again; after three wrong entries hotl exits with code 2. Enter on an
+empty line prints `hotl: no session picked` and exits with code 0.
+
 Resume continues a conversation; fork branches a new one from it, leaving the
 original free to keep running. A resumed session opens showing its last 20
 turns, with a first line naming `hotl export <id>` when there are more. See

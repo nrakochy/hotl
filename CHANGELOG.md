@@ -259,6 +259,10 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- The `hotl --resume` list asks again after a wrong entry, saying
+  `type a number from 1 to <N>, or press enter to cancel`, and gives up with
+  exit 2 after three. Enter on an empty line prints `hotl: no session picked`
+  and exits 0, where before both ended the run with exit 2.
 - A mistyped command is no longer looked up as a session id. `hotl docter`
   says ``did you mean `hotl doctor`?``, `hotl "fix the bug"` says it looks
   like a prompt and shows `hotl -p`, another lower-case word is an unknown

@@ -2469,19 +2469,49 @@ fn pick_session(search: Option<&str>) -> Result<String, i32> {
     for (_, row) in &rows {
         eprintln!("{row}");
     }
-    eprint!("> ");
-    let mut line = String::new();
-    if io::stdin().read_line(&mut line).is_err() {
-        return Err(2);
-    }
-    match line.trim().parse::<usize>() {
-        Ok(n) if (1..=rows.len()).contains(&n) => Ok(rows[n - 1].0.clone()),
-        _ => {
-            eprintln!("hotl: not a valid choice");
-            Err(2)
+    choose_row(&rows, &mut io::stdin().lock(), &mut io::stderr())
+}
+
+fn choose_row(
+    rows: &[(String, String)],
+    input: &mut impl io::BufRead,
+    out: &mut impl io::Write,
+) -> Result<String, i32> {
+    for attempt in 1..=PICKER_TRIES {
+        let _ = write!(out, "> ");
+        let _ = out.flush();
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) => {
+                let _ = writeln!(out, "hotl: not a valid choice");
+                return Err(2);
+            }
+            Ok(_) => {}
+            Err(_) => return Err(2),
+        }
+        let entry = line.trim();
+        if entry.is_empty() {
+            let _ = writeln!(out, "hotl: no session picked");
+            return Err(0);
+        }
+        if let Ok(n) = entry.parse::<usize>() {
+            if (1..=rows.len()).contains(&n) {
+                return Ok(rows[n - 1].0.clone());
+            }
+        }
+        if attempt < PICKER_TRIES {
+            let _ = writeln!(
+                out,
+                "type a number from 1 to {}, or press enter to cancel",
+                rows.len()
+            );
         }
     }
+    let _ = writeln!(out, "hotl: not a valid choice");
+    Err(2)
 }
+
+const PICKER_TRIES: usize = 3;
 
 /// What the picker prints after the id: the name, else the generated title
 /// marked as such (§5.7 — never claim a title is a name). `None` for neither.
@@ -3713,6 +3743,42 @@ mod tests {
             check_worktree_flags(true, true, false).unwrap_err(),
             check_worktree_flags(true, true, false).unwrap_err(),
         );
+    }
+
+    fn rows() -> Vec<(String, String)> {
+        vec![
+            ("01JA".into(), "  1) 01JA".into()),
+            ("01JB".into(), "  2) 01JB".into()),
+        ]
+    }
+
+    #[test]
+    fn the_picker_asks_again_after_a_bad_entry() {
+        let mut out = Vec::new();
+        let got = super::choose_row(&rows(), &mut "9\nx\n2\n".as_bytes(), &mut out);
+        assert_eq!(got, Ok("01JB".to_string()));
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text.matches("type a number from 1 to 2, or press enter to cancel")
+                .count(),
+            2
+        );
+        let mut out = Vec::new();
+        let got = super::choose_row(&rows(), &mut "a\nb\nc\n1\n".as_bytes(), &mut out);
+        assert_eq!(got, Err(2));
+        let mut out = Vec::new();
+        let got = super::choose_row(&rows(), &mut "a\n".as_bytes(), &mut out);
+        assert_eq!(got, Err(2));
+    }
+
+    #[test]
+    fn an_empty_line_cancels_the_picker_with_exit_0() {
+        let mut out = Vec::new();
+        let got = super::choose_row(&rows(), &mut "x\n  \n".as_bytes(), &mut out);
+        assert_eq!(got, Err(0));
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("hotl: no session picked"));
     }
 
     /// 0065 T9: the picker shows the branch after the label; a derived
