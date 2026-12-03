@@ -1,13 +1,5 @@
 name: Nightly
 
-# The scheduled runs live here, not in ci.yml, so they never add a `changes`
-# check run to master's head commit. scripts/wait-for-ci.sh takes the latest
-# run of each required job that was not skipped; a scheduled `changes` that
-# passed would hide a push run's failed `changes`, and every job it skipped
-# would then read as green.
-#
-# `audit` keeps ci.yml's job name on purpose: a new advisory found overnight
-# fails the release gate on that commit. Keep its steps the same as ci.yml's.
 on:
   schedule:
     - cron: "17 6 * * *"

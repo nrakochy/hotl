@@ -13,10 +13,6 @@ name: Nix (published tag)
 # two backends diverge only on git dependencies, of which this workspace has
 # none — so this catches essentially all real breakage (build and test
 # failures), while cargoHash staleness remains the update bot's job by design.
-#
-# Failure here does not fail the release: crates.io publish and the prebuilt
-# binaries are separate tag consumers (publish.yml / release.yml) and stay off
-# Nix's critical path.
 
 on:
   push:
