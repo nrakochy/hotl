@@ -205,6 +205,7 @@ pub enum TranscriptItem {
         output: String,
         end: Option<hotl_tools::user_shell::ShellEnd>,
         running: bool,
+        ticks: u64,
     },
     /// Grows via `text_delta`.
     Assistant {
@@ -691,8 +692,8 @@ pub struct State {
     /// carries the engine's own clears (met/impossible verdicts).
     pub goal: Option<String>,
     /// Ticks since the goal was set/restored — the strip's elapsed readout.
-    /// Ticks arrive only while a turn runs, so the clock pauses at idle.
     pub goal_ticks: u64,
+    last_tick_drew: bool,
     /// Turns the evaluator has judged, from `goal_verdict`.
     pub goal_turns: u64,
     /// The latest evaluator reason, shown by bare `/goal` so the human can
@@ -835,6 +836,7 @@ impl State {
             memory_mode: None,
             jobs_running: 0,
             goal_ticks: 0,
+            last_tick_drew: false,
             goal_turns: 0,
             goal_last_reason: None,
             goal_evidence: Vec::new(),
@@ -860,6 +862,20 @@ impl State {
             agent_viewport: crate::scroll::Viewport::default(),
             band_cursor: None,
         }
+    }
+
+    pub fn wants_tick(&self) -> bool {
+        is_working(&self.phase)
+            || self.shell_running.is_some()
+            || self.aside_pending.is_some()
+            || self.transcript.iter().rev().any(|i| {
+                matches!(i, TranscriptItem::Tool { name, children, .. }
+                    if is_agent_card(name) && has_live_child(children))
+            })
+    }
+
+    pub fn tick_draws(&self) -> bool {
+        self.last_tick_drew
     }
 
     /// The agent band's spawn rows (0043 D1), transcript order: running while
@@ -3389,6 +3405,7 @@ fn run_shell(state: &mut State, command: &str) -> Vec<Cmd> {
         output: String::new(),
         end: None,
         running: true,
+        ticks: 0,
     });
     state.shell_running = Some(command.to_string());
     state.scroll = Scroll::Follow;
@@ -3435,6 +3452,7 @@ fn replayed_shell_card(v: &Value) -> Option<TranscriptItem> {
         output,
         end,
         running: false,
+        ticks: 0,
     })
 }
 
@@ -4422,14 +4440,32 @@ fn resume_after_ask(
     cmds
 }
 
+fn is_working(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. }
+    )
+}
+
+fn step_clock(ticks: &mut u64, spinner: bool) -> bool {
+    let shown = |t: u64| {
+        (
+            t / crate::anim::TICK_HZ,
+            spinner.then(|| crate::view::marker_frame(t)),
+        )
+    };
+    let before = shown(*ticks);
+    *ticks += 1;
+    shown(*ticks) != before
+}
+
 fn on_tick(state: &mut State) {
-    // The goal's own clock: ticks arrive only while a turn runs, so this
-    // measures the time the loop actually spends working.
-    if state.goal.is_some() {
+    let mut drew = false;
+    if state.goal.is_some() && state.phase != Phase::Idle {
         state.goal_ticks += 1;
     }
     if let Some((_, ticks)) = &mut state.aside_pending {
-        *ticks += 1;
+        drew |= step_clock(ticks, false);
     }
     match &mut state.phase {
         Phase::Sampling { ticks } | Phase::Streaming { ticks, .. } => *ticks += 1,
@@ -4442,10 +4478,7 @@ fn on_tick(state: &mut State) {
     // The animation's whole-turn clock advances only while the turn is moving —
     // the same phases that animate. A blocked prompt pauses the cycle where it
     // stood; a fresh turn restarts it from 0 (reset on entry to `Idle`).
-    let working = matches!(
-        state.phase,
-        Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. }
-    );
+    let working = is_working(&state.phase);
     if working {
         state.work_ticks += 1;
         // Silence only counts while a turn is running: waiting on you is not
@@ -4467,22 +4500,31 @@ fn on_tick(state: &mut State) {
             this_turn = false;
             continue;
         }
-        if let TranscriptItem::Tool {
-            ticks,
-            status,
-            name,
-            children,
-            ..
-        } = item
-        {
-            let running = matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. });
-            if (working && this_turn && running)
-                || (is_agent_card(name) && has_live_child(children))
-            {
-                *ticks += 1;
+        match item {
+            TranscriptItem::Tool {
+                ticks,
+                status,
+                name,
+                children,
+                ..
+            } => {
+                let running =
+                    matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. });
+                if (working && this_turn && running)
+                    || (is_agent_card(name) && has_live_child(children))
+                {
+                    drew |= step_clock(ticks, true);
+                }
             }
+            TranscriptItem::Shell {
+                running: true,
+                ticks,
+                ..
+            } => drew |= step_clock(ticks, false),
+            _ => {}
         }
     }
+    state.last_tick_drew = working || drew;
 }
 
 fn append_assistant(state: &mut State, text: &str) {
@@ -9900,6 +9942,7 @@ mod tests {
     #[test]
     fn the_goal_clock_advances_only_while_a_goal_is_set() {
         let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 0);
         s.goal = Some("g".into());
@@ -11438,6 +11481,7 @@ mod tests {
                 output: "FAILED one".into(),
                 end: Some(ShellEnd::Exited(101)),
                 running: false,
+                ticks: 0,
             }
         );
         let card = replayed(
@@ -11469,6 +11513,7 @@ mod tests {
                 output: "partial".into(),
                 end: Some(ShellEnd::Signaled(15)),
                 running: false,
+                ticks: 0,
             }
         );
         let card = replayed(
@@ -11583,6 +11628,7 @@ mod tests {
                 output: "partial".into(),
                 end: Some(ShellEnd::TimedOut),
                 running: false,
+                ticks: 0,
             }
         );
         let card = replayed(
@@ -11929,6 +11975,135 @@ mod tests {
                 _ => None,
             })
             .unwrap()
+    }
+
+    fn idle_with_background_child(s: &mut State) {
+        s.phase = Phase::Sampling { ticks: 0 };
+        start_spawn(s, "s1");
+        agent_start(s, "s1", "a1b2c3");
+        settle(s, "s1");
+        update(
+            s,
+            Msg::PromptResult {
+                outcome_kind: "end_turn".into(),
+                outcome_text: None,
+                usage: json!({}),
+                finished_at: None,
+            },
+        );
+        assert_eq!(s.phase, Phase::Idle);
+    }
+
+    fn open_ask() -> Phase {
+        Phase::WaitingAsk {
+            req_id: 1,
+            summary: "bash: ls".into(),
+            protected_why: None,
+            input: String::new(),
+            denying: false,
+            diff: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_open_ask_with_nothing_running_wants_no_tick() {
+        let mut s = State::test_default();
+        assert!(!s.wants_tick(), "idle");
+        s.phase = open_ask();
+        assert!(!s.wants_tick(), "an ask");
+        s.phase = Phase::WaitingQuestion {
+            req_id: 2,
+            header: "h".into(),
+            prompt: "p".into(),
+            options: Vec::new(),
+            input: String::new(),
+            selected: 0,
+        };
+        assert!(!s.wants_tick(), "a question");
+        type_and_submit(&mut s, "!sleep 5");
+        assert!(s.wants_tick(), "a running ! command");
+    }
+
+    #[test]
+    fn an_idle_main_turn_with_a_live_background_child_wants_ticks() {
+        let mut s = State::test_default();
+        idle_with_background_child(&mut s);
+        assert!(s.wants_tick());
+        s.phase = open_ask();
+        assert!(s.wants_tick(), "an ask with a child still working");
+        s.phase = Phase::Idle;
+        agent_done(&mut s, "s1", "a1b2c3", true);
+        assert!(!s.wants_tick(), "the child is done");
+    }
+
+    #[test]
+    fn a_background_child_clock_advances_while_idle() {
+        let mut s = State::test_default();
+        idle_with_background_child(&mut s);
+        let before = card_ticks(&s, "s1");
+        for _ in 0..crate::anim::TICK_HZ {
+            update(&mut s, Msg::Tick);
+        }
+        assert_eq!(card_ticks(&s, "s1"), before + crate::anim::TICK_HZ);
+        assert_eq!(s.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn background_ticks_do_not_advance_the_goal_clock() {
+        let mut s = State::test_default();
+        idle_with_background_child(&mut s);
+        s.goal = Some("ship it".into());
+        s.goal_ticks = 0;
+        update(&mut s, Msg::Tick);
+        assert_eq!(s.goal_ticks, 0, "idle");
+        s.phase = Phase::Sampling { ticks: 0 };
+        update(&mut s, Msg::Tick);
+        assert_eq!(s.goal_ticks, 1, "a running turn");
+    }
+
+    #[test]
+    fn a_background_only_tick_draws_only_when_a_spinner_frame_or_second_changes() {
+        let mut s = State::test_default();
+        idle_with_background_child(&mut s);
+        let start = card_ticks(&s, "s1");
+        let shown = |t: u64| (t / crate::anim::TICK_HZ, crate::view::marker_frame(t));
+        let mut drew = 0;
+        for _ in 0..crate::anim::TICK_HZ {
+            let before = shown(card_ticks(&s, "s1"));
+            update(&mut s, Msg::Tick);
+            let after = shown(card_ticks(&s, "s1"));
+            assert_eq!(
+                s.tick_draws(),
+                before != after,
+                "at {}",
+                card_ticks(&s, "s1")
+            );
+            drew += u64::from(s.tick_draws());
+        }
+        assert!(
+            drew > 0 && drew < crate::anim::TICK_HZ,
+            "{drew} of a second's ticks"
+        );
+        assert_eq!(card_ticks(&s, "s1"), start + crate::anim::TICK_HZ);
+        s.phase = Phase::Sampling { ticks: 0 };
+        update(&mut s, Msg::Tick);
+        assert!(s.tick_draws(), "a working turn draws every tick");
+    }
+
+    #[test]
+    fn a_running_shell_card_ticks_and_draws_once_a_second() {
+        let mut s = State::test_default();
+        type_and_submit(&mut s, "!sleep 5");
+        let mut drew = 0;
+        for _ in 0..2 * crate::anim::TICK_HZ {
+            update(&mut s, Msg::Tick);
+            drew += u64::from(s.tick_draws());
+        }
+        assert_eq!(drew, 2, "one draw per whole second");
+        assert!(matches!(
+            shell_cards(&s)[..],
+            [TranscriptItem::Shell { running: true, ticks, .. }] if *ticks == 2 * crate::anim::TICK_HZ
+        ));
     }
 
     fn last_notice_opt(s: &State) -> Option<String> {

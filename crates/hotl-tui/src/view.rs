@@ -37,7 +37,7 @@ pub const WORKING_FRAMES: [&str; 16] = [
 const MARKER_HZ: u64 = 8;
 
 /// Which marker frame a card at `ticks` shows.
-fn marker_frame(ticks: u64) -> usize {
+pub(crate) fn marker_frame(ticks: u64) -> usize {
     (ticks * MARKER_HZ / anim::TICK_HZ) as usize % WORKING_FRAMES.len()
 }
 
@@ -275,7 +275,8 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
             output,
             end,
             running,
-        } => (13u8, command, output, end, running).hash(&mut h),
+            ticks,
+        } => (13u8, command, output, end, running, ticks / anim::TICK_HZ).hash(&mut h),
         TranscriptItem::Assistant { text } => (2u8, text_key(text)).hash(&mut h),
         TranscriptItem::Thinking { text } => (3u8, text_key(text), thinking_expanded).hash(&mut h),
         TranscriptItem::Tool {
@@ -1200,6 +1201,7 @@ fn item_block<'a>(
             output,
             end,
             running,
+            ticks,
         } => {
             let dim = Style::new().fg(p.muted);
             let mut lines = vec![Line::styled(
@@ -1217,7 +1219,10 @@ fn item_block<'a>(
                     .map(|l| Line::styled(expand_tabs(l, TAB_STOP).into_owned(), dim)),
             );
             if *running && output.is_empty() {
-                lines.push(Line::styled("running…".to_string(), dim.italic()));
+                lines.push(Line::styled(
+                    format!("running… {}s", ticks / anim::TICK_HZ),
+                    dim.italic(),
+                ));
             }
             if let Some(label) = end.and_then(|e| e.label()) {
                 lines.push(Line::styled(label, dim));
@@ -5251,6 +5256,7 @@ mod tests {
                 output: String::new(),
                 end: None,
                 running: false,
+                ticks: 0,
             },
             TranscriptItem::Assistant { text: "".into() },
             TranscriptItem::Thinking { text: "".into() },
@@ -7934,8 +7940,30 @@ mod tests {
             output: output.into(),
             end,
             running: false,
+            ticks: 0,
         });
         rows_of(&render_at(&s, &mut TranscriptCache::default(), 80, 50)).join("\n")
+    }
+
+    #[test]
+    fn a_running_shell_card_shows_elapsed_seconds() {
+        let mut s = State::new(true, "m".into());
+        s.transcript.push(TranscriptItem::Shell {
+            command: "sleep 30".into(),
+            output: String::new(),
+            end: None,
+            running: true,
+            ticks: 0,
+        });
+        s.shell_running = Some("sleep 30".into());
+        let mut cache = TranscriptCache::default();
+        let rows = rows_of(&render_at(&s, &mut cache, 80, 50)).join("\n");
+        assert!(rows.contains("running… 0s"), "{rows}");
+        for _ in 0..12 * anim::TICK_HZ {
+            crate::app::update(&mut s, crate::app::Msg::Tick);
+        }
+        let rows = rows_of(&render_at(&s, &mut cache, 80, 50)).join("\n");
+        assert!(rows.contains("running… 12s"), "{rows}");
     }
 
     #[test]

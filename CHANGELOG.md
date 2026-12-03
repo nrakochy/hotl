@@ -65,6 +65,12 @@ semver promise of their own.
 - Paging or arrowing down in a permission ask, a question or the help box
   stops at the last screen. Keys pressed past the end used to pile up, so
   coming back needed as many `PgUp` presses.
+- A background sub-agent's card keeps its clock and spinner moving while
+  no turn runs, and a running `!` command's card counts up (`running…
+  12s`). Both used to stand still until the next turn started. While hotl
+  waits on you with nothing running, the console no longer redraws 30 times
+  a second; it draws when a key or a message arrives. A goal's clock still
+  counts only while a turn runs.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

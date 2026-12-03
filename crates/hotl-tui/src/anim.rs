@@ -1,9 +1,9 @@
 //! Activity animation: a braille snake travelling a wave, gradient-lit from
 //! the theme.
 //!
-//! Pure arithmetic — ticks arrive at `TICK_HZ` only while a turn runs, and
-//! every frame is a function of the tick count alone (no wall-clock, no RNG,
-//! no floats, so tests pin exact strings on every platform).
+//! Pure arithmetic — every frame is a function of the tick count alone (no
+//! wall-clock, no RNG, no floats, so tests pin exact strings on every
+//! platform).
 //!
 //! A braille cell is 2 dots wide and 4 tall, so `WIDTH` cells give `2 * WIDTH`
 //! sub-columns to draw in. The path is a fixed triangular wave across those

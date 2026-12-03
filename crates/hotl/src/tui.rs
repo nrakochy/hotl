@@ -15,7 +15,7 @@ use crossterm::execute;
 use crossterm::terminal::SetTitle;
 use hotl_platform::KnownPaths as _;
 use hotl_theme::Palette;
-use hotl_tui::app::{update, Cmd, Msg, Phase, State};
+use hotl_tui::app::{update, Cmd, Msg, State};
 use hotl_tui::client::{
     exec_wire_cmd, read_server_msg, translate, AcpClient, FrameReader, ServerMsg,
 };
@@ -667,6 +667,15 @@ fn defers_draw(msg: &Msg) -> bool {
             Some("text_delta" | "thinking_delta" | "child_tool" | "child_text" | "tool_progress" | "tool_input_progress")))
 }
 
+fn draw_after(tick: bool, defer: bool, held: bool, state: &State) -> (bool, bool) {
+    let now = if tick {
+        held || state.tick_draws()
+    } else {
+        !defer || !state.wants_tick()
+    };
+    (now, !now && (held || defer))
+}
+
 fn take_theme_cmds(queue: &mut VecDeque<Cmd>) -> Vec<(String, bool)> {
     let mut taken = Vec::new();
     queue.retain(|cmd| match cmd {
@@ -711,13 +720,12 @@ async fn run_loop(
     // model, and the ids its last listing numbered.
     let default_model = state.model.clone();
     let mut listed: Vec<String> = Vec::new();
-    // The animation's own rate, armed only while a turn runs — idle schedules
-    // no wakeups, which is also why the idle wave is a frozen frame.
     let mut ticker = tokio::time::interval(Duration::from_millis(1_000 / hotl_tui::anim::TICK_HZ));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // 0033 Task 2: deltas mark the frame dirty and ride the 30 Hz tick that
     // is armed exactly when deltas can arrive; everything else draws now.
     let mut needs_draw = true;
+    let mut held_draw = false;
     let program_status_on = hotl_tui::program_status::enabled(
         std::env::var("HOTL_PROGRAM_STATUS").ok().as_deref(),
         std::env::var("TMUX").ok().as_deref(),
@@ -958,7 +966,7 @@ async fn run_loop(
                     "the session server closed the connection",
                 )),
             },
-            _ = ticker.tick(), if state.phase != Phase::Idle => Some(Msg::Tick),
+            _ = ticker.tick(), if state.wants_tick() => Some(Msg::Tick),
             Some((id, run)) = shell_rx.recv() => {
                 if is_current_shell_run(shell_current, id) {
                     shell_cancel = None;
@@ -977,12 +985,11 @@ async fn run_loop(
             continue;
         };
         // Decided before `update` consumes the msg; applied after the cmd
-        // queue drains at the top of the next iteration. The Idle guard
-        // covers the impossible-but-cheap case of a delta arriving with no
-        // tick armed to flush it.
+        // queue drains at the top of the next iteration.
+        let tick = matches!(msg, Msg::Tick);
         let defer = defers_draw(&msg);
         queue = update(&mut state, stamp_finished(msg)).into();
-        needs_draw = !defer || state.phase == Phase::Idle;
+        (needs_draw, held_draw) = draw_after(tick, defer, held_draw, &state);
     }
 }
 
@@ -2116,8 +2123,9 @@ mod tests {
     }
 
     use super::{
-        clipboard_paste, defers_draw, is_paste_key, parse_tui_args, parse_tui_flags, resolve_mouse,
-        resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource, WHEEL_ROWS,
+        clipboard_paste, defers_draw, draw_after, is_paste_key, parse_tui_args, parse_tui_flags,
+        resolve_mouse, resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource,
+        WHEEL_ROWS,
     };
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use hotl_tui::app::{update, Msg, State};
@@ -2286,6 +2294,41 @@ mod tests {
             json!({"type": "tool_start", "name": "bash", "summary": ""})
         )));
         assert!(!defers_draw(&Msg::Tick));
+    }
+
+    #[test]
+    fn a_held_child_delta_draws_on_the_next_background_tick() {
+        let mut s = State::new(true, "m".into());
+        for frame in [
+            json!({"type":"tool_start","id":"s1","name":"spawn","summary":"spawn s1"}),
+            json!({"type":"child_tool","parent_id":"s1","id":"a1","name":"agent","summary":"explore","phase":"start"}),
+            json!({"type":"tool_done","id":"s1","ok":true}),
+        ] {
+            update(&mut s, Msg::Update(frame));
+        }
+        update(
+            &mut s,
+            Msg::PromptResult {
+                outcome_kind: "end_turn".into(),
+                outcome_text: None,
+                usage: json!({}),
+                finished_at: None,
+            },
+        );
+        assert!(s.wants_tick());
+        assert_eq!(draw_after(false, true, false, &s), (false, true));
+        update(&mut s, Msg::Tick);
+        assert!(!s.tick_draws(), "the first tick moves no spinner frame");
+        assert_eq!(draw_after(true, false, true, &s), (true, false));
+        assert_eq!(draw_after(true, false, false, &s), (false, false));
+        assert_eq!(draw_after(false, false, false, &s), (true, false));
+    }
+
+    #[test]
+    fn a_delta_with_no_tick_armed_draws_now() {
+        let s = State::new(true, "m".into());
+        assert!(!s.wants_tick());
+        assert_eq!(draw_after(false, true, false, &s), (true, false));
     }
 
     #[tokio::test]
