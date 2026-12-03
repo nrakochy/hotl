@@ -1037,6 +1037,16 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `web_fetch` now checks what a name points to. When it looks up a host
+  name, on the first request or on a redirect, it drops every private,
+  loopback or cloud-metadata address and connects only to a public one. If
+  none is left it refuses and tells the model to fetch the address itself,
+  which shows in the approval prompt. `[::]` and the `::a.b.c.d` spelling of
+  a private address are no longer treated as public. Before this, a public
+  name that pointed at `127.0.0.1` or `169.254.169.254` was fetched like any
+  other site. When hotl runs behind an HTTP proxy the proxy looks up the
+  name and this check does not apply.
+
 - An MCP server no longer inherits hotl's provider keys. `ANTHROPIC_API_KEY`,
   `OPENAI_API_KEY` and the other names hotl already removes from `bash` and
   hooks are now removed from a server's environment too. An MCP server gets

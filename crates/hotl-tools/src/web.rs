@@ -25,6 +25,8 @@
 //! unless `[web] search` is configured — nothing phones home by default (the
 //! `recall`/MCP precedent).
 
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -92,8 +94,11 @@ enum RedirectDecision {
 /// explicitly unblocked? Nothing on the public web legitimately redirects
 /// here, and a fetch returns instance credentials.
 fn metadata_refused(host: &str) -> bool {
-    matches!(address_class(host), AddressClass::Metadata)
-        && !std::env::var("HOTL_WEB_ALLOW_METADATA").is_ok_and(|v| v == "1")
+    matches!(address_class(host), AddressClass::Metadata) && !metadata_allowed()
+}
+
+fn metadata_allowed() -> bool {
+    std::env::var("HOTL_WEB_ALLOW_METADATA").is_ok_and(|v| v == "1")
 }
 
 /// `host`: `None` only for a URL with no host (not reachable for the http(s)
@@ -177,6 +182,13 @@ fn redirect_policy_with(
 /// naming the refused host) lives one level down in `source()` and would
 /// otherwise never reach the model.
 fn fetch_err(host: &str, e: &reqwest::Error) -> String {
+    let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
+    while let Some(s) = src {
+        if let Some(refused) = s.downcast_ref::<NameRefused>() {
+            return refused.0.clone();
+        }
+        src = s.source();
+    }
     let mut msg = format!("could not reach {host}: {e}");
     let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
     while let Some(s) = src {
@@ -625,10 +637,6 @@ pub enum AddressClass {
 
 /// Classify a URL host. Literal addresses only — a *name* that resolves into
 /// the private range is not caught here.
-///
-/// INVARIANT (unimplemented — see specs/exec-plans/active/0019-remediation-sandbox.md,
-/// Task 7 decision log): DNS names resolving to private addresses are not
-/// classified; only literals and `localhost` are.
 pub fn address_class(host: &str) -> AddressClass {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if bare.eq_ignore_ascii_case("localhost") || bare.to_ascii_lowercase().ends_with(".localhost") {
@@ -637,9 +645,16 @@ pub fn address_class(host: &str) -> AddressClass {
     let Ok(ip) = bare.parse::<std::net::IpAddr>() else {
         return AddressClass::Public;
     };
+    ip_class(ip)
+}
+
+fn ip_class(ip: std::net::IpAddr) -> AddressClass {
     let ip = match ip {
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() || v6.is_loopback() => {
+            return AddressClass::Loopback;
+        }
         // Unwrap v4-mapped/compatible v6 so ::ffff:169.254.169.254 classifies too.
-        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
+        std::net::IpAddr::V6(v6) => v6.to_ipv4().map(std::net::IpAddr::V4).unwrap_or(ip),
         v4 => v4,
     };
     match ip {
@@ -711,13 +726,146 @@ fn client_build_failure(tool: &str, e: &str) -> ToolOutcome {
     ))
 }
 
+#[derive(Debug)]
+struct NameRefused(String);
+
+impl std::fmt::Display for NameRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NameRefused {}
+
+type NameLookup =
+    Arc<dyn Fn(String) -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> + Send + Sync>;
+
+fn system_lookup() -> NameLookup {
+    Arc::new(|host: String| {
+        Box::pin(async move {
+            tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map(|addrs| addrs.collect())
+        })
+    })
+}
+
+fn public_addresses(
+    host: &str,
+    addrs: Vec<SocketAddr>,
+    allow_metadata: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    let mut kept = Vec::new();
+    let mut first_dropped = None;
+    let mut metadata_dropped = false;
+    for addr in addrs {
+        match ip_class(addr.ip()) {
+            AddressClass::Public => kept.push(addr),
+            AddressClass::Metadata if allow_metadata => kept.push(addr),
+            class => {
+                metadata_dropped |= class == AddressClass::Metadata;
+                first_dropped.get_or_insert(addr.ip());
+            }
+        }
+    }
+    match first_dropped {
+        Some(_) if !kept.is_empty() => Ok(kept),
+        None => Ok(kept),
+        Some(_) if metadata_dropped => Err(format!(
+            "refused: \"{host}\" is a cloud instance-metadata address; a fetch there would \
+             return instance credentials."
+        )),
+        Some(addr) => Err(format!(
+            "refused: \"{host}\" resolves to {addr}, a private-network address. Fetch that \
+             address directly if you mean it — it will be shown in the approval prompt."
+        )),
+    }
+}
+
+const PROXY_VARIABLES: [&str; 6] = [
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+];
+
+fn proxy_hosts_from_environment() -> Vec<String> {
+    PROXY_VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|value| !value.trim().is_empty())
+        .filter_map(|value| {
+            let value = value.trim();
+            reqwest::Url::parse(value)
+                .ok()
+                .filter(|u| u.host_str().is_some())
+                .or_else(|| reqwest::Url::parse(&format!("http://{value}")).ok())
+                .and_then(|u| u.host_str().map(str::to_string))
+        })
+        .collect()
+}
+
+struct PublicOnlyResolver {
+    lookup: NameLookup,
+    proxy_hosts: Vec<String>,
+}
+
+impl PublicOnlyResolver {
+    fn new(lookup: NameLookup, proxy_hosts: Vec<String>) -> Self {
+        Self {
+            lookup,
+            proxy_hosts,
+        }
+    }
+
+    fn checks(&self, host: &str) -> bool {
+        matches!(address_class(host), AddressClass::Public)
+            && !self.proxy_hosts.iter().any(|p| {
+                p.trim_end_matches('.')
+                    .eq_ignore_ascii_case(host.trim_end_matches('.'))
+            })
+    }
+}
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let checks = self.checks(&host);
+        let lookup = self.lookup.clone();
+        Box::pin(async move {
+            let addrs = lookup(host.clone()).await?;
+            let kept = if checks {
+                public_addresses(&host, addrs, metadata_allowed()).map_err(NameRefused)?
+            } else {
+                addrs
+            };
+            Ok(Box::new(kept.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 fn build_web_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    build_web_client_with(None)
+}
+
+fn build_fetch_client() -> Result<reqwest::Client, String> {
+    build_web_client_with(Some(PublicOnlyResolver::new(
+        system_lookup(),
+        proxy_hosts_from_environment(),
+    )))
+}
+
+fn build_web_client_with(resolver: Option<PublicOnlyResolver>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(FETCH_TIMEOUT)
-        .redirect(redirect_policy())
-        .build()
-        .map_err(|e| e.to_string())
+        .redirect(redirect_policy());
+    if let Some(resolver) = resolver {
+        builder = builder.dns_resolver(Arc::new(resolver));
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 impl WebFetchTool {
@@ -726,7 +874,7 @@ impl WebFetchTool {
     /// permit from it, so a batch here and a batch from another session in
     /// the same process draw from one budget.
     pub fn new(concurrency: SessionConcurrency) -> Self {
-        Self::from_client_result(build_web_client(), concurrency)
+        Self::from_client_result(build_fetch_client(), concurrency)
     }
 
     pub(crate) fn from_client_result(
@@ -1325,6 +1473,7 @@ impl Tool for WebSearchTool {
 mod tests {
     use super::*;
     use crate::concurrency::ConcurrencyLimits;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -2191,5 +2340,158 @@ mod tests {
         assert!(shown.ends_with("…(+158 chars)"), "{shown}");
         let short = format!("https://x.example/{}", "é".repeat(100));
         assert_eq!(elide(&short), short);
+    }
+
+    fn fixed_lookup(answer: Vec<std::net::IpAddr>, calls: Arc<AtomicUsize>) -> NameLookup {
+        Arc::new(move |_host: String| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let addrs: Vec<SocketAddr> = answer.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
+            Box::pin(async move { Ok(addrs) })
+        })
+    }
+
+    fn fetch_tool_with(lookup: NameLookup) -> WebFetchTool {
+        WebFetchTool::from_client_result(
+            build_web_client_with(Some(PublicOnlyResolver::new(lookup, Vec::new()))),
+            test_concurrency(),
+        )
+    }
+
+    #[test]
+    fn the_unspecified_v6_address_is_not_public() {
+        assert_eq!(address_class("[::]"), AddressClass::Loopback);
+        assert_eq!(address_class("::"), AddressClass::Loopback);
+        assert_eq!(address_class("::1"), AddressClass::Loopback);
+        assert_eq!(address_class("[::7f00:1]"), AddressClass::Loopback);
+        assert_eq!(address_class("::a9fe:a9fe"), AddressClass::Metadata);
+        assert_eq!(address_class("::a00:5"), AddressClass::Private);
+        assert_eq!(address_class("::ffff:a9fe:a9fe"), AddressClass::Metadata);
+        assert_eq!(address_class("2606:4700::1111"), AddressClass::Public);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_resolves_to_loopback_is_refused() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = fetch_tool_with(fixed_lookup(
+            vec!["127.0.0.1".parse().unwrap()],
+            calls.clone(),
+        ));
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.run(
+                json!({"urls": ["http://intranet.example:9/"]}),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("the refusal must not wait on the network");
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(
+                "refused: \"intranet.example\" resolves to 127.0.0.1, a private-network \
+                 address. Fetch that address directly if you mean it — it will be shown in \
+                 the approval prompt."
+            ),
+            "{}",
+            out.content
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_resolves_to_the_metadata_address_is_refused() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = fetch_tool_with(fixed_lookup(
+            vec!["169.254.169.254".parse().unwrap()],
+            calls.clone(),
+        ));
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.run(
+                json!({"urls": ["http://meta.example/latest/meta-data/"]}),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("the refusal must not wait on the network");
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(
+                "refused: \"meta.example\" is a cloud instance-metadata address; a fetch \
+                 there would return instance credentials."
+            ),
+            "{}",
+            out.content
+        );
+        let metadata: SocketAddr = "169.254.169.254:0".parse().unwrap();
+        assert!(public_addresses("meta.example", vec![metadata], false).is_err());
+        assert_eq!(
+            public_addresses("meta.example", vec![metadata], true).unwrap(),
+            vec![metadata],
+            "HOTL_WEB_ALLOW_METADATA=1 lifts the metadata case"
+        );
+        let private: SocketAddr = "10.0.0.5:0".parse().unwrap();
+        assert!(
+            public_addresses("meta.example", vec![private], true).is_err(),
+            "the metadata switch must not lift the private-network case"
+        );
+    }
+
+    #[test]
+    fn a_name_with_one_public_and_one_private_address_uses_only_the_public_one() {
+        let public: SocketAddr = "93.184.216.34:0".parse().unwrap();
+        let private: SocketAddr = "192.168.1.7:0".parse().unwrap();
+        let loopback_v6: SocketAddr = "[::1]:0".parse().unwrap();
+        assert_eq!(
+            public_addresses("mixed.example", vec![private, public, loopback_v6], false).unwrap(),
+            vec![public]
+        );
+    }
+
+    #[test]
+    fn the_proxy_name_and_names_already_shown_as_private_are_not_checked() {
+        let resolver = PublicOnlyResolver::new(
+            fixed_lookup(Vec::new(), Arc::new(AtomicUsize::new(0))),
+            vec!["proxy.corp".to_string()],
+        );
+        assert!(!resolver.checks("proxy.corp"));
+        assert!(!resolver.checks("PROXY.corp."));
+        assert!(!resolver.checks("localhost"));
+        assert!(!resolver.checks("app.localhost"));
+        assert!(resolver.checks("intranet.example"));
+    }
+
+    #[tokio::test]
+    async fn a_literal_private_address_is_not_resolved() {
+        let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = origin.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = origin.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let body = "local-body";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = fetch_tool_with(fixed_lookup(Vec::new(), calls.clone()));
+        let url = format!("http://127.0.0.1:{port}/");
+        assert!(matches!(
+            tool.permission(&json!({"urls": [url]})),
+            Permission::AskProtected { .. }
+        ));
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.run(json!({"urls": [url]}), CancellationToken::new()),
+        )
+        .await
+        .expect("a local fetch finishes");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("local-body"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

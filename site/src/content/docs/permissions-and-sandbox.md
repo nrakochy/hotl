@@ -363,7 +363,15 @@ Two targets get stricter treatment:
 
 Fetching a private or loopback address directly still works, but it is **protected**: it prompts under `ask`/`dontask`/plan, and under the default `bypass` it runs with a ⚑ notice instead of a prompt — the same treatment as a write to an execute-later path. A cloud-metadata target under `bypass` is refused with a notice, never fetched.
 
-One honest limit: the classification reads literal addresses. A *hostname* that resolves into private space on a redirect hop isn't caught, because the decision has to be made without doing a DNS lookup.
+A **name** that points into your private network is refused too. When `web_fetch` looks up a name — on the first hop or on a redirect — it drops every private, loopback or cloud-metadata address in the answer and connects only to the public ones. If none is left, the fetch stops with:
+
+```
+refused: "intranet.example" resolves to 10.0.0.5, a private-network address. Fetch that address directly if you mean it — it will be shown in the approval prompt.
+```
+
+So a public-looking name you approved can't quietly reach `127.0.0.1` or the metadata endpoint. To reach an internal site, fetch its address (`http://10.0.0.5/`), which is the protected ask above, or use `bash` with `curl`. `localhost` is not looked up this way; it is already a protected ask.
+
+One limit: if hotl itself runs with `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` set, the proxy looks up the name and this check does not apply.
 
 ## The workspace boundary: the file tools stay in the project
 
