@@ -913,6 +913,7 @@ pub struct BehaviorCfg {
     /// [`BehaviorCfg::copy_on_select`] — absent means **on**. Requires
     /// `mouse`; without capture there are no drag events to act on.
     pub copy_on_select: Option<bool>,
+    pub bell_on_ask: Option<bool>,
     /// Model samples one prompt may spend before the turn is cut short with
     /// `turn limit reached`. A tool round-trip costs one, so this is the
     /// agent loop's step budget. `-1` = unlimited (run until the model stops
@@ -972,6 +973,10 @@ impl BehaviorCfg {
     /// Turning it off returns the console to wheel-scroll only.
     pub fn copy_on_select(&self) -> bool {
         self.copy_on_select.unwrap_or(true)
+    }
+
+    pub fn bell_on_ask(&self) -> bool {
+        self.bell_on_ask.unwrap_or(false)
     }
 
     /// Default **one hour**: a parked ask holds a turn open, and a detached
@@ -2971,6 +2976,15 @@ path_prefix = "/Volumes/secrets"
         assert!(!cfg_with("[behavior]\ncopy_on_select = false\n")
             .behavior
             .copy_on_select());
+    }
+
+    #[test]
+    fn bell_on_ask_is_off_unless_turned_on() {
+        assert_eq!(cfg_with("").behavior.bell_on_ask, None);
+        assert!(!cfg_with("").behavior.bell_on_ask());
+        assert!(cfg_with("[behavior]\nbell_on_ask = true\n")
+            .behavior
+            .bell_on_ask());
     }
 
     #[test]

@@ -81,6 +81,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     // post-open loop. The neutral state renders NO mode badge (never a
     // guessed one) and a quiet "starting" strip.
     let mut state = State::new(settings.vim_mode, String::new());
+    state.bell_on_ask = settings.bell_on_ask;
     state.mode = String::new();
     state.density = settings.density;
     state.measure = settings.measure;
@@ -398,6 +399,7 @@ struct ClientSettings {
     vim_mode: bool,
     mouse: bool,
     copy_on_select: bool,
+    bell_on_ask: bool,
     /// Theme and density parse warnings, printed at startup and shown as
     /// transcript notices on reload.
     warnings: Vec<String>,
@@ -425,6 +427,7 @@ fn client_settings(cfg: &crate::config::Config) -> ClientSettings {
         // Without capture there are no drag events at all, so the copy feature
         // depends on it rather than silently doing nothing.
         copy_on_select: mouse && cfg.behavior.copy_on_select(),
+        bell_on_ask: cfg.behavior.bell_on_ask(),
         warnings: theme_warn.into_iter().chain(density_warn).collect(),
     }
 }
@@ -727,6 +730,12 @@ async fn run_loop(
                 Cmd::SetTitle(title) => {
                     let _ = execute!(io::stdout(), SetTitle(&title));
                 }
+                Cmd::Bell => {
+                    use std::io::Write as _;
+                    let mut out = io::stdout();
+                    let _ = out.write_all(b"\x07");
+                    let _ = out.flush();
+                }
                 // OSC 7501 (0071 T6): written blind, deduped, and off under
                 // tmux/screen unless forced — they swallow it.
                 Cmd::ProgramStatus(status) => {
@@ -800,6 +809,7 @@ async fn run_loop(
                         &mut state,
                         Msg::SettingsReloaded {
                             vim_mode: s.vim_mode,
+                            bell_on_ask: s.bell_on_ask,
                             density: s.density,
                             measure: s.measure,
                             warnings: s.warnings,
@@ -1285,6 +1295,7 @@ fn is_current_shell_run(current: Option<u64>, id: u64) -> bool {
 
 fn state_for_resumed_session(old: State) -> State {
     let mut state = State::new(old.vim_mode, String::new());
+    state.bell_on_ask = old.bell_on_ask;
     state.editor = old.editor;
     state.density = old.density;
     state.measure = old.measure;
@@ -2051,6 +2062,13 @@ mod tests {
         let mut old = hotl_tui::app::State::new(false, "m".into());
         old.theme_name = "dracula".into();
         assert_eq!(super::state_for_resumed_session(old).theme_name, "dracula");
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_the_bell_setting() {
+        let mut old = hotl_tui::app::State::new(false, "m".into());
+        old.bell_on_ask = true;
+        assert!(super::state_for_resumed_session(old).bell_on_ask);
     }
 
     #[test]

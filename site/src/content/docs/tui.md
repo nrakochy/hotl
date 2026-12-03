@@ -42,6 +42,9 @@ Two things, both for the terminal's own chrome:
   tmux and screen, which swallow it; `HOTL_PROGRAM_STATUS=1` forces it on,
   `=0` turns it off. `hotl watch` still finds the console by its title and
   pane text under tmux.
+- **A bell, if you ask for one.** With `[behavior] bell_on_ask = true`, hotl
+  rings the terminal bell once each time it starts waiting on you: a
+  permission ask, a question, or a network prompt. It is off by default.
 
 Tool-card paths are plain text; OSC 8 hyperlinks are not emitted (tracker row).
 
@@ -448,7 +451,7 @@ one — the transcript stays on screen, and the model keeps its context, todos,
 name and permission mode. Everything the engine owns reloads: `[provider]
 model`, `[[allow]]` rules, `[[mcp]]` servers, `[[hook]]`, the skill roster,
 `system-prompt.md`, `[context]`. So do the console's own settings: theme,
-density, `vim_mode`, `mouse`, `copy_on_select`.
+density, `vim_mode`, `mouse`, `copy_on_select`, `bell_on_ask`.
 
 It reports what it got — `config reloaded — model … · mode … · N skill(s)` —
 and any warnings the reload produced. If the file does not parse, or the

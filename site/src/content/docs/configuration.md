@@ -88,6 +88,9 @@ mouse = true               # false stops mouse capture: no wheel scroll, no drag
 copy_on_select = true      # false stops a mouse drag copying to the clipboard
                            # (needs mouse = true; without capture there are no
                            # drag events to act on)
+bell_on_ask = false        # true rings the terminal bell once when the console
+                           # starts waiting on you: a permission ask, a
+                           # question, or a network prompt
 auto_title = true          # false: never spend a utility-model call naming an
                            # unnamed console session after its first turn
 max_turns = 100            # model steps one prompt may spend (a tool round-trip

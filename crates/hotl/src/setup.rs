@@ -53,6 +53,7 @@ pub const DEFAULT_CONFIG: &str = "\
 # vim_mode = false           # true = vim-style keys in the console's input editor
 # mouse = true               # false stops mouse capture (wheel scroll + drag select)
 # copy_on_select = true      # false stops a mouse drag copying to the clipboard
+# bell_on_ask = false        # true rings the terminal bell when hotl waits on you
 
 [permissions]
 mode = \"bypass\"   # no per-action y/N; protected paths + sandbox still guard.

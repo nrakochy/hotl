@@ -29,6 +29,9 @@ semver promise of their own.
   lines were copied. With no answer yet the notice says `nothing to copy
   yet`; with no finished code block it says `no code block in the last
   answer`.
+- `[behavior] bell_on_ask = true` rings the terminal bell once each time the
+  console starts waiting on you: a permission ask, a question, or a network
+  prompt. It is off by default, and `/reload` picks it up.
 
 ### Fixed
 

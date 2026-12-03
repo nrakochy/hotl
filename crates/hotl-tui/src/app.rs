@@ -570,6 +570,7 @@ pub struct State {
     /// reset whenever a modal opens. The view clamps the top.
     pub modal_scroll: usize,
     pub modal_rows: usize,
+    pub bell_on_ask: bool,
     /// A draft the user entered before the session opened (0033 Task 8b):
     /// `pre_open_input` sets it instead of submitting — there is no session
     /// to send to yet — and `fire_queued_submit` replays it through the
@@ -794,6 +795,7 @@ impl State {
             theme_name: "tokyo-night".into(),
             modal_scroll: 0,
             modal_rows: 0,
+            bell_on_ask: false,
             queued_submit: false,
             interrupt_sent: false,
             detached_turns: 0,
@@ -1012,6 +1014,7 @@ pub enum Msg {
     /// runtime's own locals; these three live in `State`.
     SettingsReloaded {
         vim_mode: bool,
+        bell_on_ask: bool,
         density: hotl_theme::Density,
         measure: usize,
         warnings: Vec<String>,
@@ -1194,6 +1197,7 @@ pub enum Cmd {
     /// then reports back as `Msg::Copied`.
     CopySelection(select::Selection),
     CopyText(String),
+    Bell,
     Quit,
 }
 
@@ -1250,6 +1254,22 @@ fn from_wire(msg: &Msg) -> bool {
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    let was_waiting = is_waiting(&state.phase);
+    let mut cmds = apply_msg(state, msg);
+    if state.bell_on_ask && !was_waiting && is_waiting(&state.phase) {
+        cmds.push(Cmd::Bell);
+    }
+    cmds
+}
+
+fn is_waiting(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
+    )
+}
+
+fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     if from_wire(&msg) {
         state.since_frame = 0;
     }
@@ -1518,11 +1538,13 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         // the editor, which holds its own copy.
         Msg::SettingsReloaded {
             vim_mode,
+            bell_on_ask,
             density,
             measure,
             warnings,
         } => {
             state.vim_mode = vim_mode;
+            state.bell_on_ask = bell_on_ask;
             state.editor.set_vim_mode(vim_mode);
             state.density = density;
             state.measure = measure;
@@ -8119,6 +8141,59 @@ mod tests {
         assert_eq!(s.modal_scroll, 1);
     }
 
+    fn bells(cmds: &[Cmd]) -> usize {
+        cmds.iter().filter(|c| matches!(c, Cmd::Bell)).count()
+    }
+
+    #[test]
+    fn entering_a_waiting_phase_rings_once_when_enabled() {
+        let mut s = State::test_default();
+        s.bell_on_ask = true;
+        let cmds = update(
+            &mut s,
+            Msg::PermissionRequest {
+                req_id: 1,
+                summary: "bash: rm".into(),
+                protected_why: None,
+                diff: Vec::new(),
+            },
+        );
+        assert_eq!(bells(&cmds), 1, "{cmds:?}");
+        assert_eq!(bells(&press(&mut s, KeyCode::Char('x'))), 0);
+        assert_eq!(bells(&press(&mut s, KeyCode::PageDown)), 0);
+        press(&mut s, KeyCode::Char('y'));
+        assert!(!matches!(s.phase, Phase::WaitingAsk { .. }));
+        let cmds = update(
+            &mut s,
+            Msg::QuestionRequest {
+                req_id: 2,
+                question: Question {
+                    header: "h".into(),
+                    prompt: "p".into(),
+                    options: Vec::new(),
+                    multi: false,
+                },
+            },
+        );
+        assert_eq!(bells(&cmds), 1, "{cmds:?}");
+    }
+
+    #[test]
+    fn no_bell_by_default() {
+        let mut s = State::test_default();
+        assert!(!s.bell_on_ask);
+        let cmds = update(
+            &mut s,
+            Msg::PermissionRequest {
+                req_id: 1,
+                summary: "bash: rm".into(),
+                protected_why: None,
+                diff: Vec::new(),
+            },
+        );
+        assert_eq!(bells(&cmds), 0, "{cmds:?}");
+    }
+
     #[test]
     fn ctrl_c_is_never_swallowed_by_the_help_overlay() {
         let mut s = State::test_default();
@@ -10733,12 +10808,14 @@ mod tests {
             &mut s,
             Msg::SettingsReloaded {
                 vim_mode: false,
+                bell_on_ask: true,
                 density: hotl_theme::Density::Compact,
                 measure: 80,
                 warnings: vec!["unknown density 'wat' — using comfortable".into()],
             },
         );
         assert!(!s.vim_mode);
+        assert!(s.bell_on_ask);
         assert_eq!(s.density, hotl_theme::Density::Compact);
         assert_eq!(s.measure, 80);
         assert!(last_notice(&s).contains("unknown density"));
