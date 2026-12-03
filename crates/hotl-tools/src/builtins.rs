@@ -796,7 +796,7 @@ fn opened_file_own_dir_reason(
             return Some(own_dir_refusal(path, dir));
         }
     }
-    let one_name = file.metadata().map(|m| !m.is_file()).unwrap_or(true)
+    let one_name = file.metadata().map(|m| !m.is_file()).unwrap_or(false)
         || openat::link_count(file).map(|n| n <= 1).unwrap_or(false);
     if one_name {
         return None;
@@ -810,9 +810,9 @@ fn opened_file_own_dir_reason(
     let mut seen = 0usize;
     for dir in always {
         match has_other_name(dir, id, &mut seen, cap) {
-            Some(true) => return Some(own_dir_refusal(path, dir)),
-            Some(false) => {}
-            None => {
+            OtherName::Found => return Some(own_dir_refusal(path, dir)),
+            OtherName::NotFound => {}
+            OtherName::TooMany => {
                 return Some(format!(
                     "`{path}` has more than one name on disk, and hotl's own folders hold \
                      more than {cap} entries, so hotl could not check that none of those \
@@ -820,9 +820,25 @@ fn opened_file_own_dir_reason(
                      anything you need from it."
                 ))
             }
+            OtherName::Unreadable(at, e) => {
+                return Some(format!(
+                    "`{path}` has more than one name on disk, and hotl could not read {} \
+                     ({e}) to check that none of those names is inside its own folders. \
+                     It is refused. Ask the user directly for anything you need from it.",
+                    at.display()
+                ))
+            }
         }
     }
     None
+}
+
+#[derive(Debug)]
+enum OtherName {
+    Found,
+    NotFound,
+    TooMany,
+    Unreadable(std::path::PathBuf, std::io::Error),
 }
 
 fn has_other_name(
@@ -830,30 +846,43 @@ fn has_other_name(
     id: hotl_platform::openat::NodeId,
     seen: &mut usize,
     cap: usize,
-) -> Option<bool> {
+) -> OtherName {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&next) else {
-            continue;
+        let entries = match std::fs::read_dir(&next) {
+            Ok(entries) => entries,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return OtherName::Unreadable(next, e),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return OtherName::Unreadable(next, e),
+            };
             *seen += 1;
             if *seen > cap {
-                return None;
+                return OtherName::TooMany;
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return OtherName::Unreadable(entry.path(), e),
             };
             if kind.is_dir() {
                 stack.push(entry.path());
-            } else if kind.is_file()
-                && hotl_platform::openat::identity_at(&entry.path()).is_ok_and(|e| e == id)
-            {
-                return Some(true);
+            } else if kind.is_file() {
+                match hotl_platform::openat::identity_at(&entry.path()) {
+                    Ok(other) if other == id => return OtherName::Found,
+                    Ok(_) => {}
+                    Err(e) if gone(&e) => {}
+                    Err(e) => return OtherName::Unreadable(entry.path(), e),
+                }
             }
         }
     }
-    Some(false)
+    OtherName::NotFound
 }
 
 fn open_by_placement(root: &std::path::Path, path: &str) -> Result<std::fs::File, ToolOutcome> {
@@ -3685,8 +3714,14 @@ mod tests {
         let copy = home.join("copy.txt");
         std::fs::hard_link(&token, &copy).unwrap();
         let id = hotl_platform::openat::identity_of(&std::fs::File::open(&copy).unwrap()).unwrap();
-        assert_eq!(has_other_name(&own, id, &mut 0, 50_000), Some(true));
-        assert_eq!(has_other_name(&own, id, &mut 0, 1), None);
+        assert!(matches!(
+            has_other_name(&own, id, &mut 0, 50_000),
+            OtherName::Found
+        ));
+        assert!(matches!(
+            has_other_name(&own, id, &mut 0, 1),
+            OtherName::TooMany
+        ));
 
         let plain = home.join("plain.txt");
         std::fs::write(&plain, "ordinary\n").unwrap();
@@ -3704,6 +3739,36 @@ mod tests {
         assert_eq!(
             opened_file_own_dir_reason(&single, &root, name, &always, 50_000),
             None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_own_folder_walk_cannot_read_refuses_a_file_with_two_names() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (_o, root, home) = fsguard::tests::fixture();
+        let (own, _token) = own_folder_with_token(&home);
+        let locked = own.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let plain = home.join("plain.txt");
+        std::fs::write(&plain, "ordinary\n").unwrap();
+        std::fs::hard_link(&plain, home.join("plain2.txt")).unwrap();
+        let single = std::fs::File::open(&plain).unwrap();
+        let always = vec![own.clone(), home.join("not-there")];
+        let why =
+            opened_file_own_dir_reason(&single, &root, plain.to_str().unwrap(), &always, 50_000);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let why = why.expect("a folder the walk could not read must refuse");
+        assert!(why.contains("could not"), "{why}");
+        let always = vec![own, home.join("not-there")];
+        assert_eq!(
+            opened_file_own_dir_reason(&single, &root, plain.to_str().unwrap(), &always, 50_000),
+            None,
+            "a missing own folder holds no other name"
         );
     }
 

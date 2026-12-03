@@ -1093,7 +1093,8 @@ semver promise of their own.
   inside the working folder or outside it, was read, because the check
   looked only at the name. Now `read` opens the file first, checks where
   the opened file really is, and when the file has more than one name,
-  looks for another name inside hotl's own folders and refuses on a match.
+  looks for another name inside hotl's own folders and refuses on a match,
+  and also when a folder in there or the file's own details cannot be read.
   A name swapped between the check and the open is caught the same way.
   Shell commands could not make such a link on macOS or Linux; tests now
   keep it that way.
