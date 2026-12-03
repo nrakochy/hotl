@@ -1037,6 +1037,17 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- Linux: under `egress = "off"` or `"allowlist"`, shell commands can no
+  longer send UDP. A system call filter now lets a command open only plain
+  TCP connections and unix sockets, so DNS lookups it makes itself, DNS
+  tunnels and HTTP/3 are blocked; `io_uring` is blocked too. hotl checks the
+  filter once at start; where it cannot work, the label reads
+  `net:off(tcp-only)` and `hotl doctor` says why. The allowlist label now
+  reads `net:allow(N,any-host-on-proxy-port)` on Linux, and start-up prints a
+  warning: the kernel there can limit ports but not hosts, so a command that
+  skips the proxy can reach any host on the proxy's port. Before this the
+  labels said `net:off` and `net:allow(N)` while UDP went out freely.
+
 - Linux: when you can open a Docker or podman socket, shell commands now ask
   first in every mode, `bypass` included, and a headless run refuses them.
   The Linux sandbox cannot block these sockets, and a command that reaches one

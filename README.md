@@ -67,7 +67,7 @@ it's opt-in, only HTTP traverses the proxy (SSH git remotes fail while
 restricted), and it is not airtight — an allowed host is allowed for
 *everything*, and DNS still resolves, so treat it as a strong brake on casual
 exfiltration, not a cleanroom. On Linux, egress confinement needs kernel
-≥ 6.7 (TCP only); where it can't be enforced you get `NET:UNENFORCED(reason)`
+≥ 6.7, and UDP is blocked by a system call filter where the host allows one; where it can't be enforced you get `NET:UNENFORCED(reason)`
 on every bash ask and allow-rules stop auto-approving.
 
 **Nothing is ever lost.** Resume any session and steer mid-turn without

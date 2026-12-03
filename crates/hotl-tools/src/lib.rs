@@ -30,6 +30,8 @@ pub mod remember;
 pub mod report_tool;
 pub mod rules;
 pub mod sandbox;
+#[cfg(target_os = "linux")]
+pub(crate) mod seccomp;
 pub mod shell;
 pub mod skills;
 #[cfg(test)]

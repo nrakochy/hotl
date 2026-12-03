@@ -1346,6 +1346,12 @@ async fn scaffold(
     if let Some(warning) = &egress_warning {
         warnings.push(format!("WARNING — {warning}"));
     }
+    if let Some(warning) = allowlist_port_warning(&egress_policy, cfg!(target_os = "linux")) {
+        warnings.push(warning.to_string());
+    }
+    if !matches!(egress_policy, hotl_tools::net::EgressPolicy::Open) {
+        let _ = sandbox::udp_filter_status();
+    }
     hotl_tools::net::init(egress_policy);
     // Bash auto-allow needs the whole posture honest: the write floor
     // enforced AND any configured egress restriction kernel-backed (a policy
@@ -1675,6 +1681,16 @@ fn bash_may_auto_approve(
     matches!(status, sandbox::SandboxStatus::Enforced(_))
         && egress_backed
         && daemon_socket.is_none()
+}
+
+fn allowlist_port_warning(
+    policy: &hotl_tools::net::EgressPolicy,
+    linux: bool,
+) -> Option<&'static str> {
+    (linux && matches!(policy, hotl_tools::net::EgressPolicy::Allowlist(_))).then_some(
+        "WARNING — on Linux the network allowlist cannot stop a command from reaching another \
+         host on the proxy's port. See docs/SECURITY.md, Network egress.",
+    )
 }
 
 fn daemon_socket_warning(socket: &std::path::Path) -> String {
@@ -11980,6 +11996,23 @@ mod tests {
         let denial = headless_bash_denial(summary, &landlock, true).expect("refused");
         assert!(denial.contains("Do not retry bash"), "{denial}");
         assert!(headless_bash_denial("bash [sandboxed:landlock]: ls", &landlock, false).is_none());
+    }
+
+    #[test]
+    fn the_linux_allowlist_warns_that_any_host_on_the_proxy_port_is_reachable() {
+        let allow = hotl_tools::net::EgressPolicy::Allowlist(vec!["github.com".into()]);
+        assert_eq!(
+            allowlist_port_warning(&allow, true),
+            Some(
+                "WARNING — on Linux the network allowlist cannot stop a command from reaching \
+                 another host on the proxy's port. See docs/SECURITY.md, Network egress."
+            )
+        );
+        assert_eq!(allowlist_port_warning(&allow, false), None);
+        assert_eq!(
+            allowlist_port_warning(&hotl_tools::net::EgressPolicy::Off, true),
+            None
+        );
     }
 
     #[test]

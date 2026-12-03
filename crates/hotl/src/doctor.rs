@@ -534,7 +534,7 @@ fn egress_checks(cfg: &crate::config::Config) -> Vec<Check> {
     if let Some(warning) = warning {
         checks.push(fail(format!("egress: {warning}")));
     }
-    match policy {
+    match &policy {
         hotl_tools::net::EgressPolicy::Open => {
             checks.push(ok("egress: open — unrestricted; the human gate is the \
                             exfiltration boundary"
@@ -576,7 +576,37 @@ fn egress_checks(cfg: &crate::config::Config) -> Vec<Check> {
             });
         }
     }
+    if cfg!(target_os = "linux") {
+        checks.extend(linux_egress_rows(
+            &policy,
+            hotl_tools::sandbox::udp_filter_status(),
+        ));
+    }
     checks
+}
+
+fn linux_egress_rows(
+    policy: &hotl_tools::net::EgressPolicy,
+    udp: Result<(), String>,
+) -> Vec<Check> {
+    if matches!(policy, hotl_tools::net::EgressPolicy::Open) {
+        return Vec::new();
+    }
+    let mut rows = vec![match udp {
+        Ok(()) => ok("egress: UDP blocked (system call filter, verified by the probe)".into()),
+        Err(reason) => warn(format!(
+            "egress: UDP is NOT blocked ({reason}) — only TCP is limited, and asks say \
+             net:off(tcp-only)"
+        )),
+    }];
+    if matches!(policy, hotl_tools::net::EgressPolicy::Allowlist(_)) {
+        rows.push(warn(
+            "egress: on Linux the allowlist cannot stop a command from reaching another host \
+             on the proxy's port"
+                .into(),
+        ));
+    }
+    rows
 }
 
 fn config_check(
@@ -1218,6 +1248,22 @@ mod tests {
             row.line,
             "sandbox: disabled via HOTL_SANDBOX=off — every exec is individually gated"
         );
+    }
+
+    #[test]
+    fn the_linux_egress_rows_say_what_the_filter_and_the_allowlist_cover() {
+        use hotl_tools::net::EgressPolicy;
+        assert!(linux_egress_rows(&EgressPolicy::Open, Ok(())).is_empty());
+        let off = linux_egress_rows(&EgressPolicy::Off, Ok(()));
+        assert_eq!(off.len(), 1);
+        assert!(matches!(off[0].status, Status::Ok));
+        assert!(off[0].line.contains("UDP blocked"));
+        let missing = linux_egress_rows(&EgressPolicy::Off, Err("no filter".into()));
+        assert!(matches!(missing[0].status, Status::Warn));
+        assert!(missing[0].line.contains("UDP is NOT blocked (no filter)"));
+        let allow = linux_egress_rows(&EgressPolicy::Allowlist(vec!["a.com".into()]), Ok(()));
+        assert_eq!(allow.len(), 2);
+        assert!(allow[1].line.contains("another host on the proxy's port"));
     }
 
     #[test]

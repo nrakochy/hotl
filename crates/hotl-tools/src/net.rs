@@ -262,12 +262,33 @@ pub fn auto_allow_permitted(status: &SandboxStatus) -> bool {
 /// The egress marker for the bash ask label; `None` when the policy is Open
 /// (the label stays exactly as it was).
 pub fn label_suffix() -> Option<String> {
-    let label = match policy() {
+    if matches!(policy(), EgressPolicy::Open) {
+        return None;
+    }
+    label_for(
+        policy(),
+        kernel_backing(crate::builtins::sandbox_status()),
+        cfg!(target_os = "linux"),
+        crate::sandbox::udp_filter_status().is_ok(),
+    )
+}
+
+fn label_for(
+    policy: &EgressPolicy,
+    backing: Result<(), String>,
+    linux: bool,
+    udp_blocked: bool,
+) -> Option<String> {
+    let label = match policy {
         EgressPolicy::Open => return None,
+        EgressPolicy::Off if linux && !udp_blocked => "net:off(tcp-only)".to_string(),
         EgressPolicy::Off => "net:off".to_string(),
+        EgressPolicy::Allowlist(patterns) if linux => {
+            format!("net:allow({},any-host-on-proxy-port)", patterns.len())
+        }
         EgressPolicy::Allowlist(patterns) => format!("net:allow({})", patterns.len()),
     };
-    match kernel_backing(crate::builtins::sandbox_status()) {
+    match backing {
         Ok(()) => Some(label),
         Err(reason) => Some(format!("NET:UNENFORCED({reason})")),
     }
@@ -1006,6 +1027,44 @@ mod tests {
         // No match, and the empty list allows nothing.
         assert!(!host_matches("example.com", &p));
         assert!(!host_matches("github.com", &[]));
+    }
+
+    #[test]
+    fn the_linux_allowlist_label_says_any_host_on_the_proxy_port() {
+        let allow = EgressPolicy::Allowlist(patterns(&["github.com", "*.crates.io"]));
+        assert_eq!(
+            label_for(&allow, Ok(()), true, true).as_deref(),
+            Some("net:allow(2,any-host-on-proxy-port)")
+        );
+        assert_eq!(
+            label_for(&allow, Ok(()), true, false).as_deref(),
+            Some("net:allow(2,any-host-on-proxy-port)")
+        );
+        assert_eq!(
+            label_for(&allow, Ok(()), false, false).as_deref(),
+            Some("net:allow(2)")
+        );
+        assert_eq!(
+            label_for(&allow, Err("no floor".into()), true, true).as_deref(),
+            Some("NET:UNENFORCED(no floor)")
+        );
+    }
+
+    #[test]
+    fn the_off_label_says_tcp_only_when_the_filter_is_missing() {
+        assert_eq!(
+            label_for(&EgressPolicy::Off, Ok(()), true, false).as_deref(),
+            Some("net:off(tcp-only)")
+        );
+        assert_eq!(
+            label_for(&EgressPolicy::Off, Ok(()), true, true).as_deref(),
+            Some("net:off")
+        );
+        assert_eq!(
+            label_for(&EgressPolicy::Off, Ok(()), false, false).as_deref(),
+            Some("net:off")
+        );
+        assert_eq!(label_for(&EgressPolicy::Open, Ok(()), true, false), None);
     }
 
     /// Task 1: `host_allowed` is the pre-request egress check `web_fetch`/

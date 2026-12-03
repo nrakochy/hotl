@@ -1353,8 +1353,7 @@ pub(crate) fn landlock_net_supported() -> Result<(), String> {
 /// The fs part stays best-effort at ABI::V2 as before. The net part
 /// (Off/Proxy egress) is a **hard requirement**: `ConnectTcp` only — zero
 /// allowed ports for Off, exactly the proxy port for Proxy. Two honest Linux
-/// limits, by Landlock's design: net rules are **TCP-only** (UDP — including
-/// DNS and DNS-tunnel exfiltration — is not confined) and **port-scoped, not
+/// limits, by Landlock's design: net rules are **TCP-only** and **port-scoped, not
 /// address-scoped** (the proxy port number is connectable on any host, and
 /// Off blocks loopback TCP too; unix-domain sockets are untouched either
 /// way). Shared by `landlock_command` and `landlock_argv`, via
@@ -1433,6 +1432,15 @@ fn grant_read_except(
         ruleset = grant_read_except(ruleset, &entry.path(), deny, abi, failures)?;
     }
     Some(ruleset)
+}
+
+pub fn udp_filter_status() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::seccomp::udp_blocked()
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("the system call filter exists only on Linux".into())
 }
 
 /// Paths the read-carve descent could not open, so their subtree is denied
@@ -1577,7 +1585,14 @@ fn cached_ruleset(egress: &EgressState) -> Option<std::sync::Arc<std::os::unix::
 
 #[cfg(target_os = "linux")]
 fn apply_landlock(cmd: tokio::process::Command, egress: &EgressState) -> tokio::process::Command {
-    attach_ruleset(cmd, cached_ruleset(egress))
+    attach_ruleset(cmd, cached_ruleset(egress), net_filter_for(egress))
+}
+
+#[cfg(target_os = "linux")]
+fn net_filter_for(egress: &EgressState) -> Option<&'static crate::seccomp::NetFilter> {
+    matches!(egress, EgressState::Off | EgressState::Proxy(_))
+        .then(crate::seccomp::net_filter)
+        .flatten()
 }
 
 #[cfg(target_os = "linux")]
@@ -1592,13 +1607,14 @@ fn apply_landlock_with(
 ) -> tokio::process::Command {
     let mut failures = Vec::new();
     let fd = build_landlock_ruleset_with(egress, extras, noread, &mut failures);
-    attach_ruleset(cmd, fd.map(std::sync::Arc::new))
+    attach_ruleset(cmd, fd.map(std::sync::Arc::new), net_filter_for(egress))
 }
 
 #[cfg(target_os = "linux")]
 fn attach_ruleset(
     mut cmd: tokio::process::Command,
     ruleset_fd: Option<std::sync::Arc<std::os::unix::io::OwnedFd>>,
+    net_filter: Option<&'static crate::seccomp::NetFilter>,
 ) -> tokio::process::Command {
     use std::os::unix::io::AsRawFd;
 
@@ -1618,6 +1634,9 @@ fn attach_ruleset(
         }
         if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, fd, 0) } != 0 {
             return Err(std::io::Error::last_os_error());
+        }
+        if let Some(filter) = net_filter {
+            filter.install()?;
         }
         Ok(())
     };
@@ -2927,5 +2946,208 @@ mod linux_tests {
             }
             (status, abi) => panic!("inconsistent: {status:?} / {abi:?}"),
         }
+    }
+
+    fn under(egress: &EgressState) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg("true");
+        apply_landlock_with(cmd, egress, &[], &[])
+    }
+
+    async fn spawn_after(
+        mut cmd: tokio::process::Command,
+        check: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        unsafe {
+            cmd.pre_exec(check);
+        }
+        let mut child = cmd.spawn()?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), child.wait())
+            .await
+            .expect("the child must exit within 30 s")
+    }
+
+    fn open_socket(domain: i32, kind: i32, protocol: i32) -> std::io::Result<()> {
+        let fd = unsafe { libc::socket(domain, kind, protocol) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe { libc::close(fd) };
+        Ok(())
+    }
+
+    fn refused_with(result: std::io::Result<std::process::ExitStatus>, errno: i32, what: &str) {
+        match result {
+            Err(e) => assert_eq!(e.raw_os_error(), Some(errno), "{what}: {e}"),
+            Ok(status) => panic!("{what} must be refused, the child ran: {status}"),
+        }
+    }
+
+    fn ran(result: std::io::Result<std::process::ExitStatus>, what: &str) {
+        match result {
+            Ok(status) => assert!(status.success(), "{what}: {status}"),
+            Err(e) => panic!("{what} must work: {e}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_udp_socket_is_refused_when_egress_is_off() {
+        for domain in [libc::AF_INET, libc::AF_INET6] {
+            let result = spawn_after(under(&EgressState::Off), move || {
+                open_socket(domain, libc::SOCK_DGRAM, 0)
+            })
+            .await;
+            refused_with(result, libc::EACCES, "a UDP socket under egress off");
+        }
+        let result = spawn_after(under(&EgressState::Off), || {
+            open_socket(
+                libc::AF_INET,
+                libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                libc::IPPROTO_UDP,
+            )
+        })
+        .await;
+        refused_with(result, libc::EACCES, "a UDP socket with flags");
+        let result = spawn_after(under(&EgressState::Off), || {
+            open_socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP)
+        })
+        .await;
+        refused_with(result, libc::EACCES, "a raw socket");
+        let result = spawn_after(under(&EgressState::Off), || {
+            open_socket(libc::AF_INET, libc::SOCK_STREAM, libc::IPPROTO_SCTP)
+        })
+        .await;
+        refused_with(result, libc::EACCES, "an SCTP stream socket");
+        let result = spawn_after(under(&EgressState::Off), || {
+            open_socket(libc::AF_INET6, libc::SOCK_STREAM, 262)
+        })
+        .await;
+        refused_with(result, libc::EACCES, "an MPTCP socket");
+    }
+
+    #[tokio::test]
+    async fn a_udp_socket_is_refused_under_the_allowlist() {
+        let result = spawn_after(under(&EgressState::Proxy(9)), || {
+            open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
+        })
+        .await;
+        refused_with(result, libc::EACCES, "a UDP socket under the allowlist");
+    }
+
+    #[tokio::test]
+    async fn a_tcp_connection_to_the_proxy_still_works_under_the_filter() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let addr = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: port.to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        let udp = spawn_after(under(&EgressState::Proxy(port)), || {
+            open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
+        })
+        .await;
+        refused_with(udp, libc::EACCES, "the filter must be on for this test");
+        let result = spawn_after(under(&EgressState::Proxy(port)), move || {
+            let fd = unsafe {
+                libc::socket(
+                    libc::AF_INET,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    libc::IPPROTO_TCP,
+                )
+            };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let rc = unsafe {
+                libc::connect(
+                    fd,
+                    (&addr as *const libc::sockaddr_in).cast(),
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            };
+            let outcome = if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            };
+            unsafe { libc::close(fd) };
+            outcome
+        })
+        .await;
+        drop(listener);
+        ran(result, "a TCP connection to the proxy port");
+    }
+
+    #[tokio::test]
+    async fn a_unix_socket_still_works_under_the_filter() {
+        let udp = spawn_after(under(&EgressState::Off), || {
+            open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
+        })
+        .await;
+        refused_with(udp, libc::EACCES, "the filter must be on for this test");
+        for kind in [libc::SOCK_STREAM, libc::SOCK_DGRAM] {
+            let result = spawn_after(under(&EgressState::Off), move || {
+                open_socket(libc::AF_UNIX, kind, 0)
+            })
+            .await;
+            ran(result, "a unix socket under egress off");
+        }
+    }
+
+    #[tokio::test]
+    async fn io_uring_setup_is_refused_under_the_filter() {
+        let params = Box::new([0u8; 256]);
+        let at = params.as_ptr() as usize;
+        let result = spawn_after(under(&EgressState::Off), move || {
+            let rc = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, at) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            unsafe { libc::close(rc as i32) };
+            Ok(())
+        })
+        .await;
+        drop(params);
+        refused_with(result, libc::EPERM, "io_uring_setup under the filter");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[tokio::test]
+    async fn an_x32_system_call_is_refused_under_the_filter() {
+        let result = spawn_after(under(&EgressState::Off), || {
+            let rc = unsafe {
+                libc::syscall(
+                    0x4000_0000 | libc::SYS_socket,
+                    libc::AF_INET,
+                    libc::SOCK_DGRAM,
+                    0,
+                )
+            };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            unsafe { libc::close(rc as i32) };
+            Ok(())
+        })
+        .await;
+        refused_with(result, libc::EPERM, "an x32 socket call");
+    }
+
+    #[tokio::test]
+    async fn open_egress_installs_no_filter() {
+        let result = spawn_after(under(&EgressState::Open), || {
+            open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
+        })
+        .await;
+        ran(result, "a UDP socket with open egress");
+        let result = spawn_after(under(&EgressState::Unenforced("x".into())), || {
+            open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
+        })
+        .await;
+        ran(result, "a UDP socket when egress is not enforced");
     }
 }
