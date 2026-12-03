@@ -9,8 +9,7 @@
 use std::sync::Arc;
 
 use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, LedgerSummary, Outcome, SessionDeps,
-    SessionHandle,
+    spawn_session, AskReply, EngineConfig, EngineEvent, LedgerSummary, Outcome, SessionHandle,
 };
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
@@ -415,15 +414,13 @@ impl Harness {
             Some(wrap) => wrap(Arc::clone(&provider)),
             None => provider.clone(),
         };
-        let deps = SessionDeps {
-            registry: Arc::new(registry),
-            rules: Arc::new(rules),
-            system: system.into(),
-            hooks,
-            initial_items,
-            config,
-            ..session::session_deps(engine_provider, log)
-        };
+        let mut deps = session::session_deps(engine_provider, log);
+        deps.registry = Arc::new(registry);
+        deps.rules = Arc::new(rules);
+        deps.system = system.into();
+        deps.hooks = hooks;
+        deps.initial_items = initial_items;
+        deps.config = config;
         let handle = spawn_session(deps);
         Self {
             handle,

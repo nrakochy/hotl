@@ -116,12 +116,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = fresh_log(dir.path());
         let log_dir = log.dir().to_path_buf();
-        let deps = SessionDeps {
-            config: EngineConfig {
-                max_turns: 3,
-                ..EngineConfig::default()
-            },
-            ..session_deps(Arc::new(ScriptedProvider::new(Vec::new())), log)
+        let mut deps = session_deps(Arc::new(ScriptedProvider::new(Vec::new())), log);
+        deps.config = EngineConfig {
+            max_turns: 3,
+            ..EngineConfig::default()
         };
         assert_eq!(deps.system, DEFAULT_SYSTEM);
         assert_eq!(deps.cwd, log_dir);
