@@ -1159,7 +1159,9 @@ semver promise of their own.
 
 - A bash `[[allow]]` rule's `args_must_not_contain` now reads the command as
   the shell will. `cargo test --con"fig" x` and `cargo test --conf\ig x` are
-  `--config` to the shell, so they now ask like `--config` does. Before this,
+  `--config` to the shell, so they now ask like `--config` does, and so does
+  a command with an unquoted wildcard in a word (`--confi?`), which the shell
+  could turn into `--config` if such a file exists. Before this,
   quotes or a backslash inside an excluded argument got it past the check and
   the command ran without asking.
 

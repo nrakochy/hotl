@@ -901,14 +901,16 @@ fn match_allow(
         };
         // The allow-side escape hatch, applied uniformly across every kind: an
         // argument the user excluded narrows the grant back to the ask.
-        let shell_words: Vec<String> = match kind {
-            SubjectKind::Command if !rule.args_must_not_contain.is_empty() => values
-                .iter()
-                .flat_map(|v| crate::shlex::read(v))
-                .map(|t| t.text)
-                .collect(),
+        let shell_tokens: Vec<Token> = match kind {
+            SubjectKind::Command if !rule.args_must_not_contain.is_empty() => {
+                values.iter().flat_map(|v| crate::shlex::read(v)).collect()
+            }
             _ => Vec::new(),
         };
+        if shell_tokens.iter().any(|t| t.wildcard) {
+            continue;
+        }
+        let shell_words: Vec<String> = shell_tokens.into_iter().map(|t| t.text).collect();
         if rule.args_must_not_contain.iter().any(|needle| {
             values
                 .iter()
@@ -3394,6 +3396,22 @@ args_must_not_contain = ["--config", "--manifest-path"]
             ask_mode_bash_verdict(&r, "cargo test --conf\\ig x"),
             Verdict::Ask
         );
+    }
+
+    #[test]
+    fn a_wildcard_that_could_spell_an_excluded_argument_still_asks() {
+        let r = cargo_grant_without_config();
+        for cmd in [
+            "cargo test --confi? x",
+            "cargo test --conf* x",
+            "cargo test --[c]onfig x",
+        ] {
+            assert_eq!(ask_mode_bash_verdict(&r, cmd), Verdict::Ask, "{cmd}");
+        }
+        assert!(matches!(
+            ask_mode_bash_verdict(&r, "cargo test '--confi?' x"),
+            Verdict::Auto { .. }
+        ));
     }
 
     #[test]
