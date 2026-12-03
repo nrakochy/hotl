@@ -1,10 +1,335 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use hotl_provider::{ArmGuard, ProviderError};
+use futures_util::stream::BoxStream;
+use futures_util::StreamExt;
+use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
+use hotl_provider::{ArmGuard, ProviderError, SamplingRequest, SseAssembler, StreamEvent};
 
 pub const ARM_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub headers: Duration,
+    pub stream_idle: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: hotl_provider::timeouts::CONNECT,
+            headers: hotl_provider::timeouts::HEADERS,
+            stream_idle: hotl_provider::timeouts::STREAM_IDLE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyUse {
+    Required { missing: &'static str },
+    Optional,
+    Never,
+}
+
+pub trait Dialect: Send + Sync + 'static {
+    type Assembler: SseAssembler + Send + 'static;
+    type Caps: Clone + Send + 'static;
+    fn url(&self) -> &str;
+    fn key_use(&self) -> KeyUse;
+    fn key_hint(&self) -> &'static str;
+    fn authorize(&self, rb: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder;
+    fn caps(&self, req: &SamplingRequest) -> Self::Caps;
+    fn render(&self, req: &SamplingRequest, caps: &Self::Caps) -> bytes::Bytes;
+    fn on_reject(
+        &self,
+        err: &ProviderError,
+        req: &SamplingRequest,
+        caps: &mut Self::Caps,
+    ) -> Option<String>;
+    fn decorate(&self, err: ProviderError) -> ProviderError {
+        err
+    }
+    fn assembler(&self, request_id: Option<&str>) -> Self::Assembler;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptEvent {
+    pub host: String,
+    pub attempt: u32,
+    pub elapsed: Duration,
+    pub outcome: &'static str,
+    pub status: Option<u16>,
+    pub wait: Option<Duration>,
+    pub request_id: Option<String>,
+}
+
+pub trait AttemptObserver: Send + Sync {
+    fn record(&self, event: &AttemptEvent);
+}
+
+struct RecordsNothing;
+
+impl AttemptObserver for RecordsNothing {
+    fn record(&self, _event: &AttemptEvent) {}
+}
+
+pub struct HttpTransport {
+    client: OnceLock<reqwest::Client>,
+    key_source: Arc<dyn KeySource>,
+    timeouts: Timeouts,
+    armed: Arc<AtomicU64>,
+    observer: Arc<dyn AttemptObserver>,
+}
+
+impl HttpTransport {
+    pub fn new(key_source: Arc<dyn KeySource>) -> Self {
+        Self {
+            client: OnceLock::new(),
+            key_source,
+            timeouts: Timeouts::default(),
+            armed: Arc::new(AtomicU64::new(0)),
+            observer: Arc::new(RecordsNothing),
+        }
+    }
+
+    pub fn with_timeouts(
+        mut self,
+        connect: Duration,
+        headers: Duration,
+        stream_idle: Duration,
+    ) -> Self {
+        self.timeouts = Timeouts {
+            connect,
+            headers,
+            stream_idle,
+        };
+        self.client = OnceLock::new();
+        self
+    }
+
+    pub fn with_observer(mut self, observer: Arc<dyn AttemptObserver>) -> Self {
+        self.observer = observer;
+        self
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            http_client(&ClientOptions {
+                connect: self.timeouts.connect,
+                ..ClientOptions::default()
+            })
+        })
+    }
+
+    pub fn arm(&self, url: &str) -> ArmGuard {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return ArmGuard::noop();
+        }
+        spawn_arm(self.client().clone(), url.to_string(), self.armed.clone())
+    }
+
+    pub fn stream<D: Dialect>(
+        &self,
+        dialect: Arc<D>,
+        req: SamplingRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        let mut caps = dialect.caps(&req);
+        let mut body = dialect.render(&req, &caps);
+        let client = self.client().clone();
+        let source = self.key_source.clone();
+        let observer = self.observer.clone();
+        let timeouts = self.timeouts;
+        let url = dialect.url().to_string();
+        let host = host_of(&url);
+
+        Box::pin(async_stream::stream! {
+            let mut attempts_used: u32 = 0;
+            let mut auth_retry = AuthRetry::default();
+            let record = |attempt: u32, started: Instant, outcome: &'static str, status: Option<u16>, wait: Option<Duration>, request_id: Option<String>| {
+                observer.record(&AttemptEvent {
+                    host: host.clone(),
+                    attempt,
+                    elapsed: started.elapsed(),
+                    outcome,
+                    status,
+                    wait,
+                    request_id,
+                });
+            };
+            let response = loop {
+                let attempt = attempts_used + 1;
+                let key = match dialect.key_use() {
+                    KeyUse::Never => None,
+                    KeyUse::Optional => match source.get().await {
+                        Ok(k) => k,
+                        Err(e) => {
+                            yield Err(ProviderError::Auth(e.0));
+                            return;
+                        }
+                    },
+                    KeyUse::Required { missing } => match source.get().await {
+                        Ok(Some(k)) => Some(k),
+                        Ok(None) => {
+                            yield Err(ProviderError::Auth(missing.into()));
+                            return;
+                        }
+                        Err(e) => {
+                            yield Err(ProviderError::Auth(e.0));
+                            return;
+                        }
+                    },
+                };
+                let started = Instant::now();
+                let request = dialect.authorize(
+                    client
+                        .post(&url)
+                        .header("content-type", "application/json")
+                        .body(body.clone()),
+                    key.as_deref(),
+                );
+                let outcome = match tokio::time::timeout(timeouts.headers, send(request, attempt)).await {
+                    Ok(a) => a,
+                    Err(_) => classify_send(
+                        ProviderError::Transport(format!(
+                            "no response headers within {}s",
+                            timeouts.headers.as_secs()
+                        )),
+                        attempt,
+                        "response header timeout".into(),
+                    ),
+                };
+                match outcome {
+                    Attempt::Ok(resp) => {
+                        let request_id = request_id_of_response(&resp);
+                        record(attempt, started, "ok", Some(resp.status().as_u16()), None, request_id);
+                        break resp;
+                    }
+                    Attempt::Retry { reason, wait, status, request_id } => {
+                        record(attempt, started, "retry", status, Some(wait), request_id.clone());
+                        attempts_used = attempt;
+                        yield Ok(StreamEvent::Retrying {
+                            attempt,
+                            max: hotl_provider::retry::MAX_ATTEMPTS,
+                            reason,
+                            delay_ms: wait.as_millis() as u64,
+                            status,
+                            request_id,
+                        });
+                        tokio::time::sleep(wait).await;
+                    }
+                    Attempt::Fail(ProviderError::Auth(msg)) => {
+                        record(attempt, started, "auth failed", None, None, None);
+                        if dialect.key_use() == KeyUse::Never {
+                            yield Err(ProviderError::Auth(msg));
+                            return;
+                        }
+                        match refresh_once(&source, &mut auth_retry, msg).await {
+                            Ok(reason) => yield Ok(StreamEvent::Retrying {
+                                attempt,
+                                max: hotl_provider::retry::MAX_ATTEMPTS,
+                                reason,
+                                delay_ms: 0,
+                                status: None,
+                                request_id: None,
+                            }),
+                            Err(e) => {
+                                yield Err(e);
+                                return;
+                            }
+                        }
+                    }
+                    Attempt::Fail(e) => {
+                        let status = hotl_provider::retry::status_of(&e);
+                        let request_id = request_id_of_error(&e);
+                        match dialect.on_reject(&e, &req, &mut caps) {
+                            Some(reason) => {
+                                record(attempt, started, "probe", status, None, request_id.clone());
+                                body = dialect.render(&req, &caps);
+                                yield Ok(StreamEvent::Retrying {
+                                    attempt,
+                                    max: hotl_provider::retry::MAX_ATTEMPTS,
+                                    reason,
+                                    delay_ms: 0,
+                                    status,
+                                    request_id,
+                                });
+                            }
+                            None => {
+                                record(attempt, started, "failed", status, None, request_id);
+                                yield Err(dialect.decorate(e));
+                                return;
+                            }
+                        }
+                    }
+                }
+            };
+            let request_id = request_id_of_response(&response);
+            yield Ok(StreamEvent::Started {
+                request_id: request_id.clone(),
+            });
+            let inner = hotl_provider::drive_sse(
+                response.bytes_stream(),
+                dialect.assembler(request_id.as_deref()),
+                timeouts.stream_idle,
+            );
+            futures_util::pin_mut!(inner);
+            while let Some(ev) = inner.next().await {
+                yield ev;
+            }
+        })
+    }
+}
+
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(String::from))
+        .unwrap_or_default()
+}
+
+fn request_id_of_response(resp: &reqwest::Response) -> Option<String> {
+    hotl_provider::request_id_of(|h| {
+        resp.headers()
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+    })
+}
+
+fn request_id_of_error(err: &ProviderError) -> Option<String> {
+    match err {
+        ProviderError::Http { request_id, .. } => request_id.clone(),
+        _ => None,
+    }
+}
+
+async fn send(request: reqwest::RequestBuilder, attempt: u32) -> Attempt {
+    match request.send().await {
+        Ok(resp) => classify_response(resp, attempt).await,
+        Err(e) => {
+            let reason = e.to_string();
+            classify_send(ProviderError::Transport(reason.clone()), attempt, reason)
+        }
+    }
+}
+
+async fn refresh_once(
+    source: &Arc<dyn KeySource>,
+    auth_retry: &mut AuthRetry,
+    msg: String,
+) -> Result<String, ProviderError> {
+    match auth_retry.on_auth_error(source.refreshable()) {
+        AuthAction::RefreshAndRetry => match source.refresh().await {
+            Ok(()) => Ok("auth failed — re-running api_key_helper".into()),
+            Err(ke) => Err(ProviderError::Auth(format!(
+                "{msg} (key refresh also failed: {ke})"
+            ))),
+        },
+        AuthAction::Surface => Err(ProviderError::Auth(msg)),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ClientOptions {
@@ -364,5 +689,393 @@ mod tests {
             assert_eq!(got.len(), 1);
             assert!(check(&got[0]), "{record:?} recorded {:?}", got[0]);
         }
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    use futures_util::future::BoxFuture;
+    use hotl_provider::key::KeyError;
+    use hotl_types::StopReason;
+    use test_support::{tcp_double, Record};
+
+    const SSE_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-request-id: req-ok\r\nconnection: close\r\n\r\ndata: done\n\n";
+    const AUTH_401: &str =
+        "HTTP/1.1 401 Unauthorized\r\ncontent-length: 3\r\nconnection: close\r\n\r\nno!";
+    const RETRY_429: &str = "HTTP/1.1 429 Too Many Requests\r\nretry-after: 0\r\ncontent-length: 5\r\nconnection: close\r\n\r\nslow!";
+    const RETRY_500: &str =
+        "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
+    const PROBE_400: &str = "HTTP/1.1 400 Bad Request\r\nx-request-id: req-400\r\ncontent-length: 14\r\nconnection: close\r\n\r\nno probe field";
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    struct TestDialect {
+        url: String,
+        key_use: KeyUse,
+    }
+
+    #[derive(Default)]
+    struct Done(bool);
+
+    impl SseAssembler for Done {
+        fn handle(&mut self, data: &str) -> Result<Vec<StreamEvent>, ProviderError> {
+            self.0 |= data == "done";
+            Ok(vec![])
+        }
+        fn finish(self) -> Result<StreamEvent, ProviderError> {
+            if !self.0 {
+                return Err(ProviderError::Parse("no done".into()));
+            }
+            Ok(StreamEvent::Completed {
+                stop: StopReason::EndTurn,
+                usage: Default::default(),
+                blocks: vec![],
+            })
+        }
+    }
+
+    impl Dialect for TestDialect {
+        type Assembler = Done;
+        type Caps = bool;
+        fn url(&self) -> &str {
+            &self.url
+        }
+        fn key_use(&self) -> KeyUse {
+            self.key_use
+        }
+        fn key_hint(&self) -> &'static str {
+            "TEST_KEY"
+        }
+        fn authorize(
+            &self,
+            rb: reqwest::RequestBuilder,
+            key: Option<&str>,
+        ) -> reqwest::RequestBuilder {
+            match key {
+                Some(k) => rb.bearer_auth(k),
+                None => rb,
+            }
+        }
+        fn caps(&self, _req: &SamplingRequest) -> bool {
+            true
+        }
+        fn render(&self, _req: &SamplingRequest, caps: &bool) -> bytes::Bytes {
+            if *caps {
+                bytes::Bytes::from_static(b"{\"probe\":true}")
+            } else {
+                bytes::Bytes::from_static(b"{}")
+            }
+        }
+        fn on_reject(
+            &self,
+            err: &ProviderError,
+            _req: &SamplingRequest,
+            caps: &mut bool,
+        ) -> Option<String> {
+            let probe_case = matches!(err, ProviderError::Http { status: 400, message, .. } if message.contains("probe"));
+            if !*caps || !probe_case {
+                return None;
+            }
+            *caps = false;
+            Some("endpoint rejects the probe field".into())
+        }
+        fn assembler(&self, _request_id: Option<&str>) -> Done {
+            Done::default()
+        }
+    }
+
+    struct FlippingKey {
+        refreshed: Mutex<bool>,
+        gets: AtomicUsize,
+    }
+
+    impl FlippingKey {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                refreshed: Mutex::new(false),
+                gets: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl KeySource for FlippingKey {
+        fn get(&self) -> BoxFuture<'_, Result<Option<String>, KeyError>> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            let key = if *self.refreshed.lock().unwrap() {
+                "key-2"
+            } else {
+                "key-1"
+            };
+            Box::pin(async move { Ok(Some(key.to_string())) })
+        }
+        fn refresh(&self) -> BoxFuture<'_, Result<(), KeyError>> {
+            *self.refreshed.lock().unwrap() = true;
+            Box::pin(async { Ok(()) })
+        }
+        fn refreshable(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<AttemptEvent>>);
+
+    impl AttemptObserver for Recorder {
+        fn record(&self, event: &AttemptEvent) {
+            self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    fn request() -> SamplingRequest {
+        SamplingRequest {
+            model: "test-model".into(),
+            max_tokens: 16,
+            system: "".into(),
+            items: Arc::new(Vec::new()),
+            ephemeral_tail: Arc::new(Vec::new()),
+            tools: Arc::from(Vec::<hotl_provider::ToolDef>::new()),
+            thinking: false,
+            effort: None,
+            cache: hotl_provider::CachePolicy::Off,
+            turn_context: None,
+            cache_key: None,
+            output_format: None,
+        }
+    }
+
+    fn dialect(url: String, key_use: KeyUse) -> Arc<TestDialect> {
+        Arc::new(TestDialect { url, key_use })
+    }
+
+    async fn collect(
+        transport: &HttpTransport,
+        dialect: Arc<TestDialect>,
+    ) -> Vec<Result<StreamEvent, ProviderError>> {
+        tokio::time::timeout(
+            LIMIT,
+            transport.stream(dialect, request()).collect::<Vec<_>>(),
+        )
+        .await
+        .expect("the stream ends in time")
+    }
+
+    type Retry = (u32, String, u64, Option<u16>, Option<String>);
+
+    fn retries(events: &[Result<StreamEvent, ProviderError>]) -> Vec<Retry> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::Retrying {
+                    attempt,
+                    reason,
+                    delay_ms,
+                    status,
+                    request_id,
+                    ..
+                }) => Some((
+                    *attempt,
+                    reason.clone(),
+                    *delay_ms,
+                    *status,
+                    request_id.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn completed(events: &[Result<StreamEvent, ProviderError>]) -> bool {
+        matches!(events.last(), Some(Ok(StreamEvent::Completed { .. })))
+    }
+
+    #[tokio::test]
+    async fn the_auth_refresh_does_not_consume_a_retry_slot() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(
+            vec![AUTH_401, RETRY_429, SSE_OK],
+            Record::Header("authorization"),
+            seen.clone(),
+        )
+        .await;
+        let transport = HttpTransport::new(FlippingKey::new());
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["Bearer key-1", "Bearer key-2", "Bearer key-2"]
+        );
+        let found = retries(&events);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].1, "auth failed — re-running api_key_helper");
+        assert_eq!((found[0].2, found[0].3), (0, None));
+        assert_eq!((found[1].0, found[1].3), (1, Some(429)));
+    }
+
+    #[tokio::test]
+    async fn a_probe_resend_does_not_consume_a_retry_slot() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(
+            vec![PROBE_400, RETRY_429, SSE_OK],
+            Record::Body,
+            seen.clone(),
+        )
+        .await;
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        assert_eq!(*seen.lock().unwrap(), vec!["{\"probe\":true}", "{}", "{}"]);
+        let found = retries(&events);
+        assert_eq!(
+            found[0],
+            (
+                1,
+                "endpoint rejects the probe field".to_string(),
+                0,
+                Some(400),
+                Some("req-400".to_string())
+            )
+        );
+        assert_eq!((found[1].0, found[1].3), (1, Some(429)));
+        assert_eq!(found.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_header_timeout_is_reported_and_retried() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (silent, _) = listener.accept().await.unwrap();
+            let (mut answered, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let _ = answered.read(&mut buf).await;
+            answered.write_all(SSE_OK.as_bytes()).await.unwrap();
+            answered.shutdown().await.ok();
+            drop(silent);
+        });
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
+            .with_timeouts(
+                Duration::from_secs(1),
+                Duration::from_millis(200),
+                Duration::from_secs(5),
+            );
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        let found = retries(&events);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, 1);
+        assert_eq!(found[0].1, "response header timeout");
+    }
+
+    #[tokio::test]
+    async fn a_retry_event_reports_the_delay_it_sleeps() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![RETRY_500, SSE_OK], Record::Body, seen).await;
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let mut stream = transport.stream(dialect(base, KeyUse::Optional), request());
+        let mut announced: Option<(Instant, u64)> = None;
+        let mut gap = None;
+        tokio::time::timeout(LIMIT, async {
+            while let Some(ev) = stream.next().await {
+                match (&ev, announced) {
+                    (
+                        Ok(StreamEvent::Retrying {
+                            delay_ms, status, ..
+                        }),
+                        None,
+                    ) => {
+                        assert_eq!(*status, Some(500));
+                        announced = Some((Instant::now(), *delay_ms));
+                    }
+                    (_, Some((at, delay_ms))) if gap.is_none() => {
+                        gap = Some((at.elapsed(), delay_ms));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the stream ends in time");
+        let (gap, delay_ms) = gap.expect("an event followed the retry");
+        assert!((500..=1000).contains(&delay_ms), "{delay_ms}");
+        assert!(
+            gap >= Duration::from_millis(delay_ms),
+            "slept {gap:?}, announced {delay_ms} ms"
+        );
+    }
+
+    #[test]
+    fn arm_outside_a_runtime_is_a_noop() {
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let guard = transport.arm("http://127.0.0.1:9/v1");
+        assert_eq!(transport.armed.load(Ordering::Acquire), 0);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn the_observer_sees_each_attempt_and_no_url_path() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![RETRY_429, SSE_OK], Record::Body, seen).await;
+        let url = format!(
+            "{}/hidden/path?key=abc",
+            base.replace("http://", "http://user:secret@")
+        );
+        let recorder = Arc::new(Recorder::default());
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
+            .with_observer(recorder.clone());
+        let events = collect(&transport, dialect(url, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        let recorded = recorder.0.lock().unwrap().clone();
+        let summary: Vec<_> = recorded
+            .iter()
+            .map(|e| (e.host.as_str(), e.attempt, e.outcome, e.status))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("127.0.0.1", 1, "retry", Some(429)),
+                ("127.0.0.1", 2, "ok", Some(200))
+            ]
+        );
+        assert_eq!(recorded[1].request_id.as_deref(), Some("req-ok"));
+        let text = format!("{recorded:?}");
+        for hidden in ["hidden", "path", "abc", "secret", "user", "/v1"] {
+            assert!(!text.contains(hidden), "{hidden} leaked: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dialect_that_never_uses_a_key_never_asks_the_key_source() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![SSE_OK], Record::Header("authorization"), seen.clone()).await;
+        let source = FlippingKey::new();
+        let transport = HttpTransport::new(source.clone());
+        let events = collect(&transport, dialect(base, KeyUse::Never)).await;
+        assert!(completed(&events), "{events:?}");
+        assert_eq!(source.gets.load(Ordering::SeqCst), 0);
+        assert_eq!(*seen.lock().unwrap(), vec![String::new()]);
+    }
+
+    #[tokio::test]
+    async fn a_required_key_that_is_missing_names_the_dialects_sentence() {
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let events = collect(
+            &transport,
+            dialect(
+                "http://127.0.0.1:9/v1".into(),
+                KeyUse::Required {
+                    missing: "no test key: set TEST_KEY",
+                },
+            ),
+        )
+        .await;
+        assert!(
+            matches!(&events[..], [Err(ProviderError::Auth(m))] if m == "no test key: set TEST_KEY"),
+            "{events:?}"
+        );
     }
 }

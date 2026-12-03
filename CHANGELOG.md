@@ -824,6 +824,14 @@ semver promise of their own.
   trait is gone from `hotl-provider`; call `Provider::arm` instead, which every
   provider already had. A library user who named `Warmable` must change that
   line.
+- `hotl-provider-http` now also holds the one attempt loop all three provider
+  crates use: a provider describes its wire with the new `Dialect` trait and
+  hands it to `HttpTransport::stream`, which fetches the key, waits for the
+  response, retries, refreshes the key once, re-sends a request a server
+  rejected for an optional field, and reads the reply. `AttemptObserver` lets
+  a caller hear about each attempt; it is given the host name only, never the
+  path, query, key or body. `HttpTransport::arm` does nothing when no async
+  runtime is running, where before the warm-up stopped the program.
 
 ## [0.36.0] - 2026-12-02
 
