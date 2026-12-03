@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- When a call to a remote MCP server times out or is cancelled, hotl now
+  closes that call's connection, and closing the server's connection
+  closes all of them. Before this each call's connection stayed open until
+  the server ended it, however long that took. A notice hotl sends to the
+  server gets 30 seconds.
 - When a remote MCP server ends its reply without answering the call, the
   call now fails at once with
   `` `<name>` closed the reply stream before answering ``. Before this the

@@ -178,7 +178,7 @@ impl Client {
             .await
     }
 
-    async fn request_with_timeout(
+    pub(crate) async fn request_with_timeout(
         &self,
         method: &str,
         params: Value,

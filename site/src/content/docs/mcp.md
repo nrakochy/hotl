@@ -66,7 +66,9 @@ A `401`, a `403`, a redirect, or a `404` for a session the server no longer
 knows closes the connection. If a reply ends without an answer to the
 call, the call fails at once with
 `` `<name>` closed the reply stream before answering ``; hotl does not
-reopen a stream the server closed.
+reopen a stream the server closed. When a call times out or you press Esc,
+hotl tells the server and closes that call's connection; a notice gets 30
+seconds to be delivered.
 
 **The token is a name, not a value.** `bearer_token_env` names an
 environment variable; hotl reads it when it connects and sends it as

@@ -9,17 +9,21 @@
 //! cancel; no redirects, ever; the server's `instructions` never reach the
 //! client; the token lives in this task and in no message, error or log.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
 
 use crate::client::{Client, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use crate::config::{ServerConfig, Transport};
 
 const CONNECT_TIMEOUT_SECS: u64 = 30;
 const DELETE_TIMEOUT_SECS: u64 = 5;
+const NOTICE_LIMIT: Duration = Duration::from_secs(30);
 /// How much of a failing reply's body an error may quote.
 const BODY_EXCERPT_BYTES: usize = 256;
 const ERROR_BODY_MAX: usize = 4 * 1024;
@@ -96,6 +100,24 @@ struct Adapter {
     protocol_version: Mutex<String>,
     write: tokio::sync::Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
     client: Weak<Client>,
+    open_calls: Mutex<HashMap<u64, CancellationToken>>,
+    closing: CancellationToken,
+    live_posts: Arc<AtomicUsize>,
+}
+
+struct LivePost(Arc<AtomicUsize>);
+
+impl LivePost {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for LivePost {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Adapter {
@@ -131,6 +153,43 @@ impl Adapter {
             "error": {"code": -32000, "message": scrub(&msg, self.token.as_ref())},
         });
         self.write_line(&line.to_string()).await;
+    }
+
+    fn start_post(self: &Arc<Self>, line: String) {
+        let message = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str);
+        if method == Some("notifications/cancelled") {
+            let cancelled = message.pointer("/params/requestId").and_then(Value::as_u64);
+            if let Some(stop) = cancelled.and_then(|id| Self::lock(&self.open_calls).remove(&id)) {
+                stop.cancel();
+            }
+        }
+        let is_request = method.is_some() && message.get("id").is_some();
+        let call_id = method.and(message.get("id")).and_then(Value::as_u64);
+        let stop = self.closing.child_token();
+        if let Some(id) = call_id {
+            Self::lock(&self.open_calls).insert(id, stop.clone());
+        }
+        let live = LivePost::new(&self.live_posts);
+        let adapter = Arc::clone(self);
+        tokio::spawn(async move {
+            let _live = live;
+            let post = Arc::clone(&adapter).post(line);
+            if is_request {
+                tokio::select! {
+                    _ = stop.cancelled() => {}
+                    _ = post => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = stop.cancelled() => {}
+                    _ = tokio::time::timeout(NOTICE_LIMIT, post) => {}
+                }
+            }
+            if let Some(id) = call_id {
+                Self::lock(&adapter.open_calls).remove(&id);
+            }
+        });
     }
 
     /// One outgoing JSON-RPC line → one POST → zero or more lines back.
@@ -280,6 +339,9 @@ impl Adapter {
         let mut buf: Vec<u8> = Vec::new();
         let mut answered = false;
         while let Some(chunk) = stream.next().await {
+            if self.client.upgrade().is_none() {
+                return Reply::Closed;
+            }
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
@@ -414,6 +476,13 @@ pub(crate) fn split_sse(buf: &[u8]) -> (Vec<String>, usize) {
 /// [`Client`] on the other end. Nothing is sent until the caller's
 /// `initialize()`.
 pub fn connect_http(cfg: &ServerConfig, token: Option<Secret>) -> Result<Arc<Client>, String> {
+    connect_counted(cfg, token).map(|(client, _)| client)
+}
+
+fn connect_counted(
+    cfg: &ServerConfig,
+    token: Option<Secret>,
+) -> Result<(Arc<Client>, Arc<AtomicUsize>), String> {
     let Transport::Http {
         url,
         headers,
@@ -443,9 +512,13 @@ pub fn connect_http(cfg: &ServerConfig, token: Option<Secret>) -> Result<Arc<Cli
         protocol_version: Mutex::new(PROTOCOL_VERSION.to_string()),
         write: tokio::sync::Mutex::new(adapter_write),
         client: Arc::downgrade(&client),
+        open_calls: Mutex::new(HashMap::new()),
+        closing: CancellationToken::new(),
+        live_posts: Arc::new(AtomicUsize::new(0)),
     });
+    let live_posts = Arc::clone(&adapter.live_posts);
     tokio::spawn(outgoing_loop(adapter, adapter_read));
-    Ok(client)
+    Ok((client, live_posts))
 }
 
 /// Read the client's lines and POST each one on its own task. Ends when the
@@ -468,8 +541,9 @@ async fn outgoing_loop(adapter: Arc<Adapter>, read: tokio::io::ReadHalf<tokio::i
         if line.is_empty() {
             continue;
         }
-        tokio::spawn(Arc::clone(&adapter).post(line));
+        adapter.start_post(line);
     }
+    adapter.closing.cancel();
     // Best effort, bounded: the server may free the session.
     let sid = Adapter::lock(&adapter.session_id).clone();
     if let Some(sid) = sid {
@@ -488,7 +562,6 @@ async fn outgoing_loop(adapter: Arc<Adapter>, read: tokio::io::ReadHalf<tokio::i
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
@@ -523,6 +596,7 @@ mod tests {
     enum Tail {
         Done,
         Endless(Vec<u8>),
+        Hold,
     }
 
     struct Resp {
@@ -552,6 +626,10 @@ mod tests {
         fn sse(events: &[Value]) -> Self {
             let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
             Self::plain(200, &body).with_header("Content-Type", "text/event-stream")
+        }
+        fn held_open(mut self) -> Self {
+            self.tail = Tail::Hold;
+            self
         }
         fn endless(mut self, chunk: &[u8]) -> Self {
             self.tail = Tail::Endless(chunk.to_vec());
@@ -666,7 +744,9 @@ mod tests {
                         match &resp.tail {
                             Tail::Done => out
                                 .push_str(&format!("Content-Length: {}\r\n\r\n", resp.body.len())),
-                            Tail::Endless(_) => out.push_str("Connection: close\r\n\r\n"),
+                            Tail::Endless(_) | Tail::Hold => {
+                                out.push_str("Connection: close\r\n\r\n")
+                            }
                         }
                         out.push_str(&resp.body);
                         if s.write_all(out.as_bytes()).await.is_err() {
@@ -676,6 +756,16 @@ mod tests {
                             Tail::Done => {}
                             Tail::Endless(chunk) => {
                                 while s.write_all(&chunk).await.is_ok() {}
+                                hung_up.fetch_add(1, Ordering::SeqCst);
+                                return;
+                            }
+                            Tail::Hold => {
+                                let mut tmp = [0u8; 64];
+                                while let Ok(n) = s.read(&mut tmp).await {
+                                    if n == 0 {
+                                        break;
+                                    }
+                                }
                                 hung_up.fetch_add(1, Ordering::SeqCst);
                                 return;
                             }
@@ -1192,6 +1282,89 @@ mod tests {
             "{err}"
         );
         assert!(!client.is_dead());
+    }
+
+    fn silent_stream_handler() -> Handler {
+        Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18"))
+                    .with_header("Mcp-Session-Id", "s"),
+                Some("tools/list") | Some("tools/call") => Resp::plain(200, ": open\n\n")
+                    .with_header("Content-Type", "text/event-stream")
+                    .held_open(),
+                _ => Resp::accepted(),
+            }
+        })
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("waited 5 s for {what}");
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_call_ends_its_post() {
+        let f = fake(silent_stream_handler()).await;
+        let (client, live_posts) = connect_counted(&cfg(&f.url), None).unwrap();
+        client.initialize().await.unwrap();
+        let err = client
+            .request_with_timeout("tools/list", json!({}), Duration::from_millis(300), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        wait_for("the server to see the POST end", || {
+            f.hung_up.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        wait_for("every POST task to end", || {
+            live_posts.load(Ordering::SeqCst) == 0
+        })
+        .await;
+        assert!(!client.is_dead());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_client_ends_every_open_stream() {
+        let f = fake(silent_stream_handler()).await;
+        let (client, live_posts) = connect_counted(&cfg(&f.url), None).unwrap();
+        client.initialize().await.unwrap();
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let c = Arc::clone(&client);
+                tokio::spawn(async move { c.call_tool("echo", json!({})).await })
+            })
+            .collect();
+        wait_for("both calls to reach the server", || {
+            f.rpc_methods()
+                .iter()
+                .filter(|m| *m == "tools/call")
+                .count()
+                == 2
+        })
+        .await;
+        assert_eq!(live_posts.load(Ordering::SeqCst), 2);
+        for call in &calls {
+            call.abort();
+        }
+        for call in calls {
+            let _ = call.await;
+        }
+        drop(client);
+        wait_for("the server to see both streams end", || {
+            f.hung_up.load(Ordering::SeqCst) == 2
+        })
+        .await;
+        wait_for("every POST task to end", || {
+            live_posts.load(Ordering::SeqCst) == 0
+        })
+        .await;
     }
 
     #[test]
