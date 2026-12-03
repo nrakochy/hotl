@@ -36,16 +36,18 @@ permissions:
   checks: read # the gate below reads this commit's check runs
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
-    environment: crates-io
     # Above HOTL_CI_WAIT_TIMEOUT's 30-minute default, so the script's own
     # message is the one the operator reads.
     timeout-minutes: 45
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Resolve the tag and its commit
         id: target
@@ -56,9 +58,8 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
 
       - name: Verify tag is semver and matches the manifest version
         env:
@@ -98,6 +99,20 @@ jobs:
 
       # No test step: the gate above already requires this commit's ci.yml run
       # to be green, and publishing compiles each crate as it uploads.
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: crates-io
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
 
       # `cargo publish --workspace` orders the crates and waits for each to
       # reach the index; the script excludes crates already published at this
