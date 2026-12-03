@@ -167,13 +167,19 @@ async fn notice_while_a_tool_runs(
         ScriptedProvider::text_reply("two"),
     ]);
     let mut s = session(Arc::clone(&provider), config);
-    s.handle.prompt_answering(1, "p1".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(1, "p1".into(), Vec::new())
+        .await
+        .expect("the session is running");
     let reply = loop {
         if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
             break reply;
         }
     };
-    s.handle.prompt_answering(2, "p2".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(2, "p2".into(), Vec::new())
+        .await
+        .expect("the session is running");
     s.handle
         .commands()
         .upgrade()
@@ -265,13 +271,19 @@ async fn a_real_background_job_ending_under_a_foreground_tool_keeps_the_queued_p
         ScriptedProvider::text_reply("two"),
     ]);
     let mut s = session(Arc::clone(&provider), EngineConfig::default());
-    s.handle.prompt_answering(1, "p1".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(1, "p1".into(), Vec::new())
+        .await
+        .expect("the session is running");
     let mut asks = 0;
     while asks < 2 {
         if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
             asks += 1;
             if asks == 2 {
-                s.handle.prompt_answering(2, "p2".into(), Vec::new()).await;
+                s.handle
+                    .prompt_answering(2, "p2".into(), Vec::new())
+                    .await
+                    .expect("the session is running");
             }
             let _ = reply.send(AskReply::Allow);
         }

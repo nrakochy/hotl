@@ -67,7 +67,10 @@ async fn parked_at_an_ask(scripts: usize) -> (Session, oneshot::Sender<AskReply>
     )];
     all.extend((0..scripts).map(|i| ScriptedProvider::text_reply(&format!("reply {i}"))));
     let mut s = session(Arc::new(ScriptedProvider::new(all)));
-    s.handle.prompt_answering(1, "p1".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(1, "p1".into(), Vec::new())
+        .await
+        .expect("the session is running");
     let reply = loop {
         if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
             break reply;
@@ -114,11 +117,17 @@ fn finished() -> SessionCmd {
 #[tokio::test]
 async fn two_quick_cancels_hold_the_queue_until_the_second_one_lands() {
     let (mut s, _ask) = parked_at_an_ask(4).await;
-    s.handle.prompt_answering(2, "p2".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(2, "p2".into(), Vec::new())
+        .await
+        .expect("the session is running");
     queued(&mut s).await;
     let cmd = s.handle.commands().upgrade().expect("actor alive");
     let first = s.handle.drop_queued();
-    s.handle.prompt_answering(3, "p3".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(3, "p3".into(), Vec::new())
+        .await
+        .expect("the session is running");
     cmd.send(finished()).await.expect("send");
     let second = s.handle.drop_queued();
     assert_eq!(first.await.expect("first reply"), vec![2]);
@@ -133,14 +142,20 @@ async fn two_quick_cancels_hold_the_queue_until_the_second_one_lands() {
 #[tokio::test]
 async fn a_drop_on_a_full_channel_never_takes_a_prompt_sent_after_it() {
     let (mut s, ask) = parked_at_an_ask(4).await;
-    s.handle.prompt_answering(2, "p2".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(2, "p2".into(), Vec::new())
+        .await
+        .expect("the session is running");
     queued(&mut s).await;
     let cmd = s.handle.commands().upgrade().expect("actor alive");
     let (go, ready) = oneshot::channel::<()>();
     let later = Arc::clone(&s.handle);
     let sender = tokio::spawn(async move {
         let _ = ready.await;
-        later.prompt_answering(3, "p3".into(), Vec::new()).await;
+        later
+            .prompt_answering(3, "p3".into(), Vec::new())
+            .await
+            .expect("the session is running");
     });
     tokio::task::yield_now().await;
     while cmd.try_send(SessionCmd::Continue).is_ok() {}
@@ -162,12 +177,14 @@ async fn a_tagged_prompt_past_the_cap_never_folds_into_an_untagged_entry() {
     for tag in 2..QUEUE_MAX + 1 {
         s.handle
             .prompt_answering(tag, format!("p{tag}"), Vec::new())
-            .await;
+            .await
+            .expect("the session is running");
     }
     s.handle.prompt("engine work".into()).await;
     s.handle
         .prompt_answering(1000, "late".into(), Vec::new())
-        .await;
+        .await
+        .expect("the session is running");
     let dropped = s.handle.drop_queued().await.expect("reply");
     let mut expected: Vec<u64> = (2..QUEUE_MAX + 1).collect();
     expected.push(1000);
@@ -187,7 +204,8 @@ async fn an_untagged_prompt_past_the_cap_never_folds_into_a_tagged_entry() {
     for tag in 2..QUEUE_MAX + 2 {
         s.handle
             .prompt_answering(tag, format!("p{tag}"), Vec::new())
-            .await;
+            .await
+            .expect("the session is running");
     }
     s.handle.prompt("engine work".into()).await;
     let dropped = s.handle.drop_queued().await.expect("reply");
@@ -207,12 +225,14 @@ async fn a_prompt_past_the_cap_never_jumps_ahead_of_a_newer_entry_of_the_other_k
     for tag in 2..QUEUE_MAX + 2 {
         s.handle
             .prompt_answering(tag, format!("p{tag}"), Vec::new())
-            .await;
+            .await
+            .expect("the session is running");
     }
     s.handle.prompt("engine work".into()).await;
     s.handle
         .prompt_answering(1000, "late".into(), Vec::new())
-        .await;
+        .await
+        .expect("the session is running");
     let _ = ask.send(AskReply::Allow);
     let mut started = Vec::new();
     while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), s.events.recv()).await {
@@ -239,7 +259,8 @@ async fn prompts_of_alternating_kinds_stop_growing_the_queue_at_the_hard_cap() {
         if i % 2 == 0 {
             s.handle
                 .prompt_answering(10 + i, format!("p{i}"), Vec::new())
-                .await;
+                .await
+                .expect("the session is running");
             expected.push(vec![10 + i]);
         } else {
             s.handle.prompt(format!("p{i}")).await;
@@ -249,7 +270,8 @@ async fn prompts_of_alternating_kinds_stop_growing_the_queue_at_the_hard_cap() {
     let refused = s
         .handle
         .prompt_answering_or_refused(9999, "one too many".into(), Vec::new())
-        .await;
+        .await
+        .expect("the session is running");
     s.handle.prompt("joins the last entry".into()).await;
     let reason = tokio::time::timeout(Duration::from_secs(30), refused)
         .await

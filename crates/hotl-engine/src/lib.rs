@@ -1633,6 +1633,17 @@ impl CancelEpochs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionGone;
+
+impl std::fmt::Display for SessionGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the session is gone")
+    }
+}
+
+impl std::error::Error for SessionGone {}
+
 pub struct SessionHandle {
     meter: Meter,
     cancels: Arc<CancelEpochs>,
@@ -1691,9 +1702,8 @@ impl SessionHandle {
         tag: u64,
         text: String,
         images: Vec<hotl_types::UserImage>,
-    ) {
-        let _ = self
-            .cmd
+    ) -> Result<(), SessionGone> {
+        self.cmd
             .send(SessionCmd::Prompt {
                 text,
                 images,
@@ -1701,7 +1711,8 @@ impl SessionHandle {
                 epoch: self.cancels.requested(),
                 refused: None,
             })
-            .await;
+            .await
+            .map_err(|_| SessionGone)
     }
 
     pub async fn prompt_answering_or_refused(
@@ -1709,10 +1720,9 @@ impl SessionHandle {
         tag: u64,
         text: String,
         images: Vec<hotl_types::UserImage>,
-    ) -> oneshot::Receiver<String> {
+    ) -> Result<oneshot::Receiver<String>, SessionGone> {
         let (refused, rx) = oneshot::channel();
-        let _ = self
-            .cmd
+        self.cmd
             .send(SessionCmd::Prompt {
                 text,
                 images,
@@ -1720,8 +1730,9 @@ impl SessionHandle {
                 epoch: self.cancels.requested(),
                 refused: Some(refused),
             })
-            .await;
-        rx
+            .await
+            .map_err(|_| SessionGone)?;
+        Ok(rx)
     }
 
     pub async fn prompt_structured_answering_or_refused(

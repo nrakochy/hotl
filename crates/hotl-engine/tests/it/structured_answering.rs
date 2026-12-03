@@ -64,7 +64,10 @@ async fn parked_at_an_ask(scripts: usize) -> (Session, oneshot::Sender<AskReply>
     )];
     all.extend((0..scripts).map(|i| ScriptedProvider::text_reply(&format!("reply {i}"))));
     let mut s = session(Arc::new(ScriptedProvider::new(all)));
-    s.handle.prompt_answering(1, "p1".into(), Vec::new()).await;
+    s.handle
+        .prompt_answering(1, "p1".into(), Vec::new())
+        .await
+        .expect("the session is running");
     let reply = loop {
         if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
             break reply;

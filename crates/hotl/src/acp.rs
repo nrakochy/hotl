@@ -1696,11 +1696,25 @@ async fn handle_request(
                 }
                 tag
             };
-            let refused = state
+            match state
                 .handle
                 .prompt_answering_or_refused(tag, text, images)
-                .await;
-            tokio::spawn(answer_refused(writer, state.book.clone(), tag, refused));
+                .await
+            {
+                Ok(refused) => {
+                    tokio::spawn(answer_refused(writer, state.book.clone(), tag, refused));
+                }
+                Err(_) => {
+                    let id = {
+                        let mut book = lock_prompts(&state.book);
+                        book.schemas.remove(&tag);
+                        book.ids.remove(&tag)
+                    };
+                    if let Some(id) = id {
+                        reply_err(writer, id, codes::INTERNAL, SESSION_GONE).await;
+                    }
+                }
+            }
         }
         "_hotl/session/rename" => {
             let Some(state) = session.as_ref() else {
@@ -3626,7 +3640,43 @@ async fn drain_events(
             signal.changed.notify_one();
         }
     }
+    let orphans: Vec<Value> = {
+        let mut book = lock_prompts(&pending_prompt);
+        let mut ids: Vec<(u64, Value)> = std::mem::take(&mut book.ids).into_iter().collect();
+        ids.sort_by_key(|(tag, _)| *tag);
+        book.current.clear();
+        book.cancelled.clear();
+        book.schemas.clear();
+        ids.into_iter().map(|(_, id)| id).collect()
+    };
+    let replies = writer.linked();
+    for id in orphans {
+        reply_err(&replies, id, codes::INTERNAL, SESSION_GONE).await;
+    }
+    for (_, slot) in pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+    {
+        let _ = slot.reply.send(AskReply::Deny { message: None });
+    }
+    for (_, slot) in pending_questions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+    {
+        let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
+    }
+    for (_, slot) in pending_egress
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+    {
+        let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+    }
 }
+
+const SESSION_GONE: &str = "session/prompt: the session is gone";
 
 async fn reply_turn_end(
     writer: &Writer,
@@ -4194,6 +4244,103 @@ mod drain_tests {
         }
     }
 
+    #[tokio::test]
+    async fn prompts_in_flight_when_the_session_ends_are_all_answered() {
+        let book = PendingPrompt::default();
+        {
+            let mut b = lock_prompts(&book);
+            b.ids.insert(1, json!(7));
+            b.ids.insert(2, json!("eight"));
+            b.ids.insert(3, json!(9));
+            b.cancelled.insert(3);
+        }
+        let pending = Pending::default();
+        let questions = PendingQuestions::default();
+        let egress = PendingEgress::default();
+        let (ask_tx, ask_rx) = oneshot::channel();
+        pending.lock().unwrap().insert(
+            11,
+            AskSlot {
+                reply: ask_tx,
+                offered: Vec::new(),
+                ext: false,
+                sent: Sent::to(ask_request("ls"), ShownTo::new(0)),
+            },
+        );
+        let (question_tx, question_rx) = oneshot::channel();
+        questions.lock().unwrap().insert(
+            12,
+            QuestionSlot {
+                reply: question_tx,
+                form: None,
+                sent: Sent::to(question_request(&["a"]), ShownTo::new(0)),
+            },
+        );
+        let (egress_tx, egress_rx) = oneshot::channel();
+        egress.lock().unwrap().insert(
+            13,
+            EgressSlot {
+                reply: egress_tx,
+                sent: Sent::to(
+                    Request::Egress {
+                        session_id: "acp-test".into(),
+                        host: "example.com".into(),
+                    },
+                    ShownTo::new(0),
+                ),
+            },
+        );
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(EngineEvent::TurnStarted { tags: vec![1] })
+            .await
+            .unwrap();
+        drop(tx);
+        let (write, mut read) = tokio::io::duplex(1 << 20);
+        let writer = Writer::new(write);
+        drain_events(
+            rx,
+            writer.clone(),
+            pending.clone(),
+            questions.clone(),
+            egress.clone(),
+            book.clone(),
+            "acp-test".into(),
+            0,
+            "test-model".into(),
+            test_config(),
+            EngineLink {
+                meter: hotl_engine::Meter::default(),
+                engine: std::sync::Weak::new(),
+            },
+            Arc::new(std::sync::Mutex::new(ClientCaps::default())),
+            crate::acp_map::ToolCalls::default(),
+            None,
+        )
+        .await;
+        drop(writer);
+        let mut buf = String::new();
+        read.read_to_string(&mut buf).await.unwrap();
+        let answers: Vec<Value> = buf
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let gone = |id: Value| json!({"jsonrpc": "2.0", "id": id, "error": {"code": codes::INTERNAL, "message": SESSION_GONE}});
+        assert_eq!(
+            answers,
+            vec![gone(json!(7)), gone(json!("eight")), gone(json!(9))]
+        );
+        assert!(lock_prompts(&book).ids.is_empty());
+        assert_eq!(ask_rx.await.unwrap(), AskReply::Deny { message: None });
+        assert_eq!(
+            question_rx.await.unwrap(),
+            hotl_types::QuestionAnswer::NoHuman
+        );
+        assert_eq!(
+            egress_rx.await.unwrap(),
+            hotl_tools::net::EgressDecision::NoAnswer
+        );
+    }
+
     fn turn_done() -> EngineEvent {
         EngineEvent::TurnDone {
             outcome: Outcome::Done { text: "ok".into() },
@@ -4251,12 +4398,13 @@ mod drain_tests {
         .unwrap();
         drop(tx);
         let lines = drain_with_queue(rx, book.clone()).await;
-        assert!(lines.iter().all(|l| !l.contains("\"id\":7")), "{lines:?}");
+        let answers: Vec<&String> = lines.iter().filter(|l| l.contains("\"id\":7")).collect();
+        assert_eq!(answers.len(), 1, "{lines:?}");
+        assert!(answers[0].contains(SESSION_GONE), "{lines:?}");
         assert!(
             lines.iter().any(|l| l.contains("usage_update")),
             "{lines:?}"
         );
-        assert_eq!(lock_prompts(&book).ids.len(), 1);
     }
 
     #[tokio::test]
@@ -5292,7 +5440,11 @@ mod stall_tests {
     }
 
     fn factory() -> SessionFactory {
-        Box::new(|spec| {
+        factory_ending(false)
+    }
+
+    fn factory_ending(gone: bool) -> SessionFactory {
+        Box::new(move |spec| {
             let name = match spec {
                 SessionSpec::New { name, .. }
                 | SessionSpec::Load { name, .. }
@@ -5308,27 +5460,30 @@ mod stall_tests {
                 worktree: None,
                 lease: None,
                 color: None,
-                handle: hotl_engine::spawn_session(hotl_engine::SessionDeps {
-                    concurrency: Default::default(),
-                    provider: Arc::new(ScriptedProvider::new(vec![long_stream()])),
-                    registry: Arc::new(hotl_tools::Registry::builtin()),
-                    rules: Arc::new(hotl_tools::rules::Rules::default()),
-                    sandbox_enforced: false,
-                    clock: Arc::new(hotl_platform::SystemClock),
-                    log,
-                    system: "sys".into(),
-                    cwd: std::env::temp_dir(),
-                    hooks: None,
-                    initial_items: Vec::new(),
-                    initial_todos: Vec::new(),
-                    initial_decisions: Vec::new(),
-                    plan_files: None,
-                    initial_goal: None,
-                    config: hotl_engine::EngineConfig {
-                        max_turns: 6,
-                        ..Default::default()
+                handle: spawn(
+                    gone,
+                    hotl_engine::SessionDeps {
+                        concurrency: Default::default(),
+                        provider: Arc::new(ScriptedProvider::new(vec![long_stream()])),
+                        registry: Arc::new(hotl_tools::Registry::builtin()),
+                        rules: Arc::new(hotl_tools::rules::Rules::default()),
+                        sandbox_enforced: false,
+                        clock: Arc::new(hotl_platform::SystemClock),
+                        log,
+                        system: "sys".into(),
+                        cwd: std::env::temp_dir(),
+                        hooks: None,
+                        initial_items: Vec::new(),
+                        initial_todos: Vec::new(),
+                        initial_decisions: Vec::new(),
+                        plan_files: None,
+                        initial_goal: None,
+                        config: hotl_engine::EngineConfig {
+                            max_turns: 6,
+                            ..Default::default()
+                        },
                     },
-                }),
+                ),
                 name,
                 mode: "ask".to_string(),
                 plan: false,
@@ -5345,6 +5500,62 @@ mod stall_tests {
                 model: None,
             })
         })
+    }
+
+    fn spawn(gone: bool, deps: hotl_engine::SessionDeps) -> SessionHandle {
+        if !gone {
+            return hotl_engine::spawn_session(deps);
+        }
+        let (cmd, unread) = hotl_engine::session_channel();
+        drop(unread);
+        let (ended, commands) = hotl_engine::session_channel();
+        drop(ended);
+        hotl_engine::spawn_session_with(deps, cmd, commands)
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_after_the_session_ended_gets_an_error() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sread, swrite) = tokio::io::split(server);
+        tokio::spawn(serve(
+            sread,
+            swrite,
+            factory_ending(true),
+            info(),
+            None,
+            None,
+        ));
+        let (cread, mut cwrite) = tokio::io::split(client);
+        let mut lines = BufReader::new(cread).lines();
+        let mut answer = async |id: u64| -> Value {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let line = lines.next_line().await.expect("read").expect("a line");
+                    let msg: Value = serde_json::from_str(&line).expect("json");
+                    if msg["id"] == id {
+                        return msg;
+                    }
+                }
+            })
+            .await
+            .expect("answered in time")
+        };
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd": std::env::temp_dir(), "mcpServers": []}}),
+        )
+        .await;
+        assert!(answer(1).await.get("result").is_some());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"go"}]}}),
+        )
+        .await;
+        assert_eq!(
+            answer(2).await,
+            json!({"jsonrpc": "2.0", "id": 2, "error": {"code": codes::INTERNAL, "message": SESSION_GONE}})
+        );
     }
 
     async fn send_line(w: &mut (impl AsyncWrite + Unpin), v: Value) {
