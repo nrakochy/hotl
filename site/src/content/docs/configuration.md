@@ -912,7 +912,7 @@ repo_dir = "docs/exec-plans/active"
 
 ### Retention (`[retention]`)
 
-Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
+Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup, at most once a day. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
 
 ### Debug log (`[debug]`)
 

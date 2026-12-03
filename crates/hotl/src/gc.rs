@@ -297,8 +297,87 @@ pub fn auto_gc(policy: RetentionPolicy) {
     if policy.is_noop() {
         return;
     }
-    let _ = gc(&data_dir(), &policy, false);
-    let _ = sweep_dead_sockets(false);
+    let data = data_dir();
+    sweep_once_a_day(&data, now_ms(), || {
+        let _ = gc(&data, &policy, false);
+        let _ = sweep_dead_sockets(false);
+    });
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Housekeeping {
+    pub(crate) secrets_checked_at_ms: Option<u64>,
+    pub(crate) secret_names: Vec<String>,
+    pub(crate) retention_swept_at_ms: Option<u64>,
+}
+
+static HOUSEKEEPING_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn a_day_has_passed(last_ms: Option<u64>, now_ms: u64) -> bool {
+    last_ms.is_none_or(|last| now_ms < last || now_ms - last >= DAY_MS)
+}
+
+fn housekeeping_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("housekeeping.json")
+}
+
+pub(crate) fn read_housekeeping(data_dir: &std::path::Path) -> Housekeeping {
+    std::fs::read(housekeeping_path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn update_housekeeping(data_dir: &std::path::Path, change: impl FnOnce(&mut Housekeeping)) {
+    use hotl_platform::PrivateFs as _;
+    use std::io::Write as _;
+    let _held = HOUSEKEEPING_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut stamp = read_housekeeping(data_dir);
+    change(&mut stamp);
+    let Ok(body) = serde_json::to_vec_pretty(&stamp) else {
+        return;
+    };
+    let path = housekeeping_path(data_dir);
+    let tmp = data_dir.join(format!(".housekeeping.json.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let written = hotl_platform::PRIVATE_FS
+        .create_dir_all(data_dir)
+        .and_then(|()| {
+            hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)
+        })
+        .and_then(|mut f| f.write_all(&body))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+pub(crate) fn record_secret_check(data_dir: &std::path::Path, at_ms: u64, names: Vec<String>) {
+    update_housekeeping(data_dir, |stamp| {
+        stamp.secrets_checked_at_ms = Some(at_ms);
+        stamp.secret_names = names;
+    });
+}
+
+fn sweep_once_a_day(data_dir: &std::path::Path, now_ms: u64, sweep: impl FnOnce()) -> bool {
+    if !a_day_has_passed(read_housekeeping(data_dir).retention_swept_at_ms, now_ms) {
+        return false;
+    }
+    sweep();
+    update_housekeeping(data_dir, |stamp| stamp.retention_swept_at_ms = Some(now_ms));
+    true
 }
 
 fn data_dir() -> std::path::PathBuf {
@@ -539,6 +618,47 @@ mod tests {
             "{out}"
         );
         assert!(!sessions.join("01GONE.blobs").exists());
+    }
+
+    #[test]
+    fn the_retention_sweep_runs_once_a_day() {
+        let data = tempfile::tempdir().unwrap();
+        let hour = 3_600_000;
+        let start = 1_800_000_000_000;
+        let runs = std::cell::Cell::new(0);
+        let sweep = || runs.set(runs.get() + 1);
+
+        assert!(sweep_once_a_day(data.path(), start, sweep));
+        assert!(!sweep_once_a_day(data.path(), start + hour, sweep));
+        assert!(!sweep_once_a_day(data.path(), start + 23 * hour, sweep));
+        assert_eq!(runs.get(), 1, "a second start inside a day does not sweep");
+        assert_eq!(
+            read_housekeeping(data.path()).retention_swept_at_ms,
+            Some(start)
+        );
+
+        assert!(sweep_once_a_day(data.path(), start + 24 * hour, sweep));
+        assert_eq!(runs.get(), 2, "a day later it sweeps again");
+        assert!(sweep_once_a_day(data.path(), start, sweep));
+        assert_eq!(runs.get(), 3, "a clock set back does not stop it for good");
+    }
+
+    #[test]
+    fn housekeeping_keeps_the_other_fields_when_one_changes() {
+        let data = tempfile::tempdir().unwrap();
+        record_secret_check(data.path(), 5, vec!["A_KEY".into()]);
+        assert!(sweep_once_a_day(data.path(), 9, || {}));
+        let read = read_housekeeping(data.path());
+        assert_eq!(
+            read,
+            Housekeeping {
+                secrets_checked_at_ms: Some(5),
+                secret_names: vec!["A_KEY".into()],
+                retention_swept_at_ms: Some(9),
+            }
+        );
+        std::fs::write(housekeeping_path(data.path()), "not json").unwrap();
+        assert_eq!(read_housekeeping(data.path()), Housekeeping::default());
     }
 
     #[cfg(unix)]

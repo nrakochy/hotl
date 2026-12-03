@@ -89,6 +89,15 @@ semver promise of their own.
   a session, after the file is read: `hotl attach`, `hotl approve` and
   `hotl update` no longer start it.
 
+- `hotl -p` no longer reads every stored session log on every start. The
+  check for earlier logs that hold today's secret values runs at most once
+  a day, and, as before, reads only what each log gained since the last
+  check; a secret name it has not seen before makes it run at once. The `[retention]`
+  prune at start also runs at most once a day. Both times, and the secret
+  names checked (never their values), are kept in
+  `<data dir>/housekeeping.json`. `hotl doctor` still checks every log each
+  time it runs.
+
 ### Fixed
 
 - The console scrolls by screen rows, not by transcript items. The first

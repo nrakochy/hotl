@@ -121,7 +121,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
             &std::env::current_dir().unwrap_or_default(),
             cfg,
         ),
-        audit_check(&sessions_dir),
+        audit_check(&sessions_dir, &Masker::from_env()),
         key_helper,
         gateway,
     ]);
@@ -884,8 +884,8 @@ fn debug_log_check(env: Option<&str>, cfg: &crate::config::Config, data_dir: &Pa
     ))
 }
 
-fn audit_check(sessions_dir: &Path) -> Check {
-    let hits = hotl_store::audit_secrets(sessions_dir, &Masker::from_env());
+fn audit_check(sessions_dir: &Path, masker: &Masker) -> Check {
+    let hits = hotl_store::audit_secrets(sessions_dir, masker);
     if hits.is_empty() {
         ok("secrets audit: no current secret values found in stored logs".into())
     } else {
@@ -924,6 +924,33 @@ mod tests {
             rows[1].line.contains("HOTL_COLOR=\"bright\""),
             "{}",
             rows[1].line
+        );
+    }
+
+    #[test]
+    fn doctor_always_runs_the_full_secrets_check() {
+        let data = tempfile::tempdir().unwrap();
+        let sessions = data.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let old = sessions.join("old.jsonl");
+        std::fs::write(&old, "{\"text\":\"sk-doctor-value-1\"}\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400))
+            .unwrap();
+        let masker = Masker::empty().with_value("DOCTOR_KEY", "sk-doctor-value-1");
+        crate::gc::record_secret_check(data.path(), crate::gc::now_ms(), masker.names());
+
+        let check = audit_check(&sessions, &masker);
+        assert!(matches!(check.status, Status::Warn), "{}", check.line);
+        assert!(
+            check
+                .line
+                .starts_with("secrets audit: 1 log(s) contain values"),
+            "{}",
+            check.line
         );
     }
 

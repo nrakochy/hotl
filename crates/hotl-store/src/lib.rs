@@ -165,6 +165,22 @@ impl Masker {
     fn has_multiline_secret(&self) -> bool {
         self.pairs.iter().any(|(secret, _)| secret.contains('\n'))
     }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .pairs
+            .iter()
+            .filter_map(|(_, replacement)| {
+                replacement
+                    .strip_prefix("«masked:")
+                    .and_then(|r| r.strip_suffix('»'))
+                    .map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
 }
 
 /// Discriminant mirroring [`EntryPayload`]'s `#[serde(tag = "kind")]`
@@ -2061,6 +2077,16 @@ mod tests {
         assert_eq!(hits.len(), 1, "only the jsonl with the live secret");
         assert!(hits[0].ends_with("old.jsonl"));
         assert!(audit_secrets(dir.path(), &Masker::empty()).is_empty());
+    }
+
+    #[test]
+    fn the_masker_names_its_secrets_and_never_their_values() {
+        let masker = Masker::empty()
+            .with_value("B_TOKEN", "value-b-123")
+            .with_value("A_KEY", "value-\"a\"-123")
+            .with_value("SHORT_KEY", "tiny");
+        assert_eq!(masker.names(), vec!["A_KEY", "B_TOKEN"]);
+        assert!(Masker::empty().names().is_empty());
     }
 
     #[test]

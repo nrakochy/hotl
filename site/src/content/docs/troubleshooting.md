@@ -44,6 +44,8 @@ The number in brackets is the time since the line above, so the biggest one is t
 
 `hotl -p` prints the whole list. The console prints it after you quit and the screen is back, and covers start-up up to the session opening. With the variable unset, nothing is printed.
 
+Two jobs that read your whole session store, the check for old logs holding secrets and the `[retention]` prune, run at most once a day and never hold up the session; see [start-up housekeeping](../sessions/#start-up-housekeeping). To see the secrets check's answer for every log at any time, run `hotl doctor`.
+
 ## The debug log
 
 When hotl stops answering, or something went wrong and you want to know why afterwards, turn on the debug log and run hotl again. It is off unless you turn it on:

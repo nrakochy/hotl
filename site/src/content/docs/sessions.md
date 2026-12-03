@@ -326,6 +326,28 @@ The environment line, the worktree line of a `-w` session, memory and the
 project instruction files are never summarized away: every fold keeps them
 word for word at the start.
 
+## Start-up housekeeping
+
+`hotl -p` does two tidy-up jobs when it starts, beside the session and never
+in its way:
+
+- **The secrets check.** hotl looks through earlier session logs for values
+  that are secrets now (an environment variable whose name holds `KEY`,
+  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`), written
+  before hotl could mask them. A log cannot be rewritten, so the fix is to
+  change those secrets; hotl prints a `WARNING` naming the first such log when
+  the run ends. The check runs at most once a day and reads only what each log
+  gained since the last check. A secret name it has not checked before makes
+  it run at once. A secret whose value changes under the same name makes the
+  next daily check read every log again; `hotl doctor` checks every log each
+  time it runs.
+- **The retention prune.** With a [`[retention]`](../configuration/#retention-retention)
+  policy set, old sessions are removed at most once a day.
+
+The times of the last check and the last prune, and the secret names checked
+(never their values), are kept in `<data dir>/housekeeping.json`. Delete the
+file to make both run at the next start.
+
 ## Seeing lineage
 
 `hotl -r`'s picker annotates any session that descends from another with
