@@ -778,6 +778,7 @@ fn update_line(update: &Value) -> Option<String> {
             "prompt_queued" => "· queued".to_string(),
             "fold_skipped" => format!("(fold skipped: {})", s("reason")),
             "model_changed" => format!("· model → {} (was {})", s("model"), s("previous")),
+            "model_switch_skipped" => format!("· model not switched: {}", s("reason")),
             "compacted" => {
                 let focus = update
                     .get("focus")
@@ -1037,6 +1038,9 @@ mod tests {
                 previous: "m".into(),
                 context_tokens: 12,
                 context_window: 200_000,
+            },
+            EngineEvent::ModelSwitchSkipped {
+                reason: "too big".into(),
             },
             EngineEvent::TodosChanged { items: Vec::new() },
             EngineEvent::GoalChanged {

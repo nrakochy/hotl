@@ -8,6 +8,14 @@ semver promise of their own.
 
 ### Fixed
 
+- A `/model` switch made while a turn is running now waits for that turn to
+  end. Before this, a fold or a clear in the middle of a long turn counted as
+  the end, so the rest of the turn could jump to the new model, use the wrong
+  model, or crash when the turn had already fallen back to a backup model and
+  the switch was to another provider. A switch that is refused when the turn
+  ends now says `model not switched:` and the reason, instead of passing as a
+  fold message. `/btw` now asks the model the session is using now, not the
+  one it started with.
 - Folding a long session no longer summarizes away the project instruction
   file and memory. Before this, the first fold folded them into the summary
   with the rest of the history, so the model lost their exact words and the

@@ -2038,32 +2038,6 @@ pub(crate) async fn run(
                     Boundary::TurnEnded,
                 )
                 .await;
-                // The boundary a parked `/model` lands on (0067): before the
-                // next queued prompt starts. The window check runs again —
-                // the turn that just ended may have grown the projection.
-                if let Some(switch) = pending_model.take() {
-                    match admit_model_switch(&shared, &head, &switch) {
-                        Ok(true) => {
-                            apply_model_switch(
-                                &shared,
-                                &mut log,
-                                &mut head,
-                                &mut pipeline,
-                                switch,
-                                &events,
-                            )
-                            .await;
-                        }
-                        Ok(false) => {}
-                        Err(reason) => {
-                            let _ = events
-                                .send(EngineEvent::FoldSkipped {
-                                    reason: format!("model switch dropped — {reason}"),
-                                })
-                                .await;
-                        }
-                    }
-                }
                 on_turn_finished(
                     TurnFinishedCtx {
                         shared: &shared,
@@ -2079,6 +2053,7 @@ pub(crate) async fn run(
                         goal: &mut goal,
                         title: &mut title,
                         pending_fold: &mut pending_fold,
+                        pending_model: &mut pending_model,
                         cmd_tx: &cmd_tx,
                         events: &events,
                         current_turn: &current_turn,
@@ -2151,6 +2126,7 @@ struct TurnFinishedCtx<'a> {
     goal: &'a mut Option<GoalState>,
     title: &'a mut TitleState,
     pending_fold: &'a mut Option<FoldRequest>,
+    pending_model: &'a mut Option<crate::ModelSwitch>,
     cmd_tx: &'a mpsc::WeakSender<SessionCmd>,
     events: &'a mpsc::Sender<EngineEvent>,
     current_turn: &'a Arc<Mutex<CancellationToken>>,
@@ -2178,6 +2154,28 @@ fn admit_model_switch(
         ));
     }
     Ok(true)
+}
+
+async fn land_parked_switch(
+    shared: &Arc<SharedDeps>,
+    log: &mut SessionLog,
+    head: &mut Head,
+    pipeline: &mut Pipeline,
+    pending: &mut Option<crate::ModelSwitch>,
+    events: &mpsc::Sender<EngineEvent>,
+) {
+    let Some(switch) = pending.take() else {
+        return;
+    };
+    match admit_model_switch(shared, head, &switch) {
+        Ok(true) => apply_model_switch(shared, log, head, pipeline, switch, events).await,
+        Ok(false) => {}
+        Err(reason) => {
+            let _ = events
+                .send(EngineEvent::ModelSwitchSkipped { reason })
+                .await;
+        }
+    }
 }
 
 /// Install the switch: swap the active model, then the durable `ModelSet`,
@@ -2604,6 +2602,15 @@ async fn on_turn_finished(
         state.spent += folded;
     }
     if let Some(outcome) = outcome {
+        land_parked_switch(
+            ctx.shared,
+            ctx.log,
+            ctx.head,
+            ctx.pipeline,
+            ctx.pending_model,
+            ctx.events,
+        )
+        .await;
         *ctx.compact_streak = 0;
         // The owner has to act (0051 G6): tombstone, so resume never re-arms
         // the loop against a dead key. Before the Done gate deliberately —

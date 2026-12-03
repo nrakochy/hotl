@@ -615,6 +615,163 @@ async fn signed_thinking_survives_a_round_trip_in_the_log() {
         .any(|i| matches!(&**i, Item::Assistant { blocks, .. } if blocks.contains(&signed))));
 }
 
+fn tool_call_reporting(
+    id: &str,
+    path: &str,
+    input_tokens: u64,
+) -> Vec<Result<StreamEvent, ProviderError>> {
+    let mut script = ScriptedProvider::tool_call(id, "read", serde_json::json!({ "path": path }));
+    if let Some(Ok(StreamEvent::Completed { usage, .. })) = script.last_mut() {
+        usage.input_tokens = input_tokens;
+    }
+    script
+}
+
+fn small_file(s: &Session) -> String {
+    let file = s._dir.path().join("f.txt");
+    std::fs::write(&file, "small file body").expect("fixture");
+    file.to_str().expect("utf8 path").to_string()
+}
+
+async fn wait_for_tool_done(s: &mut Session) -> Vec<String> {
+    let mut names = Vec::new();
+    loop {
+        let ev = next_event(s).await;
+        names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
+        match ev {
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(hotl_engine::AskReply::Allow);
+            }
+            EngineEvent::ToolDone { .. } => return names,
+            _ => {}
+        }
+    }
+}
+
+async fn finish_turn(s: &mut Session) -> (Outcome, Vec<String>) {
+    let mut names = Vec::new();
+    loop {
+        let ev = next_event(s).await;
+        names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
+        match ev {
+            EngineEvent::Ask { reply, .. } => {
+                let _ = reply.send(hotl_engine::AskReply::Allow);
+            }
+            EngineEvent::TurnDone { outcome, .. } => return (outcome, names),
+            _ => {}
+        }
+    }
+}
+
+fn folding_config() -> EngineConfig {
+    EngineConfig {
+        context_window: 1000,
+        max_turns: 20,
+        ..EngineConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn a_parked_switch_waits_through_a_fold() {
+    let mut s = session_with(Vec::new(), folding_config(), false);
+    let path = small_file(&s);
+    s.main.push_script(tool_call_reporting("t0", &path, 650));
+    s.main.push_script(tool_call_reporting("t1", &path, 850));
+    s.main
+        .push_script(ScriptedProvider::text_reply("done after the fold"));
+    s.main.push_script(ScriptedProvider::text_reply("next"));
+    s.handle.prompt("go".into()).await;
+    wait_for_tool_done(&mut s).await;
+    let mut big = switch("anthropic/other", None);
+    big.profile.context_window = 1_000_000;
+    assert_eq!(s.handle.set_model(big).await, Ok(false));
+    let (outcome, names) = finish_turn(&mut s).await;
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done after the fold".into()
+        }
+    );
+    let fold = names
+        .iter()
+        .position(|n| n == "Compacted")
+        .expect("the fixture must fold");
+    let change = names
+        .iter()
+        .position(|n| n == "ModelChanged")
+        .expect("the switch is not dropped");
+    assert!(fold < change, "{names:?}");
+    assert_eq!(names.iter().filter(|n| *n == "ModelChanged").count(), 1);
+    assert!(
+        !names.iter().any(|n| n == "ModelSwitchSkipped"),
+        "{names:?}"
+    );
+    let before = s.main.requests();
+    let (last, during) = before.split_last().expect("the turn sampled");
+    assert_eq!(
+        last.model,
+        EngineConfig::default().model,
+        "the continuation"
+    );
+    assert!(during
+        .iter()
+        .all(|r| r.model == EngineConfig::default().model));
+    run_turn(&mut s, "b").await;
+    assert_eq!(s.main.requests().last().unwrap().model, "other");
+    assert_eq!(model_sets(&s.log_path), vec!["anthropic/other".to_string()]);
+}
+
+#[tokio::test]
+async fn a_parked_switch_to_another_provider_after_a_fallback_does_not_panic() {
+    let mut s = session_with(
+        Vec::new(),
+        EngineConfig {
+            fallback_models: vec!["backup-model".into()],
+            ..folding_config()
+        },
+        false,
+    );
+    let path = small_file(&s);
+    s.main.push_script(vec![Err(ProviderError::Transport(
+        "connection reset".into(),
+    ))]);
+    s.main.push_script(tool_call_reporting("t0", &path, 650));
+    s.main.push_script(tool_call_reporting("t1", &path, 850));
+    s.main
+        .push_script(ScriptedProvider::text_reply("done after the fold"));
+    s.handle.prompt("go".into()).await;
+    let early = wait_for_tool_done(&mut s).await;
+    assert!(early.iter().any(|n| n == "FallbackModel"), "{early:?}");
+    let other = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "from the other dialect",
+    )]));
+    let as_dyn: Arc<dyn Provider> = other.clone();
+    let mut cross = switch("openai/gpt-5", Some(as_dyn));
+    cross.profile.context_window = 1_000_000;
+    assert_eq!(s.handle.set_model(cross).await, Ok(false));
+    let (outcome, names) = finish_turn(&mut s).await;
+    assert!(names.iter().any(|n| n == "Compacted"), "{names:?}");
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done after the fold".into()
+        }
+    );
+    assert_eq!(
+        s.main.requests().last().unwrap().model,
+        "backup-model",
+        "the continuation keeps the fallback it was on"
+    );
+    let (outcome, _) = run_turn(&mut s, "b").await;
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "from the other dialect".into()
+        }
+    );
+    assert_eq!(other.requests()[0].model, "gpt-5");
+}
+
 #[tokio::test]
 async fn btw_uses_the_switched_model() {
     let mut s = session(vec![
@@ -636,4 +793,42 @@ async fn btw_uses_the_switched_model() {
         }
     }
     assert_eq!(s.main.requests().last().unwrap().model, "other");
+}
+
+#[tokio::test]
+async fn a_refused_switch_is_reported_as_a_model_event() {
+    let mut s = session_with(
+        vec![ScriptedProvider::text_reply(&"y".repeat(20_000))],
+        EngineConfig::default(),
+        true,
+    );
+    s.handle.prompt("go".into()).await;
+    loop {
+        if matches!(next_event(&mut s).await, EngineEvent::TextDelta(_)) {
+            break;
+        }
+    }
+    let mut small = switch("anthropic/small", None);
+    small.profile.context_window = 1_000;
+    assert_eq!(s.handle.set_model(small).await, Ok(false));
+    let mut skipped = Vec::new();
+    let mut names = Vec::new();
+    loop {
+        let ev = next_event(&mut s).await;
+        names.push(format!("{ev:?}").split('(').next().unwrap().to_string());
+        match ev {
+            EngineEvent::ModelSwitchSkipped { reason } => skipped.push(reason),
+            EngineEvent::TurnDone { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(skipped.len(), 1, "{names:?}");
+    assert!(
+        skipped[0].contains("anthropic/small") && skipped[0].contains("1000"),
+        "{}",
+        skipped[0]
+    );
+    assert!(!names.iter().any(|n| n == "FoldSkipped"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "ModelChanged"), "{names:?}");
+    assert!(model_sets(&s.log_path).is_empty());
 }

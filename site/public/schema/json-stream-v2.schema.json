@@ -1076,6 +1076,23 @@
       "type": "object"
     },
     {
+      "description": "A `/model` switch waiting for the turn to end was not made; the session keeps its model.",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "type": {
+          "const": "model_switch_skipped",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "type": "object"
+    },
+    {
       "description": "The context ladder cleared `count` old tool results.",
       "properties": {
         "count": {

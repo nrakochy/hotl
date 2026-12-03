@@ -4664,6 +4664,9 @@ impl Surface {
                 "(model → {model}, was {previous}; the prompt cache is cold: ~{context_tokens} \
                  tok rebuild on the next turn)"
             ),
+            EngineEvent::ModelSwitchSkipped { reason } => {
+                eprintln!("(model not switched: {reason})")
+            }
             EngineEvent::Cleared { count } => {
                 eprintln!("(cleared {count} old tool results — recall fetches any of them back)")
             }

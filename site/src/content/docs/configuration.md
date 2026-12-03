@@ -684,11 +684,11 @@ A phase you leave out inherits the session's effort, and so does a rung that nam
 
 ### Switching models (`/model`, `[provider] fallback_models`)
 
-`/model <provider/model>` (or `session/set_config_option` with `configId: "model"` under `hotl acp`) changes the session model for every turn from the next one on. The switch waits for the turn boundary, is written to the log, and every assistant item records the model that produced it, so `hotl resume` runs the last model you switched to and `hotl export` can tell which model wrote what. The prefix cache is cold after a switch — the next turn re-writes the whole context — and the console notice says so with the token count.
+`/model <provider/model>` (or `session/set_config_option` with `configId: "model"` under `hotl acp`) changes the session model for every turn from the next one on. The switch waits for the end of the turn (a fold or a clear in the middle of a long turn is not the end, so the rest of that turn stays on the model it started on), is written to the log, and every assistant item records the model that produced it, so `hotl resume` runs the last model you switched to and `hotl export` can tell which model wrote what. The prefix cache is cold after a switch — the next turn re-writes the whole context — and the console notice says so with the token count.
 
 A switch across dialects (`anthropic/…` ↔ `openai/…` or `openai-responses/…`) swaps the provider under the session. History is never stripped: the other dialect's signed thinking stays in the log and is dropped only at the wire, so switching back restores it. The configured `fast_model`, `utility_model` and `fallback_models` belong to the startup provider; after a cross-dialect switch housekeeping (compaction digests, `/goal` verdicts) runs on the session model instead, and the fallback chain is empty until you switch back. Reasoning effort and permission mode are untouched. Sub-agents keep the model they were started on.
 
-A model whose window cannot hold the current context is refused outright rather than failing on the next request — run `/compact` and try again.
+A model whose window cannot hold the current context is refused outright rather than failing on the next request — run `/compact` and try again. A switch that waited for the turn to end is checked again then: if the turn grew the context past the new model's window, the switch is not made and the notice reads `model not switched:` followed by the reason.
 
 `fallback_models` is the availability chain: when the session model is unreachable (a 529, a timeout — never an auth or billing error) the turn is retried on the next model in the list, and the item it produces is stamped with the fallback. Chains are short by design (see [RELIABILITY.md](https://github.com/nrakochy/hotl/blob/master/docs/RELIABILITY.md)): the first two entries are kept and a longer list warns. Entries are bare names on the session's provider; an entry with another provider's prefix is dropped with a warning, a same-provider prefix is stripped, and the session model or a duplicate is ignored. Under a catalogued session model, an uncatalogued fallback or one with a narrower window warns — compaction is sized to the session model. None of this refuses to start; it is configuration only, with no environment variable.
 
@@ -927,6 +927,8 @@ frames only), `retrying`, `fallback_model`, `prompt_queued`,
 `compacted` (now also with `focus`, `usage` and `estimate`), `fold_skipped`,
 `model_changed` (with `model`, `previous`, `context_tokens` and
 `context_window` — the cache cost of the switch),
+`model_switch_skipped` (with `reason` — a switch that waited for the turn
+to end and was then refused),
 `todos_changed`, `ask_denied`, `question_no_human`, `cache_warm` (a cache
 keep-alive ping's `usage`, with `cost_usd` when the model has a price), and a
 terminal

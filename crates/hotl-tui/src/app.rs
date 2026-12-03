@@ -2380,6 +2380,9 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             state.compacting = false;
             notice(state, format!("nothing to fold — {}", text_of("reason")));
         }
+        "model_switch_skipped" => {
+            notice(state, format!("model not switched: {}", text_of("reason")));
+        }
         // The rung below `compacted`: no history was lost, so the notice says
         // so rather than sounding like a fold.
         "cleared" => {
@@ -10180,6 +10183,21 @@ mod tests {
         );
         assert!(!s.compacting);
         assert_eq!(last_notice(&s), "nothing to fold — nothing left to compact");
+    }
+
+    #[test]
+    fn a_model_switch_skipped_frame_becomes_a_notice() {
+        let mut s = State::test_default();
+        let model = s.model.clone();
+        upd(
+            &mut s,
+            json!({"type":"model_switch_skipped","reason":"the context does not fit"}),
+        );
+        assert_eq!(
+            last_notice(&s),
+            "model not switched: the context does not fit"
+        );
+        assert_eq!(s.model, model);
     }
 
     /// Finding 4 (minor): `complete::BUILTINS` and `slash_command`'s match

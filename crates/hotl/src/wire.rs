@@ -167,6 +167,10 @@ pub enum Frame {
         context_tokens: u64,
         context_window: u64,
     },
+    #[schemars(
+        description = "A `/model` switch waiting for the turn to end was not made; the session keeps its model."
+    )]
+    ModelSwitchSkipped { reason: String },
     /// The context ladder cleared `count` old tool results.
     Cleared { count: usize },
     /// The todo list changed.
@@ -518,6 +522,9 @@ impl Frame {
                 previous: previous.clone(),
                 context_tokens: *context_tokens,
                 context_window: *context_window,
+            },
+            EngineEvent::ModelSwitchSkipped { reason } => Frame::ModelSwitchSkipped {
+                reason: reason.clone(),
             },
             EngineEvent::Cleared { count } => Frame::Cleared { count: *count },
             EngineEvent::TodosChanged { items } => Frame::TodosChanged {

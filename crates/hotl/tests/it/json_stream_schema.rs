@@ -155,6 +155,9 @@ fn every_frame_is_tagged_and_versioned() {
             context_tokens: 12,
             context_window: 200_000,
         },
+        EngineEvent::ModelSwitchSkipped {
+            reason: "too big".into(),
+        },
         EngineEvent::JobStarted {
             id: Some("t9".into()),
             job: "a1b2c3".into(),
@@ -1061,4 +1064,14 @@ fn the_schema_version_reflects_the_breaking_outcome_change() {
         stamped >= 2,
         "the outcome shape changed from a Debug string to a tagged object"
     );
+}
+
+#[test]
+fn model_switch_skipped_is_a_stream_frame() {
+    let f = wire::update_frame(&EngineEvent::ModelSwitchSkipped {
+        reason: "the context does not fit".into(),
+    })
+    .expect("model_switch_skipped is a stream frame");
+    assert_eq!(f["type"], "model_switch_skipped");
+    assert_eq!(f["reason"], "the context does not fit");
 }

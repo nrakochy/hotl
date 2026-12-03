@@ -791,6 +791,11 @@ fn standard(
             "Nothing was folded".into(),
             reason.clone(),
         ),
+        EngineEvent::ModelSwitchSkipped { reason } if caps.notices => notice(
+            NoticeSeverity::Warning,
+            format!("model not switched: {reason}"),
+            "The session stays on the model it was using".into(),
+        ),
         EngineEvent::AsideFailed { question, reason } if caps.notices => notice(
             NoticeSeverity::Warning,
             "The side question failed".into(),
@@ -2247,6 +2252,7 @@ mod tests {
             EngineEvent::Retrying { .. } => "Retrying",
             EngineEvent::FallbackModel { .. } => "FallbackModel",
             EngineEvent::ModelChanged { .. } => "ModelChanged",
+            EngineEvent::ModelSwitchSkipped { .. } => "ModelSwitchSkipped",
             EngineEvent::PromptQueued => "PromptQueued",
             EngineEvent::BudgetNotice { .. } => "BudgetNotice",
             EngineEvent::Compacted { .. } => "Compacted",
@@ -2271,7 +2277,7 @@ mod tests {
         }
     }
 
-    const VARIANTS: usize = 40;
+    const VARIANTS: usize = 41;
 
     fn every_event() -> Vec<EngineEvent> {
         let usage = hotl_types::TokenUsage::default();
@@ -2365,6 +2371,9 @@ mod tests {
                 previous: "m".into(),
                 context_tokens: 1,
                 context_window: 2,
+            },
+            EngineEvent::ModelSwitchSkipped {
+                reason: "too big".into(),
             },
             EngineEvent::PromptQueued,
             EngineEvent::BudgetNotice {
