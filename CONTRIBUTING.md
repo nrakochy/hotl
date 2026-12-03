@@ -29,6 +29,11 @@ terminal-level scenarios in `crates/hotl/tests/tmux_smoke.rs` do exactly that; t
 with a printed reason where tmux is absent, and `HOTL_TMUX_SMOKE=required` (the Linux CI
 leg) turns a skip into a failure, so run it that way to prove the smoke really ran.
 
+**The Rust version is pinned.** `rust-toolchain.toml` names the exact Rust release CI
+and rustup use. Nix ignores that file and takes rustc from `flake.lock`, so the two move
+together: a change that bumps one bumps the other to the same version. The `msrv` CI job
+is the one exception; it checks the build at the `rust-version` in `Cargo.toml`.
+
 CI is also the release gate: a version tag is not created until CI is green on
 the exact commit being tagged, and the crates.io publish re-checks it.
 

@@ -42,8 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
       - name: rustfmt
         run: cargo fmt --all --check
 
@@ -54,8 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           key: watch
@@ -77,8 +77,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
       # Saved even when the suite fails: rust-cache's default skips the save
       # then, and a run of red masters left this job building cold every time.
       - uses: Swatinem/rust-cache@v2
@@ -167,8 +167,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           key: harness-windows
@@ -221,8 +221,7 @@ jobs:
           $env:HOTL_SHELL = ''
           cargo test -p hotl-tools --locked shell_
 
-  # MSRV floor gate. `rust-version` in Cargo.toml was declared but unverified —
-  # every other job is @stable, so nothing caught the floor drifting upward.
+  # MSRV floor gate.
   # This matters beyond tidiness: if MSRV climbs past what a nixpkgs stable
   # release ships, hotl gets dropped from that channel.
   #
@@ -239,7 +238,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: msrv
-        run: echo "v=$(grep -m1 '^rust-version = ' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')" >> "$GITHUB_OUTPUT"
+        run: |
+          v="$(grep -m1 '^rust-version = ' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')"
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$v" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.v }}
@@ -249,7 +251,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Check at the declared MSRV
-        run: cargo check --workspace --locked --all-targets
+        run: |
+          rustc --version
+          cargo check --workspace --locked --all-targets
       # NO Windows cross-check here. It was tried and it cannot work: `ring`'s
       # build script needs a C compiler for the target and rejects GNU for the
       # `-msvc` triple ("GNU compiler is not supported for this target"), so
@@ -401,6 +405,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
       # ~3 minutes of this job was compiling cargo-audit itself on a fresh
       # runner — the scan is seconds. Cache the compiled binary keyed on its
       # crates.io version: the trust root is unchanged (still this runner

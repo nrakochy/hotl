@@ -154,12 +154,9 @@ elif ! docker info >/dev/null 2>&1; then
   echo "      that a Linux-only break may reach the tag." >&2
   exit 1
 else
-  rust_image=rust:slim
-  if [ -f rust-toolchain.toml ]; then
-    rust_version="$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)"
-    [ -n "$rust_version" ] || { echo "error: rust-toolchain.toml names no channel." >&2; exit 1; }
-    rust_image="rust:$rust_version-slim"
-  fi
+  rust_version="$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml 2>/dev/null || true)"
+  [ -n "$rust_version" ] || { echo "error: rust-toolchain.toml is missing or names no channel." >&2; exit 1; }
+  rust_image="rust:$rust_version-slim"
   echo "checking the workspace builds on Linux with $rust_image ..."
   # --all-targets covers test code too; check (not test) keeps the linker out
   # of it, which is what a small Docker VM runs out of memory on.
