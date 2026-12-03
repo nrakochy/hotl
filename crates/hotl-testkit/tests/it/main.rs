@@ -73,6 +73,7 @@ mod set_model;
 mod shell_note;
 mod skill_hints;
 mod speculation;
+mod stays_live;
 mod steer_and_queue;
 mod steer_order;
 mod stop_reasons;

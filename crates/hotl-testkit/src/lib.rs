@@ -630,6 +630,33 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
     needles.iter().all(|n| it.any(|h| h == n))
 }
 
+pub fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
+    use std::time::{Duration, Instant};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    runtime.block_on(async {
+        let wakes = Arc::new(std::sync::Mutex::new((Instant::now(), Duration::ZERO)));
+        let ticker = tokio::spawn({
+            let wakes = Arc::clone(&wakes);
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    let mut wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+                    let gap = wakes.0.elapsed();
+                    *wakes = (Instant::now(), wakes.1.max(gap));
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        future.await;
+        ticker.abort();
+        let wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
+        wakes.1.max(wakes.0.elapsed())
+    })
+}
+
 /// The cache-assert vocabulary: what "the durable prefix only ever grew"
 /// means on the wire, expressed once so every cache claim in the workspace is
 /// the same claim.
