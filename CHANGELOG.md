@@ -1279,8 +1279,10 @@ semver promise of their own.
 - `hotl fleet` prints `hotl fleet is not built yet.` (still exit 2).
 - `hotl attach` prints its status lines (`attached to …`, `[running !…]`,
   `(detached …)`, `(session closed)`) on stderr instead of stdout, so stdout
-  holds only the model's answer and `!` command output. A script that reads
-  attach's stdout for `attached to` should read stderr.
+  holds only the model's answer and `!` command output. The line break that
+  ends an ask or the `❯` prompt goes to stderr too, so `hotl attach <id> >
+  answer.txt` gets no stray blank lines. A script that reads attach's stdout
+  for `attached to` should read stderr.
 - For programs that use hotl's library crates: `Hooks::post_tool` takes a
   fourth argument, `truncated`, true when the result the hook is shown was
   cut short. `hotl_context::project_instructions` returns the loaded files

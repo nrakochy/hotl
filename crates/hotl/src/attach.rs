@@ -347,6 +347,7 @@ struct Attached {
     shell_cancel: Option<tokio_util::sync::CancellationToken>,
     held: Option<String>,
     mid_line: bool,
+    mid_line_on_err: bool,
     out: Sink,
     err: Sink,
 }
@@ -361,6 +362,7 @@ impl Default for Attached {
             shell_cancel: None,
             held: None,
             mid_line: false,
+            mid_line_on_err: false,
             out: Box::new(std::io::stdout()),
             err: Box::new(std::io::stderr()),
         }
@@ -379,19 +381,33 @@ impl Attached {
         let _ = write!(self.err, "{prompt}");
         let _ = self.err.flush();
         self.mid_line = true;
+        self.mid_line_on_err = true;
     }
 
     fn fresh_line(&mut self) {
-        if std::mem::take(&mut self.mid_line) {
+        if self.close_line() {
             let _ = writeln!(self.out);
             let _ = self.out.flush();
         }
+    }
+
+    fn close_line(&mut self) -> bool {
+        if !std::mem::take(&mut self.mid_line) {
+            return false;
+        }
+        if self.mid_line_on_err {
+            let _ = writeln!(self.err);
+            let _ = self.err.flush();
+            return false;
+        }
+        true
     }
 
     fn show_prompt(&mut self) {
         let _ = write!(self.err, "\n❯ ");
         let _ = self.err.flush();
         self.mid_line = true;
+        self.mid_line_on_err = true;
     }
 }
 
@@ -441,9 +457,7 @@ impl Attached {
             .is_some_and(|(ids, parked)| ids.iter().any(|id| id.as_u64() == Some(parked.id)));
         if closes_parked {
             self.pending_ask = None;
-            if std::mem::take(&mut self.mid_line) {
-                let _ = writeln!(self.err);
-            }
+            self.fresh_line();
         }
         let Some(msg) = hotl_tui::client::decode(msg) else {
             return;
@@ -720,7 +734,7 @@ async fn send_typed(text: String, client: &mut AcpClient, state: &mut Attached) 
 
 async fn on_shell_done(done: ShellDone, client: &mut AcpClient, state: &mut Attached) {
     let (command, shown, params) = done;
-    let mid = std::mem::take(&mut state.mid_line);
+    let mid = state.close_line();
     let _ = write!(state.out, "{}", shell_text(&command, &shown, mid));
     let _ = state.out.flush();
     if params.get("end").and_then(Value::as_str) != Some("cancelled") {
@@ -836,6 +850,7 @@ impl Attached {
             let _ = self.out.flush();
             if !text.is_empty() {
                 self.mid_line = !text.ends_with('\n');
+                self.mid_line_on_err = false;
             }
             return;
         }
@@ -1527,11 +1542,26 @@ mod tests {
 
     #[test]
     fn a_shell_result_after_the_prompt_marker_starts_on_a_fresh_line() {
-        let (mut state, _out, err) = captured();
+        let (mut state, out, err) = captured();
         state.show_prompt();
         assert_eq!(err.text(), "\n❯ ");
-        let mid = std::mem::take(&mut state.mid_line);
-        assert_eq!(shell_text("ls", "a", mid), "\n$ ls\na\n");
+        let mid = state.close_line();
+        assert_eq!(err.text(), "\n❯ \n");
+        assert_eq!(shell_text("ls", "a", mid), "$ ls\na\n");
+        assert_eq!(out.text(), "");
+    }
+
+    #[test]
+    fn a_line_left_open_on_stderr_is_closed_on_stderr_and_stdout_keeps_only_the_answer() {
+        let (mut state, out, err) = captured();
+        state.ask("allow bash: ls? [y/N] ");
+        state.fresh_line();
+        assert_eq!(out.text(), "");
+        assert_eq!(err.text(), "allow bash: ls? [y/N] \n");
+        state.render_update(&json!({"type": "text_delta", "text": "the answer"}));
+        state.fresh_line();
+        assert_eq!(out.text(), "the answer\n");
+        assert_eq!(err.text(), "allow bash: ls? [y/N] \n");
     }
 
     #[tokio::test]
