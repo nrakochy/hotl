@@ -2319,6 +2319,7 @@ impl Turn {
             },
             else {}
         );
+        let protected = facts.protected.is_some();
         match self.shared.rules.evaluate(
             self.shared.effective_mode(),
             self.shared.effective_plan(),
@@ -2327,6 +2328,9 @@ impl Turn {
             facts,
         ) {
             Verdict::Deny { rule } | Verdict::DenyFlagged { rule } => ShellCheck::Refused(rule),
+            _ if protected => ShellCheck::Refused(
+                "it writes a protected path, which needs its own approval as a bash call".into(),
+            ),
             Verdict::Auto { .. } | Verdict::AutoFlagged { .. } => ShellCheck::Pass,
             Verdict::Ask if person_allowed => ShellCheck::Pass,
             Verdict::Ask => ShellCheck::Refused(

@@ -325,3 +325,27 @@ async fn a_background_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused() 
         r.content
     );
 }
+
+#[tokio::test]
+async fn a_spawn_validate_cmd_that_writes_a_protected_path_is_refused_even_when_approved() {
+    for rules in [
+        Rules::default(),
+        Rules::default().with_mode(PermissionMode::Bypass),
+    ] {
+        let r = run_spawn(
+            rules,
+            None,
+            json!({"task": "fix it", "validate_cmd": "echo x > .git/hooks/pre-commit"}),
+            AskReply::Allow,
+        )
+        .await;
+        assert_eq!(r.child_runs, 0, "the child must not start");
+        assert!(r.is_error);
+        assert!(
+            r.content
+                .starts_with("validate_cmd was refused: it writes a protected path"),
+            "{}",
+            r.content
+        );
+    }
+}

@@ -1225,7 +1225,8 @@ semver promise of their own.
 - `spawn`'s `validate_cmd` is now checked like a `bash` call before the
   child starts. A `[[deny]] bash` rule, a pre-tool hook that blocks `bash`,
   and the protected-write check now apply to it, and when `bash` would ask it
-  runs only if you approved that `spawn` yourself. Before this it ran as a
+  runs only if you approved that `spawn` yourself. One that writes a
+  protected path is refused even then, in every mode. Before this it ran as a
   plain shell command with none of those checks, and under `bypass` on a host
   with no sandbox it ran with no prompt at all. A refused `spawn` tells the
   model to call it again without `validate_cmd` and run the check with `bash`.

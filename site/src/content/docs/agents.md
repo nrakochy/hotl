@@ -28,7 +28,9 @@ returns at once and the result arrives later — see
 called `bash` with it, before the child starts. Your `[[deny]] bash` rules
 apply to it, your pre-tool hooks see it as a `bash` call, and it runs only if
 `bash` would run it without asking, or if you approved this `spawn` with a
-plain yes (the prompt shows the command). Under `bypass` with no sandbox,
+plain yes (the prompt shows the command). A `validate_cmd` that writes a
+protected path (`.git/hooks`, `.github/workflows` and the like) is refused even
+then, since your yes to the `spawn` did not show that. Under `bypass` with no sandbox,
 where `bash` asks, a `spawn` with a `validate_cmd` is refused and the model is
 told to run the check itself with `bash`.
 
