@@ -388,3 +388,45 @@ put the parent's history at risk of collection. It also never prunes a session t
 open in another hotl process, or any session that one was resumed from: each
 running session holds a lock on its log, and `hotl gc` keeps any session whose
 lock it cannot take. See [configuration.md](../configuration/#hotl-gc).
+
+## Listing and deleting sessions
+
+```
+hotl sessions                 # the 20 newest sessions, newest first
+hotl sessions -n 50           # the 50 newest; --all for every one
+hotl sessions --here          # only sessions started in this folder
+hotl sessions --json          # one JSON object per line
+hotl sessions rm <s>          # delete one session: an id prefix, a name or @last
+```
+
+Each row shows the session's id, its name (or its generated title, marked
+`(auto)`), the last part of the folder it was started in, its worktree branch,
+how long ago it last changed, and `running` when a background session has it
+open. A session with no recorded folder or branch shows `-` there. With no
+sessions at all, hotl prints `no sessions yet.`
+
+`--json` prints, per session, `id`, `name`, `title`, `cwd` (the full folder),
+`branch`, `modified_ms` (milliseconds since 1970), `parent` (the session it
+continues, or `null`) and `running` (`true` or `false`).
+
+`hotl sessions rm` lists what it would delete with each size and the total:
+the log, its saved tool outputs (`<id>.blobs/`) and its background job
+outputs (`<id>.jobs/`). It does not touch a worktree; `hotl gc`, run in the
+repo, removes those. On a terminal it then asks `delete?
+[y/N]`. It ends with `deleted <id> (<n> files, <size>)`, where a folder counts
+as one file.
+
+- `--dry-run` lists and deletes nothing.
+- `--yes` skips the question. Off a terminal it is required: without it hotl
+  prints `hotl sessions rm: not a terminal — pass --yes to delete` and exits
+  with code 2.
+- A session a background run has open is refused with
+  `hotl sessions rm: <id> is running as <run id> — stop it first` (exit 1).
+  A session open in the console or an editor is refused too, since its log is
+  locked: `hotl sessions rm: <id> is open in another hotl process — close it
+  first` (exit 1).
+- A session that later sessions were resumed or forked from is refused, and
+  hotl names them:
+  `hotl sessions rm: 2 session(s) continue from <id>: <ids>. Add --with-descendants to delete them too.`
+  (exit 1). `--with-descendants` deletes the whole line of sessions that
+  continue from it.

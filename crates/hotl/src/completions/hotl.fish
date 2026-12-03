@@ -1,10 +1,10 @@
 # hotl completion for fish — the ':' prefix plugin is zsh-only today (hotl init zsh)
-# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
+# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup sessions gc mcp plugins skills workflows update init export stats schema features help version
 function __hotl_sessions
   hotl __sessions 2>/dev/null | string replace -r '\t' '\t'
 end
 function __hotl_no_subcommand
-  not __fish_seen_subcommand_from watch doctor config resume acp bg attach approve setup gc mcp plugins skills workflows update init export stats schema features help version
+  not __fish_seen_subcommand_from watch doctor config resume acp bg attach approve setup sessions gc mcp plugins skills workflows update init export stats schema features help version
 end
 
 complete -c hotl -f
@@ -19,6 +19,16 @@ complete -c hotl -n __hotl_no_subcommand -a bg -d 'background a session'
 complete -c hotl -n __hotl_no_subcommand -a attach -d 'connect to a backgrounded session'
 complete -c hotl -n __hotl_no_subcommand -a approve -d 'answer what a backgrounded session is waiting on'
 complete -c hotl -n __hotl_no_subcommand -a setup -d 'write default config'
+complete -c hotl -n __hotl_no_subcommand -a sessions -d 'list saved sessions, or delete one with rm'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -a rm -d 'delete a session'
+complete -c hotl -n '__fish_seen_subcommand_from rm' -a '(__hotl_sessions)'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l json -d 'JSON lines'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l here -d 'only this folder'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -s n -d 'how many' -r
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l all -d 'every session'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l yes -d 'do not ask'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l dry-run -d 'show what would be deleted'
+complete -c hotl -n '__fish_seen_subcommand_from sessions' -l with-descendants -d 'also delete sessions that continue from it'
 complete -c hotl -n __hotl_no_subcommand -a gc -d 'prune old sessions and blobs'
 complete -c hotl -n __hotl_no_subcommand -a mcp -d 'list MCP servers and trust state'
 complete -c hotl -n __hotl_no_subcommand -a plugins -d 'list Agent Plugins'
@@ -57,6 +67,7 @@ complete -c hotl -s h -l help -d 'show help'
 complete -c hotl -n '__fish_seen_subcommand_from gc' -l dry-run -d 'show what would be deleted'
 complete -c hotl -n '__fish_seen_subcommand_from gc' -l days -d 'age cutoff' -r
 complete -c hotl -n '__fish_seen_subcommand_from gc' -l keep -d 'sessions to keep' -r
+complete -c hotl -n '__fish_seen_subcommand_from gc' -s y -l yes -d 'do not ask'
 complete -c hotl -n '__fish_seen_subcommand_from export resume attach' -a '(__hotl_sessions)'
 complete -c hotl -n '__fish_seen_subcommand_from attach' -l json -d 'list live sessions as JSON lines'
 complete -c hotl -n '__fish_seen_subcommand_from export' -l md -d 'Markdown'

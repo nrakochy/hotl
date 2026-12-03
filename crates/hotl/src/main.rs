@@ -47,6 +47,7 @@ mod plugins_cli;
 mod run_status;
 mod schema_cli;
 mod session_server;
+mod sessions_cli;
 mod settings_write;
 mod setup;
 mod shell_hooks;
@@ -170,7 +171,7 @@ add-zsh-hook preexec hotl-preexec
 /// `print_help` stays a hand-set literal; the tests tie the two together and
 /// tie both to the completion scripts, so a new verb cannot land in one place
 /// only. `__sessions` is the completions' session source, hidden from help.
-const SUBCOMMANDS: [(&str, &str); 25] = [
+const SUBCOMMANDS: [(&str, &str); 26] = [
     ("watch", "tmux agent dashboard"),
     ("fleet", "reserved (orchestrate)"),
     (
@@ -191,6 +192,7 @@ const SUBCOMMANDS: [(&str, &str); 25] = [
     ),
     ("serve", "the backgrounded session's server (internal)"),
     ("setup", "write default config"),
+    ("sessions", "list saved sessions, or delete one with rm"),
     ("gc", "prune old sessions and blobs"),
     ("mcp", "list MCP servers and trust state"),
     ("plugins", "list Agent Plugins"),
@@ -260,6 +262,13 @@ const FLAGS: &[(&str, &str, bool)] = &[
     ("serve", "--resume", true),
     ("setup", "--force", false),
     ("setup", "-f", false),
+    ("sessions", "--json", false),
+    ("sessions", "--here", false),
+    ("sessions", "-n", true),
+    ("sessions", "--all", false),
+    ("sessions", "--yes", false),
+    ("sessions", "--dry-run", false),
+    ("sessions", "--with-descendants", false),
     ("gc", "--dry-run", false),
     ("gc", "-n", false),
     ("gc", "--days", true),
@@ -314,7 +323,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-const SUBCOMMAND_USAGE: [(&str, &str); 22] = [
+const SUBCOMMAND_USAGE: [(&str, &str); 23] = [
     ("watch", "usage: hotl watch\n  the tmux agent dashboard."),
     ("fleet", "usage: hotl fleet\n  reserved for orchestration; not built yet."),
     (
@@ -347,6 +356,7 @@ const SUBCOMMAND_USAGE: [(&str, &str); 22] = [
         "setup",
         "usage: hotl setup [--force|-f]\n  write a starter config.toml. --force replaces an existing file and keeps a dated copy.",
     ),
+    ("sessions", sessions_cli::USAGE),
     (
         "gc",
         "usage: hotl gc [--dry-run|-n] [--days N] [--keep N]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.\n  --days or --keep typed on a terminal asks before deleting; --yes (-y) skips the question.\n  with --dry-run nothing is deleted, --yes or not.",
@@ -563,6 +573,7 @@ fn main() {
             let parsed = gc::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("gc", &e));
             std::process::exit(gc::gc_main(parsed))
         }
+        Some("sessions") => std::process::exit(sessions_cli::sessions_main(&args[1..])),
         Some("export") => std::process::exit(export::export_main(&args[1..])),
         Some("stats") => std::process::exit(stats::stats_main(&args[1..])),
         Some("schema") => std::process::exit(schema_cli::schema_main(&args[1..])),
@@ -657,6 +668,7 @@ COMMANDS:
   hotl doctor                  check keys, sandbox, config, session store
   hotl config show             settings in force and where each came from
   hotl setup                   write a starter config (mode: bypass)
+  hotl sessions [rm <s>]       list saved sessions, or delete one
   hotl gc                      prune old sessions per [retention]
   hotl export <s>              print a session's transcript
   hotl stats                   sessions, turns, tokens and cost
@@ -1550,6 +1562,15 @@ mod tests {
             "approve" => crate::approve_cli::parse(args).is_ok(),
             "serve" => super::parse_serve_args(args).is_ok(),
             "setup" => super::parse_setup_args(args).is_ok(),
+            "sessions"
+                if matches!(
+                    args[0].as_str(),
+                    "--yes" | "--dry-run" | "--with-descendants"
+                ) =>
+            {
+                crate::sessions_cli::parse(&with("rm", &["x"])).is_ok()
+            }
+            "sessions" => crate::sessions_cli::parse(args).is_ok(),
             "gc" => crate::gc::parse_args(args).is_ok(),
             "update" => crate::update::Options::parse(args).is_ok(),
             "export" => crate::export::parse_args(&with("01ABC", &[])[..]).is_ok(),

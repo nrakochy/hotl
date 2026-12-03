@@ -82,6 +82,14 @@ semver promise of their own.
   build. `--json` prints the same as one JSON object. It never prints a key,
   only whether one is set. `hotl config path` prints where hotl reads
   `config.toml`.
+- `hotl sessions` lists saved sessions, newest first: id, name or title,
+  folder, worktree branch, age, and `running` for a background session.
+  `--here` keeps the ones started in this folder, `-n N` or `--all` sets how
+  many, and `--json` prints one object per line. `hotl sessions rm <session>`
+  deletes one session and its saved files, after listing them and asking on
+  a terminal; it needs `--yes` off one, refuses a running session, and
+  refuses a session that others continue from unless `--with-descendants` is
+  given. `--dry-run` only lists.
 - Tab completion in zsh, bash and fish now offers `-w`/`--worktree`,
   `--no-worktree`, `--sandbox` and `--shell-trace`.
 

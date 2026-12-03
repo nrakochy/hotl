@@ -1,5 +1,5 @@
 # hotl completion for zsh — printed by `hotl init zsh` after the `:` plugin.
-# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup gc mcp plugins skills workflows update init export stats schema features help version
+# Subcommands: watch fleet doctor config resume acp bg attach approve serve setup sessions gc mcp plugins skills workflows update init export stats schema features help version
 _hotl_sessions() {
   local -a rows
   rows=(${(f)"$(hotl __sessions 2>/dev/null)"})
@@ -23,6 +23,7 @@ _hotl() {
     'attach:connect to a backgrounded session'
     'approve:answer what a backgrounded session is waiting on'
     'setup:write default config'
+    'sessions:list saved sessions, or delete one with rm'
     'gc:prune old sessions and blobs'
     'mcp:list MCP servers and trust state'
     'plugins:list Agent Plugins'
@@ -68,7 +69,8 @@ _hotl() {
     args)
       case $line[1] in
         bg) _arguments '--resume[reopen a stored session]:session:_hotl_sessions' '(-n --name)'{-n,--name}'[name the session]:name:' '(-w --worktree)'{-w,--worktree}'[work in a git worktree]::branch:' ;;
-        gc) _arguments '--dry-run[show what would be deleted]' '--days[age cutoff]:days:' '--keep[sessions to keep]:count:' ;;
+        sessions) _arguments '1:verb:(rm)' '2:session:_hotl_sessions' '--json[JSON lines]' '--here[only this folder]' '-n[how many]:count:' '--all[every session]' '--yes[do not ask]' '--dry-run[show what would be deleted]' '--with-descendants[also delete sessions that continue from it]' ;;
+        gc) _arguments '--dry-run[show what would be deleted]' '--days[age cutoff]:days:' '--keep[sessions to keep]:count:' '(-y --yes)'{-y,--yes}'[do not ask]' ;;
         export) _arguments '1:session:_hotl_sessions' '--md[Markdown]' '--html[HTML page]' ;;
         config) _arguments '1:verb:(show path)' '--json[JSON output]' ;;
         stats) _arguments '--days[only the last N days]:days:' '--json[JSON output]' ;;
