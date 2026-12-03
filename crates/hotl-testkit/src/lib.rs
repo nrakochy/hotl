@@ -1525,7 +1525,11 @@ mod tests {
     #[tokio::test]
     async fn auth_error_does_not_fall_back() {
         let mut h = Harness::new(
-            vec![vec![Err(ProviderError::Auth("bad key".into()))]],
+            vec![vec![Err(ProviderError::Auth {
+                status: Some(401),
+                message: "bad key".into(),
+                request_id: None,
+            })]],
             EngineConfig {
                 fallback_models: vec!["backup".into()],
                 ..cfg()

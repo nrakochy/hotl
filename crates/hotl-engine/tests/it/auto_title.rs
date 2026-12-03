@@ -171,7 +171,11 @@ async fn a_rename_that_lands_first_outranks_the_title() {
 async fn an_errored_first_turn_is_not_titled() {
     let r = run(
         vec![
-            vec![Err(ProviderError::Auth("no key".into()))],
+            vec![Err(ProviderError::Auth {
+                status: None,
+                message: "no key".into(),
+                request_id: None,
+            })],
             ScriptedProvider::text_reply("never"),
         ],
         config(),

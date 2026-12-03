@@ -4929,7 +4929,7 @@ mod tests {
         on_result(
             &mut s,
             "error",
-            Some("HTTP 400: invalid_request_error: dangling tool_calls".into()),
+            Some("the provider rejected the request (HTTP 400): invalid_request_error: dangling tool_calls".into()),
             &json!({}),
         );
         assert!(

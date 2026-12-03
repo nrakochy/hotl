@@ -6215,9 +6215,11 @@ async fn a_plain_client_gets_a_bare_stop_reason() {
 #[tokio::test]
 async fn an_error_outcome_is_a_32603_carrying_the_outcome() {
     let (_provider, sid, mut w, mut lines) = open_with(
-        vec![vec![Err(hotl_provider::ProviderError::Auth(
-            "bad key".into(),
-        ))]],
+        vec![vec![Err(hotl_provider::ProviderError::Auth {
+            status: Some(401),
+            message: "bad key".into(),
+            request_id: None,
+        })]],
         init_params(),
     )
     .await;

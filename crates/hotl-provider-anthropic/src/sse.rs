@@ -18,6 +18,7 @@ pub(crate) struct Assembler {
     usage: TokenUsage,
     stop: Option<StopReason>,
     done: Option<StreamEvent>,
+    request_id: Option<String>,
 }
 
 /// INVARIANT (T2-9): every wire index is bounded before it reaches a `Vec`.
@@ -79,7 +80,7 @@ impl SseAssembler for Assembler {
                     status,
                     message: format!("in-stream error: {msg}"),
                     retry_after: None,
-                    request_id: None,
+                    request_id: self.request_id.clone(),
                 })
             }
             _ => Ok(vec![]),
@@ -89,11 +90,18 @@ impl SseAssembler for Assembler {
     fn finish(mut self) -> Result<StreamEvent, ProviderError> {
         self.done
             .take()
-            .ok_or_else(|| ProviderError::Parse("stream ended before message_stop".into()))
+            .ok_or_else(|| ProviderError::Truncated("the stream ended before message_stop".into()))
     }
 }
 
 impl Assembler {
+    pub(crate) fn with_request_id(request_id: Option<&str>) -> Self {
+        Self {
+            request_id: request_id.map(String::from),
+            ..Self::default()
+        }
+    }
+
     fn on_block_start(&mut self, v: &Value) -> Result<StreamEvent, ProviderError> {
         let index = index_of(v)?;
         let block = v.get("content_block").cloned().unwrap_or(Value::Null);
@@ -266,6 +274,39 @@ impl Assembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clean_early_end_is_truncated_not_unreadable() {
+        let mut a = Assembler::with_request_id(None);
+        a.handle(r#"{"type":"message_start","message":{"usage":{"input_tokens":3}}}"#)
+            .unwrap();
+        match a.finish() {
+            Err(ProviderError::Truncated(m)) => {
+                assert_eq!(m, "the stream ended before message_stop")
+            }
+            other => panic!("expected a cut-off reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_in_stream_error_carries_the_request_id() {
+        let mut a = Assembler::with_request_id(Some("req-7"));
+        let err = a
+            .handle(
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            )
+            .unwrap_err();
+        match &err {
+            ProviderError::Http {
+                status, request_id, ..
+            } => {
+                assert_eq!(*status, 529);
+                assert_eq!(request_id.as_deref(), Some("req-7"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(err.to_string().ends_with(" (request-id req-7)"), "{err}");
+    }
 
     /// INVARIANT (T2-9): a wire-supplied block index above `MAX_BLOCK_INDEX` is a
     /// parse error, never an allocation. `"index": 4000000000` used to ask for

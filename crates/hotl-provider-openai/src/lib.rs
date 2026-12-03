@@ -718,8 +718,8 @@ impl SseAssembler for Assembler {
 
     fn finish(self) -> Result<StreamEvent, ProviderError> {
         if !self.got_final {
-            return Err(ProviderError::Parse(
-                "stream ended without finish_reason".into(),
+            return Err(ProviderError::Truncated(
+                "the stream ended before a finish_reason".into(),
             ));
         }
         let mut blocks = Vec::new();
@@ -971,6 +971,19 @@ mod tests {
         assert_eq!(msgs[6]["content"], "<turn-context/>");
         assert_eq!(msgs.len(), 7);
         assert_eq!(body["tools"][0]["function"]["name"], "read");
+    }
+
+    #[test]
+    fn a_clean_early_end_is_truncated_not_unreadable() {
+        let mut a = Assembler::default();
+        a.handle(r#"{"choices":[{"delta":{"content":"half"}}]}"#)
+            .unwrap();
+        match a.finish() {
+            Err(ProviderError::Truncated(m)) => {
+                assert_eq!(m, "the stream ended before a finish_reason")
+            }
+            other => panic!("expected a cut-off reply, got {other:?}"),
+        }
     }
 
     /// The chat-completions twin of T2-9: `while self.tools.len() <= idx { push }`.
@@ -1847,10 +1860,10 @@ mod tests {
         a.handle(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\": \"a.rs"}}]}}]}"#)
             .unwrap();
         match a.finish() {
-            Err(ProviderError::Parse(m)) => {
-                assert_eq!(m, "stream ended without finish_reason")
+            Err(ProviderError::Truncated(m)) => {
+                assert_eq!(m, "the stream ended before a finish_reason")
             }
-            other => panic!("expected a parse error, got {other:?}"),
+            other => panic!("expected a cut-off reply, got {other:?}"),
         }
     }
 

@@ -122,8 +122,8 @@ impl Dialect for MessagesDialect {
         )
     }
 
-    fn assembler(&self, _request_id: Option<&str>) -> sse::Assembler {
-        sse::Assembler::default()
+    fn assembler(&self, request_id: Option<&str>) -> sse::Assembler {
+        sse::Assembler::with_request_id(request_id)
     }
 }
 
@@ -1597,7 +1597,9 @@ mod tests {
         let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(None)));
         let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
         match events.last() {
-            Some(Err(ProviderError::Auth(m))) => assert!(m.contains("ANTHROPIC_API_KEY"), "{m}"),
+            Some(Err(ProviderError::Auth { message, .. })) => {
+                assert!(message.contains("ANTHROPIC_API_KEY"), "{message}")
+            }
             other => panic!("expected Auth error, got {other:?}"),
         }
     }

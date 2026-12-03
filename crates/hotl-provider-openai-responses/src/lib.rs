@@ -363,6 +363,7 @@ pub struct ResponsesAssembler {
     stop: Option<StopReason>,
     done: bool,
     cut_off_reported: std::collections::HashSet<usize>,
+    request_id: Option<String>,
 }
 
 impl SseAssembler for ResponsesAssembler {
@@ -409,7 +410,7 @@ impl SseAssembler for ResponsesAssembler {
                     status,
                     message: format!("in-stream error: {msg}"),
                     retry_after: None,
-                    request_id: None,
+                    request_id: self.request_id.clone(),
                 })
             }
             // response.created / response.in_progress / content_part.* /
@@ -422,8 +423,8 @@ impl SseAssembler for ResponsesAssembler {
     fn finish(self) -> Result<StreamEvent, ProviderError> {
         if !self.done {
             // Truncation is an honest error, never a silent empty result.
-            return Err(ProviderError::Parse(
-                "Responses stream ended before response.completed".into(),
+            return Err(ProviderError::Truncated(
+                "the stream ended before response.completed".into(),
             ));
         }
         // Opened-block order = wire output order, so a reasoning item stays
@@ -497,6 +498,13 @@ impl SseAssembler for ResponsesAssembler {
 }
 
 impl ResponsesAssembler {
+    pub(crate) fn with_request_id(request_id: Option<&str>) -> Self {
+        Self {
+            request_id: request_id.map(String::from),
+            ..Self::default()
+        }
+    }
+
     /// INVARIANT (T2-11 twin): a delta the assembler cannot place is a parse
     /// error, never a silent drop — the user would read text the model never
     /// sees again.
@@ -800,8 +808,8 @@ impl Dialect for ResponsesDialect {
         )
     }
 
-    fn assembler(&self, _request_id: Option<&str>) -> ResponsesAssembler {
-        ResponsesAssembler::default()
+    fn assembler(&self, request_id: Option<&str>) -> ResponsesAssembler {
+        ResponsesAssembler::with_request_id(request_id)
     }
 }
 
@@ -1759,6 +1767,36 @@ mod tests {
             if want != 400 {
                 assert!(hotl_provider::retry::is_availability(&err), "{data}");
             }
+        }
+    }
+
+    #[test]
+    fn a_clean_early_end_is_truncated_not_unreadable() {
+        let mut a = ResponsesAssembler::with_request_id(None);
+        a.handle(r#"{"type":"response.created","response":{}}"#)
+            .unwrap();
+        match a.finish() {
+            Err(ProviderError::Truncated(m)) => {
+                assert_eq!(m, "the stream ended before response.completed")
+            }
+            other => panic!("expected a cut-off reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_in_stream_error_carries_the_request_id() {
+        let mut a = ResponsesAssembler::with_request_id(Some("req-7"));
+        let err = a
+            .handle(r#"{"type":"error","code":"server_error","message":"boom"}"#)
+            .unwrap_err();
+        match &err {
+            ProviderError::Http {
+                status, request_id, ..
+            } => {
+                assert_eq!(*status, 500);
+                assert_eq!(request_id.as_deref(), Some("req-7"));
+            }
+            other => panic!("{other:?}"),
         }
     }
 

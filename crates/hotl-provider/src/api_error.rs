@@ -169,7 +169,10 @@ mod tests {
             request_id: None,
         }
         .to_string();
-        assert_eq!(rendered, "HTTP 400: ValidationException: bad request");
+        assert_eq!(
+            rendered,
+            "the provider rejected the request (HTTP 400): ValidationException: bad request"
+        );
         assert_eq!(rendered.matches("HTTP 400").count(), 1);
     }
 }

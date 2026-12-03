@@ -465,7 +465,11 @@ async fn an_unrecoverable_error_tombstones_the_goal() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("working"),
         ScriptedProvider::text_reply("VERDICT: not_yet\nREASON: nothing verified yet"),
-        vec![Err(ProviderError::Auth("revoked".into()))],
+        vec![Err(ProviderError::Auth {
+            status: Some(401),
+            message: "revoked".into(),
+            request_id: None,
+        })],
     ]));
     let (mut handle, log_path) = session(provider, dir.path());
 

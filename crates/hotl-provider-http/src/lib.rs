@@ -164,24 +164,28 @@ impl HttpTransport {
                 let key = match dialect.key_use() {
                     KeyUse::Never => None,
                     KeyUse::Optional => match source.get().await {
-                        Ok(k) => k,
+                        Ok(k) => usable_key(k),
                         Err(e) => {
-                            yield Err(ProviderError::Auth(e.0));
+                            yield Err(ProviderError::Auth { status: None, message: e.0, request_id: None });
                             return;
                         }
                     },
-                    KeyUse::Required { missing } => match source.get().await {
+                    KeyUse::Required { missing } => match source.get().await.map(usable_key) {
                         Ok(Some(k)) => Some(k),
                         Ok(None) => {
-                            yield Err(ProviderError::Auth(missing.into()));
+                            yield Err(ProviderError::Auth { status: None, message: missing.into(), request_id: None });
                             return;
                         }
                         Err(e) => {
-                            yield Err(ProviderError::Auth(e.0));
+                            yield Err(ProviderError::Auth { status: None, message: e.0, request_id: None });
                             return;
                         }
                     },
                 };
+                if key.as_deref().is_some_and(|k| reqwest::header::HeaderValue::from_str(k).is_err()) {
+                    yield Err(unsendable_key(dialect.key_hint()));
+                    return;
+                }
                 let started = Instant::now();
                 let request = dialect.authorize(
                     client
@@ -191,7 +195,7 @@ impl HttpTransport {
                     key.as_deref(),
                 );
                 let mut counts_toward_budget = true;
-                let outcome = match tokio::time::timeout(timeouts.headers, send(request, attempt)).await {
+                let outcome = match tokio::time::timeout(timeouts.headers, send(request, attempt, &host, timeouts.connect)).await {
                     Ok(a) => a,
                     Err(_) if header_timeouts < hotl_provider::retry::HEADER_TIMEOUT_RESENDS => {
                         header_timeouts += 1;
@@ -232,13 +236,14 @@ impl HttpTransport {
                         });
                         tokio::time::sleep(wait).await;
                     }
-                    Attempt::Fail(ProviderError::Auth(msg)) => {
+                    Attempt::Fail(ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id }) => {
                         record(attempt, started, "auth failed", None, None, None);
+                        let refused = ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id };
                         if dialect.key_use() == KeyUse::Never {
-                            yield Err(ProviderError::Auth(msg));
+                            yield Err(with_key_hint(refused, dialect.key_hint()));
                             return;
                         }
-                        match refresh_once(&source, &mut auth_retry, msg).await {
+                        match refresh_once(&source, &mut auth_retry, refused).await {
                             Ok(reason) => yield Ok(StreamEvent::Retrying {
                                 attempt,
                                 max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -248,7 +253,7 @@ impl HttpTransport {
                                 request_id: None,
                             }),
                             Err(e) => {
-                                yield Err(e);
+                                yield Err(with_key_hint(e, dialect.key_hint()));
                                 return;
                             }
                         }
@@ -283,7 +288,9 @@ impl HttpTransport {
                 request_id: request_id.clone(),
             });
             let inner = hotl_provider::drive_sse(
-                response.bytes_stream(),
+                response
+                    .bytes_stream()
+                    .map(move |chunk| chunk.map_err(|e| dropped_mid_reply(e, &host))),
                 dialect.assembler(request_id.as_deref()),
                 timeouts.stream_idle,
             );
@@ -295,11 +302,85 @@ impl HttpTransport {
     }
 }
 
-fn host_of(url: &str) -> String {
-    reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(String::from))
-        .unwrap_or_default()
+pub fn network_cause(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut next = Some(err);
+    while let Some(e) = next {
+        let text = e.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p.contains(&text)) {
+            parts.push(text);
+        }
+        next = e.source();
+    }
+    parts.join(": ")
+}
+
+fn could_not_reach(host: &str, cause: &str) -> String {
+    format!("could not reach {host}: {cause} — check your network, VPN or proxy, or [provider] base_url")
+}
+
+fn no_connection_within(connect: Duration) -> String {
+    format!("no connection within {}s", connect.as_secs())
+}
+
+fn send_failure(e: reqwest::Error, host: &str, connect: Duration) -> (String, ProviderError) {
+    let e = e.without_url();
+    let cause = if e.is_connect() && e.is_timeout() {
+        no_connection_within(connect)
+    } else {
+        network_cause(&e)
+    };
+    (
+        format!("could not reach {host}: {cause}"),
+        ProviderError::Transport(could_not_reach(host, &cause)),
+    )
+}
+
+fn dropped_mid_reply(e: reqwest::Error, host: &str) -> String {
+    format!(
+        "the connection to {host} dropped mid-reply: {}",
+        network_cause(&e.without_url())
+    )
+}
+
+fn with_key_hint(err: ProviderError, hint: &str) -> ProviderError {
+    match err {
+        ProviderError::Auth {
+            status: Some(401),
+            message,
+            request_id,
+        } => ProviderError::Auth {
+            status: Some(401),
+            message: format!("{message} — check {hint}"),
+            request_id,
+        },
+        other => other,
+    }
+}
+
+fn usable_key(key: Option<String>) -> Option<String> {
+    key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+fn unsendable_key(hint: &str) -> ProviderError {
+    ProviderError::Auth {
+        status: None,
+        message: format!(
+            "the key has a line break or another character that cannot go in an HTTP header — check {hint}"
+        ),
+        request_id: None,
+    }
+}
+
+pub fn host_of(url: &str) -> String {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return String::new();
+    };
+    match (parsed.host_str(), parsed.port()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (Some(host), None) => host.to_string(),
+        _ => String::new(),
+    }
 }
 
 fn request_id_of_response(resp: &reqwest::Response) -> Option<String> {
@@ -318,12 +399,17 @@ fn request_id_of_error(err: &ProviderError) -> Option<String> {
     }
 }
 
-async fn send(request: reqwest::RequestBuilder, attempt: u32) -> Attempt {
+async fn send(
+    request: reqwest::RequestBuilder,
+    attempt: u32,
+    host: &str,
+    connect: Duration,
+) -> Attempt {
     match request.send().await {
         Ok(resp) => classify_response(resp, attempt).await,
         Err(e) => {
-            let reason = e.to_string();
-            classify_send(ProviderError::Transport(reason.clone()), attempt, reason)
+            let (reason, err) = send_failure(e, host, connect);
+            classify_send(err, attempt, reason)
         }
     }
 }
@@ -331,16 +417,25 @@ async fn send(request: reqwest::RequestBuilder, attempt: u32) -> Attempt {
 async fn refresh_once(
     source: &Arc<dyn KeySource>,
     auth_retry: &mut AuthRetry,
-    msg: String,
+    err: ProviderError,
 ) -> Result<String, ProviderError> {
     match auth_retry.on_auth_error(source.refreshable()) {
         AuthAction::RefreshAndRetry => match source.refresh().await {
             Ok(()) => Ok("auth failed — re-running api_key_helper".into()),
-            Err(ke) => Err(ProviderError::Auth(format!(
-                "{msg} (key refresh also failed: {ke})"
-            ))),
+            Err(ke) => Err(match err {
+                ProviderError::Auth {
+                    status,
+                    message,
+                    request_id,
+                } => ProviderError::Auth {
+                    status,
+                    message: format!("{message} (key refresh also failed: {ke})"),
+                    request_id,
+                },
+                other => other,
+            }),
         },
-        AuthAction::Surface => Err(ProviderError::Auth(msg)),
+        AuthAction::Surface => Err(err),
     }
 }
 
@@ -392,6 +487,15 @@ pub fn classify_send(err: ProviderError, attempt: u32, reason: String) -> Attemp
                 _ => None,
             },
         },
+        hotl_provider::retry::Decision::Fatal
+            if attempt >= hotl_provider::retry::MAX_ATTEMPTS
+                && matches!(
+                    hotl_provider::retry::classify(&err, 1),
+                    hotl_provider::retry::Decision::Retry { .. }
+                ) =>
+        {
+            Attempt::Fail(hotl_provider::retry::gave_up(err, attempt))
+        }
         hotl_provider::retry::Decision::Fatal => Attempt::Fail(asked_to_wait_too_long(err)),
     }
 }
@@ -435,7 +539,11 @@ pub async fn classify_response(resp: reqwest::Response, attempt: u32) -> Attempt
     let body = resp.text().await.unwrap_or_default();
     let message = hotl_provider::api_error::detail(error_type.as_deref(), &body);
     if status == 401 || status == 403 {
-        return Attempt::Fail(ProviderError::Auth(message));
+        return Attempt::Fail(ProviderError::Auth {
+            status: Some(status),
+            message,
+            request_id,
+        });
     }
     let err = ProviderError::Http {
         status,
@@ -1018,13 +1126,13 @@ mod transport_tests {
                 Duration::from_secs(1),
                 Duration::from_secs(5),
             );
-        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        let events = collect(&transport, dialect(base.clone(), KeyUse::Optional)).await;
         assert_eq!(sends.load(Ordering::SeqCst), 2, "{events:?}");
         assert_eq!(retries(&events).len(), 1, "{events:?}");
         match events.last() {
             Some(Err(ProviderError::Transport(message))) => assert_eq!(
                 message,
-                "127.0.0.1 accepted the request but sent nothing for 1s, twice — giving up. If this provider thinks longer than that before it starts replying, raise [provider] headers_secs"
+                &format!("{} accepted the request but sent nothing for 1s, twice — giving up. If this provider thinks longer than that before it starts replying, raise [provider] headers_secs", host_of(&base))
             ),
             other => panic!("{other:?}"),
         }
@@ -1110,6 +1218,7 @@ mod transport_tests {
             "{}/hidden/path?key=abc",
             base.replace("http://", "http://user:secret@")
         );
+        let host = host_of(&base);
         let recorder = Arc::new(Recorder::default());
         let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
             .with_observer(recorder.clone());
@@ -1123,8 +1232,8 @@ mod transport_tests {
         assert_eq!(
             summary,
             vec![
-                ("127.0.0.1", 1, "retry", Some(429)),
-                ("127.0.0.1", 2, "ok", Some(200))
+                (host.as_str(), 1, "retry", Some(429)),
+                (host.as_str(), 2, "ok", Some(200))
             ]
         );
         assert_eq!(recorded[1].request_id.as_deref(), Some("req-ok"));
@@ -1154,7 +1263,7 @@ mod transport_tests {
         let transport = HttpTransport::new(source.clone());
         let events = collect(&transport, dialect(base, KeyUse::Never)).await;
         assert!(
-            matches!(&events[..], [Err(ProviderError::Auth(_))]),
+            matches!(&events[..], [Err(ProviderError::Auth { .. })]),
             "{events:?}"
         );
         assert!(!*source.refreshed.lock().unwrap());
@@ -1176,8 +1285,233 @@ mod transport_tests {
         )
         .await;
         assert!(
-            matches!(&events[..], [Err(ProviderError::Auth(m))] if m == "no test key: set TEST_KEY"),
+            matches!(&events[..], [Err(ProviderError::Auth { message, .. })] if message == "no test key: set TEST_KEY"),
             "{events:?}"
+        );
+    }
+
+    fn refused_base() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        base
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_names_the_host_and_the_cause() {
+        let base = refused_base();
+        let host = host_of(&base);
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let mut stream = transport.stream(dialect(base, KeyUse::Optional), request());
+        let first = tokio::time::timeout(LIMIT, stream.next())
+            .await
+            .expect("an event in time");
+        match first {
+            Some(Ok(StreamEvent::Retrying { reason, .. })) => {
+                assert!(
+                    reason.starts_with(&format!("could not reach {host}: ")),
+                    "{reason}"
+                );
+                assert!(reason.to_lowercase().contains("refused"), "{reason}");
+                assert!(!reason.contains("http://"), "{reason}");
+                assert!(!reason.contains("/v1"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn credentials_in_a_base_url_never_reach_an_error_or_a_retry_notice() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            let (mut dropped, _) = listener.accept().await.unwrap();
+            let _ = dropped.read(&mut buf).await;
+            drop(dropped);
+            let (mut cut, _) = listener.accept().await.unwrap();
+            let _ = cut.read(&mut buf).await;
+            cut.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n9\r\ndata: x\n\n\r\n")
+                .await
+                .unwrap();
+            cut.flush().await.ok();
+            drop(cut);
+        });
+        let url = format!("http://user:secret@127.0.0.1:{port}/v1?key=abc");
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let events = collect(&transport, dialect(url, KeyUse::Optional)).await;
+        assert_eq!(retries(&events).len(), 1, "{events:?}");
+        match events.last() {
+            Some(Err(e @ ProviderError::Transport(_))) => assert!(
+                e.to_string().starts_with(&format!(
+                    "the connection to 127.0.0.1:{port} dropped mid-reply: "
+                )),
+                "{e}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        let mut text = format!("{events:?}");
+        for event in &events {
+            if let Err(e) = event {
+                text.push_str(&e.to_string());
+            }
+        }
+        for hidden in ["secret", "abc"] {
+            assert!(!text.contains(hidden), "{hidden} leaked: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_with_a_newline_is_an_auth_error_and_is_not_retried() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(
+            vec![SSE_OK, SSE_OK],
+            Record::Header("authorization"),
+            seen.clone(),
+        )
+        .await;
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(Some(
+            "sk-one\nsk-two".into(),
+        ))));
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        match &events[..] {
+            [Err(e @ ProviderError::Auth { status: None, .. })] => assert_eq!(
+                e.to_string(),
+                "no usable API key: the key has a line break or another character that cannot go in an HTTP header — check TEST_KEY"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(seen.lock().unwrap().len() <= 1);
+    }
+
+    #[tokio::test]
+    async fn a_key_with_trailing_whitespace_is_trimmed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![SSE_OK], Record::Header("authorization"), seen.clone()).await;
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(Some(
+            "  key-1 \n".into(),
+        ))));
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(completed(&events), "{events:?}");
+        assert_eq!(*seen.lock().unwrap(), vec!["Bearer key-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_403_is_told_apart_from_a_401() {
+        const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden\r\nrequest-id: req-403\r\ncontent-length: 3\r\nconnection: close\r\n\r\nno!";
+        let mut shown = Vec::new();
+        for reply in [AUTH_401, FORBIDDEN] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let base = tcp_double(vec![reply], Record::Body, seen).await;
+            let transport =
+                HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(Some("k".into()))));
+            let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+            match &events[..] {
+                [Err(e @ ProviderError::Auth { .. })] => shown.push(e.to_string()),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(
+            shown,
+            vec![
+                "the provider rejected the API key (HTTP 401): no! — check TEST_KEY; `hotl doctor` tests it".to_string(),
+                "the provider refused this request (HTTP 403): no! — the key may not have access to this model, or a proxy in front of the provider blocked it (request-id req-403)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn giving_up_names_the_number_of_tries() {
+        let max = hotl_provider::retry::MAX_ATTEMPTS;
+        let busy = ProviderError::Http {
+            status: 500,
+            message: "boom".into(),
+            retry_after: None,
+            request_id: Some("req-5".into()),
+        };
+        match classify_send(busy, max, "HTTP 500".into()) {
+            Attempt::Fail(e) => assert_eq!(
+                e.to_string(),
+                format!("the provider had a server error (HTTP 500): boom (request-id req-5) — gave up after {max} tries; wait a minute and send again, or switch model with /model")
+            ),
+            _ => panic!("the last try gives up"),
+        }
+        let unreachable = ProviderError::Transport("could not reach h:1: refused".into());
+        match classify_send(unreachable, max, "could not reach h:1: refused".into()) {
+            Attempt::Fail(e) => assert!(
+                e.to_string().ends_with(&format!(" — gave up after {max} tries; wait a minute and send again, or switch model with /model")),
+                "{e}"
+            ),
+            _ => panic!("the last try gives up"),
+        }
+        let bad = ProviderError::Http {
+            status: 400,
+            message: "bad".into(),
+            retry_after: None,
+            request_id: None,
+        };
+        match classify_send(bad, max, "HTTP 400".into()) {
+            Attempt::Fail(e) => assert!(!e.to_string().contains("gave up"), "{e}"),
+            _ => panic!("a 400 is not retried"),
+        }
+    }
+
+    #[test]
+    fn host_of_keeps_the_host_and_port_only() {
+        assert_eq!(
+            host_of("http://user:secret@127.0.0.1:8080/v1?key=abc"),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            host_of("https://api.anthropic.com/v1/messages"),
+            "api.anthropic.com"
+        );
+        assert_eq!(host_of("not a url"), "");
+    }
+
+    #[derive(Debug)]
+    struct Layer(&'static str, Option<Box<Layer>>);
+
+    impl std::fmt::Display for Layer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Layer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|l| l as _)
+        }
+    }
+
+    #[test]
+    fn network_cause_joins_the_chain_and_skips_repeats() {
+        let chain = Layer(
+            "client error (Connect)",
+            Some(Box::new(Layer(
+                "tcp connect error",
+                Some(Box::new(Layer(
+                    "Connection refused",
+                    Some(Box::new(Layer("Connection refused", None))),
+                ))),
+            ))),
+        );
+        assert_eq!(
+            network_cause(&chain),
+            "client error (Connect): tcp connect error: Connection refused"
+        );
+    }
+
+    #[test]
+    fn the_network_sentences() {
+        assert_eq!(
+            could_not_reach("h:1", "refused"),
+            "could not reach h:1: refused — check your network, VPN or proxy, or [provider] base_url"
+        );
+        assert_eq!(
+            could_not_reach("h:1", &no_connection_within(Duration::from_secs(10))),
+            "could not reach h:1: no connection within 10s — check your network, VPN or proxy, or [provider] base_url"
         );
     }
 }

@@ -388,6 +388,26 @@ async fn a_transport_death_mid_stream_is_resampled() {
     assert_eq!(assistant_items(&r.log), vec!["recovered".to_string()]);
 }
 
+#[tokio::test]
+async fn a_reply_cut_off_cleanly_after_the_first_byte_is_sampled_again() {
+    let r = run(vec![
+        ScriptedProvider::error_after(
+            ScriptedProvider::partial_text("half a th"),
+            ProviderError::Truncated("the stream ended before message_stop".into()),
+        ),
+        ScriptedProvider::text_reply("the whole answer"),
+    ])
+    .await;
+    assert!(matches!(r.outcome, Outcome::Done { .. }), "{:?}", r.outcome);
+    assert_eq!(r.retries.len(), 1, "{:?}", r.retries);
+    assert!(r.retries[0].1.contains("cut off"), "{:?}", r.retries);
+    assert_eq!(r.requests, 2);
+    assert_eq!(
+        assistant_items(&r.log),
+        vec!["the whole answer".to_string()]
+    );
+}
+
 /// Only the availability class is re-sampled. Auth mid-stream means the key
 /// is wrong; retrying it burns the turn slower, not better.
 #[tokio::test]
@@ -395,7 +415,11 @@ async fn an_auth_error_mid_stream_is_not_resampled() {
     let r = run(vec![
         ScriptedProvider::error_after(
             ScriptedProvider::partial_text("hi"),
-            ProviderError::Auth("bad key".into()),
+            ProviderError::Auth {
+                status: Some(401),
+                message: "bad key".into(),
+                request_id: None,
+            },
         ),
         ScriptedProvider::text_reply("never reached"),
     ])

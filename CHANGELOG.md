@@ -558,6 +558,41 @@ semver promise of their own.
   `Retry-After` over 60 seconds ends the request at once with
   `rate limited by the provider (HTTP 429): … it asked hotl to wait <N>s, longer than hotl waits on its own (60s)`
   instead of sleeping 30 to 60 seconds and re-sending early.
+- Provider errors now say what happened and what to do next. A 401 reads
+  `the provider rejected the API key (HTTP 401): … — check ANTHROPIC_API_KEY or [provider] api_key_helper; \`hotl doctor\` tests it`,
+  a 403 is told apart from it (`the provider refused this request (HTTP 403): …`),
+  and rate limits, overloads, server errors and refused requests each have
+  their own opening words. A failure that used up all five tries ends with
+  `— gave up after 5 tries; wait a minute and send again, or switch model with /model`.
+  The old `authentication failed:`, `HTTP <n>:`, `transport error:` and
+  `stream parse error:` openings are gone.
+- A network failure no longer prints the provider's whole address. Before
+  this, a `base_url` holding a password or a key in its query string was
+  shown in the retry notice, the error and the session log. Now the message
+  names the host and port only, with the reason the operating system gave:
+  `could not reach <host>: <cause> — check your network, VPN or proxy, or [provider] base_url`,
+  `could not reach <host>: no connection within 10s — …`, or, once the reply
+  has started, `the connection to <host> dropped mid-reply: <cause>`.
+- A key with spaces or a line break at either end now works: hotl trims it
+  before sending. A key with a line break inside it is not sent at all and
+  ends at once with `no usable API key: the key has a line break or another character that cannot go in an HTTP header — check …`.
+  Before this, it was retried five times as a network error.
+- A reply that a proxy or gateway ends cleanly before the provider's last
+  event is now sampled again, like a reply cut by a reset. Before this, it
+  ended the turn as an unreadable reply. It reads
+  `the reply was cut off before it finished (…) — hotl retries this on its own; …`.
+- A 413 from the provider now counts as a request that is too long, so hotl
+  compacts the history and tries again, as it already did for a 400 that says so.
+- An error sent inside the stream by the Anthropic or Responses API now
+  carries the request id of the reply it came in.
+- `hotl_provider::ProviderError::Auth` is now a struct variant,
+  `Auth { status, message, request_id }`: `status` is the HTTP status for a
+  refused key and `None` when no key could be found or sent. New variant
+  `ProviderError::Truncated` for a reply cut off before its last event;
+  `retry::classify` retries it and `retry::is_availability` counts it. New:
+  `retry::gave_up(err, tries)`, and `hotl_provider_http::network_cause` and
+  `hotl_provider_http::host_of`. `drive_sse` now shows a byte-stream error as
+  it is, without a `stream interrupted:` opening.
 - A provider that accepts the request and then sends nothing is re-sent once,
   not four times. After the second wait of `[provider] headers_secs` the
   request ends with `<host> accepted the request but sent nothing for <N>s, twice — giving up`.

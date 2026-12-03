@@ -202,9 +202,13 @@ pub enum StreamEvent {
 /// abandoned (see [`ScriptedProvider`]); every variant is plain data.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ProviderError {
-    #[error("authentication failed: {0}")]
-    Auth(String),
-    #[error("HTTP {status}: {message}{}", request_id_suffix(request_id))]
+    #[error("{}", auth_text(*status, message, request_id))]
+    Auth {
+        status: Option<u16>,
+        message: String,
+        request_id: Option<String>,
+    },
+    #[error("{}", http_text(*status, message, request_id))]
     Http {
         status: u16,
         message: String,
@@ -213,10 +217,37 @@ pub enum ProviderError {
         /// every error surface carries it without a new wire field.
         request_id: Option<String>,
     },
-    #[error("transport error: {0}")]
+    #[error("{0}")]
     Transport(String),
-    #[error("stream parse error: {0}")]
+    #[error("the reply was cut off before it finished ({0}) — hotl retries this on its own; if it keeps happening, check the proxy or gateway in front of the provider")]
+    Truncated(String),
+    #[error("the provider sent a reply hotl could not read: {0} — this is a bug in hotl or in a gateway in front of the provider")]
     Parse(String),
+}
+
+fn auth_text(status: Option<u16>, message: &str, request_id: &Option<String>) -> String {
+    let id = request_id_suffix(request_id);
+    match status {
+        None => format!("no usable API key: {message}"),
+        Some(401) => format!(
+            "the provider rejected the API key (HTTP 401): {message}; `hotl doctor` tests it{id}"
+        ),
+        Some(status) => format!(
+            "the provider refused this request (HTTP {status}): {message} — the key may not have access to this model, or a proxy in front of the provider blocked it{id}"
+        ),
+    }
+}
+
+fn http_text(status: u16, message: &str, request_id: &Option<String>) -> String {
+    let id = request_id_suffix(request_id);
+    let what = match status {
+        429 => "rate limited by the provider",
+        529 => "the provider is overloaded",
+        503 if message.to_lowercase().contains("overloaded") => "the provider is overloaded",
+        500..=599 => "the provider had a server error",
+        _ => "the provider rejected the request",
+    };
+    format!("{what} (HTTP {status}): {message}{id}")
 }
 
 /// ` (request-id …)` for `ProviderError::Http`'s `Display`, empty when none.
@@ -905,11 +936,34 @@ pub mod retry {
                 }
                 Decision::Retry { delay, floor }
             }
-            ProviderError::Transport(_) => Decision::Retry {
+            ProviderError::Transport(_) | ProviderError::Truncated(_) => Decision::Retry {
                 delay,
                 floor: Duration::ZERO,
             },
             _ => Decision::Fatal,
+        }
+    }
+
+    pub fn gave_up(err: ProviderError, tries: u32) -> ProviderError {
+        let tail = format!(
+            " — gave up after {tries} tries; wait a minute and send again, or switch model with /model"
+        );
+        match err {
+            ProviderError::Http {
+                status,
+                message,
+                retry_after,
+                request_id,
+            } => ProviderError::Http {
+                status,
+                message: format!("{message}{}{tail}", super::request_id_suffix(&request_id)),
+                retry_after,
+                request_id: None,
+            },
+            ProviderError::Transport(message) => {
+                ProviderError::Transport(format!("{message}{tail}"))
+            }
+            other => other,
         }
     }
 
@@ -1029,14 +1083,17 @@ pub mod retry {
         matches!(
             err,
             ProviderError::Http { status, .. } if *status == 429 || *status >= 500
-        ) || matches!(err, ProviderError::Transport(_))
+        ) || matches!(
+            err,
+            ProviderError::Transport(_) | ProviderError::Truncated(_)
+        )
     }
 
     /// Failures no retry, fallback or compaction can clear: the owner has to
     /// act (0051 G6). Attempt exhaustion of a retryable class is deliberately
     /// NOT here — rate limits and outages are transient.
     pub fn is_unrecoverable(err: &ProviderError) -> bool {
-        matches!(err, ProviderError::Auth(_))
+        matches!(err, ProviderError::Auth { .. })
             || matches!(err, ProviderError::Http { status, .. } if matches!(status, 401..=404))
     }
 
@@ -1046,6 +1103,9 @@ pub mod retry {
     /// prose — the RELIABILITY.md rule concerns the latter). A miss is safe:
     /// the pre-sample threshold catches what this doesn't.
     pub fn is_context_overflow(err: &ProviderError) -> bool {
+        if matches!(err, ProviderError::Http { status: 413, .. }) {
+            return true;
+        }
         let ProviderError::Http {
             status: 400,
             message,
@@ -1098,14 +1158,20 @@ pub mod retry {
                 retry_after: None,
                 request_id: Some("req_9".into()),
             };
-            assert_eq!(err.to_string(), "HTTP 500: boom (request-id req_9)");
+            assert_eq!(
+                err.to_string(),
+                "the provider had a server error (HTTP 500): boom (request-id req_9)"
+            );
             let bare = ProviderError::Http {
                 status: 500,
                 message: "boom".into(),
                 retry_after: None,
                 request_id: None,
             };
-            assert_eq!(bare.to_string(), "HTTP 500: boom");
+            assert_eq!(
+                bare.to_string(),
+                "the provider had a server error (HTTP 500): boom"
+            );
             assert_eq!(
                 request_id_of(|h| (h == "x-request-id").then(|| "oai_1".to_string())),
                 Some("oai_1".into())
@@ -1255,7 +1321,14 @@ pub mod retry {
                 Some(429)
             );
             assert_eq!(status_of(&ProviderError::Transport("reset".into())), None);
-            assert_eq!(status_of(&ProviderError::Auth("bad key".into())), None);
+            assert_eq!(
+                status_of(&ProviderError::Auth {
+                    status: Some(401),
+                    message: "bad key".into(),
+                    request_id: None,
+                }),
+                None
+            );
         }
 
         /// INVARIANT (T2-16): retries are jittered, so N processes backing off
@@ -1309,7 +1382,11 @@ pub mod retry {
                 retry_after: None,
                 request_id: None,
             };
-            assert!(is_unrecoverable(&ProviderError::Auth("revoked".into())));
+            assert!(is_unrecoverable(&ProviderError::Auth {
+                status: Some(401),
+                message: "revoked".into(),
+                request_id: None,
+            }));
             for status in [401, 402, 403, 404] {
                 assert!(is_unrecoverable(&http(status)), "{status}");
             }
@@ -1319,6 +1396,57 @@ pub mod retry {
             }
             assert!(!is_unrecoverable(&ProviderError::Transport("reset".into())));
             assert!(!is_unrecoverable(&ProviderError::Parse("junk".into())));
+        }
+
+        #[test]
+        fn truncated_is_retried_and_counts_as_availability() {
+            let cut = ProviderError::Truncated("the stream ended before message_stop".into());
+            assert_eq!(
+                classify(&cut, 1),
+                Decision::Retry {
+                    delay: std::time::Duration::from_secs(1),
+                    floor: std::time::Duration::ZERO,
+                }
+            );
+            assert!(is_availability(&cut));
+            assert!(!is_unrecoverable(&cut));
+        }
+
+        #[test]
+        fn a_413_is_context_overflow() {
+            let too_big = ProviderError::Http {
+                status: 413,
+                message: "request_too_large: Request exceeds the maximum size".into(),
+                retry_after: None,
+                request_id: None,
+            };
+            assert!(is_context_overflow(&too_big));
+            let bare = ProviderError::Http {
+                status: 413,
+                message: String::new(),
+                retry_after: None,
+                request_id: None,
+            };
+            assert!(is_context_overflow(&bare));
+        }
+
+        #[test]
+        fn giving_up_adds_the_number_of_tries_after_the_request_id() {
+            let limited = ProviderError::Http {
+                status: 429,
+                message: "slow down".into(),
+                retry_after: None,
+                request_id: Some("req-9".into()),
+            };
+            assert_eq!(
+                gave_up(limited, 5).to_string(),
+                "rate limited by the provider (HTTP 429): slow down (request-id req-9) — gave up after 5 tries; wait a minute and send again, or switch model with /model"
+            );
+            let unreachable = ProviderError::Transport("could not reach h:1: refused".into());
+            assert_eq!(
+                gave_up(unreachable, 5).to_string(),
+                "could not reach h:1: refused — gave up after 5 tries; wait a minute and send again, or switch model with /model"
+            );
         }
 
         #[test]
@@ -1337,7 +1465,11 @@ pub mod retry {
                 }
             );
             assert_eq!(classify(&overload, MAX_ATTEMPTS), Decision::Fatal);
-            let auth = ProviderError::Auth("bad".into());
+            let auth = ProviderError::Auth {
+                status: None,
+                message: "bad".into(),
+                request_id: None,
+            };
             assert_eq!(classify(&auth, 1), Decision::Fatal);
             assert!(!is_availability(&auth));
             let transport = ProviderError::Transport("reset".into());
@@ -1673,7 +1805,7 @@ where
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
-                    yield Err(ProviderError::Transport(format!("stream interrupted: {e}")));
+                    yield Err(ProviderError::Transport(e.to_string()));
                     return;
                 }
             };
@@ -1700,6 +1832,166 @@ where
             Err(e) => { yield Err(e); return; }
         }
         yield assembler.finish();
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::ProviderError;
+
+    fn http(status: u16, message: &str, request_id: Option<&str>) -> String {
+        ProviderError::Http {
+            status,
+            message: message.into(),
+            retry_after: None,
+            request_id: request_id.map(String::from),
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn display_401() {
+        let err = ProviderError::Auth {
+            status: Some(401),
+            message: "invalid x-api-key — check ANTHROPIC_API_KEY or [provider] api_key_helper"
+                .into(),
+            request_id: Some("req-1".into()),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the provider rejected the API key (HTTP 401): invalid x-api-key — check ANTHROPIC_API_KEY or [provider] api_key_helper; `hotl doctor` tests it (request-id req-1)"
+        );
+    }
+
+    #[test]
+    fn display_403() {
+        let err = ProviderError::Auth {
+            status: Some(403),
+            message: "permission_error: no".into(),
+            request_id: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "the provider refused this request (HTTP 403): permission_error: no — the key may not have access to this model, or a proxy in front of the provider blocked it"
+        );
+    }
+
+    #[test]
+    fn display_no_key_helper_failed() {
+        let err = ProviderError::Auth {
+            status: None,
+            message: "api_key_helper exited 1".into(),
+            request_id: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "no usable API key: api_key_helper exited 1"
+        );
+    }
+
+    #[test]
+    fn display_key_cannot_be_sent() {
+        let err = ProviderError::Auth {
+            status: None,
+            message: "the key has a line break or another character that cannot go in an HTTP header — check OPENAI_API_KEY or [provider] api_key_helper".into(),
+            request_id: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "no usable API key: the key has a line break or another character that cannot go in an HTTP header — check OPENAI_API_KEY or [provider] api_key_helper"
+        );
+    }
+
+    #[test]
+    fn display_429() {
+        assert_eq!(
+            http(429, "rate_limit_error: slow", Some("r")),
+            "rate limited by the provider (HTTP 429): rate_limit_error: slow (request-id r)"
+        );
+    }
+
+    #[test]
+    fn display_overloaded() {
+        assert_eq!(
+            http(529, "overloaded_error: Overloaded", None),
+            "the provider is overloaded (HTTP 529): overloaded_error: Overloaded"
+        );
+        assert_eq!(
+            http(503, "overloaded_error: busy", None),
+            "the provider is overloaded (HTTP 503): overloaded_error: busy"
+        );
+    }
+
+    #[test]
+    fn display_other_5xx() {
+        assert_eq!(
+            http(503, "upstream down", None),
+            "the provider had a server error (HTTP 503): upstream down"
+        );
+        assert_eq!(
+            http(500, "api_error: boom", Some("r")),
+            "the provider had a server error (HTTP 500): api_error: boom (request-id r)"
+        );
+    }
+
+    #[test]
+    fn display_other_4xx() {
+        assert_eq!(
+            http(400, "invalid_request_error: bad", None),
+            "the provider rejected the request (HTTP 400): invalid_request_error: bad"
+        );
+    }
+
+    #[test]
+    fn display_attempts_used_up() {
+        assert_eq!(
+            super::retry::gave_up(
+                ProviderError::Http {
+                    status: 529,
+                    message: "overloaded_error: Overloaded".into(),
+                    retry_after: None,
+                    request_id: None,
+                },
+                5
+            )
+            .to_string(),
+            "the provider is overloaded (HTTP 529): overloaded_error: Overloaded — gave up after 5 tries; wait a minute and send again, or switch model with /model"
+        );
+    }
+
+    #[test]
+    fn display_network_sentences_are_shown_as_they_are() {
+        for text in [
+            "could not reach api.example.com:8443: tcp connect error: Connection refused — check your network, VPN or proxy, or [provider] base_url",
+            "could not reach api.example.com: no connection within 10s — check your network, VPN or proxy, or [provider] base_url",
+            "the connection to api.example.com dropped mid-reply: connection reset",
+        ] {
+            assert_eq!(ProviderError::Transport(text.into()).to_string(), text);
+        }
+    }
+
+    #[test]
+    fn display_stream_idle() {
+        let stalled = "stream stalled: no data for 90s. The connection is likely dead";
+        assert!(ProviderError::Transport(stalled.into())
+            .to_string()
+            .starts_with(stalled));
+    }
+
+    #[test]
+    fn display_clean_early_end() {
+        assert_eq!(
+            ProviderError::Truncated("the stream ended before message_stop".into()).to_string(),
+            "the reply was cut off before it finished (the stream ended before message_stop) — hotl retries this on its own; if it keeps happening, check the proxy or gateway in front of the provider"
+        );
+    }
+
+    #[test]
+    fn display_unreadable_reply() {
+        assert_eq!(
+            ProviderError::Parse("bad SSE json: eof".into()).to_string(),
+            "the provider sent a reply hotl could not read: bad SSE json: eof — this is a bug in hotl or in a gateway in front of the provider"
+        );
     }
 }
 

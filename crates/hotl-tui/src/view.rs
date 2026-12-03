@@ -7462,7 +7462,8 @@ mod tests {
         let p = Palette::default();
         let (spine, lines) = item_block(
             &TranscriptItem::Error {
-                text: "HTTP 400: invalid_request_error: boom".into(),
+                text: "the provider rejected the request (HTTP 400): invalid_request_error: boom"
+                    .into(),
             },
             &p,
             false,
