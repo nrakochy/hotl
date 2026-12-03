@@ -29,6 +29,9 @@ fn main() {
     }
     composer();
     agent_stream();
+    for burst in [1, 257] {
+        key_events(5_000, burst);
+    }
 }
 
 fn row(case: &str, items: usize, w: u16, h: u16, cold: Duration, warm: Option<Duration>) {
@@ -266,6 +269,32 @@ fn agent_stream() {
         w,
         h,
         cold,
+        None,
+    );
+}
+
+fn key_events(keys: usize, burst: usize) {
+    let (w, h) = (200, 60);
+    let mut state = session(1_000);
+    let mut term = terminal(w, h);
+    let mut cache = TranscriptCache::default();
+    draw(&mut term, &state, &mut cache);
+    let mut frames = 0;
+    let start = Instant::now();
+    for chunk in (0..keys).collect::<Vec<_>>().chunks(burst) {
+        for _ in chunk {
+            key(&mut state, KeyCode::Char('x'));
+        }
+        draw(&mut term, &state, &mut cache);
+        frames += 1;
+    }
+    let took = start.elapsed();
+    row(
+        &format!("{keys} key events, up to {burst} per frame ({frames} frames)"),
+        state.transcript.len(),
+        w,
+        h,
+        took,
         None,
     );
 }
