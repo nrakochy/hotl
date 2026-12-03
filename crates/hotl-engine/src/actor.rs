@@ -51,6 +51,18 @@ const MAX_COMPACT_STREAK: u32 = 2;
 const COMPACT_SUMMARIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 const FOLD_STOPPED: &str = "compaction stopped";
+
+#[derive(Debug)]
+enum FoldError {
+    Stopped,
+    Failed(String),
+}
+
+impl From<&str> for FoldError {
+    fn from(reason: &str) -> Self {
+        Self::Failed(reason.to_owned())
+    }
+}
 /// The goal evaluator's output is two short lines; the bound is generous.
 const GOAL_EVAL_MAX_TOKENS: u32 = 300;
 const GOAL_EVAL_ATTEMPTS: u32 = 2;
@@ -2268,7 +2280,14 @@ async fn fold_now(
                 })
                 .await;
         }
-        Err(reason) => {
+        Err(FoldError::Stopped) => {
+            let _ = events
+                .send(EngineEvent::FoldSkipped {
+                    reason: FOLD_STOPPED.into(),
+                })
+                .await;
+        }
+        Err(FoldError::Failed(reason)) => {
             let _ = events.send(EngineEvent::FoldSkipped { reason }).await;
         }
     }
@@ -3028,8 +3047,8 @@ async fn try_compact(
             respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
             None // still running: same logical turn continues
         }
-        Err(message) if message == FOLD_STOPPED => Some(Outcome::Cancelled),
-        Err(message) => Some(Outcome::Error { message }),
+        Err(FoldError::Stopped) => Some(Outcome::Cancelled),
+        Err(FoldError::Failed(message)) => Some(Outcome::Error { message }),
     }
 }
 
@@ -3744,7 +3763,7 @@ async fn compact(
     events: &mpsc::Sender<EngineEvent>,
     focus: Option<&str>,
     cancel: &CancellationToken,
-) -> Result<Folded, String> {
+) -> Result<Folded, FoldError> {
     // Drain-before-BUILD-and-mint (commit-protocol.md §conflict table, the
     // Abort arm's steps 3→5). Both halves are load-bearing and fail
     // differently: minting after the drain keeps the fold chained onto the
@@ -3771,7 +3790,7 @@ async fn compact(
                 };
                 let pins = pre_compact_pins(shared, head, &plan, None, cancel).await;
                 if cancel.is_cancelled() {
-                    return Err(FOLD_STOPPED.into());
+                    return Err(FoldError::Stopped);
                 }
                 let digest = vec![compaction::digest_item(&spec.text)];
                 let payload = EntryPayload::Compaction {
@@ -3825,7 +3844,7 @@ async fn compact(
     let folded = &snapshot[plan.prefix_end..plan.kept_from];
     let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
     if cancel.is_cancelled() {
-        return Err(FOLD_STOPPED.into());
+        return Err(FoldError::Stopped);
     }
     // Timeout or two failed attempts: the floor digest keeps the session moving
     // rather than ending the turn on housekeeping.
@@ -3836,7 +3855,7 @@ async fn compact(
         ))
         .await
     else {
-        return Err(FOLD_STOPPED.into());
+        return Err(FoldError::Stopped);
     };
     // `text` is the digest body the `PostCompact` hook reads; the floor
     // digest has no summary to hand it, so it hands the empty string.
