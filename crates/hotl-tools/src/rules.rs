@@ -1277,8 +1277,8 @@ fn any_command(
         if !runs {
             return false;
         }
-        for (i, tok) in args.iter().enumerate() {
-            if !tok.quoted && any_command(&args[i..], depth + 1, false, hit) {
+        for i in 0..args.len() {
+            if any_command(&args[i..], depth + 1, false, hit) {
                 return true;
             }
         }
@@ -2844,6 +2844,9 @@ prefix = "payments"
             "env FOO=1 git push origin main",
             "sudo -u me git push",
             "env git \"push\"",
+            "env 'git' push",
+            "command g\\it push",
+            "nohup \"git\" push origin",
         ] {
             let v = bash_verdict(GIT_PUSH_RULE, cmd);
             assert!(matches!(v, Verdict::Deny { .. }), "`{cmd}`: {v:?}");
