@@ -1037,6 +1037,14 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- On macOS a shell command can no longer reach `.git/hooks` or
+  `.github/workflows` by renaming the folder around them. Before this,
+  `mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git` planted a hook,
+  because the sandbox guarded the paths inside `.git` and `.github` but not
+  the folders themselves. Now renaming or deleting `.git` or `.github` at
+  the top of the working folder is refused; commits and `git worktree add`
+  still work.
+
 - `@[path]` in a prompt now follows the read rules. It is expanded only in
   text a person typed: a `-p` argument, the console, or `hotl attach`. A
   prompt piped in with `hotl -p -` keeps its `@[…]` tokens as plain text.

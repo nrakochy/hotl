@@ -1222,6 +1222,9 @@ const PROTECTED_SUBPATHS: &[&str] = &[
 const PROTECTED_LITERALS: &[&str] = &[".git/config", ".git/config.lock", ".git/config.worktree"];
 
 #[cfg(target_os = "macos")]
+const PROTECTED_FOLDERS: &[&str] = &[".git", ".github"];
+
+#[cfg(target_os = "macos")]
 fn seatbelt_profile(
     confine_network: bool,
     unix_sockets: UnixSockets,
@@ -1255,6 +1258,11 @@ fn seatbelt_profile(
     // regular file would not cover its `.lock` sibling.
     for i in 0..PROTECTED_LITERALS.len() {
         profile.push_str(&format!("\n  (literal (param \"PROTLIT_{i}\"))"));
+    }
+    profile.push_str(")\n");
+    profile.push_str("(deny file-write-unlink");
+    for i in 0..PROTECTED_FOLDERS.len() {
+        profile.push_str(&format!("\n  (literal (param \"PROTDIR_{i}\"))"));
     }
     profile.push_str(")\n");
     // Plan 0022: the read-carve. `(allow default)` at the top is what grants
@@ -1366,6 +1374,11 @@ fn seatbelt_base_with(
     for (i, file) in PROTECTED_LITERALS.iter().enumerate() {
         let mut d = std::ffi::OsString::from(format!("PROTLIT_{i}="));
         d.push(cwd.join(file).as_os_str());
+        cmd.arg("-D").arg(d);
+    }
+    for (i, folder) in PROTECTED_FOLDERS.iter().enumerate() {
+        let mut d = std::ffi::OsString::from(format!("PROTDIR_{i}="));
+        d.push(cwd.join(folder).as_os_str());
         cmd.arg("-D").arg(d);
     }
     for (i, p) in extras.iter().enumerate() {
@@ -2311,6 +2324,10 @@ mod tests {
                 c.arg("-D")
                     .arg(format!("PROTLIT_{i}={}", cwd.join(f).display()));
             }
+            for (i, f) in PROTECTED_FOLDERS.iter().enumerate() {
+                c.arg("-D")
+                    .arg(format!("PROTDIR_{i}={}", cwd.join(f).display()));
+            }
             c.arg("sh").arg("-c").arg(cmd);
             c.output().expect("spawn sandbox-exec")
         };
@@ -2393,6 +2410,10 @@ mod tests {
             for (i, f) in PROTECTED_LITERALS.iter().enumerate() {
                 c.arg("-D")
                     .arg(format!("PROTLIT_{i}={}", cwd.join(f).display()));
+            }
+            for (i, f) in PROTECTED_FOLDERS.iter().enumerate() {
+                c.arg("-D")
+                    .arg(format!("PROTDIR_{i}={}", cwd.join(f).display()));
             }
             c.arg("sh").arg("-c").arg(cmd);
             c.output().expect("spawn sandbox-exec")
@@ -2480,6 +2501,9 @@ mod tests {
             "(subpath (param \"TMP\"))",
             "(deny appleevent-send)",
             "docker",
+            "(deny file-write-unlink",
+            "(literal (param \"PROTDIR_0\"))",
+            "(literal (param \"PROTDIR_1\"))",
         ] {
             assert!(open.contains(clause), "profile lost `{clause}`:\n{open}");
         }
@@ -2887,6 +2911,120 @@ mod tests {
             read_deny().is_empty(),
             "this process must not have installed a carve"
         );
+    }
+
+    fn run_under_real_profile(cwd: &std::path::Path, cmd: &str) -> std::process::Output {
+        let profile = seatbelt_profile(false, unix_socket_policy(), automation_policy(), 0, 0);
+        let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
+        c.current_dir(cwd)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        c.arg("-p")
+            .arg(&profile)
+            .arg("-D")
+            .arg(format!("CWD={}", cwd.display()))
+            .arg("-D")
+            .arg(format!("TMP={}", canon(std::env::temp_dir()).display()));
+        for (i, sub) in PROTECTED_SUBPATHS.iter().enumerate() {
+            c.arg("-D")
+                .arg(format!("PROT_{i}={}", cwd.join(sub).display()));
+        }
+        for (i, f) in PROTECTED_LITERALS.iter().enumerate() {
+            c.arg("-D")
+                .arg(format!("PROTLIT_{i}={}", cwd.join(f).display()));
+        }
+        for (i, f) in PROTECTED_FOLDERS.iter().enumerate() {
+            c.arg("-D")
+                .arg(format!("PROTDIR_{i}={}", cwd.join(f).display()));
+        }
+        c.arg("sh").arg("-c").arg(cmd);
+        c.output().expect("spawn sandbox-exec")
+    }
+
+    fn plain_git(args: &[&str], at: &std::path::Path) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(at)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn temp_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = canon(dir.path().to_path_buf());
+        plain_git(&["init", "-q"], &cwd);
+        std::fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(cwd.join(".github/workflows")).unwrap();
+        (dir, cwd)
+    }
+
+    #[test]
+    fn seatbelt_refuses_reaching_git_hooks_by_renaming_the_git_folder() {
+        let (_dir, cwd) = temp_repo();
+        let out = run_under_real_profile(
+            &cwd,
+            "mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git",
+        );
+        assert!(
+            !cwd.join(".git/hooks/pre-commit").exists()
+                && !cwd.join(".g/hooks/pre-commit").exists(),
+            "a child wrote a git hook by renaming .git: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(cwd.join(".git/hooks").is_dir(), "the .git folder moved");
+    }
+
+    #[test]
+    fn seatbelt_refuses_reaching_workflows_by_renaming_the_github_folder() {
+        let (_dir, cwd) = temp_repo();
+        let out = run_under_real_profile(
+            &cwd,
+            "mv .github .gh && echo x > .gh/workflows/ci.yml; mv .gh .github",
+        );
+        assert!(
+            !cwd.join(".github/workflows/ci.yml").exists()
+                && !cwd.join(".gh/workflows/ci.yml").exists(),
+            "a child wrote a CI workflow by renaming .github: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            cwd.join(".github/workflows").is_dir(),
+            "the .github folder moved"
+        );
+    }
+
+    #[test]
+    fn git_commit_and_git_worktree_add_still_work_under_the_profile() {
+        let (_dir, cwd) = temp_repo();
+        let out = run_under_real_profile(
+            &cwd,
+            "printf hello > made.txt && git add made.txt && \
+             git -c user.email=t@e -c user.name=t commit -q -m one && \
+             printf more >> made.txt && git -c user.email=t@e -c user.name=t commit -qam two && \
+             git worktree add --detach -q .git/hotl-worktrees/w1 HEAD && \
+             git worktree add -q -b side2 inner HEAD && \
+             git -C inner -c user.email=t@e -c user.name=t commit -q --allow-empty -m three && \
+             git worktree remove --force inner && git gc -q",
+        );
+        assert!(
+            out.status.success(),
+            "ordinary git work failed under the profile: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(cwd.join(".git/hotl-worktrees/w1/made.txt").is_file());
     }
 }
 
