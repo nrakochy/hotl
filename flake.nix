@@ -183,6 +183,11 @@
                 "sandbox::tests::seatbelt_denies_protected_subpaths_under_cwd"
                 "sandbox::tests::seatbelt_denies_reading_a_carved_path"
                 "sandbox::tests::seatbelt_egress_off_confines_to_loopback"
+                "sandbox::tests::git_commit_and_git_worktree_add_still_work_under_the_profile"
+                "sandbox::tests::seatbelt_denies_reading_a_listed_credential_file"
+                "sandbox::tests::seatbelt_does_not_let_a_hard_link_read_a_denied_file"
+                "sandbox::tests::seatbelt_refuses_reaching_git_hooks_by_renaming_the_git_folder"
+                "sandbox::tests::seatbelt_refuses_reaching_workflows_by_renaming_the_github_folder"
                 # nested sandbox-exec: sandbox_apply is refused inside the builder
                 "sandbox::tests::worktree_child_can_commit_but_not_touch_hooks_or_config"
                 # hotl-tools tests/sandbox_extras.rs, tests/sandbox_read_carve.rs
@@ -209,6 +214,8 @@
                 "sandbox::linux_tests::landlock_confines_writes"
                 "sandbox::linux_tests::landlock_denies_reading_a_carved_path"
                 "sandbox::linux_tests::landlock_narrowing_keeps_ancestor_listing_working"
+                "sandbox::linux_tests::landlock_denies_reading_a_listed_credential_file"
+                "sandbox::linux_tests::landlock_does_not_let_a_hard_link_read_a_denied_file"
                 # hotl-tools tests/ — same witness. Unreached in the failing
                 # log (cargo stops at the lib target); classified by reading
                 # their probe_dir()/verify_confinement_with call paths.
