@@ -131,6 +131,87 @@ pub fn mirror_markdown(path: &Path, artifact: &PlanArtifact) -> std::io::Result<
     std::fs::write(path, artifact.markdown())
 }
 
+pub(crate) type PlanWrite = std::sync::Arc<dyn Fn(&crate::PlanFiles, &PlanArtifact) + Send + Sync>;
+
+fn write_files(files: &crate::PlanFiles, artifact: &PlanArtifact) {
+    if let Err(e) = write_artifact(&files.dir, artifact) {
+        hotl_types::debug_log::ignored_error(
+            "plan.artifact",
+            format_args!("{}: {e}", files.dir.display()),
+        );
+    }
+    if let Some(mirror) = files.repo_mirror.as_ref() {
+        if let Err(e) = mirror_markdown(mirror, artifact) {
+            hotl_types::debug_log::ignored_error(
+                "plan.mirror",
+                format_args!("{}: {e}", mirror.display()),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static TEST_WRITES: std::sync::Mutex<Vec<(std::path::PathBuf, PlanWrite)>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn write_for(files: &crate::PlanFiles) -> PlanWrite {
+    #[cfg(test)]
+    if let Some((_, write)) = TEST_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(dir, _)| *dir == files.dir)
+    {
+        return write.clone();
+    }
+    let _ = files;
+    std::sync::Arc::new(write_files)
+}
+
+#[cfg(test)]
+pub(crate) fn real_write() -> PlanWrite {
+    std::sync::Arc::new(write_files)
+}
+
+pub(crate) struct PlanWriter {
+    latest: tokio::sync::watch::Sender<(u64, Option<std::sync::Arc<PlanArtifact>>)>,
+    written: tokio::sync::watch::Receiver<u64>,
+}
+
+impl PlanWriter {
+    pub(crate) fn spawn(files: crate::PlanFiles) -> Self {
+        let write = write_for(&files);
+        let (latest, mut next) =
+            tokio::sync::watch::channel::<(u64, Option<std::sync::Arc<PlanArtifact>>)>((0, None));
+        let (done, written) = tokio::sync::watch::channel(0);
+        tokio::spawn(async move {
+            while next.changed().await.is_ok() {
+                let (n, artifact) = next.borrow_and_update().clone();
+                if let Some(artifact) = artifact {
+                    let files = files.clone();
+                    let write = write.clone();
+                    let _ = tokio::task::spawn_blocking(move || write(&files, &artifact)).await;
+                }
+                let _ = done.send(n);
+            }
+        });
+        Self { latest, written }
+    }
+
+    pub(crate) fn submit(&self, artifact: PlanArtifact) {
+        self.latest.send_modify(|(n, latest)| {
+            *n += 1;
+            *latest = Some(std::sync::Arc::new(artifact));
+        });
+    }
+
+    pub(crate) async fn settle(&self, limit: std::time::Duration) {
+        let want = self.latest.borrow().0;
+        let mut written = self.written.clone();
+        let _ = tokio::time::timeout(limit, written.wait_for(|n| *n >= want)).await;
+    }
+}
+
 fn temp_path(path: &Path) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

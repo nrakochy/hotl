@@ -774,6 +774,7 @@ pub(crate) struct SharedDeps {
     rules_epoch: std::sync::atomic::AtomicU32,
     /// Where this session files its plan artifact, if anywhere (0056 T2).
     plan_files: Option<crate::PlanFiles>,
+    plan_writer: Option<crate::plan_state::PlanWriter>,
     /// The background job registry (0064): scoped into every tool call,
     /// read by `/jobs`, killed at session end.
     pub jobs: Arc<hotl_tools::jobs::JobContext>,
@@ -912,6 +913,7 @@ impl SharedDeps {
             rules_epoch: std::sync::atomic::AtomicU32::new(0),
             head_rx,
             plan_files: deps.plan_files,
+            plan_writer: None,
             jobs,
             children,
             command_ledger: std::sync::Mutex::new(hotl_context::goal::CommandLedger::default()),
@@ -932,19 +934,8 @@ impl SharedDeps {
             self.clock.now_ms(),
             state,
         );
-        if let Err(e) = crate::plan_state::write_artifact(&files.dir, &artifact) {
-            hotl_types::debug_log::ignored_error(
-                "plan.artifact",
-                format_args!("{}: {e}", files.dir.display()),
-            );
-        }
-        if let Some(mirror) = files.repo_mirror.as_ref() {
-            if let Err(e) = crate::plan_state::mirror_markdown(mirror, &artifact) {
-                hotl_types::debug_log::ignored_error(
-                    "plan.mirror",
-                    format_args!("{}: {e}", mirror.display()),
-                );
-            }
+        if let Some(writer) = self.plan_writer.as_ref() {
+            writer.submit(artifact);
         }
     }
 
@@ -1315,6 +1306,8 @@ impl SharedDeps {
     }
 }
 
+const PLAN_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     mut deps: SessionDeps,
@@ -1433,6 +1426,10 @@ pub(crate) async fn run(
     let (mut shared, mut log) = SharedDeps::new(deps, notifications, head_rx, jobs, children);
     shared.meter = meter;
     shared.cancels = cancels;
+    shared.plan_writer = shared
+        .plan_files
+        .clone()
+        .map(crate::plan_state::PlanWriter::spawn);
     let shared = Arc::new(shared);
     let mut plan_note = PlanNote::new(shared.effective_plan());
     // Usage carried across compaction respawns within one logical turn.
@@ -2032,7 +2029,19 @@ pub(crate) async fn run(
                     }
                 };
                 let date = hotl_context::civil_date_utc(shared.clock.now_ms());
-                match hotl_context::memory::append(&files.dir, &files.project, &note, &date) {
+                let (dir, project, line, day) = (
+                    files.dir.clone(),
+                    files.project.clone(),
+                    note.clone(),
+                    date.clone(),
+                );
+                let appended = tokio::task::spawn_blocking(move || {
+                    hotl_context::memory::append(&dir, &project, &line, &day)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match appended {
                     Ok(appended) => {
                         let path = appended.path.display().to_string();
                         let _ = shared
@@ -2058,7 +2067,7 @@ pub(crate) async fn run(
                         let _ = reply.send(Ok(()));
                     }
                     Err(e) => {
-                        let _ = reply.send(Err(e.to_string()));
+                        let _ = reply.send(Err(e));
                     }
                 }
             }
@@ -2190,6 +2199,9 @@ pub(crate) async fn run(
     // hook sees the end.
     shared.jobs.jobs.kill_all();
     shared.children.stop_all();
+    if let Some(writer) = shared.plan_writer.as_ref() {
+        writer.settle(PLAN_SETTLE_LIMIT).await;
+    }
     // SessionEnd (Finding 1 fix): AWAITED, not fire-and-forget — the command
     // channel closed (every `SessionHandle`/turn task dropped its sender), so
     // this actor is shutting down for good and nothing needs it responsive
@@ -2418,18 +2430,25 @@ fn answer_read(shared: &SharedDeps, head: &Head, cmd: SessionCmd) -> Option<Sess
             let _ = reply.send(shared.jobs.jobs.list());
         }
         SessionCmd::MemoryEntries { reply } => {
-            // Read and return, like `ContextBreakdown`.
-            let report = shared.config.memory_files.as_ref().map(|f| {
-                let path = f.dir.join(hotl_context::memory::MEMORY_FILE);
-                crate::MemoryReport {
-                    mode: f.mode,
-                    bytes: std::fs::metadata(&path).map_or(0, |m| m.len() as usize),
-                    cap: hotl_context::memory::MEMORY_BUDGET_BYTES,
-                    entries: hotl_context::memory::entries(&f.dir),
-                    path,
-                }
+            let files = shared.config.memory_files.clone();
+            tokio::spawn(async move {
+                let report = match files {
+                    Some(f) => tokio::task::spawn_blocking(move || {
+                        let path = f.dir.join(hotl_context::memory::MEMORY_FILE);
+                        crate::MemoryReport {
+                            mode: f.mode,
+                            bytes: std::fs::metadata(&path).map_or(0, |m| m.len() as usize),
+                            cap: hotl_context::memory::MEMORY_BUDGET_BYTES,
+                            entries: hotl_context::memory::entries(&f.dir),
+                            path,
+                        }
+                    })
+                    .await
+                    .ok(),
+                    None => None,
+                };
+                let _ = reply.send(report);
             });
-            let _ = reply.send(report);
         }
         SessionCmd::ContextBreakdown { reply } => {
             // The one arm that reads and returns. No append, no publish,
@@ -5535,7 +5554,10 @@ pub(crate) mod tests {
 
     // --- Task 8 (S2a PreparedPayload) --------------------------------
 
-    fn test_deps(dir: &std::path::Path, log: hotl_store::SessionLog) -> crate::SessionDeps {
+    pub(crate) fn test_deps(
+        dir: &std::path::Path,
+        log: hotl_store::SessionLog,
+    ) -> crate::SessionDeps {
         crate::SessionDeps {
             concurrency: Default::default(),
             provider: Arc::new(hotl_provider::ScriptedProvider::new(vec![])),
@@ -6557,5 +6579,135 @@ pub(crate) mod tests {
         .expect("the actor answers after the cancel");
         assert!(breakdown.is_some());
         assert_eq!(compactions(&s.log_path), 0);
+    }
+
+    struct PlanSession {
+        handle: crate::SessionHandle,
+        plan_dir: std::path::PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    fn plan_session(write: crate::plan_state::PlanWrite) -> PlanSession {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan_dir = dir.path().join("plans").join("p");
+        crate::plan_state::TEST_WRITES
+            .lock()
+            .unwrap()
+            .push((plan_dir.clone(), write));
+        let log =
+            SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 0).expect("log");
+        let mut deps = test_deps(dir.path(), log);
+        deps.plan_files = Some(crate::PlanFiles {
+            project: "p".into(),
+            dir: plan_dir.clone(),
+            repo_mirror: None,
+        });
+        PlanSession {
+            handle: crate::spawn_session(deps),
+            plan_dir,
+            _dir: dir,
+        }
+    }
+
+    fn step(content: &str) -> Vec<hotl_types::Todo> {
+        vec![hotl_types::Todo {
+            content: content.into(),
+            status: hotl_types::TodoStatus::Pending,
+            ..Default::default()
+        }]
+    }
+
+    async fn set_step(s: &mut PlanSession, content: &str) {
+        s.handle.set_plan_nodes(step(content), Vec::new()).await;
+        loop {
+            let ev =
+                tokio::time::timeout(std::time::Duration::from_secs(30), s.handle.events.recv())
+                    .await
+                    .expect("event timeout")
+                    .expect("event channel closed");
+            if matches!(ev, crate::EngineEvent::TodosChanged { .. }) {
+                return;
+            }
+        }
+    }
+
+    async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ok() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    fn on_disk(plan_dir: &std::path::Path) -> Option<String> {
+        crate::plan_state::read_artifact(plan_dir)
+            .and_then(|a| a.nodes.first().map(|n| n.content.clone()))
+    }
+
+    #[tokio::test]
+    async fn todo_write_does_not_wait_for_the_plan_file() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let mut s = plan_session(Arc::new(move |files, artifact| {
+            let _ = held
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+            crate::plan_state::real_write()(files, artifact);
+        }));
+        let started = std::time::Instant::now();
+        set_step(&mut s, "first").await;
+        let breakdown = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.handle.context_breakdown(),
+        )
+        .await
+        .expect("the actor answers while the plan file is being written");
+        assert!(breakdown.is_some());
+        let waited = started.elapsed();
+        release.send(()).expect("release");
+        assert!(
+            waited < std::time::Duration::from_secs(2),
+            "todo_write waited {waited:?} for the plan file"
+        );
+        let dir = s.plan_dir.clone();
+        until("the plan file is written once released", || {
+            on_disk(&dir).as_deref() == Some("first")
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_newest_plan_state_is_the_one_on_disk() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let written = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&written);
+        let mut s = plan_session(Arc::new(move |files, artifact| {
+            let first = {
+                let mut w = seen.lock().unwrap();
+                w.push(artifact.nodes[0].content.clone());
+                w.len() == 1
+            };
+            if first {
+                let _ = held
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(10));
+            }
+            crate::plan_state::real_write()(files, artifact);
+        }));
+        set_step(&mut s, "one").await;
+        let w = Arc::clone(&written);
+        until("the first write starts", || !w.lock().unwrap().is_empty()).await;
+        set_step(&mut s, "two").await;
+        set_step(&mut s, "three").await;
+        release.send(()).expect("release");
+        let dir = s.plan_dir.clone();
+        until("the newest state reaches the disk", || {
+            on_disk(&dir).as_deref() == Some("three")
+        })
+        .await;
+        assert_eq!(*written.lock().unwrap(), ["one", "three"]);
     }
 }

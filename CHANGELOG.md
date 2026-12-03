@@ -133,6 +133,11 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- Writing the plan file no longer holds up the session. `todo_write` and a
+  presented plan hand the file to a writer beside the session, which always
+  writes the newest plan; when several come close together the ones in
+  between are skipped. `/remember` and the memory report read and write
+  `MEMORY.md` beside the session too.
 - The session keeps answering while history is being folded or a `/goal`
   is being checked. `/context`, the job list, the sub-agent list and the
   memory report answer at once, from the state before the fold. A prompt

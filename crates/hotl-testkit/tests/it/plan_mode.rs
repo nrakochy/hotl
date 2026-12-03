@@ -543,6 +543,14 @@ async fn present_plan_writes_the_artifact_and_emits_the_event() {
         Some(plan_dir.join("current.md").display().to_string().as_str())
     );
 
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !plan_dir.join("current.md").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the plan file is written"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let a = hotl_engine::plan_state::read_artifact(&plan_dir).expect("artifact");
     assert_eq!(a.nodes.len(), 2);
     let md = std::fs::read_to_string(plan_dir.join("current.md")).expect("md");

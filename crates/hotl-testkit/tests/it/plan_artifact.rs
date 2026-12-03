@@ -49,6 +49,17 @@ async fn await_todos(handle: &mut SessionHandle) {
     }
 }
 
+async fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn decision(what: &str, why: &str) -> Decision {
     Decision {
         // Zero on the wire: the actor stamps the real time, so the model
@@ -84,6 +95,10 @@ async fn todo_write_renders_the_artifact_and_decisions_append() {
         )
         .await;
     await_todos(&mut handle).await;
+    eventually("the repo mirror is written", || {
+        std::fs::read_to_string(&repo_mirror).ok()
+    })
+    .await;
 
     let a = read_artifact(&plan_dir).expect("artifact");
     assert_eq!(a.version, 1);
@@ -115,7 +130,10 @@ async fn todo_write_renders_the_artifact_and_decisions_append() {
         )
         .await;
     await_todos(&mut handle).await;
-    let a = read_artifact(&plan_dir).expect("artifact");
+    let a = eventually("the second write lands", || {
+        read_artifact(&plan_dir).filter(|a| a.decisions.len() == 2)
+    })
+    .await;
     assert_eq!(a.nodes.len(), 1, "nodes are a full-state replace");
     let whats: Vec<&str> = a.decisions.iter().map(|d| d.what.as_str()).collect();
     assert_eq!(whats, ["pinned serde", "dropped the cache"]);
@@ -164,6 +182,10 @@ async fn a_resumed_session_re_renders_the_same_plan() {
         )
         .await;
     await_todos(&mut handle).await;
+    eventually("the first session's plan is written", || {
+        read_artifact(&plan_dir)
+    })
+    .await;
     let log_path = std::fs::read_dir(dir.path())
         .expect("session dir")
         .filter_map(Result::ok)
@@ -200,7 +222,10 @@ async fn a_resumed_session_re_renders_the_same_plan() {
         .set_plan_nodes(vec![todo("a", TodoStatus::Completed)], Vec::new())
         .await;
     await_todos(&mut handle).await;
-    let a = read_artifact(&plan_dir).expect("artifact");
+    let a = eventually("the resumed session rewrites the plan", || {
+        read_artifact(&plan_dir).filter(|a| a.nodes[0].status == TodoStatus::Completed)
+    })
+    .await;
     assert_eq!(a.nodes[0].status, TodoStatus::Completed);
     assert_eq!(a.decisions.len(), 1, "a resume must not drop the log");
 }
@@ -324,12 +349,15 @@ async fn a_plan_artifact_that_cannot_be_written_is_in_the_debug_log() {
         .set_plan_nodes(vec![todo("build", TodoStatus::Pending)], Vec::new())
         .await;
     await_todos(&mut handle).await;
-    let dropped = captured(Kind::IgnoredError, "plan.artifact");
-    assert!(
-        dropped.iter().any(|r| r["detail"]
-            .as_str()
-            .is_some_and(|d| d.contains("plans-are-a-file-for-the-log-test"))
-            && r["ok"] == false),
-        "{dropped:?}"
-    );
+    eventually("the failed write is in the debug log", || {
+        captured(Kind::IgnoredError, "plan.artifact")
+            .into_iter()
+            .find(|r| {
+                r["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("plans-are-a-file-for-the-log-test"))
+                    && r["ok"] == false
+            })
+    })
+    .await;
 }
