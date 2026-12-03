@@ -95,8 +95,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     let loaded = crate::config::Config::load(&config_dir);
     let fallback = crate::config::Config::default();
     let cfg = loaded.as_ref().unwrap_or(&fallback);
-    let key_helper = key_helper_check(&rt, cfg);
-    let gateway = gateway_check(&rt, cfg);
+    let (key_helper, gateway) = key_checks(&rt, cfg, &EnvSecrets);
     let (rules, rule_report) = match crate::agent::load_rules_reporting(cfg) {
         Ok((rules, warnings)) => (rules, Ok(warnings)),
         Err(why) => (Default::default(), Err(why)),
@@ -226,48 +225,76 @@ fn provider_check(cfg: &crate::config::Config) -> Check {
     }
 }
 
-fn key_helper_check(rt: &tokio::runtime::Runtime, cfg: &crate::config::Config) -> Check {
-    let helper = EnvSecrets
+struct Fetched {
+    key: Result<Option<String>, String>,
+    took: std::time::Duration,
+}
+
+fn key_checks(
+    rt: &tokio::runtime::Runtime,
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+) -> (Check, Check) {
+    let helper = secrets
         .get("HOTL_API_KEY_HELPER")
         .or_else(|| cfg.provider.api_key_helper.clone());
-    let Some(_) = helper else {
+    let base = crate::agent::active_endpoint(cfg, secrets);
+    let auth = crate::agent::auth_mode(cfg, secrets);
+    let subscription = auth == Ok(AuthMode::Subscription);
+    let fetched = (!subscription && (helper.is_some() || base.is_some()))
+        .then(|| crate::agent::select_provider(cfg, secrets).ok())
+        .flatten()
+        .map(|(_, _, source, _)| {
+            let start = std::time::Instant::now();
+            let key = rt.block_on(source.get()).map_err(|e| e.to_string());
+            Fetched {
+                key,
+                took: start.elapsed(),
+            }
+        });
+    (
+        key_helper_check(helper.is_some(), subscription, fetched.as_ref()),
+        gateway_check(rt, base, auth.unwrap_or(AuthMode::ApiKey), fetched.as_ref()),
+    )
+}
+
+fn key_helper_check(configured: bool, subscription: bool, fetched: Option<&Fetched>) -> Check {
+    if !configured {
         return ok("key helper: not configured (static env keys)".into());
-    };
+    }
     // Subscription mode never consults a key source, so running the helper
     // here would report a success that has no bearing on what hotl does.
-    if crate::agent::auth_mode(cfg, &EnvSecrets) == Ok(AuthMode::Subscription) {
+    if subscription {
         return ok("key helper: configured but unused (auth = \"subscription\")".into());
     }
-    let (_, _, source, _) = match crate::agent::select_provider(cfg, &EnvSecrets) {
-        Ok(t) => t,
-        Err(_) => {
-            return warn("key helper: configured, but provider selection failed (see above)".into())
-        }
+    let Some(fetched) = fetched else {
+        return warn("key helper: configured, but provider selection failed (see above)".into());
     };
-    let start = std::time::Instant::now();
-    match rt.block_on(source.get()) {
+    match &fetched.key {
         Ok(Some(_)) => ok(format!(
             "key helper: OK ({:.1}s, key masked)",
-            start.elapsed().as_secs_f32()
+            fetched.took.as_secs_f32()
         )),
         Ok(None) => warn("key helper: ran but produced no key".into()),
         Err(e) => fail(format!("key helper: {e}")),
     }
 }
 
-fn gateway_check(rt: &tokio::runtime::Runtime, cfg: &crate::config::Config) -> Check {
+fn gateway_check(
+    rt: &tokio::runtime::Runtime,
+    base: Option<String>,
+    auth: AuthMode,
+    fetched: Option<&Fetched>,
+) -> Check {
     // Provider-aware: whichever provider is active, probe the endpoint it
     // will actually use. `None` means a direct connection to the vendor.
-    let Some(base) = crate::agent::active_endpoint(cfg, &EnvSecrets) else {
+    let Some(base) = base else {
         return ok("gateway: no custom base_url (direct provider)".into());
     };
-    let auth = crate::agent::auth_mode(cfg, &EnvSecrets).unwrap_or(AuthMode::ApiKey);
     let key = if auth == AuthMode::Subscription {
         None
     } else {
-        crate::agent::select_provider(cfg, &EnvSecrets)
-            .ok()
-            .and_then(|(_, _, s, _)| rt.block_on(s.get()).ok().flatten())
+        fetched.and_then(|f| f.key.clone().ok().flatten())
     };
     let result = gateway_probe(rt, &base, key.as_deref());
     match &result {
@@ -1371,6 +1398,37 @@ mod tests {
         let line = probe_line("http://127.0.0.1:3456/v1", Ok(401), AuthMode::Subscription);
         assert!(!line.contains("key source"), "{line}");
         assert!(line.contains("endpoint"), "{line}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_runs_the_key_helper_once() {
+        struct Secrets;
+        impl SecretStore for Secrets {
+            fn get(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!(
+                "[provider]\napi_key_helper = \"echo run >> '{}'; echo k\"\nbase_url = \"http://127.0.0.1:9\"\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        let cfg = crate::config::Config::load(dir.path()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (helper, gateway) = key_checks(&rt, &cfg, &Secrets);
+        assert_eq!(helper.status, Status::Ok, "{}", helper.line);
+        assert!(gateway.line.starts_with("gateway: "), "{}", gateway.line);
+        let text = std::fs::read_to_string(&runs).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
     }
 
     #[test]

@@ -133,6 +133,8 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- `hotl doctor` runs the key helper once. When a `base_url` was set it ran
+  the helper a second time to check the gateway.
 - A workflow's agent updates no longer pile up without limit when the
   screen falls behind. At most 256 wait to be shown; past that the workflow
   waits for the screen before it starts or settles another agent.
