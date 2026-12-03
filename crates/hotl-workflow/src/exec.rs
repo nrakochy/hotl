@@ -315,7 +315,11 @@ impl RunSummary {
     }
 
     fn settle(&mut self, id: &str, status: AgentStatus, reply: &AgentReply) {
-        if let Some(r) = self.records_mut().find(|r| r.id == id) {
+        if let Some(r) = self
+            .records_mut()
+            .filter(|r| r.id == id && r.settled.is_none())
+            .last()
+        {
             r.status = status;
             r.tokens = reply.tokens;
             r.settled = Some(Instant::now());
@@ -384,6 +388,7 @@ struct Exec<'a> {
     local: Semaphore,
     cap: usize,
     started: AtomicUsize,
+    visit: AtomicUsize,
     summary: Arc<Mutex<RunSummary>>,
     journal: Arc<crate::journal::Journal>,
 }
@@ -428,6 +433,7 @@ pub async fn run_plan(run: Run<'_>, runner: &dyn AgentRunner, obs: &dyn Observer
         local: Semaphore::new(width),
         cap,
         started: AtomicUsize::new(0),
+        visit: AtomicUsize::new(1),
         summary: summary.clone(),
         journal,
     };
@@ -482,19 +488,25 @@ impl Exec<'_> {
         // route the run to another phase, which is the whole point of asking.
         let mut i = 0;
         let mut jumps = 0;
+        let mut visits = vec![0usize; self.plan.phases.len()];
         while i < self.plan.phases.len() {
             let phase = &self.plan.phases[i];
             if self.cancel.is_cancelled() {
                 return Err(CANCELLED);
             }
+            visits[i] += 1;
+            self.visit.store(visits[i], Ordering::SeqCst);
+            let token = self.cancel.child_token();
             let mut goto: Option<&str> = None;
             let value = match phase.shape().expect("validated") {
-                Shape::Parallel(agents) => self.parallel(phase, agents, &*scope, "0").await?,
+                Shape::Parallel(agents) => {
+                    self.parallel(phase, agents, &*scope, "0", &token).await?
+                }
                 Shape::Each { selector, stages } => {
-                    self.each(phase, selector, stages, scope).await?
+                    self.each(phase, selector, stages, scope, &token).await?
                 }
                 Shape::UntilQuiet { cfg, agents } => {
-                    self.until_quiet(phase, cfg, agents, scope).await?
+                    self.until_quiet(phase, cfg, agents, scope, &token).await?
                 }
                 Shape::Human(cfg) => {
                     let (value, next) = self.human(phase, cfg).await?;
@@ -548,16 +560,18 @@ impl Exec<'_> {
     ) -> Result<(Value, Option<&'p str>), RunError> {
         self.obs
             .note(&format!("{}: waiting for a human", phase.title));
-        let answer = self
-            .runner
-            .ask_human(HumanQuestion {
-                phase: phase.title.clone(),
-                prompt: cfg.prompt.clone(),
-                fields: cfg.fields.clone(),
-                actions: cfg.actions.iter().map(|a| a.label.clone()).collect(),
-                timeout: cfg.timeout_secs.map(std::time::Duration::from_secs),
-            })
-            .await;
+        let asked = self.runner.ask_human(HumanQuestion {
+            phase: phase.title.clone(),
+            prompt: cfg.prompt.clone(),
+            fields: cfg.fields.clone(),
+            actions: cfg.actions.iter().map(|a| a.label.clone()).collect(),
+            timeout: cfg.timeout_secs.map(std::time::Duration::from_secs),
+        });
+        let answer = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return Err(CANCELLED),
+            answer = asked => answer,
+        };
         if self.cancel.is_cancelled() {
             return Err(CANCELLED);
         }
@@ -591,12 +605,28 @@ impl Exec<'_> {
         agents: &[AgentSpec],
         scope: &dyn Lookup,
         n: &str,
+        cancel: &CancellationToken,
     ) -> Result<Value, RunError> {
-        let values = join_all(agents.iter().map(|spec| self.agent(phase, spec, scope, n)))
-            .await
-            .into_iter()
-            .collect::<Result<Vec<Value>, RunError>>()?;
+        let needed = agents.iter().map(spec_agents).sum();
+        self.room_for(phase, needed)?;
+        let values = gather(
+            cancel,
+            agents
+                .iter()
+                .map(|spec| self.agent(phase, spec, scope, n, cancel)),
+        )
+        .await?;
         Ok(Value::Array(values))
+    }
+
+    fn room_for(&self, phase: &Phase, needed: usize) -> Result<(), RunError> {
+        if self.journal.is_empty() && self.started.load(Ordering::SeqCst) + needed > self.cap {
+            return Err(RunError::AgentCap {
+                phase: phase.title.clone(),
+                cap: self.cap,
+            });
+        }
+        Ok(())
     }
 
     /// Per-item pipelines, no barrier: item B can be in stage 2 while item A
@@ -607,6 +637,7 @@ impl Exec<'_> {
         selector: &str,
         stages: &[AgentSpec],
         scope: &Scope,
+        cancel: &CancellationToken,
     ) -> Result<Value, RunError> {
         let select_err = |source| RunError::Select {
             phase: phase.title.clone(),
@@ -632,6 +663,7 @@ impl Exec<'_> {
             ));
             return Ok(Value::Array(Vec::new()));
         }
+        self.room_for(phase, items.len() * spec_agents(&stages[0]))?;
         let pipelines = items.iter().enumerate().map(|(i, item)| async move {
             let mut prev: Option<Value> = None;
             for (si, stage) in stages.iter().enumerate() {
@@ -644,7 +676,7 @@ impl Exec<'_> {
                 } else {
                     format!("{i}.{si}")
                 };
-                let v = self.agent(phase, stage, &sc, &n).await?;
+                let v = self.agent(phase, stage, &sc, &n, cancel).await?;
                 if v.is_null() {
                     return Ok(Value::Null);
                 }
@@ -652,10 +684,7 @@ impl Exec<'_> {
             }
             Ok(prev.unwrap_or(Value::Null))
         });
-        let values = join_all(pipelines)
-            .await
-            .into_iter()
-            .collect::<Result<Vec<Value>, RunError>>()?;
+        let values = gather(cancel, pipelines).await?;
         Ok(Value::Array(values))
     }
 
@@ -667,6 +696,7 @@ impl Exec<'_> {
         cfg: &UntilQuiet,
         agents: &[AgentSpec],
         scope: &Scope,
+        cancel: &CancellationToken,
     ) -> Result<Value, RunError> {
         let keys: Vec<Vec<&str>> = cfg
             .key
@@ -685,7 +715,7 @@ impl Exec<'_> {
                 names: [(&phase.title, Some(&so_far)), ("", None)],
             };
             let Value::Array(values) = self
-                .parallel(phase, agents, &sc, &round.to_string())
+                .parallel(phase, agents, &sc, &round.to_string(), cancel)
                 .await?
             else {
                 unreachable!()
@@ -722,17 +752,19 @@ impl Exec<'_> {
         spec: &AgentSpec,
         scope: &dyn Lookup,
         n: &str,
+        cancel: &CancellationToken,
     ) -> Result<Value, RunError> {
         let Some(votes) = spec.votes.filter(|v| *v > 1) else {
-            return self.dispatch(phase, spec, scope, n).await;
+            return self.dispatch(phase, spec, scope, n, cancel).await;
         };
-        let replies = join_all((0..votes).map(|v| {
-            let n = format!("{n}.{v}");
-            async move { self.dispatch(phase, spec, scope, &n).await }
-        }))
-        .await
-        .into_iter()
-        .collect::<Result<Vec<Value>, RunError>>()?;
+        let replies = gather(
+            cancel,
+            (0..votes).map(|v| {
+                let n = format!("{n}.{v}");
+                async move { self.dispatch(phase, spec, scope, &n, cancel).await }
+            }),
+        )
+        .await?;
         let accept = spec.accept.as_deref().unwrap_or_default();
         let path: Vec<&str> = accept.split('.').collect();
         let yes = replies
@@ -769,6 +801,7 @@ impl Exec<'_> {
         spec: &AgentSpec,
         scope: &dyn Lookup,
         n: &str,
+        cancel: &CancellationToken,
     ) -> Result<Value, RunError> {
         let render = |text: &str| {
             Template::parse(text)
@@ -781,23 +814,26 @@ impl Exec<'_> {
         };
         let label = render(&spec.label)?;
         let prompt = render(&spec.prompt)?;
-        let id = format!("{}:{}:{label}:{n}", self.run_id, phase.title);
+        let id = match self.visit.load(Ordering::SeqCst) {
+            visit if visit > 1 => format!("{}:{}:{label}:{n}@{visit}", self.run_id, phase.title),
+            _ => format!("{}:{}:{label}:{n}", self.run_id, phase.title),
+        };
         // Cancelled before admission: recorded `Skipped`, not dropped. A
         // summary that simply omits four of six agents cannot be read — the
         // human cannot tell "never started" from "lost".
-        if self.cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             return Err(self.skip(&phase.title, &id, &label));
         }
         // Run width first, then the process gate: a queued run never holds a
         // gate slot it cannot use yet.
         let _local = tokio::select! {
             biased;
-            _ = self.cancel.cancelled() => return Err(self.skip(&phase.title, &id, &label)),
+            _ = cancel.cancelled() => return Err(self.skip(&phase.title, &id, &label)),
             p = self.local.acquire() => p.expect("never closed"),
         };
         let _gate = tokio::select! {
             biased;
-            _ = self.cancel.cancelled() => return Err(self.skip(&phase.title, &id, &label)),
+            _ = cancel.cancelled() => return Err(self.skip(&phase.title, &id, &label)),
             p = self.gate.acquire() => p.expect("never closed"),
         };
         let req = AgentRequest {
@@ -860,8 +896,8 @@ impl Exec<'_> {
             },
         );
         self.obs.started(&id, &phase.title, &label);
-        let reply = self.runner.run(req, self.cancel.child_token()).await;
-        let status = match (&reply.value, self.cancel.is_cancelled(), reply.unverifiable) {
+        let reply = self.runner.run(req, cancel.child_token()).await;
+        let status = match (&reply.value, cancel.is_cancelled(), reply.unverifiable) {
             (Ok(_), ..) => AgentStatus::Done,
             (Err(_), true, _) => AgentStatus::Cancelled,
             (Err(_), false, true) => AgentStatus::Unverifiable,
@@ -874,11 +910,46 @@ impl Exec<'_> {
             reply.value.as_ref().unwrap_or(&Value::Null),
         );
         self.obs.finished(&id, reply.value.is_ok(), reply.tokens);
-        if self.cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             return Err(CANCELLED);
         }
         Ok(reply.value.unwrap_or(Value::Null))
     }
+}
+
+fn spec_agents(spec: &AgentSpec) -> usize {
+    spec.votes.filter(|v| *v > 1).unwrap_or(1)
+}
+
+async fn gather<F>(
+    cancel: &CancellationToken,
+    calls: impl IntoIterator<Item = F>,
+) -> Result<Vec<Value>, RunError>
+where
+    F: std::future::Future<Output = Result<Value, RunError>>,
+{
+    let first: Mutex<Option<RunError>> = Mutex::new(None);
+    let results = join_all(calls.into_iter().map(|call| async {
+        let result = call.await;
+        if let Err(e) = &result {
+            if !matches!(e, RunError::Cancelled { .. }) {
+                first
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert_with(|| e.clone());
+                cancel.cancel();
+            }
+        }
+        result
+    }))
+    .await;
+    if let Some(e) = first
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(e);
+    }
+    results.into_iter().collect()
 }
 
 /// An `until_quiet` value's elements: an array spreads (nulls dropped), a
@@ -1967,6 +2038,212 @@ pub(crate) mod tests {
             s.counts(),
             (1, 1, 1),
             "settled, and counted against the run"
+        );
+    }
+
+    struct RedoOnce {
+        asked: AtomicUsize,
+    }
+
+    impl AgentRunner for RedoOnce {
+        fn run(&self, req: AgentRequest, _c: CancellationToken) -> BoxFuture<'_, AgentReply> {
+            Box::pin(std::future::ready(AgentReply {
+                value: Ok(json!(req.phase)),
+                tokens: Some(1),
+                note: None,
+                unverifiable: false,
+            }))
+        }
+        fn ask_human(&self, _q: HumanQuestion) -> BoxFuture<'_, HumanAnswer> {
+            let action = if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                "redo"
+            } else {
+                "ship"
+            };
+            Box::pin(std::future::ready(HumanAnswer {
+                action: Some(action.to_string()),
+                fields: Default::default(),
+            }))
+        }
+    }
+
+    fn redo_plan() -> Plan {
+        plan(json!({
+            "name": "hitl",
+            "phases": [
+                {"title": "Fix", "agents": [{"label": "f", "prompt": "p"}]},
+                {"title": "Approve", "human_input": {
+                    "prompt": "Ship it?",
+                    "actions": [{"label": "ship"}, {"label": "redo", "next": "Fix"}]
+                }}
+            ]
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_revisited_phase_leaves_no_agent_running() {
+        let runner = RedoOnce {
+            asked: AtomicUsize::new(0),
+        };
+        let (out, summary) = Harness::default().run(&redo_plan(), &runner, &Silent).await;
+        out.result.unwrap();
+        let s = lock(&summary);
+        assert!(
+            s.records().all(|r| r.status != AgentStatus::Running),
+            "{:?}",
+            s.to_json()
+        );
+        assert!(s.records().all(|r| r.settled.is_some()));
+        assert_eq!(s.counts(), (2, 2, 0));
+        assert_eq!(s.tokens(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_revisited_phase_gives_its_agents_new_ids() {
+        let runner = RedoOnce {
+            asked: AtomicUsize::new(0),
+        };
+        let obs = Recorder::default();
+        let (out, summary) = Harness::default().run(&redo_plan(), &runner, &obs).await;
+        out.result.unwrap();
+        let ids: Vec<String> = lock(&summary).records().map(|r| r.id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec!["r1:Fix:f:0".to_string(), "r1:Fix:f:0@2".to_string()]
+        );
+        let starts: Vec<String> = obs
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.starts_with("start "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            starts,
+            vec![
+                "start r1:Fix:f:0 [Fix/f]".to_string(),
+                "start r1:Fix:f:0@2 [Fix/f]".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_ends_a_wait_for_a_human_with_no_timeout() {
+        struct NeverAnswers;
+        impl AgentRunner for NeverAnswers {
+            fn run(&self, _r: AgentRequest, _c: CancellationToken) -> BoxFuture<'_, AgentReply> {
+                unreachable!("no agent phase in this plan")
+            }
+            fn ask_human(&self, _q: HumanQuestion) -> BoxFuture<'_, HumanAnswer> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let plan = plan(json!({
+            "name": "hitl",
+            "phases": [{"title": "Approve", "human_input": {
+                "prompt": "Ship it?",
+                "actions": [{"label": "ship"}]
+            }}]
+        }));
+        let h = Harness::default();
+        let cancel = h.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancel.cancel();
+        });
+        let (out, summary) =
+            tokio::time::timeout(Duration::from_secs(1), h.run(&plan, &NeverAnswers, &Silent))
+                .await
+                .expect("cancel must end the wait for a human");
+        assert_eq!(
+            out.result.unwrap_err(),
+            RunError::Cancelled {
+                finished: 0,
+                started: 0
+            }
+        );
+        assert_eq!(lock(&summary).status, RunStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_phase_over_the_cap_starts_no_agent() {
+        let plan = plan(
+            json!({"name": "p", "max_agents": 2, "phases": [{"title": "A", "agents": [
+                {"label": "a", "prompt": "p"}, {"label": "b", "prompt": "p"}, {"label": "c", "prompt": "p"}
+            ]}]}),
+        );
+        let runner = FakeRunner::new(by_label);
+        let (out, summary) = Harness::default().run(&plan, &runner, &Silent).await;
+        assert_eq!(
+            out.result.unwrap_err(),
+            RunError::AgentCap {
+                phase: "A".into(),
+                cap: 2
+            }
+        );
+        assert!(runner.labels().is_empty(), "{:?}", runner.labels());
+        assert_eq!(lock(&summary).counts(), (0, 0, 0));
+
+        let plan = self::plan(json!({"name": "p", "max_agents": 3, "phases": [
+            {"title": "List", "agents": [{"label": "l", "prompt": "p"}]},
+            {"title": "Each", "each": "List[0]", "stages": [
+                {"label": "s1", "prompt": "{{item}}"},
+                {"label": "s2", "prompt": "{{prev}}"}
+            ]}
+        ]}));
+        let runner = FakeRunner::new(|req| match req.label.as_str() {
+            "l" => Ok(json!([1, 2, 3])),
+            _ => Ok(json!("x")),
+        });
+        let (out, _) = Harness::default().run(&plan, &runner, &Silent).await;
+        assert_eq!(
+            out.result.unwrap_err(),
+            RunError::AgentCap {
+                phase: "Each".into(),
+                cap: 3
+            }
+        );
+        assert_eq!(runner.labels(), vec!["l".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_template_error_stops_sibling_agents() {
+        struct WaitsForCancel;
+        impl AgentRunner for WaitsForCancel {
+            fn run(&self, _r: AgentRequest, c: CancellationToken) -> BoxFuture<'_, AgentReply> {
+                Box::pin(async move {
+                    c.cancelled().await;
+                    AgentReply {
+                        value: Err("cancelled".into()),
+                        tokens: None,
+                        note: None,
+                        unverifiable: false,
+                    }
+                })
+            }
+        }
+        let plan = plan(json!({"name": "p", "phases": [{"title": "A", "agents": [
+            {"label": "w1", "prompt": "p"},
+            {"label": "w2", "prompt": "p"},
+            {"label": "bad", "prompt": "{{args.missing}}"}
+        ]}]}));
+        let (out, summary) = tokio::time::timeout(
+            Duration::from_secs(1),
+            Harness::default().run(&plan, &WaitsForCancel, &Silent),
+        )
+        .await
+        .expect("the run must not wait for the siblings to finish on their own");
+        let err = out.result.unwrap_err();
+        assert!(matches!(err, RunError::Template { .. }), "{err:?}");
+        let s = lock(&summary);
+        assert_eq!(s.status, RunStatus::Failed);
+        let statuses: Vec<AgentStatus> = s.records().map(|r| r.status).collect();
+        assert_eq!(
+            statuses,
+            vec![AgentStatus::Cancelled, AgentStatus::Cancelled],
+            "{:?}",
+            s.to_json()
         );
     }
 }

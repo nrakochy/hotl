@@ -78,7 +78,13 @@ The tool call **waits** for the whole run. Interrupting the turn (`Esc` with
 the input empty in the console; `ctrl-c` headless) cancels it: every
 in-flight agent is interrupted, their worktrees are removed with their diffs,
 and the result reads `Workflow cancelled after N of M agents` with the
-partial outputs' path.
+partial outputs' path. A run waiting on a `human_input` step stops at once
+too, even when the step has no `timeout_secs`.
+
+When one agent in a phase hits an error that ends the run (a prompt that
+names a value that is not there, or the `max_agents` cap), the other agents
+of that phase are stopped and shown as cancelled, and the run fails with the
+first error.
 
 ## The plan
 
@@ -87,7 +93,7 @@ partial outputs' path.
 | `name` | `^[a-z0-9][a-z0-9-]*$`. Also the file stem of a saved recipe. |
 | `description` | Shown in `/` completion and `hotl workflows list`. |
 | `concurrency` | Run width. Can **lower** the configured `[workflows] concurrency` (default 8), never raise it. |
-| `max_agents` | Agent-start ceiling for this run, capped by `[workflows] max_agents` (default 1000). Exceeding it is a run error, never a silent truncation. |
+| `max_agents` | Agent-start ceiling for this run, capped by `[workflows] max_agents` (default 1000). Exceeding it is a run error, never a silent truncation. A phase that would go over it fails before any of its agents start: every agent of a parallel phase or of one `until_quiet` round, and the first stage of every `each` item. |
 | `output` | A selector for the result, e.g. `Verify[*].votes`. Default: the last phase's output. |
 | `phases` | In order. Each phase's output is visible to later phases by its `title`. |
 
@@ -149,7 +155,7 @@ Every agent (or stage) spec:
 
 | Field | Meaning |
 |---|---|
-| `label` | Short name; half of the agent's id, so reuse is fine. Templated. |
+| `label` | Short name; half of the agent's id, so reuse is fine. Templated. When a `human_input` action sends the run back to a phase, that phase's agents get ids ending `@2`, `@3` and so on, so each visit shows up on its own. |
 | `prompt` | The brief. Templated. |
 | `schema` | A JSON Schema the answer must satisfy. hotl validates and feeds a mismatch back for up to two retries; exhaustion makes the value `null`. Without a schema the value is the answer text. |
 | `agent` | An [agent def](../agents/): `general-purpose` (default), `explore` / `plan` (read-only), or one of your `agents/*.md`. |
