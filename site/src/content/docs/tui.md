@@ -20,7 +20,7 @@ original free to keep running. A resumed session opens showing its last 20
 turns, with a first line naming `hotl export <id>` when there are more. See
 [sessions.md](../sessions/) for the full semantics and for phase pipelines.
 
-Bare `hotl` **is** the console (the `tui` subcommand and the old line-based REPL are gone). It needs a real terminal: piped stdin/stdout exits with a pointer at `hotl -p "prompt"`, the headless path for scripts and CI.
+Bare `hotl` **is** the console (the `tui` subcommand and the old line-based REPL are gone). It needs a real terminal: piped stdin/stdout exits with a pointer at `hotl -p "prompt"`, the headless path for scripts and CI. So does a terminal that cannot draw a full screen: `TERM=dumb`, or no `TERM` at all outside Windows. Both exit with code 2. `hotl watch` refuses the same terminals the same way.
 
 The console is a pure ACP client of the same engine `-p` headless uses — same permission gate, same session logs.
 
@@ -91,6 +91,22 @@ Two knobs, one in each table:
 - **`[settings] density = "comfortable"`** (the default) or `"spacious"` — more room between turns and a wider gutter. `"compact"` is the old edge-to-edge look. See [configuration.md](../configuration/).
 
 **Font size and family are your terminal's job, not hotl's** — like `vim` or `htop`, the app draws onto whatever grid the emulator gives it and can't set the point size or typeface. To go bigger or warmer there, change it in your terminal: Ghostty (`font-size`, `font-family` in `~/.config/ghostty/config`), iTerm2 (Preferences → Profiles → Text), Kitty (`font_size`, `font_family` in `kitty.conf`), Alacritty (`font` in `alacritty.toml`). A warm monospace face — Berkeley Mono, Comic Code, IBM Plex Mono — pairs well with the `warm` preset.
+
+### Colours and terminals
+
+The palettes are written in 24-bit colour. Not every terminal shows 24-bit colour, so hotl works out at start-up how many colours your terminal has and turns each colour into the nearest one it can show. Both the console and `hotl watch` do this. The first rule that matches wins:
+
+1. `HOTL_COLOR` set to `truecolor`, `256`, `16` or `none` picks that level. Any other value is ignored, with one warning at start-up.
+2. `NO_COLOR` set to anything but an empty value: no colour.
+3. `COLORTERM` set to `truecolor` or `24bit`: 24-bit colour.
+4. Windows: 24-bit colour.
+5. `TERM` containing `direct`: 24-bit colour.
+6. `TERM` containing `256color`: 256 colours.
+7. Anything else: the 16 basic colours.
+
+At 256 colours hotl uses only the colour cube and the grey ramp, never the first 16 colours, which many people set to their own scheme. At no colour, all colour is dropped and anything that had a background colour, such as the status strip and its mode badge, is drawn in reverse video instead. Bold, dim and italic text stay as they are.
+
+`hotl doctor` prints the level hotl picked and the rule that picked it. If your terminal shows 24-bit colour but hotl picked 256 (common over SSH, or under a tmux that does not pass `COLORTERM` through), set `HOTL_COLOR=truecolor`.
 
 ## The screen
 

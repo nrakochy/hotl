@@ -40,6 +40,7 @@ next release.
 | `HOTL_CONCURRENCY_AGENTS` | stable | 0.5.0 | concurrent sub-agents |
 | `HOTL_CONCURRENCY_BLOCKING_THREADS` | stable | 0.5.0 | blocking-pool size |
 | `HOTL_MOUSE` | stable | 0.5.2 | mouse capture in the console |
+| `HOTL_COLOR` | stable | 0.37.0 | how many colours the console draws with |
 | `HOTL_SCRUB_ENV` | stable | 0.5.2 | extra env names scrubbed from children |
 | `HOTL_SANDBOX_PROBE_DIR` | stable | 0.5.2 | where the sandbox probe writes |
 | `HOTL_SHELL` | stable | 0.12.0 | the POSIX shell `bash` runs |

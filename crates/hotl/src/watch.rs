@@ -20,6 +20,19 @@ pub fn watch_main() -> io::Result<()> {
         eprintln!("hotl watch: tmux not found on PATH");
         std::process::exit(1);
     }
+    let colors = crate::term::color_env();
+    if let Some(why) = crate::term::full_screen_refusal(
+        "the watch dashboard",
+        colors.term.as_deref(),
+        colors.is_windows,
+    ) {
+        eprintln!("hotl watch: {why}");
+        std::process::exit(2);
+    }
+    let color = hotl_theme::color_choice(&colors);
+    if let Some(w) = &color.warning {
+        eprintln!("hotl watch: {w}");
+    }
     let (cfg, config_warning) = HotlConfig::load_with_warning();
     let listener = Listener::new(vec![Box::new(TmuxSurface::new(&cfg.settings.agents))]);
 
@@ -30,7 +43,13 @@ pub fn watch_main() -> io::Result<()> {
     // Catch a panic in the run loop so the guard's Drop restores the terminal
     // first, then re-raise so the panic message renders on the real screen.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&mut guard.terminal, &listener, &cfg, config_warning)
+        run(
+            &mut guard.terminal,
+            &listener,
+            &cfg,
+            config_warning,
+            color.depth,
+        )
     }));
     drop(guard);
     match result {
@@ -44,6 +63,7 @@ fn run(
     listener: &Listener,
     cfg: &HotlConfig,
     config_warning: Option<String>,
+    depth: hotl_theme::ColorDepth,
 ) -> io::Result<()> {
     let tick = Duration::from_millis(cfg.settings.poll_interval_ms_clamped());
     // Resolved once — the render loop reuses the converted palette per frame.
@@ -91,7 +111,10 @@ fn run(
         if state.should_quit {
             break;
         }
-        terminal.draw(|f| watch_tui::view(&state, &palette, f))?;
+        terminal.draw(|f| {
+            watch_tui::view(&state, &palette, f);
+            hotl_theme::downgrade(f.buffer_mut(), depth);
+        })?;
     }
     Ok(())
 }

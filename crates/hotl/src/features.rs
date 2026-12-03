@@ -261,6 +261,13 @@ pub const FEATURES: &[Feature] = &[
         "mouse capture in the console",
     ),
     env(
+        "colour level",
+        Stable,
+        "HOTL_COLOR",
+        "0.37.0",
+        "how many colours the console draws with",
+    ),
+    env(
         "env scrub",
         Stable,
         "HOTL_SCRUB_ENV",

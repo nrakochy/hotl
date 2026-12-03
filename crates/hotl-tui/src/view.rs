@@ -6451,6 +6451,34 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_is_readable_with_no_colour() {
+        let mut s = State::new(true, "m".into());
+        s.mode = "bypass".into();
+        let mut buffer = render_at(&s, &mut TranscriptCache::default(), 80, 24);
+        hotl_theme::downgrade(&mut buffer, hotl_theme::ColorDepth::NoColor);
+        assert!(buffer
+            .content
+            .iter()
+            .all(|c| c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset));
+        let rows = rows_of(&buffer);
+        let strip = &rows[STRIP];
+        let start = strip.find(" bypass ").expect("mode chip on the strip");
+        let first = strip[..start].chars().count() as u16;
+        for x in first..first + " bypass ".len() as u16 {
+            let cell = buffer.cell((x, STRIP as u16)).unwrap();
+            assert!(
+                cell.modifier.contains(ratatui::style::Modifier::REVERSED),
+                "column {x} of {strip:?}"
+            );
+        }
+        assert!(buffer
+            .cell((first + 1, STRIP as u16))
+            .unwrap()
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
     fn long_names_truncate_with_ellipsis_and_absent_names_render_nothing() {
         let mut s = State::new(true, "m".into());
         s.session_name = Some("x".repeat(200));

@@ -43,6 +43,14 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | ``HOTL_MAX_TOOL_CALLS=`…` is not a whole number, so hotl did not start: the tool-call cap would be off.`` | The tool-call cap is not a whole number, or the variable is set but empty. | Write a whole number, or leave the variable out. |
 | ``HOTL_MAX_TURNS=`…` is not a whole number (-1 removes the cap), so hotl did not start: the step cap would be off.`` | The step cap is not a whole number, or the variable is set but empty. | Write a whole number (`-1` removes the cap), or leave the variable out. |
 
+## Colours and the terminal
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| Colours look wrong: the palette looks off, too few colours, or no colour at all | hotl picked a colour level from `HOTL_COLOR`, `NO_COLOR`, `COLORTERM` and `TERM`, and your terminal can show more (or fewer) colours than that. Without `COLORTERM=truecolor`, a `TERM` with `256color` gets 256 colours; a `TERM` with neither `256color` nor `direct` gets 16. | Run `hotl doctor`: its `colour:` line names the level and the rule that picked it. Set `HOTL_COLOR=truecolor`, `256`, `16` or `none` to choose for yourself. See [Colours and terminals](../tui/#colours-and-terminals). |
+| `HOTL_COLOR="…" is not one of truecolor, 256, 16 or none; it is ignored` | `HOTL_COLOR` has a value hotl does not know. hotl starts and works the level out as if the variable were unset. | Write one of the four values, or remove the variable. |
+| ``the console TUI needs a terminal that can draw a full screen, and TERM is dumb — use `hotl -p "prompt"` for scripted runs`` (also `TERM is not set`, and `the watch dashboard needs …`) | `TERM` is `dumb`, as in some editor shells and CI runners, or is not set. hotl exits with code 2. | Run hotl in a real terminal, or use `hotl -p "prompt"` for a scripted run. |
+
 ## Permissions & sandbox
 
 | Message or symptom | Cause | Fix |

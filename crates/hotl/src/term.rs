@@ -55,6 +55,36 @@ fn write_bytes(out: &mut impl io::Write, bytes: &[u8]) {
     let _ = out.flush();
 }
 
+pub(crate) fn full_screen_refusal(
+    what: &str,
+    term: Option<&str>,
+    is_windows: bool,
+) -> Option<String> {
+    let term = term.map(str::trim).unwrap_or("");
+    let why = if term.eq_ignore_ascii_case("dumb") {
+        "TERM is dumb"
+    } else if term.is_empty() && !is_windows {
+        "TERM is not set"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{what} needs a terminal that can draw a full screen, and {why} — use `hotl -p \"prompt\"` for scripted runs"
+    ))
+}
+
+pub(crate) fn color_env() -> hotl_theme::ColorEnv {
+    let var = |name: &str| std::env::var(name).ok();
+    hotl_theme::ColorEnv {
+        hotl_color: var("HOTL_COLOR"),
+        no_color: var("NO_COLOR"),
+        colorterm: var("COLORTERM"),
+        term: var("TERM"),
+        term_program: var("TERM_PROGRAM"),
+        is_windows: cfg!(windows),
+    }
+}
+
 /// Owns raw mode, the alternate screen, and — when asked — mouse reporting and
 /// bracketed paste, restoring all of it on drop. An early error during setup,
 /// a normal exit, or a panic inside a run loop all leave the shell usable.
@@ -246,6 +276,21 @@ pub(crate) fn restore_on_panic() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn term_dumb_is_refused_with_the_p_pointer() {
+        for term in [Some("dumb"), Some(" DUMB "), None, Some("")] {
+            let why = full_screen_refusal("the console TUI", term, false)
+                .unwrap_or_else(|| panic!("{term:?} refused"));
+            assert!(why.contains("hotl -p \"prompt\""), "{why}");
+            assert!(why.starts_with("the console TUI needs"), "{why}");
+        }
+        assert!(full_screen_refusal("the console TUI", None, true).is_none());
+        assert!(full_screen_refusal("the console TUI", Some("dumb"), true).is_some());
+        for term in ["xterm-256color", "tmux-256color", "screen", "linux"] {
+            assert!(full_screen_refusal("the console TUI", Some(term), false).is_none());
+        }
+    }
 
     /// These share process-global state, so they run as one test.
     #[test]

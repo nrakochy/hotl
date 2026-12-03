@@ -29,6 +29,16 @@ semver promise of their own.
   lines were copied. With no answer yet the notice says `nothing to copy
   yet`; with no finished code block it says `no code block in the last
   answer`.
+- The console and `hotl watch` draw with as many colours as the terminal
+  shows. They pick 24-bit, 256, 16 or no colour from `HOTL_COLOR`,
+  `NO_COLOR`, `COLORTERM` and `TERM`, and turn each palette colour into the
+  nearest one the terminal has. With no colour, anything that had a
+  background is drawn in reverse video. A `TERM` with `256color` and no
+  `COLORTERM=truecolor` now gets 256 colours where it used to get 24-bit;
+  set `HOTL_COLOR=truecolor` to keep the old look. `hotl doctor` names the
+  level and the rule that picked it. `TERM=dumb`, or no `TERM` outside
+  Windows, now stops the console and `hotl watch` with exit code 2 and a
+  pointer to `hotl -p`.
 - `[behavior] bell_on_ask = true` rings the terminal bell once each time the
   console starts waiting on you: a permission ask, a question, or a network
   prompt. It is off by default, and `/reload` picks it up.

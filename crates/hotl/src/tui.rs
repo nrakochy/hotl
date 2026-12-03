@@ -37,6 +37,15 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         );
         return 2;
     }
+    let colors = crate::term::color_env();
+    if let Some(why) = crate::term::full_screen_refusal(
+        "the console TUI",
+        colors.term.as_deref(),
+        colors.is_windows,
+    ) {
+        eprintln!("hotl: {why}");
+        return 2;
+    }
     let tui_args = match parse_tui_args(&args) {
         Ok(a) => a,
         Err(code) => return code,
@@ -56,6 +65,11 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     for w in &settings.warnings {
         eprintln!("hotl: {w}");
     }
+    let color = hotl_theme::color_choice(&colors);
+    if let Some(w) = &color.warning {
+        eprintln!("hotl: {w}");
+    }
+    let depth = color.depth;
     let config_path = watch_types::HotlConfig::path();
     let first_palette =
         crate::theme_switch::first_run(config_path.as_deref(), &crate::agent::data_dir());
@@ -101,7 +115,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     let opened = loop {
         if let Err(e) = guard
             .terminal
-            .draw(|f| view(&state, &palette, &mut cache, f))
+            .draw(|f| paint(f, &state, &palette, &mut cache, depth))
         {
             drop(guard);
             eprintln!("hotl: {e}");
@@ -177,6 +191,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         settings.copy_on_select,
         cache,
         initial,
+        depth,
     )
     .await;
     drop(guard);
@@ -711,6 +726,7 @@ async fn run_loop(
     // Startup commands — the queued pre-open submit — drained before the
     // first select, through the same machinery every per-msg command uses.
     mut queue: VecDeque<Cmd>,
+    depth: hotl_theme::ColorDepth,
 ) -> io::Result<i32> {
     let (shell_tx, mut shell_rx) = mpsc::channel::<(u64, hotl_tools::user_shell::UserShellRun)>(1);
     let mut shell_cancel: Option<tokio_util::sync::CancellationToken> = None;
@@ -745,7 +761,7 @@ async fn run_loop(
         if needs_draw {
             guard
                 .terminal
-                .draw(|f| view(&state, &palette, &mut cache, f))?;
+                .draw(|f| paint(f, &state, &palette, &mut cache, depth))?;
             read_viewports(&mut state, &cache);
             needs_draw = false;
         }
@@ -787,7 +803,7 @@ async fn run_loop(
                 // The three arms that feed `update` back: whatever they
                 // changed has to reach the screen before the next `select!`.
                 Cmd::CopySelection(sel) => {
-                    let lines = copy_region(guard, &state, &palette, &mut cache, &sel)?;
+                    let lines = copy_region(guard, &state, &palette, &mut cache, &sel, depth)?;
                     queue.extend(update(&mut state, Msg::Copied { lines }));
                     needs_draw = true;
                 }
@@ -936,7 +952,7 @@ async fn run_loop(
         if needs_draw {
             guard
                 .terminal
-                .draw(|f| view(&state, &palette, &mut cache, f))?;
+                .draw(|f| paint(f, &state, &palette, &mut cache, depth))?;
             read_viewports(&mut state, &cache);
         }
         let msg = tokio::select! {
@@ -1164,14 +1180,28 @@ fn copy_region(
     palette: &Palette,
     cache: &mut TranscriptCache,
     sel: &hotl_tui::select::Selection,
+    depth: hotl_theme::ColorDepth,
 ) -> io::Result<usize> {
-    let frame = guard.terminal.draw(|f| view(state, palette, cache, f))?;
+    let frame = guard
+        .terminal
+        .draw(|f| paint(f, state, palette, cache, depth))?;
     let text = hotl_tui::view::selection_text(state, cache, frame.buffer, sel);
     if text.is_empty() {
         return Ok(0);
     }
     crate::clipboard::copy(&mut io::stdout(), &text);
     Ok(text.lines().count())
+}
+
+fn paint(
+    f: &mut ratatui::Frame,
+    state: &State,
+    palette: &Palette,
+    cache: &mut TranscriptCache,
+    depth: hotl_theme::ColorDepth,
+) {
+    view(state, palette, cache, f);
+    hotl_theme::downgrade(f.buffer_mut(), depth);
 }
 
 const WHEEL_ROWS: usize = 3;

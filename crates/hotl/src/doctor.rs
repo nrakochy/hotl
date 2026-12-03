@@ -127,6 +127,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
         gateway,
     ]);
     checks.extend(features_check(&config_dir));
+    checks.extend(color_checks(&crate::term::color_env()));
     let (report, failed) = render(&checks);
     print!(
         "hotl {} \u{2014} doctor\n{report}",
@@ -137,6 +138,17 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     } else {
         0
     }
+}
+
+fn color_checks(env: &hotl_theme::ColorEnv) -> Vec<Check> {
+    let choice = hotl_theme::color_choice(env);
+    let mut rows = vec![ok(format!(
+        "colour: {} ({})",
+        choice.depth.label(),
+        choice.rule
+    ))];
+    rows.extend(choice.warning.map(warn));
+    rows
 }
 
 fn render(checks: &[Check]) -> (String, bool) {
@@ -844,6 +856,32 @@ fn audit_check(sessions_dir: &Path) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_names_the_colour_level_and_the_rule_that_chose_it() {
+        let rows = color_checks(&hotl_theme::ColorEnv {
+            term: Some("tmux-256color".into()),
+            ..Default::default()
+        });
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].status, Status::Ok));
+        assert_eq!(
+            rows[0].line,
+            "colour: 256 colours (TERM names a 256-colour terminal and COLORTERM does not say 24-bit)"
+        );
+        let rows = color_checks(&hotl_theme::ColorEnv {
+            hotl_color: Some("bright".into()),
+            no_color: Some("1".into()),
+            ..Default::default()
+        });
+        assert_eq!(rows[0].line, "colour: no colour (NO_COLOR is set)");
+        assert!(matches!(rows[1].status, Status::Warn));
+        assert!(
+            rows[1].line.contains("HOTL_COLOR=\"bright\""),
+            "{}",
+            rows[1].line
+        );
+    }
 
     #[test]
     fn doctor_takes_args_and_days_only() {
