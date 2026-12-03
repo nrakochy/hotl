@@ -5819,7 +5819,7 @@ fn capped_lines(
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn run_capped(
     program: &str,
     args: &[&str],

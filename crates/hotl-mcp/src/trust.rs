@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -552,7 +552,7 @@ impl Stamp {
         let changed_settled = u64::try_from(self.changed.0)
             .ok()
             .zip(u32::try_from(self.changed.1).ok())
-            .and_then(|(secs, nanos)| UNIX_EPOCH.checked_add(Duration::new(secs, nanos)))
+            .and_then(|(secs, nanos)| std::time::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)))
             .is_some_and(|changed| changed <= moment);
         #[cfg(not(unix))]
         let changed_settled = true;
