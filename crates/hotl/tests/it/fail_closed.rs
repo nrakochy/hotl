@@ -60,6 +60,10 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn on_loopback(rest: &str) -> String {
+    format!("[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n{rest}")
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -107,7 +111,7 @@ fn bg_refuses_what_the_server_would_refuse_before_starting_it() {
             "hotl: HOTL_MAX_COST_USD=`$5` is not an amount in dollars",
         ),
     ] {
-        let home = Home::with_config(config);
+        let home = Home::with_config(&on_loopback(config));
         let out = home.run_with(&["bg", "hi"], vars);
         let stdout = text(&out.stdout);
         let stderr = text(&out.stderr);
@@ -144,9 +148,7 @@ fn setup_and_doctor_still_run_with_a_broken_config() {
 
 #[test]
 fn headless_refuses_a_deny_rule_that_does_not_parse() {
-    let home = Home::with_config(
-        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[deny]]\ntool = \"read\"\npath_prefix = 5\n",
-    );
+    let home = Home::with_config(&on_loopback("[[deny]]\ntool = \"read\"\npath_prefix = 5\n"));
     let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
     let stderr = text(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
@@ -164,9 +166,9 @@ fn headless_refuses_a_deny_rule_that_does_not_parse() {
 
 #[test]
 fn headless_refuses_a_hook_with_a_misspelled_event() {
-    let home = Home::with_config(
-        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[hook]]\nevent = \"pre-tool\"\ncommand = \"guard\"\n",
-    );
+    let home = Home::with_config(&on_loopback(
+        "[[hook]]\nevent = \"pre-tool\"\ncommand = \"guard\"\n",
+    ));
     let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
     let stderr = text(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
@@ -190,9 +192,7 @@ fn headless_refuses_a_hook_with_a_misspelled_event() {
 
 #[test]
 fn headless_runs_past_a_bad_allow_rule_with_a_warning() {
-    let home = Home::with_config(
-        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[allow]]\ntool = \"bash\"\nprefix = 5\n",
-    );
+    let home = Home::with_config(&on_loopback("[[allow]]\ntool = \"bash\"\nprefix = 5\n"));
     let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
     let stderr = text(&out.stderr);
     assert!(
@@ -300,12 +300,11 @@ fn acp_help_prints_usage_and_exits() {
 
 #[test]
 fn headless_refuses_a_spend_cap_it_cannot_read() {
-    let home = Home::with_config("");
+    let home = Home::with_config(&on_loopback(""));
     let out = home.run_with(
         &["-p", "hi"],
         &[
             ("ANTHROPIC_API_KEY", "sk-test-not-used"),
-            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
             ("HOTL_MAX_COST_USD", "$5"),
         ],
     );
@@ -339,7 +338,7 @@ fn headless_refuses_a_cap_variable_that_is_set_but_empty() {
              not start: the step cap would be off.",
         ),
     ] {
-        let home = Home::with_config("[provider]\nbase_url = \"http://127.0.0.1:9\"\n");
+        let home = Home::with_config(&on_loopback(""));
         let out = home.run_with(
             &["-p", "hi"],
             &[("ANTHROPIC_API_KEY", "sk-test-not-used"), (name, "")],
