@@ -9,12 +9,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::rules::Rules;
-use hotl_tools::Registry;
+use hotl_testkit::session_deps;
 use hotl_types::{EntryPayload, Item};
 use hotl_types::{StopReason, TokenUsage};
 
@@ -53,24 +51,10 @@ async fn run_with(
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let provider = Arc::new(ScriptedProvider::new(scripts));
-    let mut handle: SessionHandle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let mut handle: SessionHandle = spawn_session(deps);
     handle.prompt("go".into()).await;
 
     let mut retries = Vec::new();
@@ -334,24 +318,10 @@ async fn the_thinking_timer_is_disarmed_at_block_end() {
     let config = stall_config();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let mut handle: SessionHandle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let mut handle: SessionHandle = spawn_session(deps);
     handle.prompt("go".into()).await;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
     loop {
@@ -574,24 +544,10 @@ async fn cancel_during_the_backoff_ends_the_turn() {
         ScriptedProvider::error_after(ScriptedProvider::partial_text("half"), overloaded()),
         ScriptedProvider::text_reply("never reached"),
     ]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle.prompt("go".into()).await;
 
     let started = std::time::Instant::now();

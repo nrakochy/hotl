@@ -7,11 +7,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{Item, SyntheticReason, Todo, TodoStatus};
 
 #[tokio::test]
@@ -27,24 +26,10 @@ async fn the_gate_fires_at_most_twice_then_lets_the_turn_end() {
         ScriptedProvider::text_reply("still working"),
         ScriptedProvider::text_reply("done"),
     ]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle
         .set_todos(vec![Todo {

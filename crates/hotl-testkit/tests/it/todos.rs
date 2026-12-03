@@ -7,11 +7,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{EntryPayload, Item, SyntheticReason, Todo, TodoStatus};
 
 fn todo(content: &str, status: TodoStatus) -> Todo {
@@ -39,26 +38,15 @@ async fn set_todos_appends_a_durable_entry_and_emits_todos_changed() {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
             "ok",
         )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
         log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     let sent = vec![
         todo("wire the gate", TodoStatus::InProgress),
@@ -104,24 +92,10 @@ async fn the_todo_reminder_rides_the_snapshot_but_never_the_durable_projection()
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
     )]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle
         .set_todos(vec![todo("wire the gate", TodoStatus::InProgress)])
@@ -212,24 +186,11 @@ async fn a_resumed_actor_seeds_its_live_todos_from_the_replayed_log() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
     )]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log: child_log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: replayed.todos,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), child_log);
+    deps.system = "sys".into();
+    deps.initial_todos = replayed.todos;
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     loop {
@@ -287,24 +248,11 @@ async fn a_failed_todo_append_leaves_the_old_list() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
     let old = vec![todo("keep me", TodoStatus::InProgress)];
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(Vec::new())),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: old.clone(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(Vec::new())), log);
+    deps.system = "sys".into();
+    deps.initial_todos = old.clone();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle
         .set_todos(vec![todo("never saved", TodoStatus::Pending)])

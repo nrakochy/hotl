@@ -8,15 +8,11 @@
 //! shape a multi-tool chunk's cancelled call would commit.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::{Entry, EntryPayload, Item};
 use serde_json::json;
 
@@ -33,36 +29,14 @@ fn session(provider: Arc<dyn Provider>, config: EngineConfig) -> Session {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,
         dir,
     }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// The persisted conversation items, read straight off the durable log —
@@ -99,7 +73,7 @@ async fn interrupt_lands_while_the_lone_tool_in_a_single_tool_batch_is_running()
     // which `interrupt_ends_the_turn_while_an_ask_is_pending` (interrupt.rs)
     // does not cover: that test interrupts before the ask is ever answered.
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -110,7 +84,7 @@ async fn interrupt_lands_while_the_lone_tool_in_a_single_tool_batch_is_running()
     s.handle.interrupt();
 
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };

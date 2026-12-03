@@ -6,13 +6,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, RetryScope, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, RetryScope, SessionHandle};
 use hotl_provider::{ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use serde_json::json;
 
 fn session(
@@ -21,24 +18,10 @@ fn session(
     dir: &std::path::Path,
 ) -> SessionHandle {
     let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).expect("log");
-    spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    })
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    spawn_session(deps)
 }
 
 async fn drain_to_turn_done(handle: &mut SessionHandle) {
@@ -219,24 +202,10 @@ async fn run_collecting_retries(retry_digest: bool, retry_verdict: bool) -> Vec<
         ..utility_config(Some("utility-1"), None)
     };
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle.set_goal(Some("finish the work".into())).await;
     handle.prompt("go".into()).await;
 

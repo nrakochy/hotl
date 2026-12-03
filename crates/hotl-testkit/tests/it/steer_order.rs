@@ -7,9 +7,7 @@
 
 use std::sync::Arc;
 
-use hotl_engine::{
-    spawn_session, AckMode, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
+use hotl_engine::{spawn_session, AckMode, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
 use hotl_testkit::gate::{Gate, GatedProvider};
@@ -41,13 +39,12 @@ fn session(replies: &[&str]) -> Session {
             .collect(),
     )));
     let gate = gated.gate();
-    let handle = spawn_session(SessionDeps {
-        config: EngineConfig {
-            ack_mode: AckMode::Sync,
-            ..EngineConfig::default()
-        },
-        ..session_deps(Arc::new(gated), log)
-    });
+    let mut deps = session_deps(Arc::new(gated), log);
+    deps.config = EngineConfig {
+        ack_mode: AckMode::Sync,
+        ..EngineConfig::default()
+    };
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,

@@ -6,12 +6,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::{next_event, session_deps};
 use hotl_tools::concurrency::{ConcurrencyLimits, SessionConcurrency};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_tools::Registry;
 use serde_json::json;
 
 struct Session {
@@ -25,32 +25,12 @@ fn session(provider: Arc<dyn Provider>, concurrency: SessionConcurrency) -> Sess
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency,
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.concurrency = concurrency;
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 fn one_bash() -> Arc<ScriptedProvider> {
@@ -75,7 +55,7 @@ async fn a_held_subproc_permit_makes_the_next_bash_call_announce_queued_before_s
 
     // Allow the ask, then look for the queue notice.
     let queued = loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -97,7 +77,7 @@ async fn a_held_subproc_permit_makes_the_next_bash_call_announce_queued_before_s
     drop(held);
     let mut started = false;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolStart { id, .. } => {
                 assert_eq!(id, "t1");
                 started = true;
@@ -118,7 +98,7 @@ async fn an_uncontended_call_emits_no_tool_queued() {
     let mut s = session(one_bash(), Default::default());
     s.handle.prompt("go".into()).await;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -144,7 +124,7 @@ async fn a_denied_call_takes_no_permit() {
 
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::Ask { reply, .. } => {
                     let _ = reply.send(AskReply::Deny { message: None });
                 }
@@ -209,7 +189,7 @@ async fn a_queued_call_is_released_by_esc_and_never_starts() {
     let (outcome, closed) = tokio::time::timeout(Duration::from_secs(10), async {
         let mut closed = None;
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::Ask { reply, .. } => {
                     let _ = reply.send(AskReply::Allow);
                 }

@@ -5,13 +5,12 @@
 //! `Outcome::Error`.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
+use hotl_tools::Registry;
 use serde_json::json;
 
 struct Session {
@@ -28,37 +27,16 @@ fn session_with(
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry,
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = registry;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 async fn wait_outcome(s: &mut Session) -> Outcome {
     loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             return outcome;
         }
     }

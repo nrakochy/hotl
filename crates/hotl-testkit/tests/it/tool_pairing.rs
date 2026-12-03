@@ -4,13 +4,11 @@
 //! to break.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::{assistant_tool_uses, Item, ToolResultItem};
 use serde_json::json;
 
@@ -24,32 +22,11 @@ fn session(provider: Arc<dyn Provider>, initial_items: Vec<Item>) -> Session {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items,
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.initial_items = initial_items;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, _dir: dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// The index of a results item that does not sit directly behind the assistant
@@ -99,7 +76,7 @@ async fn a_steer_mid_batch_lands_after_the_results_not_before() {
     // The permission ask is a deterministic mid-batch pause: the assistant item
     // is committed, the results are not. Steer in exactly that window.
     let reply = loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             break reply;
         }
     };
@@ -107,7 +84,7 @@ async fn a_steer_mid_batch_lands_after_the_results_not_before() {
     let _ = reply.send(AskReply::Allow);
 
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -160,7 +137,7 @@ async fn resumed_history_repairs_results_stranded_by_an_older_build() {
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, broken);
     s.handle.prompt("continue".into()).await;
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -222,7 +199,7 @@ async fn a_resumed_dangling_batch_is_answered_not_rejected() {
     // Exactly what `session/load` does on resume — no new prompt.
     s.handle.continue_turn().await;
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }
@@ -246,7 +223,7 @@ async fn every_call_is_answered_once() {
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, Vec::new());
     s.handle.prompt("go".into()).await;
     let reply = loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             break reply;
         }
     };
@@ -254,7 +231,7 @@ async fn every_call_is_answered_once() {
     s.handle.steer("two".into()).await;
     let _ = reply.send(AskReply::Allow);
     loop {
-        if let EngineEvent::TurnDone { .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { .. } = next_event(&mut s.handle.events).await {
             break;
         }
     }

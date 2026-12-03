@@ -6,12 +6,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::{next_event, session_deps};
 use hotl_tools::{rules::Rules, Registry};
 use hotl_types::{Entry, EntryPayload, Item, StopReason, TokenUsage};
 use serde_json::{json, Value};
@@ -37,38 +36,19 @@ fn session_of(provider: Arc<dyn Provider>, rules: Rules, registry: Registry) -> 
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(rules),
-        // True so bash keeps its bypass auto-allow (bash keeps the sandbox
-        // gate even under bypass) — reads don't consult it either way.
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(rules);
+    // True so bash keeps its bypass auto-allow (bash keeps the sandbox
+    // gate even under bypass) — reads don't consult it either way.
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         log_path,
         dir,
     }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// A sample whose assistant reply is one batch of several tool calls.
@@ -141,7 +121,7 @@ async fn a_parallel_batch_emits_start_and_done_per_call_id() {
     let mut started: Vec<String> = Vec::new();
     let mut done: HashMap<String, bool> = HashMap::new();
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolStart { id, name, .. } => {
                 assert_eq!(name, "read");
                 started.push(id);
@@ -201,7 +181,7 @@ async fn identical_reads_in_one_batch_run_once_and_fan_out() {
 
     let mut started: Vec<String> = Vec::new();
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolStart { id, .. } => started.push(id),
             EngineEvent::TurnDone { .. } => break,
             _ => {}
@@ -294,7 +274,7 @@ async fn a_tool_sees_its_own_call_id_in_the_task_local() {
 
     let mut started: Vec<String> = Vec::new();
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolStart { id, .. } => started.push(id),
             EngineEvent::TurnDone { .. } => break,
             _ => {}
@@ -335,7 +315,7 @@ async fn an_identical_mutating_duplicate_still_runs_twice() {
 
     let mut started: Vec<String> = Vec::new();
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolStart { id, .. } => started.push(id),
             EngineEvent::TurnDone { .. } => break,
             _ => {}
@@ -378,7 +358,7 @@ async fn tool_done_counts_the_result_the_model_receives() {
     let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
     let mut answered_once = false;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 // The last ask is the one the human answers as the tool.
                 let last = cfg!(not(unix)) || counts.contains_key("t_run");
@@ -428,7 +408,7 @@ async fn an_ask_names_its_tool_call() {
 
     let mut asked = None;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask {
                 call_id,
                 tool,
