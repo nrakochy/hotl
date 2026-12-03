@@ -415,7 +415,7 @@ fn parse_def_into(
                 return None;
             }
         }
-        command = match get("command:").and_then(|c| crate::rules::argv(&c)) {
+        command = match get("command:").and_then(|c| command_words(&c)) {
             Some(argv) => argv,
             None => {
                 warnings.push(format!(
@@ -652,6 +652,31 @@ pub fn is_read_only(def: &AgentDef) -> bool {
         return false;
     }
     filter_registry(def, &Registry::builtin()).all_read_only()
+}
+
+fn command_words(cmd: &str) -> Option<Vec<String>> {
+    let (mut out, mut cur, mut quote, mut quoted) = (Vec::new(), String::new(), None, false);
+    for ch in cmd.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, c @ ('\'' | '"')) => {
+                quote = Some(c);
+                quoted = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() || quoted {
+                    out.push(std::mem::take(&mut cur));
+                    quoted = false;
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if !cur.is_empty() || quoted {
+        out.push(cur);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -1057,6 +1082,23 @@ mod tests {
             timeout: None,
             mode: None,
         }
+    }
+
+    #[test]
+    fn an_acp_command_keeps_backslashes_and_shell_operator_characters() {
+        let md = "---\nname: w\nbackend: acp\ncommand: C:\\tools\\agent.exe --acp --url http://h/?a=1&b=2 'x;y' (z)\n---\n";
+        let d = parse_def(md, AgentSource::User).unwrap();
+        assert_eq!(
+            d.command,
+            vec![
+                "C:\\tools\\agent.exe",
+                "--acp",
+                "--url",
+                "http://h/?a=1&b=2",
+                "x;y",
+                "(z)"
+            ]
+        );
     }
 
     #[test]
