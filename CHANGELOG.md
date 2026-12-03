@@ -411,6 +411,9 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- A very long answer from an external agent run as a sub-agent no longer
+  grows hotl's memory without limit. hotl keeps the last 1 MiB of each
+  answer, which still holds the agent's closing report block.
 - An external agent run as a sub-agent can no longer make hotl work on an
   unlimited number of its permission requests at once. hotl decides at most
   16 at a time; the rest wait their turn, and the agent's text keeps

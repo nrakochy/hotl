@@ -35,6 +35,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 const PERMISSION_ASKS_AT_ONCE: usize = 16;
+const TEXT_KEPT: usize = 1024 * 1024;
 /// The engine's own event channel width.
 const EVENTS_CAP: usize = 256;
 
@@ -698,7 +699,11 @@ async fn settle(
         Ok(r) => r,
         Err(message) => return Outcome::Error { message },
     };
-    let text = lock(&shared.text).clone();
+    let text = {
+        let mut kept = lock(&shared.text);
+        keep_tail(&mut kept, TEXT_KEPT);
+        kept.clone()
+    };
     let response = match Field::<PromptResponse>::from_value(result) {
         Field::Valid(r) => r,
         _ => PromptResponse::default(),
@@ -876,7 +881,13 @@ async fn on_update(shared: &Arc<Shared>, u: &SessionUpdate) {
     match u {
         SessionUpdate::AgentMessageChunk(c) => {
             if let Some(t) = c.text() {
-                lock(&shared.text).push_str(t);
+                {
+                    let mut kept = lock(&shared.text);
+                    kept.push_str(t);
+                    if kept.len() > 2 * TEXT_KEPT {
+                        keep_tail(&mut kept, TEXT_KEPT);
+                    }
+                }
                 shared.emit(EngineEvent::TextDelta(t.to_string())).await;
             }
         }
@@ -937,6 +948,16 @@ async fn on_update(shared: &Arc<Shared>, u: &SessionUpdate) {
         }
         SessionUpdate::Other => {}
     }
+}
+
+fn keep_tail(text: &mut String, max: usize) {
+    let Some(mut cut) = text.len().checked_sub(max) else {
+        return;
+    };
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    text.drain(..cut);
 }
 
 fn tool_name(tc: &ToolCallUpdate) -> String {
@@ -1572,6 +1593,33 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(pair.len(), 2, "a start and an ok done: {pair:?}");
         assert!(matches!(outcome(&events), Outcome::Done { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_very_long_answer_keeps_its_last_megabyte_and_its_report_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("RESPONSE.json");
+        let mut chunks: Vec<Value> = ["a", "b", "c"]
+            .iter()
+            .map(|c| chunk(&c.repeat(600 * 1024)))
+            .collect();
+        chunks.push(chunk(VALID));
+        let (mut c, _f, started) = connect(
+            answering(chunks, "end_turn"),
+            spec(dir.path(), Some(report.clone())),
+        )
+        .await;
+        started.unwrap();
+        c.prompt("go".into());
+        let events = turn(&mut c).await;
+        let Outcome::Done { text } = outcome(&events) else {
+            panic!("{:?}", outcome(&events));
+        };
+        assert_eq!(text.len(), 1024 * 1024);
+        assert!(text.ends_with(VALID));
+        assert!(!text.contains("aaaa"), "the oldest text is dropped");
+        let v = hotl_tools::report_tool::read_response(&report).expect("RESPONSE.json");
+        assert_eq!(v["outcome"], "completed");
     }
 
     #[tokio::test]

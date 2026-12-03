@@ -430,7 +430,8 @@ auto-approve mode asks nothing.
 
 **The return contract.** An external agent has no `report_result` tool, so
 its brief asks it to end its final message with one fenced ```` ```json ````
-block holding the same fields. hotl takes the last such block, checks it with
+block holding the same fields. hotl keeps only the last 1 MiB of the agent's
+answer, which is where the block sits. hotl takes the last such block, checks it with
 the same rules as `report_result`, and records it; an invalid or missing
 block gets the same two re-prompts (led by what was wrong), and then the
 parent gets `{"outcome": "unverifiable", …}` as for any child.
