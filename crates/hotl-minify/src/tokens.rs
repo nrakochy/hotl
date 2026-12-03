@@ -61,6 +61,33 @@ pub fn parses_clean(lang: Lang, source: &str) -> bool {
     parse(lang, source).is_some_and(|t| !t.root_node().has_error())
 }
 
+pub fn literal_ranges(lang: Lang, source: &str) -> Vec<(usize, usize)> {
+    let Some(tree) = parse(lang, source) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    let mut descend = true;
+    loop {
+        if descend {
+            let node = cursor.node();
+            if lang.is_literal(node.kind()) {
+                out.push((node.start_byte(), node.end_byte()));
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        if cursor.goto_next_sibling() {
+            descend = true;
+            continue;
+        }
+        if !cursor.goto_parent() {
+            return out;
+        }
+        descend = false;
+    }
+}
+
 pub fn extract(lang: Lang, source: &str) -> Result<Extraction, MinifyError> {
     let tree = parse(lang, source).ok_or(MinifyError::SourceHasErrors)?;
     if tree.root_node().has_error() {
@@ -96,7 +123,10 @@ impl Walker<'_> {
             self.note(&node);
             if self.lang.is_comment(node.kind()) {
                 self.push(&node, TokenKind::Comment);
-            } else if node.child_count() == 0 || !children_cover(&node, self.source) {
+            } else if self.lang.is_literal(node.kind())
+                || node.child_count() == 0
+                || !children_cover(&node, self.source)
+            {
                 self.push(&node, TokenKind::Code);
             } else if cursor.goto_first_child() {
                 self.visit(cursor);

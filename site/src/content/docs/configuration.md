@@ -565,14 +565,15 @@ error asking for a plain edit (`edit`).
 Supported: `.rs`, `.go`, `.py`/`.pyi`, `.js`/`.mjs`/`.cjs`/`.jsx`,
 `.ts`/`.mts`/`.cts`, `.tsx`. Anything else falls back to the plain view.
 
+Strings, characters, regular expressions and template strings are shown exactly
+as they are in the file. Code written inside a template string or an f-string
+(`${…}`, `{…}`) is shown as it is too, not minified.
+
 #### Known problems
 
 Read these before you turn it on. Each one lets a minified edit change a file in
 a way nobody asked for, and the edit still reports success.
 
-- **Spaces inside strings.** The view adds spaces inside string literals:
-  `"a\nb"` is shown as `"a\n b"`. An edit that copies that text from the view
-  writes the extra space into the file.
 - **Python indentation.** When `old_string` starts with the view's one-space
   indent, the file keeps its own indent and the spaces in `new_string` are added
   on top, so the new line ends up indented too far.

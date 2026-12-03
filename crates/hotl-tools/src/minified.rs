@@ -648,6 +648,50 @@ mod enabled {
         }
 
         #[tokio::test]
+        async fn an_edit_quoting_a_string_with_escapes_writes_no_extra_space() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(
+                &root,
+                "src/a.rs",
+                "fn msg() -> &'static str {\n    \"VERDICT: maybe\\nREASON: unsure\"\n}\n",
+            );
+            let spaced = edit_minified_in(
+                &root,
+                &[],
+                &json!({
+                    "path": "src/a.rs", "minified": true,
+                    "old_string": "\"VERDICT: maybe\\n REASON: unsure\"",
+                    "new_string": "\"VERDICT: yes\\n REASON: unsure\""
+                }),
+                &on(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                spaced.content.contains("was not found"),
+                "{}",
+                spaced.content
+            );
+            edit_minified_in(
+                &root,
+                &[],
+                &json!({
+                    "path": "src/a.rs", "minified": true,
+                    "old_string": "\"VERDICT: maybe\\nREASON: unsure\"",
+                    "new_string": "\"VERDICT: yes\\nREASON: unsure\""
+                }),
+                &on(),
+            )
+            .await
+            .unwrap();
+            let after = std::fs::read_to_string(root.join("src/a.rs")).unwrap();
+            assert_eq!(
+                after,
+                "fn msg() -> &'static str {\n    \"VERDICT: yes\\nREASON: unsure\"\n}\n"
+            );
+        }
+
+        #[tokio::test]
         async fn a_b_a_round_trips_to_a_byte_identical_file() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn add(a: u32, b: u32) -> u32 {\n    // sum\n    a + b\n}\n";

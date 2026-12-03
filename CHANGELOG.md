@@ -539,6 +539,11 @@ semver promise of their own.
   once for every place it could start. hotl now counts each kept item once,
   and picks the same place as before. A history of 20,000 short items that
   took over two minutes to plan now takes a moment.
+- A minified read no longer adds spaces inside strings: `"a\nb"` was shown as
+  `"a\n b"`, and an edit that copied it wrote the space into the file. Strings,
+  characters, regular expressions and template strings are now shown exactly
+  as they are in the file. Code inside a template string or an f-string is
+  shown as it is too, not minified.
 
 ### Changed
 
@@ -602,9 +607,9 @@ semver promise of their own.
   three and overstated the saving two to three times. The read description no
   longer claims a percentage. The configuration page now gives savings
   measured with three named tokenizers (none of them one a current Claude
-  model uses) and lists three known problems that let a minified edit change
-  a file unasked: spaces added inside strings, Python indentation, and hidden
-  comments deleted when `keep_comments = false`.
+  model uses) and lists the known problems that let a minified edit change
+  a file unasked: Python indentation, and hidden comments deleted when
+  `keep_comments = false`.
 - The reminder about repeated edits to one file now counts failed edits only,
   and fires at three. It no longer fires on a run of successful edits, which
   is ordinary work in a long headless turn.

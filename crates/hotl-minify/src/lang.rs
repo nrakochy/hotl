@@ -44,6 +44,25 @@ impl Lang {
         )
     }
 
+    pub fn is_literal(self, node_kind: &str) -> bool {
+        match self {
+            Lang::Rust => matches!(
+                node_kind,
+                "string_literal" | "raw_string_literal" | "char_literal"
+            ),
+            Lang::Go => matches!(
+                node_kind,
+                "interpreted_string_literal" | "raw_string_literal" | "rune_literal"
+            ),
+            Lang::Python => node_kind == "string",
+            Lang::JavaScript => matches!(node_kind, "string" | "template_string" | "regex"),
+            Lang::TypeScript | Lang::Tsx => matches!(
+                node_kind,
+                "string" | "template_string" | "regex" | "template_literal_type"
+            ),
+        }
+    }
+
     /// Is this a statement-class node whose terminator is optional — i.e. one
     /// where the tree, not a lexical guess, tells us ASI fired (D-B7)?
     ///

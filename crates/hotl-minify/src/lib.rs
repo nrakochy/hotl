@@ -16,7 +16,7 @@ mod lang;
 mod tokens;
 
 pub use lang::{language_for_path, Lang};
-pub use tokens::{extract, parses_clean, Extraction, Token, TokenKind};
+pub use tokens::{extract, literal_ranges, parses_clean, Extraction, Token, TokenKind};
 
 /// A minified view plus the map back to the source it came from.
 #[derive(Debug)]
@@ -260,6 +260,107 @@ mod fixture_tests {
                 // The comment marker inside a string is not a comment, so it
                 // survives even in strip mode.
                 assert!(m.text.contains("a;b"), "{lang:?} keep={keep}");
+            }
+        }
+    }
+
+    fn escape_inputs() -> Vec<(Lang, &'static str, &'static [&'static str])> {
+        vec![
+            (
+                Lang::Rust,
+                "fn f() -> &'static str {\n    \"a\\nb\\tc: \\x41Z {}\\u{1F600}end\"\n}\n",
+                &["\"a\\nb\\tc: \\x41Z {}\\u{1F600}end\""],
+            ),
+            (
+                Lang::JavaScript,
+                "const s = \"a\\nb\\tc\";\nconst t = `x${a}\\ny ${b}z`;\nconst r = /a b/g;\n",
+                &["\"a\\nb\\tc\"", "`x${a}\\ny ${b}z`", "/a b/g"],
+            ),
+            (
+                Lang::Python,
+                "def f(x, y):\n    a = f\"{x:.2f} and {y:>10} {x!r}\"\n    b = \"tab\\there\\nnext\"\n    return a + b\n",
+                &["f\"{x:.2f} and {y:>10} {x!r}\"", "\"tab\\there\\nnext\""],
+            ),
+            (
+                Lang::Go,
+                "package m\n\nfunc F() string {\n\treturn \"a\\nb\" + \"c\\td\"\n}\n",
+                &["\"a\\nb\"", "\"c\\td\""],
+            ),
+            (
+                Lang::TypeScript,
+                "const s: string = \"a\\nb\";\ntype T = `pre${string}`;\n",
+                &["\"a\\nb\"", "`pre${string}`"],
+            ),
+            (
+                Lang::Rust,
+                "fn msg() -> &'static str {\n    \"VERDICT: maybe\\nREASON: unsure\"\n}\n",
+                &["\"VERDICT: maybe\\nREASON: unsure\""],
+            ),
+        ]
+    }
+
+    #[test]
+    fn escapes_inside_a_string_get_no_added_space() {
+        for (lang, src, literals) in escape_inputs() {
+            for keep in [true, false] {
+                let m = minify(lang, src, keep).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
+                for lit in literals {
+                    assert!(src.contains(lit), "{lang:?}: input lacks {lit:?}");
+                    assert!(
+                        m.text.contains(lit),
+                        "{lang:?} keep={keep}: {lit:?} altered in {:?}",
+                        m.text
+                    );
+                }
+                for (s, e) in literal_ranges(lang, src) {
+                    assert!(
+                        m.text.contains(&src[s..e]),
+                        "{lang:?} keep={keep}: {:?} altered in {:?}",
+                        &src[s..e],
+                        m.text
+                    );
+                }
+            }
+        }
+    }
+
+    fn assert_literals_are_whole_segments(lang: Lang, src: &str, keep: bool, m: &Minified) {
+        for (s, e) in literal_ranges(lang, src) {
+            let touching: Vec<&Segment> = m
+                .segments()
+                .iter()
+                .filter(|seg| seg.src_start < e && seg.src_start + seg.len > s)
+                .collect();
+            assert_eq!(
+                touching.len(),
+                1,
+                "{lang:?} keep={keep}: {:?} is split into {} segments",
+                &src[s..e],
+                touching.len()
+            );
+            let seg = touching[0];
+            assert_eq!(
+                (seg.src_start, seg.len),
+                (s, e - s),
+                "{lang:?} keep={keep}: segment does not match {:?}",
+                &src[s..e]
+            );
+            assert_eq!(&m.text[seg.out_start..seg.out_start + seg.len], &src[s..e]);
+        }
+    }
+
+    #[test]
+    fn every_string_like_node_is_byte_identical_in_the_view() {
+        let mut inputs: Vec<(Lang, &str)> = fixtures();
+        inputs.extend(escape_inputs().into_iter().map(|(l, s, _)| (l, s)));
+        for (lang, src) in inputs {
+            assert!(
+                !literal_ranges(lang, src).is_empty(),
+                "{lang:?}: input has no literal, the test proves nothing"
+            );
+            for keep in [true, false] {
+                let m = minify(lang, src, keep).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
+                assert_literals_are_whole_segments(lang, src, keep, &m);
             }
         }
     }
