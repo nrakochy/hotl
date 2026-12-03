@@ -713,6 +713,10 @@ semver promise of their own.
 - The `hotl` binary no longer contains the session log's test switches (fault
   injection, skipped syncs, held acks). They are in `hotl-store` only behind
   its `test-seams` feature, which nothing but tests turns on.
+- The ids of the requests hotl sends to an ACP client (permission asks,
+  questions and network asks) now count up from 1 for the whole connection
+  instead of starting at large numbers such as 1000001. Answer each request
+  with the id it came with; do not rely on its value.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

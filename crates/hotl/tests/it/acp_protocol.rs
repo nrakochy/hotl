@@ -1460,11 +1460,13 @@ async fn replacing_a_session_clears_parked_state() {
     .await;
     let result = loop {
         let msg = next(&mut lines).await;
-        assert_ne!(
-            msg.get("id"),
-            Some(&json!(2)),
-            "stale prompt answered: {msg}"
-        );
+        if msg.get("method").is_none() {
+            assert_ne!(
+                msg.get("id"),
+                Some(&json!(2)),
+                "stale prompt answered: {msg}"
+            );
+        }
         if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
             assert_eq!(msg["params"]["sessionId"], second_sid);
             let rid = msg["id"].clone();

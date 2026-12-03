@@ -54,13 +54,20 @@ impl<T> Pending<T> {
     }
 
     pub fn insert(&self, value: T) -> Result<(u64, PendingGuard<'_, T>), RpcError> {
+        self.insert_with(|_| value)
+    }
+
+    pub fn insert_with(
+        &self,
+        make: impl FnOnce(u64) -> T,
+    ) -> Result<(u64, PendingGuard<'_, T>), RpcError> {
         let mut inner = self.lock();
         if let Some(reason) = &inner.closed {
             return Err(RpcError::Dead(reason.clone()));
         }
         let id = inner.next;
         inner.next += 1;
-        inner.entries.insert(id, value);
+        inner.entries.insert(id, make(id));
         Ok((
             id,
             PendingGuard {
@@ -89,6 +96,12 @@ impl<T> Pending<T> {
         gone.into_iter()
             .filter_map(|id| inner.entries.remove(&id).map(|value| (id, value)))
             .collect()
+    }
+
+    pub fn each_mut(&self, mut visit: impl FnMut(u64, &mut T)) {
+        for (id, value) in self.lock().entries.iter_mut() {
+            visit(*id, value);
+        }
     }
 
     pub fn close(&self, reason: String) -> Vec<(u64, T)> {
@@ -141,6 +154,30 @@ mod tests {
         );
         assert_eq!(pending.drain().len(), 1);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn insert_with_builds_the_entry_from_its_own_id() {
+        let pending = Pending::new();
+        let (first, guard) = pending.insert_with(|id| format!("entry {id}")).unwrap();
+        guard.disarm();
+        let (second, guard) = pending.insert_with(|id| format!("entry {id}")).unwrap();
+        guard.disarm();
+        assert_eq!(pending.take(first), Some(format!("entry {first}")));
+        pending.each_mut(|id, value| value.push_str(&format!(" seen as {id}")));
+        assert_eq!(
+            pending.take(second),
+            Some(format!("entry {second} seen as {second}"))
+        );
+        pending.close("gone".into());
+        let mut built = false;
+        assert!(pending
+            .insert_with(|_| {
+                built = true;
+                String::new()
+            })
+            .is_err());
+        assert!(!built);
     }
 
     #[test]

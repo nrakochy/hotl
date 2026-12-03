@@ -318,11 +318,51 @@ pub(crate) struct AskSlot {
     pub(crate) sent: Sent,
 }
 
-type Pending = Arc<std::sync::Mutex<HashMap<u64, AskSlot>>>;
-/// In-flight `session/request_question` round-trips, parallel to `Pending`.
-/// Disjoint ids from `Pending`: both draw from the same per-session `req_id`
-/// counter in `drain_events`, so an id never means two different things.
-type PendingQuestions = Arc<std::sync::Mutex<HashMap<u64, QuestionSlot>>>;
+pub(crate) enum Parked {
+    Ask(AskSlot),
+    Question(QuestionSlot),
+    Egress(EgressSlot),
+}
+
+impl Parked {
+    fn sent(&self) -> &Sent {
+        match self {
+            Parked::Ask(slot) => &slot.sent,
+            Parked::Question(slot) => &slot.sent,
+            Parked::Egress(slot) => &slot.sent,
+        }
+    }
+
+    fn answered(&self) -> bool {
+        match self {
+            Parked::Ask(slot) => slot.reply.is_closed(),
+            Parked::Question(slot) => slot.reply.is_closed(),
+            Parked::Egress(slot) => slot.reply.is_closed(),
+        }
+    }
+
+    fn settle(self) {
+        match self {
+            Parked::Ask(slot) => {
+                let _ = slot.reply.send(AskReply::Deny { message: None });
+            }
+            Parked::Question(slot) => {
+                let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
+            }
+            Parked::Egress(slot) => {
+                let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+            }
+        }
+    }
+}
+
+type ParkedMap = Arc<hotl_rpc::Pending<Parked>>;
+
+fn park(parked: &ParkedMap, make: impl FnOnce(u64) -> Parked) -> Option<u64> {
+    let (id, guard) = parked.insert_with(make).ok()?;
+    guard.disarm();
+    Some(id)
+}
 
 pub(crate) struct QuestionSlot {
     pub(crate) reply: oneshot::Sender<hotl_types::QuestionAnswer>,
@@ -349,12 +389,6 @@ fn question_reply_of(msg: &Value, slot: &QuestionSlot) -> hotl_types::QuestionAn
             }),
     }
 }
-/// In-flight network `session/request_permission` round-trips (plan 0026), parallel to
-/// `Pending` and disjoint from it for the same reason: one `req_id` counter,
-/// one meaning per id, but different reply types, so answering an egress
-/// prompt through the tool-ask path could only mis-route.
-type PendingEgress = Arc<std::sync::Mutex<HashMap<u64, EgressSlot>>>;
-
 pub(crate) struct EgressSlot {
     pub(crate) reply: oneshot::Sender<hotl_tools::net::EgressDecision>,
     pub(crate) sent: Sent,
@@ -869,10 +903,7 @@ pub(crate) struct Connection {
     info: ServerInfo,
     reload: Option<Reload>,
     client_caps: ClientCaps,
-    pending: Pending,
-    pending_questions: PendingQuestions,
-    pending_egress: PendingEgress,
-    next_id: u64,
+    parked: ParkedMap,
     session: Option<SessionState>,
     run_signal: Option<RunSignal>,
 }
@@ -925,10 +956,7 @@ impl Connection {
             info,
             reload,
             client_caps: ClientCaps::default(),
-            pending: Pending::default(),
-            pending_questions: PendingQuestions::default(),
-            pending_egress: PendingEgress::default(),
-            next_id: 1,
+            parked: ParkedMap::default(),
             session: None,
             run_signal: None,
         }
@@ -974,10 +1002,7 @@ impl Connection {
             hosted.session_id,
             store_id,
             connection.writer.clone(),
-            connection.pending.clone(),
-            connection.pending_questions.clone(),
-            connection.pending_egress.clone(),
-            &mut connection.next_id,
+            connection.parked.clone(),
             connection.info.model.clone(),
             hosted.signal,
         );
@@ -1002,19 +1027,9 @@ impl Connection {
     }
 
     pub(crate) fn run_state(&self) -> crate::run_status::RunState {
-        fn any_open<V>(
-            slots: &std::sync::Mutex<HashMap<u64, V>>,
-            open: impl Fn(&V) -> bool,
-        ) -> bool {
-            slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .values()
-                .any(open)
-        }
-        let waiting = any_open(&self.pending, |slot| !slot.reply.is_closed())
-            || any_open(&self.pending_questions, |slot| !slot.reply.is_closed())
-            || any_open(&self.pending_egress, |slot| !slot.reply.is_closed());
+        let mut waiting = false;
+        self.parked
+            .each_mut(|_, parked| waiting |= !parked.answered());
         if waiting {
             crate::run_status::RunState::Waiting
         } else if self
@@ -1061,51 +1076,27 @@ impl Connection {
         let client = self.writer.client();
         let fresh = |sent: &Sent| sent.client.get() != client;
         let mut parked: Vec<(u64, Vec<u8>)> = Vec::new();
-        {
-            let mut asks = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            asks.retain(|_, slot| !slot.reply.is_closed());
-            for (id, slot) in asks.iter_mut().filter(|(_, slot)| fresh(&slot.sent)) {
-                if let Some(request) = slot.sent.what.build(*id, &caps) {
-                    slot.ext = caps.ext;
-                    slot.sent.client.set(client);
-                    parked.extend(slot.sent.what.announce(*id, &caps).map(|a| (*id, a)));
-                    parked.push((*id, request));
-                }
+        self.parked.retain(|_, slot| !slot.answered());
+        self.parked.each_mut(|id, slot| {
+            if !fresh(slot.sent()) {
+                return;
             }
-        }
-        {
-            let mut questions = self
-                .pending_questions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            questions.retain(|_, slot| !slot.reply.is_closed());
-            for (id, slot) in questions.iter_mut().filter(|(_, slot)| fresh(&slot.sent)) {
-                if let Some(request) = slot.sent.what.build(*id, &caps) {
-                    if let Request::Question { question, .. } = &slot.sent.what {
-                        slot.form = form_of(question, &caps);
+            let Some(request) = slot.sent().what.build(id, &caps) else {
+                return;
+            };
+            match slot {
+                Parked::Ask(ask) => ask.ext = caps.ext,
+                Parked::Question(question) => {
+                    if let Request::Question { question: q, .. } = &question.sent.what {
+                        question.form = form_of(q, &caps);
                     }
-                    slot.sent.client.set(client);
-                    parked.push((*id, request));
                 }
+                Parked::Egress(_) => {}
             }
-        }
-        {
-            let mut egress = self
-                .pending_egress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            egress.retain(|_, slot| !slot.reply.is_closed());
-            for (id, slot) in egress.iter_mut().filter(|(_, slot)| fresh(&slot.sent)) {
-                if let Some(request) = slot.sent.what.build(*id, &caps) {
-                    slot.sent.client.set(client);
-                    parked.extend(slot.sent.what.announce(*id, &caps).map(|a| (*id, a)));
-                    parked.push((*id, request));
-                }
-            }
-        }
+            slot.sent().client.set(client);
+            parked.extend(slot.sent().what.announce(id, &caps).map(|a| (id, a)));
+            parked.push((id, request));
+        });
         parked.sort_by_key(|(id, _)| *id);
         parked.into_iter().map(|(_, request)| request).collect()
     }
@@ -1132,39 +1123,22 @@ impl Connection {
         let now = std::time::Instant::now();
         let expired = |sent: &Sent| now.duration_since(sent.at) >= after;
         let mut n = 0;
-        {
-            let mut asks = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let ids: Vec<u64> = asks
-                .iter()
-                .filter(|(_, slot)| expired(&slot.sent))
-                .map(|(id, _)| *id)
-                .collect();
-            for id in ids {
-                if let Some(slot) = asks.remove(&id) {
+        let gone = self
+            .parked
+            .retain(|_, slot| matches!(slot, Parked::Question(_)) || !expired(slot.sent()));
+        for (_, slot) in gone {
+            match slot {
+                Parked::Ask(slot) => {
                     let _ = slot.reply.send(AskReply::Deny {
                         message: Some(message.clone()),
                     });
-                    n += 1;
                 }
+                Parked::Egress(slot) => {
+                    let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+                }
+                Parked::Question(_) => continue,
             }
-        }
-        let mut egress = self
-            .pending_egress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ids: Vec<u64> = egress
-            .iter()
-            .filter(|(_, slot)| expired(&slot.sent))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            if let Some(slot) = egress.remove(&id) {
-                let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
-                n += 1;
-            }
+            n += 1;
         }
         n
     }
@@ -1190,30 +1164,23 @@ impl Connection {
 
     pub(crate) async fn on_message(&mut self, msg: &Value) {
         if msg.get("method").is_none() {
-            if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-                if let Some(slot) = self
-                    .pending_questions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id)
-                {
-                    let answer = question_reply_of(msg, &slot);
-                    let _ = slot.reply.send(answer);
-                } else if let Some(slot) = self
-                    .pending_egress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id)
-                {
-                    let _ = slot.reply.send(egress_decision_of(msg));
-                } else if let Some(slot) = self
-                    .pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id)
-                {
-                    let reply = ask_reply_of(msg, &slot);
-                    let _ = slot.reply.send(reply);
+            if let Some(slot) = msg
+                .get("id")
+                .and_then(Value::as_u64)
+                .and_then(|id| self.parked.take(id))
+            {
+                match slot {
+                    Parked::Question(slot) => {
+                        let answer = question_reply_of(msg, &slot);
+                        let _ = slot.reply.send(answer);
+                    }
+                    Parked::Egress(slot) => {
+                        let _ = slot.reply.send(egress_decision_of(msg));
+                    }
+                    Parked::Ask(slot) => {
+                        let reply = ask_reply_of(msg, &slot);
+                        let _ = slot.reply.send(reply);
+                    }
                 }
             }
             return;
@@ -1228,10 +1195,7 @@ impl Connection {
             &self.writer,
             &mut self.factory,
             &mut self.session,
-            &self.pending,
-            &self.pending_questions,
-            &self.pending_egress,
-            &mut self.next_id,
+            &self.parked,
             &mut self.info,
             &mut self.reload,
             &mut self.client_caps,
@@ -1281,10 +1245,7 @@ async fn handle_request(
     writer: &Writer,
     factory: &mut SessionFactory,
     session: &mut Option<SessionState>,
-    pending: &Pending,
-    pending_questions: &PendingQuestions,
-    pending_egress: &PendingEgress,
-    next_id: &mut u64,
+    parked: &ParkedMap,
     info: &mut ServerInfo,
     reload: &mut Option<Reload>,
     client_caps: &mut ClientCaps,
@@ -1418,10 +1379,7 @@ async fn handle_request(
                 true,
                 writer,
                 session,
-                pending,
-                pending_questions,
-                pending_egress,
-                next_id,
+                parked,
                 &info.model,
                 &info.fallback_models,
                 *client_caps,
@@ -1601,12 +1559,12 @@ async fn handle_request(
                     }
                 };
             if session.as_ref().is_some_and(|s| s.id == request.session_id) {
-                retire_session(writer, session, pending, pending_questions, pending_egress).await;
+                retire_session(writer, session, parked).await;
             }
             reply_ok(writer, id, &json!({})).await;
         }
         "_hotl/session/stop" => {
-            retire_session(writer, session, pending, pending_questions, pending_egress).await;
+            retire_session(writer, session, parked).await;
             reply_ok(writer, id, &Ack { ok: true }).await;
         }
         "session/prompt" => {
@@ -2258,26 +2216,8 @@ async fn handle_request(
                 }
                 state.handle.interrupt();
                 let dropped = state.handle.drop_queued();
-                for (_, slot) in pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .drain()
-                {
-                    let _ = slot.reply.send(AskReply::Deny { message: None });
-                }
-                for (_, slot) in pending_questions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .drain()
-                {
-                    let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
-                }
-                for (_, slot) in pending_egress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .drain()
-                {
-                    let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+                for (_, slot) in parked.drain() {
+                    slot.settle();
                 }
                 tokio::spawn(answer_dropped(writer, state.book.clone(), dropped));
             }
@@ -2368,10 +2308,7 @@ async fn handle_request(
                         false,
                         writer,
                         session,
-                        pending,
-                        pending_questions,
-                        pending_egress,
-                        next_id,
+                        parked,
                         &info.model,
                         &info.fallback_models,
                         *client_caps,
@@ -3011,13 +2948,7 @@ fn keep_spec(msg: &Value) -> Result<KeepSpec, String> {
     }
 }
 
-async fn retire_session(
-    writer: &Writer,
-    session: &mut Option<SessionState>,
-    pending: &Pending,
-    pending_questions: &PendingQuestions,
-    pending_egress: &PendingEgress,
-) {
+async fn retire_session(writer: &Writer, session: &mut Option<SessionState>, parked: &ParkedMap) {
     let Some(mut old) = session.take() else {
         return;
     };
@@ -3025,18 +2956,7 @@ async fn retire_session(
     old.drain.abort();
     let _ = (&mut old.drain).await;
     writer.reinitialized();
-    pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
-    pending_questions
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
-    pending_egress
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    drop(parked.drain());
     let outstanding: Vec<Value> = {
         let mut book = lock_prompts(&old.book);
         let mut ids: Vec<(u64, Value)> = std::mem::take(&mut book.ids).into_iter().collect();
@@ -3075,16 +2995,13 @@ async fn install_session(
     hold_drain: bool,
     writer: &Writer,
     session: &mut Option<SessionState>,
-    pending: &Pending,
-    pending_questions: &PendingQuestions,
-    pending_egress: &PendingEgress,
-    next_id: &mut u64,
+    parked: &ParkedMap,
     model: &str,
     fallbacks: &[String],
     caps: ClientCaps,
     context_window: u64,
 ) {
-    retire_session(writer, session, pending, pending_questions, pending_egress).await;
+    retire_session(writer, session, parked).await;
     let config = Arc::new(std::sync::Mutex::new(crate::acp_map::ConfigState {
         model: open.model.clone().unwrap_or_else(|| model.to_string()),
         plan: open.plan,
@@ -3109,10 +3026,7 @@ async fn install_session(
         id,
         open.session_id,
         writer.clone(),
-        pending.clone(),
-        pending_questions.clone(),
-        pending_egress.clone(),
-        next_id,
+        parked.clone(),
         model.to_string(),
         None,
     );
@@ -3134,17 +3048,10 @@ fn start_session(
     id: String,
     store_id: String,
     writer: Writer,
-    pending: Pending,
-    pending_questions: PendingQuestions,
-    pending_egress: PendingEgress,
-    next_id: &mut u64,
+    parked: ParkedMap,
     model: String,
     signal: Option<RunSignal>,
 ) -> SessionState {
-    // Permission/question request ids for this session are disjoint from
-    // every other id.
-    let req_id_seed = *next_id * 1_000_000;
-    *next_id += 1;
     let events = std::mem::replace(&mut handle.events, mpsc::channel(1).1);
     let handle = Arc::new(handle);
     let sid = id.clone();
@@ -3163,12 +3070,9 @@ fn start_session(
             drain_events(
                 events,
                 writer,
-                pending,
-                pending_questions,
-                pending_egress,
+                parked,
                 pending_prompt,
                 sid,
-                req_id_seed,
                 model,
                 drain_config,
                 link,
@@ -3250,12 +3154,9 @@ const DELTA_COALESCE_MAX: usize = 16 * 1024;
 async fn drain_events(
     mut events: mpsc::Receiver<EngineEvent>,
     writer: Writer,
-    pending: Pending,
-    pending_questions: PendingQuestions,
-    pending_egress: PendingEgress,
+    parked: ParkedMap,
     pending_prompt: PendingPrompt,
     session_id: String,
-    mut req_id: u64,
     model: String,
     config: SharedConfig,
     link: EngineLink,
@@ -3382,7 +3283,6 @@ async fn drain_events(
                 origin,
                 reply,
             } => {
-                req_id += 1;
                 let view = crate::acp_map::AskView {
                     call_id: &call_id,
                     tool: &tool,
@@ -3413,25 +3313,22 @@ async fn drain_events(
                     reply
                 };
                 let options = crate::acp_map::ask_options(&summary);
-                let what = Request::Ask {
-                    session_id: session_id.clone(),
-                    ext: Box::new(ext),
-                    plain: Box::new(plain),
-                    options: options.clone(),
-                };
-                let request = what.build(req_id, &caps);
-                pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(
-                        req_id,
-                        AskSlot {
-                            reply,
-                            offered: options,
-                            ext: caps.ext,
-                            sent: Sent::to(what, shown),
-                        },
-                    );
+                let mut request = None;
+                park(&parked, |id| {
+                    let what = Request::Ask {
+                        session_id: session_id.clone(),
+                        ext: Box::new(ext),
+                        plain: Box::new(plain),
+                        options: options.clone(),
+                    };
+                    request = what.build(id, &caps);
+                    Parked::Ask(AskSlot {
+                        reply,
+                        offered: options,
+                        ext: caps.ext,
+                        sent: Sent::to(what, shown),
+                    })
+                });
                 if let Some(request) = request {
                     send_line(&out, request).await;
                 }
@@ -3439,30 +3336,28 @@ async fn drain_events(
             EngineEvent::Question {
                 question, reply, ..
             } => {
-                req_id += 1;
                 let form = form_of(&question, &caps);
-                let what = Request::Question {
-                    session_id: session_id.clone(),
-                    question,
-                };
-                match what.build(req_id, &caps) {
-                    Some(request) => {
-                        pending_questions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(
-                                req_id,
-                                QuestionSlot {
-                                    reply,
-                                    form,
-                                    sent: Sent::to(what, ShownTo::new(out.client())),
-                                },
-                            );
-                        send_line(&out, request).await;
+                let mut request = None;
+                let id = park(&parked, |id| {
+                    let what = Request::Question {
+                        session_id: session_id.clone(),
+                        question,
+                    };
+                    request = what.build(id, &caps);
+                    Parked::Question(QuestionSlot {
+                        reply,
+                        form,
+                        sent: Sent::to(what, ShownTo::new(out.client())),
+                    })
+                });
+                match (request, id) {
+                    (Some(request), _) => send_line(&out, request).await,
+                    (None, Some(id)) => {
+                        if let Some(slot) = parked.take(id) {
+                            slot.settle();
+                        }
                     }
-                    None => {
-                        let _ = reply.send(hotl_types::QuestionAnswer::NoHuman);
-                    }
+                    (None, None) => {}
                 }
             }
             // Plan 0026. Both surfaces already carried a two-way allow/deny
@@ -3470,35 +3365,35 @@ async fn drain_events(
             // mean the eventual egress default flip silently breaks every
             // editor integration with no in-protocol recourse.
             EngineEvent::EgressAsk { host, reply } => {
-                req_id += 1;
-                let call = crate::acp_map::egress_tool_call(req_id, &host, &caps);
-                send_update(&out, &session_id, crate::acp_map::announce(&call)).await;
                 let shown = ShownTo::new(out.client());
-                let reply = settle_on_answer(
-                    reply,
-                    writer.clone(),
-                    shown.clone(),
-                    session_id.clone(),
-                    call.tool_call_id,
-                    |d: &hotl_tools::net::EgressDecision| {
-                        *d == hotl_tools::net::EgressDecision::Allow
-                    },
-                );
-                let what = Request::Egress {
-                    session_id: session_id.clone(),
-                    host,
-                };
-                let request = what.build(req_id, &caps);
-                pending_egress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(
-                        req_id,
-                        EgressSlot {
-                            reply,
-                            sent: Sent::to(what, shown),
+                let mut call = None;
+                let mut request = None;
+                park(&parked, |id| {
+                    let announce = crate::acp_map::egress_tool_call(id, &host, &caps);
+                    let reply = settle_on_answer(
+                        reply,
+                        writer.clone(),
+                        shown.clone(),
+                        session_id.clone(),
+                        announce.tool_call_id.clone(),
+                        |d: &hotl_tools::net::EgressDecision| {
+                            *d == hotl_tools::net::EgressDecision::Allow
                         },
                     );
+                    let what = Request::Egress {
+                        session_id: session_id.clone(),
+                        host,
+                    };
+                    request = what.build(id, &caps);
+                    call = Some(announce);
+                    Parked::Egress(EgressSlot {
+                        reply,
+                        sent: Sent::to(what, shown),
+                    })
+                });
+                if let Some(call) = call {
+                    send_update(&out, &session_id, crate::acp_map::announce(&call)).await;
+                }
                 if let Some(request) = request {
                     send_line(&out, request).await;
                 }
@@ -3514,18 +3409,7 @@ async fn drain_events(
                 // A turn that ended without its asks/questions being answered
                 // left dead reply channels behind — drop them so they can't
                 // leak.
-                pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|_, slot| !slot.reply.is_closed());
-                pending_questions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|_, slot| !slot.reply.is_closed());
-                pending_egress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|_, slot| !slot.reply.is_closed());
+                drop(parked.retain(|_, slot| !slot.answered()));
                 calls.end_turn();
                 let misses = (mispredictions > 0).then_some(mispredictions);
                 let (size, ext) = {
@@ -3653,26 +3537,8 @@ async fn drain_events(
     for id in orphans {
         reply_err(&replies, id, codes::INTERNAL, SESSION_GONE).await;
     }
-    for (_, slot) in pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain()
-    {
-        let _ = slot.reply.send(AskReply::Deny { message: None });
-    }
-    for (_, slot) in pending_questions
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain()
-    {
-        let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
-    }
-    for (_, slot) in pending_egress
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain()
-    {
-        let _ = slot.reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+    for (_, slot) in parked.drain() {
+        slot.settle();
     }
 }
 
@@ -3842,12 +3708,9 @@ mod drain_tests {
         drain_events(
             rx,
             writer.clone(),
-            Pending::default(),
-            PendingQuestions::default(),
-            PendingEgress::default(),
+            ParkedMap::default(),
             queue,
             "acp-test".into(),
-            0,
             "test-model".into(),
             config,
             EngineLink {
@@ -3886,12 +3749,9 @@ mod drain_tests {
         let drain = tokio::spawn(drain_events(
             rx,
             writer.clone(),
-            Pending::default(),
-            PendingQuestions::default(),
-            PendingEgress::default(),
+            ParkedMap::default(),
             book,
             "acp-test".into(),
-            0,
             "test-model".into(),
             test_config(),
             EngineLink {
@@ -4153,12 +4013,9 @@ mod drain_tests {
         drain_events(
             rx,
             writer.clone(),
-            Pending::default(),
-            PendingQuestions::default(),
-            PendingEgress::default(),
+            ParkedMap::default(),
             book,
             "acp-test".into(),
-            0,
             "test-model".into(),
             test_config(),
             EngineLink {
@@ -4254,32 +4111,27 @@ mod drain_tests {
             b.ids.insert(3, json!(9));
             b.cancelled.insert(3);
         }
-        let pending = Pending::default();
-        let questions = PendingQuestions::default();
-        let egress = PendingEgress::default();
+        let parked = ParkedMap::default();
         let (ask_tx, ask_rx) = oneshot::channel();
-        pending.lock().unwrap().insert(
-            11,
-            AskSlot {
+        park(&parked, |_| {
+            Parked::Ask(AskSlot {
                 reply: ask_tx,
                 offered: Vec::new(),
                 ext: false,
                 sent: Sent::to(ask_request("ls"), ShownTo::new(0)),
-            },
-        );
+            })
+        });
         let (question_tx, question_rx) = oneshot::channel();
-        questions.lock().unwrap().insert(
-            12,
-            QuestionSlot {
+        park(&parked, |_| {
+            Parked::Question(QuestionSlot {
                 reply: question_tx,
                 form: None,
                 sent: Sent::to(question_request(&["a"]), ShownTo::new(0)),
-            },
-        );
+            })
+        });
         let (egress_tx, egress_rx) = oneshot::channel();
-        egress.lock().unwrap().insert(
-            13,
-            EgressSlot {
+        park(&parked, |_| {
+            Parked::Egress(EgressSlot {
                 reply: egress_tx,
                 sent: Sent::to(
                     Request::Egress {
@@ -4288,8 +4140,8 @@ mod drain_tests {
                     },
                     ShownTo::new(0),
                 ),
-            },
-        );
+            })
+        });
         let (tx, rx) = mpsc::channel(4);
         tx.send(EngineEvent::TurnStarted { tags: vec![1] })
             .await
@@ -4300,12 +4152,9 @@ mod drain_tests {
         drain_events(
             rx,
             writer.clone(),
-            pending.clone(),
-            questions.clone(),
-            egress.clone(),
+            parked.clone(),
             book.clone(),
             "acp-test".into(),
-            0,
             "test-model".into(),
             test_config(),
             EngineLink {
@@ -4592,8 +4441,8 @@ mod parked_tests {
         let connection = connection();
         let (old, old_rx) = ask(two_hours_ago());
         let (fresh, fresh_rx) = ask(std::time::Instant::now());
-        connection.pending.lock().unwrap().insert(1, old);
-        connection.pending.lock().unwrap().insert(2, fresh);
+        park(&connection.parked, |_| Parked::Ask(old));
+        park(&connection.parked, |_| Parked::Ask(fresh));
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
             1
@@ -4605,7 +4454,7 @@ mod parked_tests {
             ),
             other => panic!("{other:?}"),
         }
-        assert_eq!(connection.pending.lock().unwrap().len(), 1);
+        assert_eq!(connection.parked.len(), 1);
         let parked = parked_values(&connection);
         assert_eq!(parked.len(), 2);
         assert_eq!(parked[0]["params"]["update"]["sessionUpdate"], "tool_call");
@@ -4618,9 +4467,8 @@ mod parked_tests {
     async fn an_expired_egress_ask_is_no_answer_not_a_session_deny() {
         let connection = connection();
         let (reply, rx) = oneshot::channel();
-        connection.pending_egress.lock().unwrap().insert(
-            1,
-            EgressSlot {
+        park(&connection.parked, |_| {
+            Parked::Egress(EgressSlot {
                 reply,
                 sent: sent_at(
                     Request::Egress {
@@ -4629,8 +4477,8 @@ mod parked_tests {
                     },
                     two_hours_ago(),
                 ),
-            },
-        );
+            })
+        });
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
             1
@@ -4646,15 +4494,14 @@ mod parked_tests {
         let connection = connection();
         let (ask_slot, ask_rx) = ask(two_hours_ago());
         let (q_tx, q_rx) = oneshot::channel();
-        connection.pending.lock().unwrap().insert(1, ask_slot);
-        connection.pending_questions.lock().unwrap().insert(
-            2,
-            QuestionSlot {
+        park(&connection.parked, |_| Parked::Ask(ask_slot));
+        park(&connection.parked, |_| {
+            Parked::Question(QuestionSlot {
                 reply: q_tx,
                 form: None,
                 sent: sent_at(question_request(&[]), two_hours_ago()),
-            },
-        );
+            })
+        });
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
             1
