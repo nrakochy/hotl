@@ -259,6 +259,14 @@ impl<R: tokio::io::AsyncRead + Unpin> FrameReader<R> {
     }
 }
 
+pub fn console_capabilities() -> Value {
+    json!({
+        "session": {"notices": {}, "compaction": {}},
+        "elicitation": {"form": {}},
+        "_meta": {"hotl.dev/extensions": 1, "hotl.dev/frames": "only"}
+    })
+}
+
 /// Next decodable server message; malformed or unknown lines are skipped, not
 /// fatal. `None` = EOF (the server hung up).
 pub async fn read_server_msg<R: tokio::io::AsyncRead + Unpin>(
@@ -273,7 +281,7 @@ pub async fn read_server_msg<R: tokio::io::AsyncRead + Unpin>(
         let Ok(msg) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)) else {
             continue;
         };
-        if let Some(decoded) = decode(&msg) {
+        if let Some(decoded) = decode_owned(msg) {
             return Some(decoded);
         }
     }
@@ -391,6 +399,18 @@ fn decode_question(params: &Value) -> Option<Question> {
         options: labels,
         multi: answer.is_some_and(|a| a.get("type").and_then(Value::as_str) == Some("array")),
     })
+}
+
+pub fn decode_owned(mut msg: Value) -> Option<ServerMsg> {
+    let frame = match msg.get("method").and_then(Value::as_str) {
+        Some("session/update") => msg.pointer_mut("/params/update/_meta/hotl.dev~1frame"),
+        Some("_hotl/session/update") => msg.pointer_mut("/params/update"),
+        _ => None,
+    };
+    match frame {
+        Some(frame) => Some(ServerMsg::Update(frame.take())),
+        None => decode(&msg),
+    }
 }
 
 pub fn decode(msg: &Value) -> Option<ServerMsg> {
@@ -1552,6 +1572,20 @@ mod tests {
         });
         exec_wire_cmd(Cmd::Cancel, &mut client).await.unwrap();
         assert!(client.multi_questions.is_empty());
+    }
+
+    #[test]
+    fn a_message_decodes_the_same_by_value_and_by_reference() {
+        let messages = [
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}, "_meta": {"hotl.dev/frame": {"type": "text_delta", "text": "hi"}}}}}),
+            json!({"jsonrpc": "2.0", "method": "_hotl/session/update", "params": {"sessionId": "s", "update": {"type": "tool_done", "id": "t1"}}}),
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "ask"}}}),
+            json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+            json!({"jsonrpc": "2.0", "method": "_hotl/session/update", "params": {"sessionId": "s"}}),
+        ];
+        for msg in messages {
+            assert_eq!(decode_owned(msg.clone()), decode(&msg), "{msg}");
+        }
     }
 
     #[test]

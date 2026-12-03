@@ -912,6 +912,13 @@ semver promise of their own.
 
 ### Changed
 
+- The console now asks hotl for its own event frames only, with
+  `"hotl.dev/frames": "only"` in `initialize`, and no longer receives the
+  standard ACP copy of each event it threw away. A turn that writes a
+  204,000-byte file sent the console about 422,000 bytes and now sends about
+  5,300; a sub-agent streaming 2,000 pieces of text sent about 317,000 bytes
+  and now sends about 41,000. Other ACP clients get what they got before,
+  except as below.
 - For ACP clients, a sub-agent's text on its spawn call is refreshed at most
   once every 100 ms instead of on every piece, and the call's final update
   carries the last text when some was not sent yet. Before, each piece

@@ -248,6 +248,29 @@ async fn start() -> (Client, Reader) {
 }
 
 async fn start_with(factory: acp::SessionFactory) -> (Client, Reader) {
+    let (mut client, cread) = connect(factory);
+    let mut reader = FrameReader::new(cread);
+    let init = client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": hotl_tui::client::console_capabilities()
+            }),
+        )
+        .expect("write");
+    wait_response(&mut reader, init).await.expect("initialize");
+    let open = client
+        .request(
+            "session/new",
+            json!({"cwd": std::env::temp_dir(), "mcpServers": []}),
+        )
+        .expect("write");
+    wait_response(&mut reader, open).await.expect("session/new");
+    (client, reader)
+}
+
+fn connect(factory: acp::SessionFactory) -> (Client, ReadHalf<DuplexStream>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server_io);
     tokio::spawn(acp::serve(
@@ -272,26 +295,7 @@ async fn start_with(factory: acp::SessionFactory) -> (Client, Reader) {
         None,
     ));
     let (cread, cwrite) = tokio::io::split(client_io);
-    let mut client = AcpClient::new(cwrite);
-    let mut reader = FrameReader::new(cread);
-    let init = client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {"elicitation": {"form": {}}, "_meta": {"hotl.dev/extensions": 1}}
-            }),
-        )
-        .expect("write");
-    wait_response(&mut reader, init).await.expect("initialize");
-    let open = client
-        .request(
-            "session/new",
-            json!({"cwd": std::env::temp_dir(), "mcpServers": []}),
-        )
-        .expect("write");
-    wait_response(&mut reader, open).await.expect("session/new");
-    (client, reader)
+    (AcpClient::new(cwrite), cread)
 }
 
 async fn wait_response(reader: &mut Reader, want: u64) -> Result<Value, String> {
@@ -378,6 +382,93 @@ async fn type_prompt(state: &mut State, client: &mut Client, text: &str) {
     }
     let cmds = press(state, KeyCode::Enter);
     exec(cmds, client).await;
+}
+
+#[tokio::test]
+async fn the_console_asks_for_frames_only() {
+    let caps = acp::caps_of_initialize(&json!({
+        "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": hotl_tui::client::console_capabilities()}
+    }));
+    assert!(caps.ext && caps.frames_only, "{caps:?}");
+    let (mut client, cread) = connect(scripted_factory());
+    let mut reader = hotl_rpc::LineReader::new(cread, hotl_rpc::SERVER_LINE_MAX);
+    let mut next_msg = async || -> (String, Value) {
+        let line = match tokio::time::timeout(std::time::Duration::from_secs(5), reader.next())
+            .await
+            .expect("server line timeout")
+            .expect("read")
+        {
+            hotl_rpc::Line::Message(line) => String::from_utf8(line).expect("utf-8 line"),
+            other => panic!("server hung up or sent a line too long: {other:?}"),
+        };
+        let msg: Value = serde_json::from_str(&line).expect("json line");
+        (line, msg)
+    };
+    let init = client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": hotl_tui::client::console_capabilities()
+            }),
+        )
+        .expect("write");
+    while next_msg().await.1.get("id").and_then(Value::as_u64) != Some(init) {}
+    let open = client
+        .request(
+            "session/new",
+            json!({"cwd": std::env::temp_dir(), "mcpServers": []}),
+        )
+        .expect("write");
+    while next_msg().await.1.get("id").and_then(Value::as_u64) != Some(open) {}
+    let prompt = client
+        .request(
+            "session/prompt",
+            json!({"prompt": [{"type": "text", "text": "go"}]}),
+        )
+        .expect("write");
+    let mut frames = Vec::new();
+    loop {
+        let (line, msg) = next_msg().await;
+        if msg.get("id").and_then(Value::as_u64) == Some(prompt) && msg.get("method").is_none() {
+            break;
+        }
+        match msg.get("method").and_then(Value::as_str) {
+            Some("session/request_permission") => {
+                let id = msg["id"].as_u64().expect("ask id");
+                client
+                    .reply_permission(id, true, false, None)
+                    .expect("write");
+            }
+            Some("session/update") => {
+                let kind = msg.pointer("/params/update/sessionUpdate");
+                assert!(
+                    msg.pointer("/params/update/_meta/hotl.dev~1frame")
+                        .is_none(),
+                    "a frame rode a standard update: {line}"
+                );
+                assert!(
+                    !matches!(
+                        kind.and_then(Value::as_str),
+                        Some("agent_message_chunk" | "tool_call_update")
+                    ),
+                    "the standard body was sent to the console: {line}"
+                );
+            }
+            Some("_hotl/session/update") => {
+                let frame = msg.pointer("/params/update").cloned().expect("frame");
+                frames.push(frame["type"].as_str().unwrap_or("").to_string());
+            }
+            _ => {}
+        }
+    }
+    for kind in ["tool_start", "tool_done", "text_delta"] {
+        assert!(
+            frames.iter().any(|f| f == kind),
+            "{kind} missing from {frames:?}"
+        );
+    }
 }
 
 #[tokio::test]

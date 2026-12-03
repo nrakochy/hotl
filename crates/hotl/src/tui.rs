@@ -519,7 +519,7 @@ async fn handshake(
             json!({
                 "protocolVersion": 1,
                 "clientInfo": {"name": "hotl-tui", "version": env!("CARGO_PKG_VERSION")},
-                "clientCapabilities": {"session": {"notices": {}, "compaction": {}}, "elicitation": {"form": {}}, "_meta": {"hotl.dev/extensions": 1}}
+                "clientCapabilities": hotl_tui::client::console_capabilities()
             }),
         )
         .map_err(|e| e.to_string())?;
