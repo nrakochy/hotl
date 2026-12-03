@@ -2520,6 +2520,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_call_with_no_id_is_reported_under_the_id_its_block_gets() {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for line in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write","arguments":"{\"path\": \"b.rs\", \"content\": \"fn ma"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        ] {
+            events.extend(a.handle(line).unwrap());
+        }
+        let cut: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputCutOff { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let StreamEvent::Completed { blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        assert_eq!(blocks[0]["id"], "call_hotl_0");
+        assert_eq!(cut, vec!["call_hotl_0"]);
+    }
+
+    #[test]
     fn a_call_with_no_arguments_on_a_tool_calls_stop_is_not_cut_off() {
         let mut a = Assembler::default();
         let mut events = Vec::new();
