@@ -182,7 +182,7 @@ struct Shared {
     child: Mutex<Option<hotl_rpc::ChildStdio>>,
     last_cost: Mutex<Option<String>>,
     reports: AtomicU64,
-    root: PathBuf,
+    tools: hotl_tools::Registry,
     rules: Arc<Rules>,
     hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
     sandbox_enforced: bool,
@@ -317,7 +317,7 @@ impl AcpChild {
             child: Mutex::new(None),
             last_cost: Mutex::new(None),
             reports: AtomicU64::new(0),
-            root: spec.root.clone(),
+            tools: gate::tools(&spec.root),
             rules: spec.rules.clone(),
             hooks: spec.hooks.clone(),
             sandbox_enforced: spec.sandbox_enforced,
@@ -843,7 +843,7 @@ async fn dispatch(shared: &Arc<Shared>, msg: Inbound) {
                     &shared.rules,
                     shared.hooks.as_deref(),
                     &req,
-                    &shared.root,
+                    &shared.tools,
                     shared.sandbox_enforced,
                 )
                 .await;
@@ -1107,15 +1107,18 @@ pub mod gate {
         Some(GateInput { tool, input })
     }
 
-    /// The permission hotl's own tool would ask for this call, rooted at the
-    /// child's root — so "outside the root" means what it means natively.
-    fn permission(root: &Path, g: &GateInput) -> (Permission, bool, bool) {
-        let tools = hotl_tools::Registry::builtin_with_root(
+    pub fn tools(root: &Path) -> hotl_tools::Registry {
+        hotl_tools::Registry::builtin_with_root(
             Default::default(),
             Default::default(),
             hotl_tools::MinifyConfig::default(),
             std::sync::Arc::from(root),
-        );
+        )
+    }
+
+    /// The permission hotl's own tool would ask for this call, rooted at the
+    /// child's root — so "outside the root" means what it means natively.
+    fn permission(tools: &hotl_tools::Registry, g: &GateInput) -> (Permission, bool, bool) {
         match g.tool {
             "web_fetch" => {
                 let t = hotl_tools::web::WebFetchTool::new(Default::default());
@@ -1139,13 +1142,13 @@ pub mod gate {
         rules: &Rules,
         hooks: Option<&dyn Hooks>,
         g: &GateInput,
-        root: &Path,
+        tools: &hotl_tools::Registry,
         sandbox_enforced: bool,
     ) -> bool {
         if rules.denied(g.tool, &g.input).is_some() {
             return false;
         }
-        let (perm, read_only, edits_files) = permission(root, g);
+        let (perm, read_only, edits_files) = permission(tools, g);
         let by_rules = match perm {
             Permission::None => true,
             Permission::Ask { .. } => matches!(
@@ -1201,13 +1204,13 @@ pub mod gate {
         rules: &Rules,
         hooks: Option<&dyn Hooks>,
         req: &RequestPermissionRequest,
-        root: &Path,
+        tools: &hotl_tools::Registry,
         sandbox_enforced: bool,
     ) -> Decision {
         let g = req.tool_call.valid().and_then(translate);
         let tool = g.as_ref().map_or("unknown", |g| g.tool).to_string();
         let allow = match &g {
-            Some(g) => allowed(rules, hooks, g, root, sandbox_enforced).await,
+            Some(g) => allowed(rules, hooks, g, tools, sandbox_enforced).await,
             None => false,
         };
         if allow {
@@ -2162,7 +2165,7 @@ pub(crate) mod tests {
     }
 
     async fn decide_with(rules: &Rules, root: &Path, tc: Value, sandbox: bool) -> gate::Decision {
-        gate::decide(rules, None, &ask(req(tc)), root, sandbox).await
+        gate::decide(rules, None, &ask(req(tc)), &gate::tools(root), sandbox).await
     }
 
     fn root() -> (tempfile::TempDir, PathBuf) {
@@ -2298,7 +2301,7 @@ pub(crate) mod tests {
         // Only the `always` kinds on offer: hotl cancels rather than persist.
         let tc = json!({"toolCallId": "t", "kind": "execute", "title": "ls"});
         let r = json!({"toolCall": tc, "options": [{"optionId": "aa", "kind": "allow_always"}, {"optionId": "ra", "kind": "reject_always"}]});
-        let d = gate::decide(&allow, None, &ask(r), &root, true).await;
+        let d = gate::decide(&allow, None, &ask(r), &gate::tools(&root), true).await;
         assert_eq!(d.option_id, None);
         assert_eq!(answer(&d), json!({"outcome": {"outcome": "cancelled"}}));
     }
@@ -2316,10 +2319,24 @@ pub(crate) mod tests {
             }
         });
         let tc = json!({"toolCallId": "t", "kind": "execute", "title": "rm -rf build"});
-        let d = gate::decide(&rules, Some(&hooks), &ask(req(tc)), &root, true).await;
+        let d = gate::decide(
+            &rules,
+            Some(&hooks),
+            &ask(req(tc)),
+            &gate::tools(&root),
+            true,
+        )
+        .await;
         assert_eq!((d.allowed, d.option_id.as_deref()), (false, Some("r1")));
         let tc = json!({"toolCallId": "t", "kind": "execute", "title": "ls"});
-        let d = gate::decide(&rules, Some(&hooks), &ask(req(tc)), &root, true).await;
+        let d = gate::decide(
+            &rules,
+            Some(&hooks),
+            &ask(req(tc)),
+            &gate::tools(&root),
+            true,
+        )
+        .await;
         assert!(d.allowed);
     }
 
@@ -2383,7 +2400,7 @@ pub(crate) mod tests {
         let (_d, root) = root();
         let tc = json!({"toolCallId": "t", "kind": "execute", "title": "ls"});
         let r = json!({"toolCall": tc, "options": [{"optionId": "a1", "kind": "allow_once"}]});
-        let d = gate::decide(&Rules::default(), None, &ask(r), &root, true).await;
+        let d = gate::decide(&Rules::default(), None, &ask(r), &gate::tools(&root), true).await;
         assert_eq!((d.allowed, d.option_id.clone()), (false, None));
         assert_eq!(answer(&d), json!({"outcome": {"outcome": "cancelled"}}));
     }
