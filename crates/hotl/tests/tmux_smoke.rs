@@ -37,6 +37,7 @@ struct SmokeConfig {
     first_run: bool,
     mouse: bool,
     quiet_clipboard: bool,
+    env: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for SmokeConfig {
@@ -52,6 +53,7 @@ impl Default for SmokeConfig {
             first_run: false,
             mouse: false,
             quiet_clipboard: false,
+            env: Vec::new(),
         }
     }
 }
@@ -168,6 +170,9 @@ async fn launch(
     ];
     if let Some(editor) = &cfg.editor {
         env.push(("EDITOR".to_string(), editor.clone()));
+    }
+    for (k, v) in &cfg.env {
+        env.push((k.to_string(), v.to_string()));
     }
     if cfg.quiet_clipboard {
         let bin = dir.path().join("bin");
@@ -1174,4 +1179,29 @@ async fn ctrl_c_on_the_first_run_palette_quits_without_writing() {
     smoke.relaunch();
     smoke.wait_resting_strip();
     assert!(no_picker(&smoke.tmux.capture()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_color_draws_no_colour_sequences() {
+    let cfg = SmokeConfig {
+        env: vec![("NO_COLOR", "1"), ("COLORTERM", "truecolor")],
+        ..SmokeConfig::default()
+    };
+    let Some((smoke, _serial)) = launch(cfg, Script::default()).await else {
+        return;
+    };
+    let pane = smoke.tmux.capture_with_escapes();
+    assert!(
+        pane.contains("\x1b["),
+        "the capture carries escapes: {pane:?}"
+    );
+    assert!(pane.contains("bypass"), "{pane:?}");
+    assert!(
+        !pane.contains("38;"),
+        "a foreground colour was drawn: {pane:?}"
+    );
+    assert!(
+        !pane.contains("48;"),
+        "a background colour was drawn: {pane:?}"
+    );
 }

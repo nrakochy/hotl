@@ -178,6 +178,12 @@ impl TmuxSession {
             .collect()
     }
 
+    pub fn capture_with_escapes(&self) -> String {
+        tmux(&panes::capture_argv(&self.socket, &self.name, true))
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    }
+
     /// Poll `capture` every 100 ms until `pred` holds or `within` passes;
     /// on timeout, panic with `what` and the last frame so the failure shows
     /// the screen.
