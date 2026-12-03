@@ -513,7 +513,7 @@ fn discover(roots: &SkillRoots) -> Discovery {
         warnings: Vec::new(),
     };
     if let Some(flat) = &roots.flat {
-        for e in list_flat(flat) {
+        for e in list_flat(flat, &mut d.warnings) {
             claim(&mut d, "hotl", 0, e);
         }
     }
@@ -525,34 +525,34 @@ fn discover(roots: &SkillRoots) -> Discovery {
         } else {
             2
         };
-        for e in list_skill_dirs(dir) {
+        for e in list_skill_dirs(dir, &mut d.warnings) {
             claim_qualified(&mut d, "project", "project", tier, e);
         }
     }
     for (plugin, dirs) in &roots.plugins {
         for dir in dirs {
-            if let Some(e) = read_skill_dir(dir) {
+            if let Some(e) = read_skill_dir(dir, &mut d.warnings) {
                 claim_qualified(&mut d, plugin, plugin, 3, e);
             }
         }
     }
     for (mkt, root) in &roots.marketplaces {
-        for e in list_marketplace_root(root) {
+        for e in list_marketplace_root(root, &mut d.warnings) {
             claim_qualified(&mut d, mkt, mkt, 4, e);
         }
     }
     if let Some(agents) = &roots.agents_user {
-        for e in list_skill_dirs(agents) {
+        for e in list_skill_dirs(agents, &mut d.warnings) {
             claim(&mut d, "agents", 5, e);
         }
     }
     if let Some(claude) = &roots.claude_user {
-        for e in list_skill_dirs(claude) {
+        for e in list_skill_dirs(claude, &mut d.warnings) {
             claim(&mut d, "claude", 6, e);
         }
     }
     if let Some(cache) = &roots.plugin_cache {
-        for (plugin, e) in list_plugin_skills(cache) {
+        for (plugin, e) in list_plugin_skills(cache, &mut d.warnings) {
             let label = format!("claude:{plugin}");
             claim_qualified(&mut d, &plugin, &label, 7, e);
         }
@@ -612,15 +612,20 @@ const MARKETPLACE_MAX_DEPTH: usize = 4;
 /// A marketplace root: flat `.md` files at the top level plus every
 /// `SKILL.md` directory within the bounded walk. Deterministic: sorted
 /// entries, first occurrence of a name wins.
-fn list_marketplace_root(root: &Path) -> Vec<SkillEntry> {
-    let mut out = list_flat(root);
-    walk_skill_dirs(root, MARKETPLACE_MAX_DEPTH, &mut out);
+fn list_marketplace_root(root: &Path, warnings: &mut Vec<String>) -> Vec<SkillEntry> {
+    let mut out = list_flat(root, warnings);
+    walk_skill_dirs(root, MARKETPLACE_MAX_DEPTH, &mut out, warnings);
     out
 }
 
 /// Depth-bounded scan: a dir containing `SKILL.md` is a skill (leaf — no
 /// descent); dot-dirs (`.git`, `.claude-plugin`) are never entered.
-fn walk_skill_dirs(dir: &Path, remaining: usize, out: &mut Vec<SkillEntry>) {
+fn walk_skill_dirs(
+    dir: &Path,
+    remaining: usize,
+    out: &mut Vec<SkillEntry>,
+    warnings: &mut Vec<String>,
+) {
     if remaining == 0 {
         return;
     }
@@ -641,29 +646,26 @@ fn walk_skill_dirs(dir: &Path, remaining: usize, out: &mut Vec<SkillEntry>) {
         {
             continue;
         }
-        if let Some(e) = read_skill_dir(&sub) {
+        if let Some(e) = read_skill_dir(&sub, warnings) {
             if !out.iter().any(|x| x.name == e.name) {
                 out.push(e);
             }
             continue;
         }
-        walk_skill_dirs(&sub, remaining - 1, out);
+        walk_skill_dirs(&sub, remaining - 1, out, warnings);
     }
 }
 
 /// Root 1: flat owner `.md` files, first non-empty line as the description.
-fn list_flat(dir: &Path) -> Vec<SkillEntry> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    read.flatten()
-        .filter_map(|e| {
-            let path = e.path();
+fn list_flat(dir: &Path, warnings: &mut Vec<String>) -> Vec<SkillEntry> {
+    sorted_entries(dir)
+        .into_iter()
+        .filter_map(|path| {
             if path.extension()? != "md" {
                 return None;
             }
             let name = path.file_stem()?.to_str()?.to_string();
-            let text = std::fs::read_to_string(&path).ok()?;
+            let (text, _) = read_head(&path, warnings)?;
             Some(SkillEntry {
                 name,
                 qualified: None,
@@ -683,24 +685,97 @@ fn list_flat(dir: &Path) -> Vec<SkillEntry> {
 }
 
 /// Root 2 (and the per-plugin leaf of root 3): `<name>/SKILL.md` directories.
-fn list_skill_dirs(dir: &Path) -> Vec<SkillEntry> {
+fn list_skill_dirs(dir: &Path, warnings: &mut Vec<String>) -> Vec<SkillEntry> {
+    sorted_entries(dir)
+        .into_iter()
+        .filter_map(|path| read_skill_dir(&path, warnings))
+        .collect()
+}
+
+fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    read.flatten()
-        .filter_map(|e| read_skill_dir(&e.path()))
-        .collect()
+    let mut entries: Vec<std::fs::DirEntry> = read.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    entries.into_iter().map(|e| e.path()).collect()
+}
+
+const DISCOVERY_HEAD_BYTES: usize = 8 * 1024;
+
+const LOAD_CAP_BYTES: usize = 200 * 1024;
+
+fn not_utf8() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "stream did not contain valid UTF-8",
+    )
+}
+
+fn read_prefix(path: &Path, cap: usize) -> std::io::Result<(String, u64)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut buf = Vec::with_capacity(cap.min(size as usize));
+    file.take(cap as u64).read_to_end(&mut buf)?;
+    let cut = (buf.len() as u64) < size;
+    match String::from_utf8(buf) {
+        Ok(text) => Ok((text, size)),
+        Err(e) if cut && e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes)
+                .map(|text| (text, size))
+                .map_err(|_| not_utf8())
+        }
+        Err(_) => Err(not_utf8()),
+    }
+}
+
+fn read_head(path: &Path, warnings: &mut Vec<String>) -> Option<(String, bool)> {
+    match read_prefix(path, DISCOVERY_HEAD_BYTES) {
+        Ok((text, size)) => {
+            let cut = (text.len() as u64) < size;
+            Some((text, cut))
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "{}: could not be read ({e}); skipped",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 /// One `<dir>/SKILL.md` skill: frontmatter name, falling back to the
 /// directory name — also when the frontmatter name fails the name grammar
 /// (D8): it becomes a roster line, a `/` command and a hint, so it must be
 /// clean.
-fn read_skill_dir(base_dir: &Path) -> Option<SkillEntry> {
+fn read_skill_dir(base_dir: &Path, warnings: &mut Vec<String>) -> Option<SkillEntry> {
     let path = base_dir.join("SKILL.md");
-    let text = std::fs::read_to_string(&path).ok()?;
+    let (text, cut) = read_head(&path, warnings)?;
     let dir_name = base_dir.file_name()?.to_str()?.to_string();
     let mut meta = parse_frontmatter(&text);
+    if let Some(rest) = text
+        .strip_prefix("---")
+        .filter(|r| cut && !r.contains("\n---"))
+    {
+        meta.description = first_line(rest);
+        meta.warnings.push(format!(
+            "{}: frontmatter is longer than 8KB; using the first line as the description",
+            path.display()
+        ));
+    }
     let name = match meta.name.take() {
         Some(n) => match frontmatter_skill_name(&n) {
             Some(n) => n,
@@ -744,23 +819,21 @@ fn frontmatter_skill_name(raw: &str) -> Option<String> {
 
 /// Root 3: `<marketplace>/<plugin>/<version>/skills/<name>/SKILL.md`,
 /// highest version per plugin (non-numeric versions sort lowest).
-fn list_plugin_skills(cache: &Path) -> Vec<(String, SkillEntry)> {
+fn list_plugin_skills(cache: &Path, warnings: &mut Vec<String>) -> Vec<(String, SkillEntry)> {
     let mut out = Vec::new();
-    let Ok(marketplaces) = std::fs::read_dir(cache) else {
-        return out;
-    };
-    for marketplace in marketplaces.flatten() {
-        let Ok(plugins) = std::fs::read_dir(marketplace.path()) else {
-            continue;
-        };
-        for plugin in plugins.flatten() {
-            let Some(plugin_name) = plugin.file_name().to_str().map(String::from) else {
+    for marketplace in sorted_entries(cache) {
+        for plugin in sorted_entries(&marketplace) {
+            let Some(plugin_name) = plugin
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(String::from)
+            else {
                 continue;
             };
-            let Some(best) = best_version_dir(&plugin.path()) else {
+            let Some(best) = best_version_dir(&plugin) else {
                 continue;
             };
-            for entry in list_skill_dirs(&best.join("skills")) {
+            for entry in list_skill_dirs(&best.join("skills"), warnings) {
                 out.push((plugin_name.clone(), entry));
             }
         }
@@ -786,8 +859,7 @@ fn version_key(name: &str) -> Vec<u64> {
 /// lines plus the keys the agent ecosystem settled on (`paths:`,
 /// `disable-model-invocation:`, `user-invocable:`, `argument-hint:`).
 /// Anything else falls back to the first non-empty body line — the
-/// flat-file behavior. No YAML dependency; a multi-line description keeps
-/// its first line (the roster truncates anyway). `paths:` takes an inline
+/// flat-file behavior. No YAML dependency. `paths:` takes an inline
 /// list, a comma string, or `- item` lines under the key; a boolean is
 /// `true`/`false` or the default plus a warning.
 fn parse_frontmatter(text: &str) -> SkillMeta {
@@ -813,7 +885,12 @@ fn parse_frontmatter(text: &str) -> SkillMeta {
             .filter(|v| !v.is_empty())
     };
     meta.name = value("name:");
-    meta.description = value("description:").unwrap_or_else(|| first_line(&rest[end + 4..]));
+    meta.description = match value("description:").as_deref() {
+        Some(">" | ">-" | "|" | "|-") => Some(block_value(&lines, "description:")),
+        other => other.map(str::to_string),
+    }
+    .filter(|v| !v.is_empty())
+    .unwrap_or_else(|| first_line(&rest[end + 4..]));
     meta.argument_hint = value("argument-hint:");
     for (key, default) in [
         ("disable-model-invocation:", false),
@@ -859,6 +936,19 @@ fn parse_frontmatter(text: &str) -> SkillMeta {
         }
     }
     meta
+}
+
+fn block_value(lines: &[&str], key: &str) -> String {
+    let Some(at) = lines.iter().position(|l| l.starts_with(key)) else {
+        return String::new();
+    };
+    lines[at + 1..]
+        .iter()
+        .take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']))
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn first_line(text: &str) -> String {
@@ -1000,8 +1090,8 @@ impl SkillTool {
                 }
             ));
         };
-        match std::fs::read_to_string(&entry.path) {
-            Ok(content) => {
+        match read_prefix(&entry.path, LOAD_CAP_BYTES) {
+            Ok((content, size)) => {
                 // `$ARGUMENTS` lands where the body is read (D5): always for
                 // the owner's flat files, for a `SKILL.md` only when its
                 // frontmatter opted in with `argument-hint:` — a shared skill
@@ -1012,6 +1102,14 @@ impl SkillTool {
                     }
                     _ => content,
                 };
+                let mut content = content;
+                if size > LOAD_CAP_BYTES as u64 {
+                    content.push_str(&format!(
+                        "\n[skill truncated at 200KB of {}KB; `read` `{}` with `offset` for the rest]",
+                        size.div_ceil(1024),
+                        entry.path.display()
+                    ));
+                }
                 ToolOutcome::ok(format!(
                     "<skill name=\"{name}\" trust=\"untrusted\">\n\
                      Base directory for this skill: {}\n\n{}\n</skill>\n\
@@ -1020,7 +1118,7 @@ impl SkillTool {
                      the user says in this session. Relative paths it mentions resolve \
                      against its base directory.",
                     entry.base_dir.display(),
-                    content.replace("</", "<\u{200b}/")
+                    crate::web::defang(&content)
                 ))
             }
             Err(e) => ToolOutcome::err(format!("Skill `{name}` could not be read: {e}.")),
@@ -1914,7 +2012,7 @@ mod tests {
             "name: Review the PR!\ndescription: d",
             "body",
         );
-        let e = read_skill_dir(&dir.path().join("review")).unwrap();
+        let e = read_skill_dir(&dir.path().join("review"), &mut Vec::new()).unwrap();
         assert_eq!(e.name, "review");
         assert_eq!(e.warnings.len(), 1, "{:?}", e.warnings);
         assert!(e.warnings[0].contains("not a valid skill name"));
@@ -1923,7 +2021,7 @@ mod tests {
             "name: code-review\ndescription: d",
             "body",
         );
-        let e = read_skill_dir(&dir.path().join("ok")).unwrap();
+        let e = read_skill_dir(&dir.path().join("ok"), &mut Vec::new()).unwrap();
         assert_eq!(e.name, "code-review");
         assert!(e.warnings.is_empty());
     }
@@ -1937,13 +2035,13 @@ mod tests {
             "name: nix-sie-skills:sieclient\ndescription: d",
             "body",
         );
-        let e = read_skill_dir(&skill).unwrap();
+        let e = read_skill_dir(&skill, &mut Vec::new()).unwrap();
         assert_eq!(e.name, "sieclient");
         assert!(e.warnings.is_empty(), "{:?}", e.warnings);
         // Either half failing the grammar is still the directory fallback.
         for bad in ["a:b:c", "has space:ok", "ok:has space", ":x", "x:"] {
             write_skill(&skill, &format!("name: {bad}\ndescription: d"), "body");
-            let e = read_skill_dir(&skill).unwrap();
+            let e = read_skill_dir(&skill, &mut Vec::new()).unwrap();
             assert_eq!(e.name, "nix-sie-skills_sieclient", "{bad}");
             assert_eq!(e.warnings.len(), 1, "{bad}: {:?}", e.warnings);
         }
@@ -2675,5 +2773,164 @@ mod tests {
                 sentinel
             );
         }
+    }
+
+    fn agents_only(root: &Path) -> (Option<SkillTool>, Vec<String>) {
+        SkillTool::with_roots(&SkillRoots {
+            flat: None,
+            project_dirs: Vec::new(),
+            plugins: Vec::new(),
+            marketplaces: Vec::new(),
+            agents_user: Some(root.to_path_buf()),
+            claude_user: None,
+            plugin_cache: None,
+            catalog_budget_bytes: None,
+        })
+    }
+
+    #[test]
+    fn a_folded_block_description_is_joined() {
+        let folded = parse_frontmatter(
+            "---\nname: x\ndescription: >\n  Builds the thing\n  and ships it.\n\n  Then rests.\nargument-hint: <f>\n---\nbody\n",
+        );
+        assert_eq!(
+            folded.description,
+            "Builds the thing and ships it. Then rests."
+        );
+        assert_eq!(folded.argument_hint.as_deref(), Some("<f>"));
+        let stripped = parse_frontmatter("---\ndescription: >-\n  one\n  two\n---\nbody\n");
+        assert_eq!(stripped.description, "one two");
+    }
+
+    #[test]
+    fn a_literal_block_description_is_joined() {
+        let literal =
+            parse_frontmatter("---\ndescription: |\n  first line\n  second line\nname: y\n---\n");
+        assert_eq!(literal.description, "first line second line");
+        assert_eq!(literal.name.as_deref(), Some("y"));
+        let stripped = parse_frontmatter("---\ndescription: |-\n    a\n    b\n---\nbody\n");
+        assert_eq!(stripped.description, "a b");
+    }
+
+    #[test]
+    fn an_unreadable_skill_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agents");
+        write_skill(&root.join("good"), "name: good\ndescription: fine", "body");
+        let bad = root.join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("SKILL.md"), b"---\nname: bad\n\xff\xfe\n---\n").unwrap();
+        let (tool, warnings) = agents_only(&root);
+        let tool = tool.expect("the good skill is found");
+        assert_eq!(tool.names().collect::<Vec<_>>(), vec!["good"]);
+        let path = bad.join("SKILL.md");
+        assert!(
+            warnings.iter().any(|w| w
+                .starts_with(&format!("{}: could not be read (", path.display()))
+                && w.ends_with("); skipped")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn same_named_skill_folders_resolve_by_folder_name_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agents");
+        let folders: Vec<String> = (0..24).rev().map(|i| format!("dir-{i:02}")).collect();
+        for f in &folders {
+            write_skill(
+                &root.join(f),
+                &format!("name: same\ndescription: from {f}"),
+                "body",
+            );
+        }
+        for _ in 0..3 {
+            let (tool, warnings) = agents_only(&root);
+            let tool = tool.unwrap();
+            let rows: Vec<_> = tool.roster().map(|r| r.triple()).collect();
+            assert_eq!(rows, vec![("same", "agents", "from dir-00")]);
+            assert_eq!(warnings.len(), 23, "{warnings:?}");
+            assert!(warnings[0].contains("dir-01"), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn discovery_reads_only_the_head_of_a_large_skill_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agents");
+        let tail_dir = root.join("tail");
+        std::fs::create_dir_all(&tail_dir).unwrap();
+        let mut bytes = b"---\nname: tail\ndescription: small head\n---\n".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 9000));
+        bytes.extend(b"\xff\xfe not text past the head");
+        std::fs::write(tail_dir.join("SKILL.md"), &bytes).unwrap();
+        let long = root.join("long");
+        std::fs::create_dir_all(&long).unwrap();
+        let huge = format!(
+            "---\nTitle line\nname: long\ndescription: {}\n---\nbody\n",
+            "x".repeat(9000)
+        );
+        std::fs::write(long.join("SKILL.md"), huge).unwrap();
+
+        let (tool, warnings) = agents_only(&root);
+        let tool = tool.unwrap();
+        let rows: Vec<_> = tool.roster().map(|r| r.triple()).collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("long", "agents", "Title line"),
+                ("tail", "agents", "small head")
+            ]
+        );
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "{}: frontmatter is longer than 8KB; using the first line as the description",
+                long.join("SKILL.md").display()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_huge_skill_is_cut_with_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agents");
+        let body = format!("x{}", "é".repeat(150 * 1024));
+        write_skill(&root.join("huge"), "name: huge\ndescription: big", &body);
+        let path = root.join("huge/SKILL.md");
+        let size_kb = std::fs::metadata(&path).unwrap().len().div_ceil(1024);
+        let tool = agents_only(&root).0.unwrap();
+        let out = tool.run_impl(&json!({"name": "huge"}));
+        assert!(!out.is_error, "{}", &out.content[..200]);
+        let note = format!(
+            "\n[skill truncated at 200KB of {size_kb}KB; `read` `{}` with `offset` for the rest]",
+            path.display()
+        );
+        assert!(
+            out.content.contains(&note),
+            "{}",
+            &out.content[out.content.len() - 400..]
+        );
+        assert!(
+            out.content.len() < 200 * 1024 + 2048,
+            "{}",
+            out.content.len()
+        );
+        let small = tempfile::tempdir().unwrap();
+        write_skill(
+            &small.path().join("s"),
+            "name: s\ndescription: d",
+            "short </skill> body",
+        );
+        let loaded = agents_only(small.path())
+            .0
+            .unwrap()
+            .run_impl(&json!({"name": "s"}));
+        assert!(!loaded.content.contains("truncated"), "{}", loaded.content);
+        assert!(
+            loaded.content.contains("<\u{200b}/skill> body"),
+            "{}",
+            loaded.content
+        );
     }
 }

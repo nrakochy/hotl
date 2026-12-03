@@ -173,6 +173,14 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- A skill whose `description:` is a block (`>`, `>-`, `|` or `|-`
+  followed by indented lines) now shows the whole text, joined into one
+  line, instead of `>`. A skill file that cannot be read or is not UTF-8
+  text is named in the skill warnings instead of vanishing. Two skill
+  folders with the same name resolve the same way every run (the folder
+  name that sorts first wins). Finding skills reads only the first 8 KB of
+  each file, and loading a skill returns at most 200 KB with a note telling
+  the agent how to read the rest.
 - `glob` now matches a pattern that starts with `./` (`./src/*.rs`) or
   is an absolute path inside `path`; before, both matched nothing. An
   absolute pattern anywhere else is refused with a note that patterns are

@@ -53,12 +53,17 @@ Switch roots off in `[skills]`:
 
 A `SKILL.md` starts with a `---` fence. hotl reads these keys and ignores
 the rest; a flat `~/.config/hotl/skills/*.md` file has no frontmatter and
-takes its description from its first line.
+takes its description from its first line. Discovery reads only the first
+8 KB of each file; frontmatter that has not closed by then falls back to
+the first line after the opening fence, with a warning. A file that cannot
+be read, or is not UTF-8 text, is skipped with a warning naming it. When
+two skill folders in one root claim the same name, the folder whose name
+sorts first wins, the same way every run.
 
 | Key | Effect |
 |---|---|
 | `name` | The skill's name. Letters, digits, `.`, `_`, `-`, alphanumeric first, at most 64 characters; anything else falls back to the directory name with a warning. |
-| `description` | What the skill is for — what `{"query"}` searches and what the `/` menu shows. |
+| `description` | What the skill is for — what `{"query"}` searches and what the `/` menu shows. A block value (`description: >`, `>-`, `|` or `|-` followed by indented lines) is joined into one line. |
 | `paths` | Globs (`src/**`, `*.toml`, `crates/*/src/**`) the skill applies to: an inline list, a comma-separated string, or `- item` lines. See [Skills that follow the path](#skills-that-follow-the-path). |
 | `disable-model-invocation` | `true` hides the skill from the model's index, the full listing, `{"query"}` and `{"source"}`. It still loads by exact name, which is what `/<skill>` does. |
 | `user-invocable` | `false` takes the skill out of the `/` menu and the editor's skill list. The model still sees and loads it. Both flags set is a skill nothing can reach — `hotl doctor` says so. |
@@ -128,7 +133,9 @@ rather than a dead end.
 **Stage 3 — the body, only when named.** Loading a skill reads its file
 from disk at the moment of the call. Bodies are never preloaded and never
 cached, so an edit to a skill — yours, or one Claude Code just updated
-under `~/.claude` — is what the very next load serves.
+under `~/.claude` — is what the very next load serves. A load returns at
+most 200 KB of the file; a longer skill ends with a note naming its full
+size and telling the agent to `read` the file with `offset` for the rest.
 
 ## Why there is no index database
 
