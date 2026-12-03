@@ -1067,6 +1067,42 @@ mod enabled {
         }
 
         #[tokio::test]
+        async fn a_strip_mode_edit_across_a_block_comment_inside_a_call_is_refused_and_beside_it_lands(
+        ) {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "fn f(a: u32, b: u32) -> u32 {\n    g(a, /* why */ b)\n}\n";
+            write(&root, "src/g.rs", src);
+            let edit = |old: &'static str, new: &'static str| {
+                let root = root.clone();
+                async move {
+                    edit_minified_in(
+                        &root,
+                        &[],
+                        &json!({
+                            "path": "src/g.rs", "minified": true,
+                            "old_string": old, "new_string": new
+                        }),
+                        &strip(),
+                    )
+                    .await
+                }
+            };
+            let err = edit("a,b", "b,a").await.unwrap_err();
+            assert!(
+                err.content.contains("would also delete a comment")
+                    && err.content.contains("/* why */"),
+                "{}",
+                err.content
+            );
+            assert_eq!(std::fs::read_to_string(root.join("src/g.rs")).unwrap(), src);
+            edit("g(a", "h(a").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/g.rs")).unwrap(),
+                src.replace("g(a", "h(a")
+            );
+        }
+
+        #[tokio::test]
         async fn a_hidden_comment_longer_than_sixty_characters_is_cut_in_the_message() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let long = "// é".to_string() + &"x".repeat(80);

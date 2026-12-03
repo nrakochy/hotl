@@ -310,6 +310,21 @@ mod fixture_tests {
                 &["\"a\\nb\"", "`pre${string}`"],
             ),
             (
+                Lang::Go,
+                "package m\n\nfunc F() (rune, string) {\n\treturn ' ', `a  b\n  c`\n}\n",
+                &["' '", "`a  b\n  c`"],
+            ),
+            (
+                Lang::Tsx,
+                "type T = `pre ${string} post`;\nconst e = <div>{`a ${b}`}</div>;\n",
+                &["`pre ${string} post`", "`a ${b}`"],
+            ),
+            (
+                Lang::JavaScript,
+                "const r = s.replace(/=x+ y/g, \"\");\n",
+                &["/=x+ y/g"],
+            ),
+            (
                 Lang::Rust,
                 "fn msg() -> &'static str {\n    \"VERDICT: maybe\\nREASON: unsure\"\n}\n",
                 &["\"VERDICT: maybe\\nREASON: unsure\""],
