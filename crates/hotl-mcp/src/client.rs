@@ -6,7 +6,7 @@
 //! wedge the pipe. A dead server surfaces as errors on pending requests —
 //! never a harness crash.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -48,8 +48,6 @@ pub(crate) const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 /// drain race. One short, bounded wait so the server's own last words make it
 /// into the error we hand back.
 const STDERR_GRACE_MS: u64 = 100;
-const STDERR_RING_LINES: usize = 32;
-const STDERR_RING_BYTES: usize = 8 * 1024;
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Value>>>;
@@ -85,26 +83,6 @@ impl Id {
     }
 }
 
-/// The tail of a server's stderr, bounded in both lines and bytes.
-#[derive(Default)]
-struct StderrRing {
-    lines: VecDeque<String>,
-    bytes: usize,
-}
-
-impl StderrRing {
-    fn push(&mut self, line: String) {
-        self.bytes += line.len();
-        self.lines.push_back(line);
-        while self.lines.len() > STDERR_RING_LINES || self.bytes > STDERR_RING_BYTES {
-            match self.lines.pop_front() {
-                Some(dropped) => self.bytes -= dropped.len(),
-                None => break,
-            }
-        }
-    }
-}
-
 pub struct Client {
     next_id: AtomicU64,
     pending: Pending,
@@ -117,7 +95,7 @@ pub struct Client {
     dead: AtomicBool,
     lost_session: AtomicBool,
     last_error: Mutex<Option<String>>,
-    stderr: Mutex<StderrRing>,
+    stderr: hotl_rpc::StderrTail,
     _child: Option<tokio::process::Child>,
 }
 
@@ -156,9 +134,7 @@ impl Client {
         let stderr = child.stderr.take();
         let client = Self::start(stdout, stdin, Some(child));
         if let Some(stderr) = stderr {
-            // Same `Weak` discipline as the reader task, so the drain cannot
-            // pin the child alive after the last user drops the client.
-            tokio::spawn(stderr_task(stderr, Arc::downgrade(&client)));
+            tokio::spawn(hotl_rpc::drain_stderr(stderr, client.stderr.clone()));
         }
         Ok(client)
     }
@@ -184,7 +160,7 @@ impl Client {
             dead: AtomicBool::new(false),
             lost_session: AtomicBool::new(false),
             last_error: Mutex::new(None),
-            stderr: Mutex::new(StderrRing::default()),
+            stderr: hotl_rpc::StderrTail::new(),
             _child: child,
         });
         // The reader holds only a Weak: when the last user drops the client,
@@ -231,14 +207,7 @@ impl Client {
     }
 
     fn stderr_tail(&self) -> String {
-        self.stderr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .lines
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.stderr.text()
     }
 
     /// Mark the connection unusable and fail everything waiting on it. Called
@@ -511,28 +480,6 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
-/// Drains the child's stderr into the ring so a crash reports the server's own
-/// diagnostics (T2-13e). Holds a `Weak`, like the reader.
-async fn stderr_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) {
-    let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Some(client) = client.upgrade() else {
-            return;
-        };
-        // Server-controlled bytes: stripped before they can reach an error
-        // string, and enveloped again at the tool boundary.
-        let line = crate::sanitize::safe_summary(&line);
-        if line.is_empty() {
-            continue;
-        }
-        client
-            .stderr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(line);
-    }
-}
-
 async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) {
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
@@ -793,11 +740,7 @@ mod tests {
         let (writer, closed) = tokio::io::duplex(64);
         drop(closed); // every write now fails with BrokenPipe
         let client = Client::from_streams(reader, writer);
-        client
-            .stderr
-            .lock()
-            .unwrap()
-            .push("FATAL: config.json not found".into());
+        client.stderr.push("FATAL: config.json not found");
         let err = client
             .request("ping", json!({}))
             .await
@@ -807,5 +750,22 @@ mod tests {
             "stderr tail must be included: {err}"
         );
         assert!(client.is_dead());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_writes_invalid_bytes_to_stderr_still_answers() {
+        let script = "printf '\\377\\n' >&2; \
+                      head -c 204800 /dev/zero | tr '\\0' x >&2; \
+                      printf '\\n' >&2; \
+                      read line; \
+                      printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n'; \
+                      sleep 5";
+        let client = Client::connect("/bin/sh", &["-c".into(), script.into()]).unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(10), client.request("ping", json!({})))
+            .await
+            .expect("the answer arrives while stderr is still being read")
+            .expect("ok");
+        assert_eq!(got, json!({"ok": true}));
     }
 }

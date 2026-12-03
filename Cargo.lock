@@ -1072,6 +1072,7 @@ dependencies = [
  "dunce",
  "futures-util",
  "hotl-platform",
+ "hotl-rpc",
  "hotl-tools",
  "hotl-types",
  "reqwest",
