@@ -166,7 +166,7 @@ Two things this command deliberately cannot do:
 
 ## How hotl stops a server
 
-When hotl is done with a server it started, it closes the server's input and gives it 2 seconds to exit on its own. If it is still running, hotl asks it to stop (`SIGTERM`) and gives it 2 more seconds, then stops it and everything it started. Each server runs in its own process group, apart from hotl's terminal, so it cannot read from or write to that terminal, and a Ctrl-C typed at hotl reaches it only as its input closing. On Windows there is no "ask it to stop" step: after the first 2 seconds the server and everything it started are stopped at once.
+When hotl is done with a server it started, it closes the server's input and gives it 2 seconds to exit on its own. If it is still running, hotl asks it to stop (`SIGTERM`) and gives it 2 more seconds, then stops it and everything it started. Each server runs in its own process group, apart from hotl's terminal, so a Ctrl-C typed at hotl does not reach it. On Windows there is no "ask it to stop" step: hotl waits the two 2-second spells back to back, then stops the server and everything it started.
 
 ## What hotl does to server output
 
