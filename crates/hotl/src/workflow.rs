@@ -566,7 +566,10 @@ fn settle(drained: crate::spawn::Drained) -> (Result<String, String>, TokenUsage
         Outcome::Cancelled => Err("cancelled".into()),
         Outcome::Refused => Err("the agent declined the task".into()),
         Outcome::TurnLimit => Err("hit the turn limit before answering".into()),
-        other => Err(format!("the agent did not finish: {other:?}")),
+        other => Err(format!(
+            "the agent did not finish: {}",
+            hotl_engine::outcome_sentence(&other)
+        )),
     };
     (text, drained.usage)
 }

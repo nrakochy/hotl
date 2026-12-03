@@ -109,18 +109,23 @@ async fn wait_for_done(handle: &mut SessionHandle) -> Result<(String, TokenUsage
             EngineEvent::EgressAsk { reply, .. } => {
                 let _ = reply.send(hotl_tools::net::EgressDecision::NoAnswer);
             }
-            EngineEvent::TurnDone { outcome, usage, .. } => {
-                return match outcome {
-                    Outcome::Done { text } => Ok((text, usage)),
-                    Outcome::Refused => Err("the model refused the request".into()),
-                    Outcome::TurnLimit => Err("hit the turn limit before answering".into()),
-                    other => Err(format!("the turn did not complete: {other:?}")),
-                };
-            }
+            EngineEvent::TurnDone { outcome, usage, .. } => return turn_result(outcome, usage),
             _ => {}
         }
     }
     Err("session ended before the turn completed".into())
+}
+
+fn turn_result(outcome: Outcome, usage: TokenUsage) -> Result<(String, TokenUsage), String> {
+    match outcome {
+        Outcome::Done { text } => Ok((text, usage)),
+        Outcome::Refused => Err("the model refused the request".into()),
+        Outcome::TurnLimit => Err("hit the turn limit before answering".into()),
+        other => Err(format!(
+            "the turn did not complete: {}",
+            hotl_engine::outcome_sentence(&other)
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +146,24 @@ mod tests {
             "fences stripped"
         );
         assert_eq!(validate(&v, r#"{"name":"ok"}"#).unwrap()["name"], "ok");
+    }
+
+    #[test]
+    fn a_structured_run_that_is_cancelled_says_interrupted() {
+        let err = turn_result(Outcome::Cancelled, TokenUsage::default()).unwrap_err();
+        assert_eq!(err, "the turn did not complete: interrupted");
+        let err = turn_result(
+            Outcome::DenialSpiral {
+                consecutive: 3,
+                total: 4,
+            },
+            TokenUsage::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "the turn did not complete: stopped — 3 calls denied in a row (4 this turn)"
+        );
     }
 
     #[test]

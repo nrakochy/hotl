@@ -266,6 +266,11 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- A turn, sub-agent or workflow agent that stops early now says why in a
+  plain sentence, such as `the turn did not complete: interrupted` or
+  ``The sub-agent did not finish: stopped — `bash` failed too many times in
+  a row``, where before it printed hotl's internal names like `Cancelled`
+  or `Error { message: … }`. Notification hooks get the same sentence.
 - The `hotl --resume` list asks again after a wrong entry, saying
   `type a number from 1 to <N>, or press enter to cancel`, and gives up with
   exit 2 after three. Enter on an empty line prints `hotl: no session picked`

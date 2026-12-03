@@ -1524,7 +1524,13 @@ async fn finish_child(
         // goes with it. A cancelled child must not leave one behind.
         (Outcome::Cancelled, wt) => (Err("The sub-agent was cancelled.".to_string()), wt),
         (Outcome::Refused, wt) => (Err("The sub-agent declined the task.".to_string()), wt),
-        (other, wt) => (Err(format!("The sub-agent did not finish: {other:?}")), wt),
+        (other, wt) => (
+            Err(format!(
+                "The sub-agent did not finish: {}",
+                hotl_engine::outcome_sentence(&other)
+            )),
+            wt,
+        ),
     };
     if let Some(wt) = worktree {
         remove_worktree(wt).await;

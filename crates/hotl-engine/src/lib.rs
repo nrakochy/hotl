@@ -543,6 +543,26 @@ pub fn budget_key(kind: &str) -> &'static str {
     }
 }
 
+pub fn outcome_sentence(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Done { text } => text.clone(),
+        Outcome::Cancelled => "interrupted".to_string(),
+        Outcome::TurnLimit => "stopped at the max_turns cap".to_string(),
+        Outcome::Refused => "the model declined this request".to_string(),
+        Outcome::DoomLoop { pattern } => {
+            format!("stopped — the model kept repeating: {pattern}")
+        }
+        Outcome::ToolFailureBudget { tool } => {
+            format!("stopped — `{tool}` failed too many times in a row")
+        }
+        Outcome::DenialSpiral { consecutive, total } => {
+            format!("stopped — {consecutive} calls denied in a row ({total} this turn)")
+        }
+        Outcome::Budget { kind, used, cap } => budget_refusal(kind, *used, *cap),
+        Outcome::Error { message } => message.clone(),
+    }
+}
+
 /// The one refusal sentence every budget shares: the invariant, the target,
 /// and the next action (core belief 9).
 pub fn budget_refusal(kind: &str, used: f64, cap: f64) -> String {
@@ -2770,6 +2790,66 @@ mod tests {
                 .any(|n| n["detail"] == "the session stopped unexpectedly: a test hook blew up"),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn outcome_sentence_has_no_debug_formatting() {
+        let cases = [
+            (
+                Outcome::Done {
+                    text: "all done".into(),
+                },
+                "all done".to_string(),
+            ),
+            (Outcome::Cancelled, "interrupted".to_string()),
+            (
+                Outcome::TurnLimit,
+                "stopped at the max_turns cap".to_string(),
+            ),
+            (
+                Outcome::Refused,
+                "the model declined this request".to_string(),
+            ),
+            (
+                Outcome::DoomLoop {
+                    pattern: "read a.rs".into(),
+                },
+                "stopped — the model kept repeating: read a.rs".to_string(),
+            ),
+            (
+                Outcome::ToolFailureBudget {
+                    tool: "bash".into(),
+                },
+                "stopped — `bash` failed too many times in a row".to_string(),
+            ),
+            (
+                Outcome::DenialSpiral {
+                    consecutive: 3,
+                    total: 7,
+                },
+                "stopped — 3 calls denied in a row (7 this turn)".to_string(),
+            ),
+            (
+                Outcome::Budget {
+                    kind: "cost_usd".into(),
+                    used: 5.0,
+                    cap: 5.0,
+                },
+                budget_refusal("cost_usd", 5.0, 5.0),
+            ),
+            (
+                Outcome::Error {
+                    message: "connection reset".into(),
+                },
+                "connection reset".to_string(),
+            ),
+        ];
+        for (outcome, want) in cases {
+            let got = outcome_sentence(&outcome);
+            assert_eq!(got, want, "{outcome:?}");
+            assert!(!got.contains('{'), "{got}");
+            assert!(!got.contains("Some("), "{got}");
+        }
     }
 
     #[test]

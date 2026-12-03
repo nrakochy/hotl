@@ -714,8 +714,11 @@ async fn settle(
         Ok(StopReason::Cancelled) => Outcome::Cancelled,
         Ok(StopReason::Refusal) => Outcome::Refused,
         Ok(StopReason::MaxTokens | StopReason::MaxTurnRequests) => Outcome::TurnLimit,
-        Err(other) => Outcome::Error {
-            message: format!("the agent ended its turn with stopReason {other:?}"),
+        Err(Some(other)) => Outcome::Error {
+            message: format!("the agent ended its turn with stopReason {other}"),
+        },
+        Err(None) => Outcome::Error {
+            message: "the agent ended its turn with no stopReason".to_string(),
         },
     }
 }
@@ -1993,10 +1996,7 @@ pub(crate) mod tests {
         );
         match outcome(&events) {
             Outcome::Error { message } => {
-                assert_eq!(
-                    message,
-                    "the agent ended its turn with stopReason Some(\"weird\")"
-                )
+                assert_eq!(message, "the agent ended its turn with stopReason weird")
             }
             other => panic!("{other:?}"),
         }

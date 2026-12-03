@@ -3492,10 +3492,7 @@ async fn end_turn(
 /// (a `hotl watch`/desktop consumer, not a protocol payload — free-form text
 /// is fine).
 fn outcome_detail(outcome: &Outcome) -> String {
-    match outcome {
-        Outcome::Done { text } => text.clone(),
-        other => format!("{other:?}"),
-    }
+    crate::outcome_sentence(outcome)
 }
 
 /// Append `text` to `dst`, keeping the *head* and disclosing any truncation
