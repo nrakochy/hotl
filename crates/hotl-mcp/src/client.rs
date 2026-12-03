@@ -807,4 +807,31 @@ mod tests {
         assert_eq!(size_words(49152), "48 KiB");
         assert_eq!(size_words(2 * 1024 * 1024), "2 MiB");
     }
+
+    #[tokio::test]
+    async fn esc_returns_at_once_when_the_server_has_stopped_reading() {
+        let (client_end, server_end) = tokio::io::duplex(1024);
+        let _kept = server_end;
+        let (r, w) = tokio::io::split(client_end);
+        let client = Client::from_streams(r, w);
+        let cancel = CancellationToken::new();
+        let pressed = cancel.clone();
+        let args = json!({"blob": "x".repeat(16 * 1024)});
+        let caller =
+            tokio::spawn(async move { client.call_tool_cancellable("t", args, &cancel).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = std::time::Instant::now();
+        pressed.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(10), caller)
+            .await
+            .expect("the call ends")
+            .unwrap()
+            .expect_err("cancelled");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "took {:?}: {err}",
+            started.elapsed()
+        );
+        assert_eq!(err, "the user cancelled this call");
+    }
 }

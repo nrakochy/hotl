@@ -411,6 +411,9 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- Pressing Esc during an MCP tool call now stops waiting at once, even when
+  the server has stopped reading what hotl sends. Before this, hotl first
+  waited up to 20 seconds to hand the server the cancel notice.
 - An MCP tool result with no text no longer reaches the model as an empty
   result. Each image, audio clip, resource link or embedded resource now
   shows as one line in its place, such as
