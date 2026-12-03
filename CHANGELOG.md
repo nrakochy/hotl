@@ -940,9 +940,10 @@ semver promise of their own.
   and now sends about 41,000. Other ACP clients get what they got before,
   except as below.
 - For ACP clients, a sub-agent's text on its spawn call is refreshed at most
-  once every 100 ms instead of on every piece, and the call's final update
-  carries the last text when some was not sent yet. Before, each piece
-  re-sent up to 8 KiB.
+  once every 100 ms instead of on every piece. Text held back is sent with
+  the sub-agent's next tool call, or with the spawn call's final update, so
+  a sentence written just before a long tool is not held until that tool
+  ends. Before, each piece re-sent up to 8 KiB.
 - A paste longer than 2,048 bytes becomes a `[Pasted text #1 +N lines]`
   token even when it has only one or two lines, the same as a paste of
   three or more lines. Before, it went into the input box as text.

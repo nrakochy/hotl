@@ -202,6 +202,13 @@ impl ToolCalls {
         }))
     }
 
+    fn held_child_text(&mut self, parent: &str, now: Instant) -> Option<Vec<ToolCallContent>> {
+        let child = self.child_text.get_mut(parent).filter(|c| c.unsent)?;
+        child.sent_at = Some(now);
+        child.unsent = false;
+        Some(vec![text_content(&child.text)])
+    }
+
     pub fn announced(&self, id: &str) -> bool {
         self.open.contains_key(id) || self.settled.contains(id)
     }
@@ -813,11 +820,18 @@ fn standard(
             if !calls.open.contains_key(parent_id) {
                 return None;
             }
-            let meta = ext_meta(META_CHILD, wire_frame(crate::wire::update_frame(event)?))?;
+            let meta = ext_meta(META_CHILD, wire_frame(crate::wire::update_frame(event)?));
+            let content = calls.held_child_text(parent_id, now);
+            if meta.is_none() && content.is_none() {
+                return None;
+            }
             SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: wire_id(parent_id),
-                fields: ToolCallUpdateFields::default(),
-                meta: Some(meta),
+                fields: ToolCallUpdateFields {
+                    content,
+                    ..ToolCallUpdateFields::default()
+                },
+                meta,
             })
         }
         EngineEvent::TodosChanged { items } => SessionUpdate::Plan(plan_of(items)),
@@ -3215,6 +3229,42 @@ mod tests {
             Some(Outgoing::Ext(
                 json!({"type": "child_text", "parent_id": "s1", "text": "g"})
             ))
+        );
+    }
+
+    #[test]
+    fn a_child_tool_call_carries_the_child_text_still_held_back() {
+        let mut calls = ToolCalls::rooted(root());
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        outgoing_at(
+            &start("s1", "spawn", json!({"prompt": "p"})),
+            &plain(),
+            &mut calls,
+            t0,
+        );
+        outgoing_at(&child("s1", "a"), &plain(), &mut calls, ms(0));
+        assert_eq!(
+            outgoing_at(&child("s1", "b"), &plain(), &mut calls, ms(10)),
+            None
+        );
+        let child_tool = |id: &str| EngineEvent::ChildTool {
+            parent_id: "s1".into(),
+            id: id.into(),
+            name: "bash".into(),
+            summary: "bash: sleep 300".into(),
+            ok: None,
+            tokens: None,
+        };
+        let tool = update_json(outgoing_at(&child_tool("c1"), &plain(), &mut calls, ms(20)));
+        assert_eq!(tool["content"][0]["content"]["text"], "ab", "{tool}");
+        assert_eq!(
+            outgoing_at(&child_tool("c2"), &plain(), &mut calls, ms(30)),
+            None
+        );
+        assert_eq!(
+            outgoing_at(&child("s1", "c"), &plain(), &mut calls, ms(40)),
+            None
         );
     }
 
