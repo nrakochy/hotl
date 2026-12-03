@@ -71,7 +71,7 @@ impl Dialect for MessagesDialect {
             return KeyUse::Never;
         }
         KeyUse::Required {
-            missing: "no Anthropic key: set ANTHROPIC_API_KEY, configure [provider] api_key_helper, \
+            missing: "set ANTHROPIC_API_KEY, configure [provider] api_key_helper, \
                       or point [provider] base_url at an endpoint that authenticates for you and set \
                       auth = \"subscription\"",
         }
@@ -1651,9 +1651,11 @@ mod tests {
         let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(None)));
         let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
         match events.last() {
-            Some(Err(ProviderError::Auth { message, .. })) => {
-                assert!(message.contains("ANTHROPIC_API_KEY"), "{message}")
-            }
+            Some(Err(e @ ProviderError::Auth { .. })) => assert!(
+                e.to_string()
+                    .starts_with("no usable API key: set ANTHROPIC_API_KEY, "),
+                "{e}"
+            ),
             other => panic!("expected Auth error, got {other:?}"),
         }
     }
