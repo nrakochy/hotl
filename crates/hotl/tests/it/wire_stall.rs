@@ -150,6 +150,7 @@ async fn open(scripts: Vec<Script>) -> (Write, Lines) {
         factory(scripts),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut w) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();

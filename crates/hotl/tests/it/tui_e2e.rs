@@ -345,6 +345,7 @@ async fn start_with(factory: acp::SessionFactory) -> (Client, Reader) {
             model: "m".into(),
         },
         None,
+        None,
     ));
     let (cread, cwrite) = tokio::io::split(client_io);
     let mut client = AcpClient::new(cwrite);

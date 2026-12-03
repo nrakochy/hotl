@@ -294,7 +294,9 @@ async fn writer_task(
                 if keep.is_some_and(|keep| !keep()) {
                     Ok(())
                 } else {
-                    writer.line(&bytes).await
+                    let r = writer.line(&bytes).await;
+                    tokio::task::yield_now().await;
+                    r
                 }
             }
             Item::Change(change, ran) => {

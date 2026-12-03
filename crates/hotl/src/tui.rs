@@ -299,6 +299,7 @@ async fn open_session(tui_args: TuiArgs) -> Result<(Client, ServerReader, String
         factory,
         info,
         Some(crate::agent::reload_hook()),
+        None,
     ));
     let (cread, cwrite) = tokio::io::split(client_io);
     let mut reader = FrameReader::new(cread);

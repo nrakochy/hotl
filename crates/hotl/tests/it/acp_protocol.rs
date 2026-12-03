@@ -234,6 +234,7 @@ async fn a_fork_never_auto_continues_but_a_resume_still_does() {
         interrupted_factory(seen.clone()),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -268,6 +269,7 @@ async fn a_fork_never_auto_continues_but_a_resume_still_does() {
         swrite,
         interrupted_factory(seen.clone()),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -319,6 +321,7 @@ async fn keep_params_are_rejected_without_a_fork_and_against_each_other() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -440,6 +443,7 @@ async fn the_open_reply_seeds_context_todos_and_effort() {
         inherited_state_factory(Some(Some("max".into()))),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -477,6 +481,7 @@ async fn the_open_reply_seeds_context_todos_and_effort() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -513,6 +518,7 @@ async fn a_cleared_inherited_effort_rides_as_null() {
         swrite,
         inherited_state_factory(Some(None)),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -599,7 +605,14 @@ async fn the_open_reply_carries_the_title_and_session_titled_is_broadcast() {
     });
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -645,6 +658,7 @@ async fn the_open_reply_names_the_previous_model() {
         inherited_state_factory(None),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -669,6 +683,7 @@ async fn the_open_reply_names_the_previous_model() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -727,6 +742,7 @@ async fn initialize_advertises_skill_names_and_descriptions() {
             ..server_info()
         },
         None,
+        None,
     ));
 
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -763,6 +779,7 @@ async fn session_workflows_returns_an_ack_and_broadcasts_a_report() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -815,6 +832,7 @@ async fn session_context_returns_an_ack_and_broadcasts_a_report() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -902,7 +920,14 @@ async fn session_aside_acks_then_broadcasts_the_answer() {
             model: None,
         })
     });
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -966,6 +991,7 @@ async fn session_fold_at_idle_acks_now_and_relays_the_outcome() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1008,6 +1034,7 @@ async fn session_fold_without_a_session_is_an_error() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1032,6 +1059,7 @@ async fn session_fold_rejects_a_bad_focus() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -1084,6 +1112,7 @@ async fn session_context_without_a_session_is_an_error() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1119,6 +1148,7 @@ async fn the_context_report_kinds_are_snake_case() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -1159,6 +1189,7 @@ async fn initialize_new_prompt_permission_and_result() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
 
@@ -1319,7 +1350,14 @@ async fn overlapping_prompts_resolve_in_order() {
     });
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
 
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1371,6 +1409,7 @@ async fn replacing_a_session_clears_parked_state() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
 
@@ -1452,6 +1491,7 @@ async fn steer_is_acknowledged_and_reaches_engine() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
 
@@ -1540,6 +1580,7 @@ async fn shell_note_accepts_a_null_exit_code_and_rejects_missing_params() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -1647,7 +1688,14 @@ async fn prompt_images_are_validated_at_the_wire() {
             model: None,
         })
     });
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
 
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1732,6 +1780,7 @@ async fn named_open_and_rename() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -1796,6 +1845,7 @@ async fn set_color_acks_a_known_name_or_null_and_refuses_the_rest() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2115,6 +2165,7 @@ async fn set_mode_emits_current_mode_update() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -2151,6 +2202,7 @@ async fn set_mode_rejects_unknown_modes_and_the_old_mode_param() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2198,6 +2250,7 @@ async fn the_old_set_calls_are_gone() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2255,6 +2308,7 @@ async fn the_session_reports_its_effective_mode() {
             model: "m".into(),
         },
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -2308,6 +2362,7 @@ async fn plan_is_a_boolean_option() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2421,6 +2476,7 @@ async fn set_model_acks_applied_and_the_engine_broadcasts_model_changed() {
         scripted_factory(),
         server_info_with_resolver(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -2488,7 +2544,14 @@ async fn the_model_option_lists_the_configured_models() {
         fallback_models: vec!["anthropic/x".into(), "m".into()],
         ..server_info()
     };
-    tokio::spawn(acp::serve(sread, swrite, scripted_factory(), info, None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        scripted_factory(),
+        info,
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -2523,6 +2586,7 @@ async fn set_model_during_a_turn_acks_queued_then_broadcasts_at_the_boundary() {
         swrite,
         scripted_factory(),
         server_info_with_resolver(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2578,6 +2642,7 @@ async fn set_model_rejects_an_unknown_provider_and_changes_nothing() {
         scripted_factory(),
         server_info_with_resolver(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -2631,6 +2696,7 @@ async fn set_model_without_a_resolver_is_an_error_not_a_silent_no_op() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2712,7 +2778,14 @@ async fn a_resumed_session_runs_its_last_model_set() {
     });
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -2751,6 +2824,7 @@ async fn set_config_option_effort_sets_clears_and_rejects_unknown_levels() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -2825,6 +2899,7 @@ async fn set_config_option_model_switches_and_returns_all_options() {
         scripted_factory(),
         server_info_with_resolver(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -2874,6 +2949,7 @@ async fn set_goal_acks_relays_the_engine_broadcast_and_rejects_invalid_params() 
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -3017,7 +3093,14 @@ async fn the_open_reply_carries_the_resumed_goal_and_a_forks_is_null() {
     });
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
 
@@ -3167,6 +3250,7 @@ async fn reload_config_swaps_the_engine_and_broadcasts_the_new_truth() {
             vec!["[network] egress unenforced".into()],
             Some(loads.clone()),
         )),
+        None,
     ));
 
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -3262,6 +3346,7 @@ async fn a_failed_reload_keeps_the_running_session_answering() {
         scripted_factory(),
         server_info(),
         Some(failing_reload("TOML parse error at line 3")),
+        None,
     ));
 
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -3322,6 +3407,7 @@ async fn reload_config_without_a_hook_is_an_error_not_a_silent_no_op() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
 
@@ -3429,7 +3515,14 @@ async fn open_memory_session(
 ) {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -4012,7 +4105,14 @@ async fn initialize_with(params: Value) -> Value {
 async fn initialize_with_info(params: Value, info: acp::ServerInfo) -> Value {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, scripted_factory(), info, None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        scripted_factory(),
+        info,
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -4172,6 +4272,7 @@ async fn every_handled_method_is_advertised_as_an_extension() {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -4200,6 +4301,7 @@ async fn error_code_for(request: Value) -> i64 {
         scripted_factory(),
         server_info(),
         None,
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -4217,6 +4319,7 @@ async fn reports_come_back_in_the_reply_for_a_client_that_did_not_opt_in() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
@@ -4348,7 +4451,14 @@ async fn initialize_with_a_string_version_keeps_the_opt_in() {
 async fn rpc_with_info(info: acp::ServerInfo, calls: Vec<Value>) -> Vec<Value> {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, scripted_factory(), info, None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        scripted_factory(),
+        info,
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     let mut out = Vec::new();
@@ -4437,6 +4547,7 @@ async fn rpc_with_hook(info: acp::ServerInfo, hook: acp::Reload, calls: Vec<Valu
         scripted_factory(),
         info,
         Some(hook),
+        None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
@@ -4578,7 +4689,7 @@ async fn connect(
 ) {
     let (client, server) = tokio::io::duplex(256 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, info, None));
+    tokio::spawn(acp::serve(sread, swrite, factory, info, None, None));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -4659,6 +4770,7 @@ async fn a_plain_client_gets_no_hotl_meta_on_open() {
         swrite,
         scripted_factory(),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut w) = tokio::io::split(client);
@@ -5250,7 +5362,14 @@ async fn connect_caps(
 ) {
     let (client, server) = tokio::io::duplex(256 * 1024);
     let (sread, swrite) = tokio::io::split(server);
-    tokio::spawn(acp::serve(sread, swrite, factory, server_info(), None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        factory,
+        server_info(),
+        None,
+        None,
+    ));
     let (cread, mut cwrite) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -6795,7 +6914,14 @@ async fn listed_rows(dir: &std::path::Path, init: Value) -> Vec<Value> {
         fallback_models: Vec::new(),
         ..server_info()
     };
-    tokio::spawn(acp::serve(sread, swrite, scripted_factory(), info, None));
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        scripted_factory(),
+        info,
+        None,
+        None,
+    ));
     let (cread, mut w) = tokio::io::split(client);
     let mut lines = BufReader::new(cread).lines();
     send(
@@ -7049,6 +7175,7 @@ async fn replacing_a_session_never_cuts_a_line_in_half() {
         Trickle(swrite),
         provider_factory(provider, "m"),
         server_info(),
+        None,
         None,
     ));
     let (cread, mut cwrite) = tokio::io::split(client);

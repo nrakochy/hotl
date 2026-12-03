@@ -729,15 +729,25 @@ pub async fn acp_main() -> i32 {
     // With the reload hook, same as `hotl tui`: an editor or orchestrator
     // driving hotl over stdio can pick up a `config.toml` edit with
     // `_hotl/session/reload_config` instead of restarting the process.
-    crate::acp::serve(
+    let end = crate::acp::serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
         factory,
         info,
         Some(reload_hook()),
+        Some(crate::acp::ACP_WRITE_TIMEOUT),
     )
     .await;
-    0
+    match end {
+        crate::acp::ServeEnd::InputClosed => 0,
+        crate::acp::ServeEnd::ClientNotReading => {
+            eprintln!(
+                "hotl acp: the client has not read hotl's output for {} s; stopping.",
+                crate::acp::ACP_WRITE_TIMEOUT.as_secs()
+            );
+            1
+        }
+    }
 }
 
 pub(crate) async fn build_acp_strict() -> Result<
@@ -10156,7 +10166,7 @@ mod tests {
             .expect("a missing key must not stop the ACP startup");
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(server);
-        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None));
+        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
         let (cread, mut cwrite) = tokio::io::split(client);
         let mut lines = tokio::io::BufReader::new(cread).lines();
         let mut out = Vec::new();
@@ -10222,7 +10232,7 @@ mod tests {
         .unwrap();
         let (client, serve_end) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(serve_end);
-        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None));
+        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
         let (cread, mut cwrite) = tokio::io::split(client);
         let mut lines = tokio::io::BufReader::new(cread).lines();
         let calls = [
@@ -10280,7 +10290,7 @@ mod tests {
         let root_path = dunce::canonicalize(root.path()).unwrap();
         let (client, serve_end) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(serve_end);
-        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None));
+        tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
         let (cread, mut cwrite) = tokio::io::split(client);
         let mut lines = tokio::io::BufReader::new(cread).lines();
         let calls = [
@@ -12530,7 +12540,7 @@ mod ephemeral_acp_tests {
             let (factory, info, _) = build_acp().await.expect("acp starts");
             let (client, server) = tokio::io::duplex(256 * 1024);
             let (sread, swrite) = tokio::io::split(server);
-            tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None));
+            tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
             let (cread, write) = tokio::io::split(client);
             let mut client = Client {
                 write,

@@ -16,8 +16,8 @@ use hotl_engine::{AskReply, EngineEvent, Outcome, SessionHandle};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::acp_ext::codes;
 use crate::acp_types::{
@@ -60,23 +60,56 @@ pub const EXTENSION_METHODS: &[&str] = &[
 
 pub const META_METHODS: &str = "hotl.dev/methods";
 
+pub(crate) const STREAM_QUEUE_LINES: usize = 64;
+
+pub(crate) const REPLY_QUEUE_BYTES: usize = 128 * 1024 * 1024;
+
+pub const ACP_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[derive(Clone)]
 pub(crate) struct Writer {
-    sink: Arc<Mutex<Box<dyn AsyncWrite + Send + Unpin>>>,
+    outbox: hotl_rpc::Outbox,
+    streaming: bool,
     client: Arc<std::sync::atomic::AtomicU64>,
     seen: Option<u64>,
     connection: Arc<std::sync::atomic::AtomicU64>,
     seen_connection: Option<u64>,
 }
 
+fn moved(seen: Option<u64>, now: &std::sync::atomic::AtomicU64) -> bool {
+    seen.is_some_and(|seen| seen != now.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 impl Writer {
     pub(crate) fn new(sink: impl AsyncWrite + Send + Unpin + 'static) -> Self {
+        Writer::with_timeout(sink, None)
+    }
+
+    pub(crate) fn with_timeout(
+        sink: impl AsyncWrite + Send + Unpin + 'static,
+        write_timeout: Option<std::time::Duration>,
+    ) -> Self {
         Writer {
-            sink: Arc::new(Mutex::new(Box::new(sink))),
+            outbox: hotl_rpc::Outbox::start(
+                sink,
+                hotl_rpc::OutboxConfig {
+                    stream_queue: STREAM_QUEUE_LINES,
+                    reply_queue_bytes: REPLY_QUEUE_BYTES,
+                    write_timeout,
+                },
+            ),
+            streaming: false,
             client: Arc::default(),
             seen: None,
             connection: Arc::default(),
             seen_connection: None,
+        }
+    }
+
+    fn streaming(&self) -> Writer {
+        Writer {
+            streaming: true,
+            ..self.clone()
         }
     }
 
@@ -88,11 +121,10 @@ impl Writer {
         }
     }
 
-    fn stale(&self) -> bool {
-        let moved = |seen: Option<u64>, now: &std::sync::atomic::AtomicU64| {
-            seen.is_some_and(|seen| seen != now.load(std::sync::atomic::Ordering::SeqCst))
-        };
-        moved(self.seen, &self.client) || moved(self.seen_connection, &self.connection)
+    fn keep(&self) -> impl Fn() -> bool + Send + 'static {
+        let (seen, client) = (self.seen, Arc::clone(&self.client));
+        let (seen_connection, connection) = (self.seen_connection, Arc::clone(&self.connection));
+        move || !moved(seen, &client) && !moved(seen_connection, &connection)
     }
 
     fn stamped(&self) -> Writer {
@@ -111,14 +143,22 @@ impl Writer {
             .unwrap_or_else(|| self.client.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    pub(crate) async fn next_client(&self, new_connection: bool, change: impl FnOnce()) {
-        let _held = self.sink.lock().await;
-        change();
-        self.reinitialized();
-        if new_connection {
-            self.connection
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
+    pub(crate) async fn next_client(
+        &self,
+        new_connection: bool,
+        change: impl FnOnce() + Send + 'static,
+    ) {
+        let client = Arc::clone(&self.client);
+        let connection = Arc::clone(&self.connection);
+        self.outbox
+            .between_lines(move || {
+                change();
+                client.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if new_connection {
+                    connection.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .await;
     }
 
     fn reinitialized(&self) {
@@ -743,17 +783,47 @@ pub async fn serve(
     factory: SessionFactory,
     info: ServerInfo,
     reload: Option<Reload>,
-) {
-    let writer = Writer::new(write);
+    write_timeout: Option<std::time::Duration>,
+) -> ServeEnd {
+    let writer = Writer::with_timeout(write, write_timeout);
+    let outbox = writer.outbox.clone();
     let mut connection = Connection::new(writer, factory, info, reload);
     let mut reader = hotl_rpc::LineReader::new(read, hotl_rpc::SERVER_LINE_MAX);
-    loop {
-        match incoming(reader.next().await) {
+    let closing = outbox.closing();
+    tokio::pin!(closing);
+    let mut watching = true;
+    let end = loop {
+        let line = tokio::select! {
+            biased;
+            () = &mut closing, if watching => {
+                if outbox.dead().is_some_and(|why| why.starts_with(INPUT_CLOSED)) {
+                    watching = false;
+                    continue;
+                }
+                break ServeEnd::ClientNotReading;
+            }
+            line = reader.next() => line,
+        };
+        match incoming(line) {
             Incoming::Message(msg) => connection.on_message(&msg).await,
             Incoming::Refused(reply) => send(&connection.writer, &reply).await,
-            Incoming::End => break,
+            Incoming::End => break ServeEnd::InputClosed,
+        }
+    };
+    if end == ServeEnd::ClientNotReading {
+        if let Some(handle) = connection.handle() {
+            handle.interrupt();
         }
     }
+    end
+}
+
+const INPUT_CLOSED: &str = "the other side closed its input";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeEnd {
+    InputClosed,
+    ClientNotReading,
 }
 
 pub(crate) enum Incoming {
@@ -2938,12 +3008,9 @@ async fn retire_session(
         return;
     };
     old.handle.interrupt();
-    {
-        let _line = writer.sink.lock().await;
-        old.drain.abort();
-        let _ = (&mut old.drain).await;
-        writer.reinitialized();
-    }
+    old.drain.abort();
+    let _ = (&mut old.drain).await;
+    writer.reinitialized();
     pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3182,6 +3249,7 @@ async fn drain_events(
     mut calls: crate::acp_map::ToolCalls,
     signal: Option<RunSignal>,
 ) {
+    let writer = writer.streaming();
     let mut held: Option<EngineEvent> = None;
     loop {
         let event = match held.take() {
@@ -3676,19 +3744,19 @@ pub(crate) async fn send(writer: &Writer, msg: &impl Serialize) {
 }
 
 pub(crate) async fn send_line(writer: &Writer, line: Vec<u8>) {
-    let mut w = writer.sink.lock().await;
-    if writer.stale() {
-        return;
-    }
-    let _ = w.write_all(&line).await;
-    let _ = w.flush().await;
+    let keep = writer.keep();
+    let _ = if writer.streaming {
+        writer.outbox.stream_if(line, keep).await
+    } else {
+        writer.outbox.send_if(line, keep)
+    };
 }
 
 #[cfg(test)]
 mod drain_tests {
     use super::*;
     use hotl_types::TokenUsage;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
     /// Run `drain_events` to completion over a pre-closed channel, capturing
     /// every line it writes.
@@ -3760,9 +3828,11 @@ mod drain_tests {
             .unwrap();
         tx.send(turn_done()).await.unwrap();
         drop(tx);
-        let (write, mut read) = tokio::io::duplex(1 << 20);
+        let (write, mut read) = tokio::io::duplex(16);
         let writer = Writer::new(write);
-        let held = writer.sink.lock().await;
+        let mut filler = vec![b'.'; 64];
+        filler.push(b'\n');
+        send_line(&writer, filler).await;
         let drain = tokio::spawn(drain_events(
             rx,
             writer.clone(),
@@ -3786,7 +3856,6 @@ mod drain_tests {
             tokio::task::yield_now().await;
         }
         writer.reinitialized();
-        drop(held);
         drain.await.unwrap();
         drop(writer);
         let mut buf = String::new();
@@ -3997,6 +4066,132 @@ mod drain_tests {
             .map(|l| serde_json::from_str(l).expect("every line is JSON"))
             .collect();
         assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_never_written_before_stream_lines_queued_ahead_of_it() {
+        let book = PendingPrompt::default();
+        lock_prompts(&book).ids.insert(1, json!(7));
+        let (tx, rx) = mpsc::channel(512);
+        tx.send(EngineEvent::TurnStarted { tags: vec![1] })
+            .await
+            .unwrap();
+        for n in 0..200 {
+            tx.send(EngineEvent::TextDelta(format!("chunk-{n} ")))
+                .await
+                .unwrap();
+            tx.send(EngineEvent::ThinkingDelta("t".into()))
+                .await
+                .unwrap();
+        }
+        tx.send(EngineEvent::TextDelta("the-last-chunk".into()))
+            .await
+            .unwrap();
+        tx.send(turn_done()).await.unwrap();
+        drop(tx);
+        let (write, read) = tokio::io::duplex(256);
+        let writer = Writer::new(write);
+        let reading = tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let mut got = Vec::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+                got.push(line);
+            }
+            got
+        });
+        drain_events(
+            rx,
+            writer.clone(),
+            Pending::default(),
+            PendingQuestions::default(),
+            PendingEgress::default(),
+            book,
+            "acp-test".into(),
+            0,
+            "test-model".into(),
+            test_config(),
+            EngineLink {
+                meter: hotl_engine::Meter::default(),
+                engine: std::sync::Weak::new(),
+            },
+            Arc::new(std::sync::Mutex::new(ClientCaps::default())),
+            crate::acp_map::ToolCalls::default(),
+            None,
+        )
+        .await;
+        drop(writer);
+        let got = tokio::time::timeout(std::time::Duration::from_secs(20), reading)
+            .await
+            .expect("every line is read in time")
+            .unwrap();
+        let last = got
+            .iter()
+            .position(|l| l.contains("the-last-chunk"))
+            .expect("the last chunk was written");
+        let reply = got
+            .iter()
+            .position(|l| l.contains("\"id\":7") && l.contains("end_turn"))
+            .expect("the prompt was answered");
+        assert!(last < reply, "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn writer_drop_rules() {
+        #[derive(Debug, Clone, Copy)]
+        enum Kind {
+            StreamLine,
+            PromptReply,
+            Reply,
+        }
+        let table = [
+            (false, false, Kind::StreamLine, true),
+            (true, false, Kind::StreamLine, false),
+            (false, true, Kind::StreamLine, true),
+            (true, true, Kind::StreamLine, false),
+            (false, false, Kind::PromptReply, true),
+            (true, false, Kind::PromptReply, true),
+            (false, true, Kind::PromptReply, false),
+            (true, true, Kind::PromptReply, false),
+            (false, false, Kind::Reply, true),
+            (true, false, Kind::Reply, true),
+            (false, true, Kind::Reply, true),
+            (true, true, Kind::Reply, true),
+        ];
+        for (client_changed, connection_changed, kind, kept) in table {
+            let (write, mut read) = tokio::io::duplex(16);
+            let base = Writer::new(write);
+            let mut filler = vec![b'.'; 64];
+            filler.push(b'\n');
+            send_line(&base, filler).await;
+            let writer = match kind {
+                Kind::StreamLine => base.streaming().stamped(),
+                Kind::PromptReply => base.streaming().linked(),
+                Kind::Reply => base.clone(),
+            };
+            send_line(&writer, b"{\"mark\":1}\n".to_vec()).await;
+            if client_changed {
+                base.reinitialized();
+            }
+            if connection_changed {
+                base.connection
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            drop((base, writer));
+            let mut buf = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read.read_to_string(&mut buf),
+            )
+            .await
+            .expect("the writer finishes")
+            .unwrap();
+            assert_eq!(
+                buf.contains("mark"),
+                kept,
+                "client changed {client_changed}, connection changed {connection_changed}, {kind:?}"
+            );
+        }
     }
 
     fn turn_done() -> EngineEvent {
@@ -4911,7 +5106,7 @@ fn to_json<T: Serialize>(payload: &T) -> Value {
 mod line_tests {
     use super::*;
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
     const LIMIT: Duration = Duration::from_secs(20);
 
@@ -4946,6 +5141,7 @@ mod line_tests {
                 write,
                 Box::new(|_| Err("no".into())),
                 info(),
+                None,
                 None,
             ));
             let (read, write) = tokio::io::split(client);
@@ -5052,5 +5248,201 @@ mod line_tests {
         peer.raw(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n")
             .await;
         peer.served(10).await;
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+    use hotl_provider::{ScriptedProvider, StreamEvent};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    fn info() -> ServerInfo {
+        ServerInfo {
+            skills: Vec::new(),
+            workflows: Vec::new(),
+            workflows_report: || json!({"runs": []}),
+            default_mode: "ask".into(),
+            default_plan: false,
+            context_window: 200_000,
+            stream_idle_secs: 90,
+            model_resolver: None,
+            key_available: true,
+            sessions_dir: None,
+            fallback_models: Vec::new(),
+            model: "m".into(),
+        }
+    }
+
+    fn long_stream() -> Vec<Result<StreamEvent, hotl_provider::ProviderError>> {
+        let mut events = vec![
+            Ok(StreamEvent::Started { request_id: None }),
+            Ok(StreamEvent::BlockStart {
+                index: 0,
+                kind: "text".into(),
+            }),
+        ];
+        for _ in 0..400 {
+            events.push(Ok(StreamEvent::TextDelta {
+                index: 0,
+                text: "x".repeat(512),
+            }));
+        }
+        ScriptedProvider::hang_after(events)
+    }
+
+    fn factory() -> SessionFactory {
+        Box::new(|spec| {
+            let name = match spec {
+                SessionSpec::New { name, .. }
+                | SessionSpec::Load { name, .. }
+                | SessionSpec::Fork { name, .. } => name,
+            };
+            let log =
+                hotl_store::SessionLog::create_ephemeral("m", None, hotl_store::Masker::empty(), 0)
+                    .expect("log");
+            let session_id = log.session_id.clone();
+            Ok(SessionOpen {
+                history: Vec::new(),
+                memory_mode: None,
+                worktree: None,
+                lease: None,
+                color: None,
+                handle: hotl_engine::spawn_session(hotl_engine::SessionDeps {
+                    concurrency: Default::default(),
+                    provider: Arc::new(ScriptedProvider::new(vec![long_stream()])),
+                    registry: Arc::new(hotl_tools::Registry::builtin()),
+                    rules: Arc::new(hotl_tools::rules::Rules::default()),
+                    sandbox_enforced: false,
+                    clock: Arc::new(hotl_platform::SystemClock),
+                    log,
+                    system: "sys".into(),
+                    cwd: std::env::temp_dir(),
+                    hooks: None,
+                    initial_items: Vec::new(),
+                    initial_todos: Vec::new(),
+                    initial_decisions: Vec::new(),
+                    plan_files: None,
+                    initial_goal: None,
+                    config: hotl_engine::EngineConfig {
+                        max_turns: 6,
+                        ..Default::default()
+                    },
+                }),
+                name,
+                mode: "ask".to_string(),
+                plan: false,
+                default_effort: None,
+                effort_schedule: None,
+                goal: None,
+                todos: Vec::new(),
+                effort: None,
+                previous_model: None,
+                session_id,
+                warnings: Vec::new(),
+                mcp_warnings: Vec::new(),
+                title: None,
+                model: None,
+            })
+        })
+    }
+
+    async fn send_line(w: &mut (impl AsyncWrite + Unpin), v: Value) {
+        let mut line = v.to_string();
+        line.push('\n');
+        w.write_all(line.as_bytes()).await.expect("write");
+        w.flush().await.expect("flush");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_writes_without_reading_does_not_stop_the_server_reading() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sread, swrite) = tokio::io::split(server);
+        tokio::spawn(serve(sread, swrite, factory(), info(), None, None));
+        let (cread, mut cwrite) = tokio::io::split(client);
+        let mut lines = BufReader::new(cread).lines();
+
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd": std::env::temp_dir(), "mcpServers": []}}),
+        )
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = lines.next_line().await.expect("read").expect("a line");
+                let msg: Value = serde_json::from_str(&line).expect("json");
+                if msg["id"] == 1 {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("session/new answered");
+
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"go"}]}}),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":3,"method":"_hotl/session/jobs","params":{}}),
+        )
+        .await;
+        let big = json!({"jsonrpc":"2.0","id":4,"method":"_hotl/session/steer","params":{"text":"y".repeat(200 * 1024)}});
+        let wrote = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            send_line(&mut cwrite, big),
+        )
+        .await;
+        assert!(
+            wrote.is_ok(),
+            "the server stopped reading while its own output was not being read"
+        );
+        drop(lines);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_reads_ends_serve_with_client_not_reading() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sread, swrite) = tokio::io::split(server);
+        let served = tokio::spawn(serve(
+            sread,
+            swrite,
+            factory(),
+            info(),
+            None,
+            Some(std::time::Duration::from_millis(300)),
+        ));
+        let (cread, mut cwrite) = tokio::io::split(client);
+        let mut lines = BufReader::new(cread).lines();
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd": std::env::temp_dir(), "mcpServers": []}}),
+        )
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = lines.next_line().await.expect("read").expect("a line");
+                let msg: Value = serde_json::from_str(&line).expect("json");
+                if msg["id"] == 1 {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("session/new answered");
+        send_line(
+            &mut cwrite,
+            json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"go"}]}}),
+        )
+        .await;
+        let end = tokio::time::timeout(std::time::Duration::from_secs(10), served)
+            .await
+            .expect("serve ends when the client stops reading")
+            .unwrap();
+        assert_eq!(end, ServeEnd::ClientNotReading);
+        drop(lines);
     }
 }

@@ -411,6 +411,16 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- `hotl acp`, `hotl serve` and the console keep reading requests while the
+  other side is not reading what hotl writes. Before this, a client that
+  sent a large message while not reading could leave both sides waiting on
+  each other for ever. A reply is queued and the next request is read at
+  once; the running turn's text waits once 64 of its lines are queued.
+- `hotl acp` stops when its client has not read its output for 120 seconds:
+  it stops the running turn, prints
+  `hotl acp: the client has not read hotl's output for 120 s; stopping.`
+  on standard error and exits with code 1. Before this it waited for ever
+  with the turn frozen.
 - A very long answer from an external agent run as a sub-agent no longer
   grows hotl's memory without limit. hotl keeps the last 1 MiB of each
   answer, which still holds the agent's closing report block.

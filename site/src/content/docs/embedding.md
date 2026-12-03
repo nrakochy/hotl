@@ -48,6 +48,13 @@ session with `session/new`, then send `session/prompt`.
 {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/Users/you/work/app","mcpServers":[]}}
 ```
 
+Keep reading what `hotl acp` writes. While your program is not reading, hotl
+keeps reading your requests and answering them in order, and holds back the
+running turn's text once 64 lines are waiting. If 120 seconds pass with no
+progress on a write, hotl stops the running turn, prints
+`hotl acp: the client has not read hotl's output for 120 s; stopping.` on
+standard error, and exits with code 1.
+
 **`hotl bg`.** This starts `hotl serve` in the background and returns at once.
 It prints the run id (`bg-` and a number), the attach command and the path of
 a log file. The background process inherits your shell's model setting and

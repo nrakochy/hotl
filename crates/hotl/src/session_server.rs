@@ -457,8 +457,9 @@ async fn switch_client(
     }
     let adopt = connection.caps_adopter();
     let writer = connection.writer().clone();
+    let slot = slot.clone();
     writer
-        .next_client(write.is_some(), || {
+        .next_client(write.is_some(), move || {
             adopt();
             if let Some(write) = write {
                 slot.replace(write);
@@ -1706,7 +1707,7 @@ mod tests {
         let mut answer = inject_ask(&events).await;
         let chunk = "x".repeat(64 * 1024);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            for _ in 0..64 {
+            for _ in 0..(crate::acp::STREAM_QUEUE_LINES + 96) {
                 events
                     .send(EngineEvent::TextDelta(chunk.clone()))
                     .await
