@@ -552,6 +552,11 @@ semver promise of their own.
   Python edit whose `new_string` would change a line's indentation is refused
   with nothing written. The same applies in every language, so `let a=2`
   copied from the view no longer becomes `let  a=2`.
+- A minified edit no longer deletes a comment the view did not show. With
+  `keep_comments = false`, an edit whose match ran across a hidden comment
+  replaced the comment along with the code, without a word. Now such an edit
+  is refused with nothing written, and the message quotes the start of the
+  comment. An edit beside a hidden comment still lands.
 
 ### Changed
 
@@ -615,8 +620,7 @@ semver promise of their own.
   three and overstated the saving two to three times. The read description no
   longer claims a percentage. The configuration page now gives savings
   measured with three named tokenizers (none of them one a current Claude
-  model uses) and lists the known problems that let a minified edit change
-  a file unasked: hidden comments deleted when `keep_comments = false`.
+  model uses).
 - The reminder about repeated edits to one file now counts failed edits only,
   and fires at three. It no longer fires on a run of successful edits, which
   is ordinary work in a long headless turn.

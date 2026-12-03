@@ -238,6 +238,14 @@ mod enabled {
                  exists nowhere in the file. Include a real token in `old_string`."
             ))
         })?;
+        if let Some((c_start, c_end)) = m.hidden_in(src_start, src_end) {
+            let shown: String = content[c_start..c_end].chars().take(60).collect();
+            return Err(ToolOutcome::err(format!(
+                "this edit would also delete a comment the minified view does not show \
+                 (`{shown}`). Match fewer tokens so the comment is not between them, or use a \
+                 plain edit (omit `minified`)."
+            )));
+        }
         let new = drop_invented_edges(&m, start, end, old, new);
         if lang == Lang::Python
             && new.starts_with([' ', '\t'])
@@ -882,6 +890,92 @@ mod enabled {
                 std::fs::read_to_string(root.join("src/k.py")).unwrap(),
                 K_PY
             );
+        }
+
+        const SAFETY_RS: &str = "fn f() -> u32 {\n    let a = 1;\n    // SAFETY: a is nonzero, checked by caller\n    let b = 2;\n    a + b\n}\n";
+
+        fn strip() -> MinifyConfig {
+            MinifyConfig {
+                enable: true,
+                keep_comments: false,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_strip_mode_edit_that_spans_a_hidden_comment_is_refused_and_names_it() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/b.rs", SAFETY_RS);
+            let err = edit_minified_in(
+                &root,
+                &[],
+                &json!({
+                    "path": "src/b.rs", "minified": true,
+                    "old_string": "let a=1;let b=2;", "new_string": "let a=1;let b=3;"
+                }),
+                &strip(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.content.contains("SAFETY"), "{}", err.content);
+            assert_eq!(
+                err.content,
+                "this edit would also delete a comment the minified view does not show \
+                 (`// SAFETY: a is nonzero, checked by caller`). Match fewer tokens so the \
+                 comment is not between them, or use a plain edit (omit `minified`)."
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/b.rs")).unwrap(),
+                SAFETY_RS
+            );
+        }
+
+        #[tokio::test]
+        async fn a_strip_mode_edit_beside_a_hidden_comment_still_lands() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/b.rs", SAFETY_RS);
+            edit_minified_in(
+                &root,
+                &[],
+                &json!({
+                    "path": "src/b.rs", "minified": true,
+                    "old_string": "let b=2", "new_string": "let b=3"
+                }),
+                &strip(),
+            )
+            .await
+            .unwrap();
+            let after = std::fs::read_to_string(root.join("src/b.rs")).unwrap();
+            assert!(
+                after.contains("// SAFETY: a is nonzero, checked by caller"),
+                "{after}"
+            );
+            assert_eq!(after, SAFETY_RS.replace("let b = 2", "let b=3"));
+        }
+
+        #[tokio::test]
+        async fn a_hidden_comment_longer_than_sixty_characters_is_cut_in_the_message() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let long = "// é".to_string() + &"x".repeat(80);
+            let src = format!("fn f() -> u32 {{\n    let a = 1;\n    {long}\n    a\n}}\n");
+            write(&root, "src/c.rs", &src);
+            let err = edit_minified_in(
+                &root,
+                &[],
+                &json!({
+                    "path": "src/c.rs", "minified": true,
+                    "old_string": "let a=1;a", "new_string": "let a=2;a"
+                }),
+                &strip(),
+            )
+            .await
+            .unwrap_err();
+            let shown: String = long.chars().take(60).collect();
+            assert!(
+                err.content.contains(&format!("(`{shown}`)")),
+                "{}",
+                err.content
+            );
+            assert_eq!(std::fs::read_to_string(root.join("src/c.rs")).unwrap(), src);
         }
 
         #[tokio::test]

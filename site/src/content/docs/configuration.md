@@ -299,7 +299,7 @@ search over collapsed sources, bodies read on demand, marketplaces, and the
 | Tool | Effect | Permission |
 |---|---|---|
 | `read` | Read a text file (2000 lines / 200KB per call; any single line over 8KB is clipped; `offset`/`limit` continue a truncated read). A file with a zero byte in its first 8KB is refused as binary — this includes UTF-16 text, which Windows tools often write; convert it with `iconv -f UTF-16 -t UTF-8` first — and a line with no line break in the 1MB after its 8KB clip stops the read with a note to use `bash` (`head -c`, `cut -c`). Each line comes back as its number right-aligned in six columns, a tab, then the text (`     12\tfn main() {`), and the tool's description tells the model to leave that prefix out of `old_string`; `HOTL_READ_LINE_NUMBERS` changes this (see below). Outside the working directory, a folder, device, pipe or socket is refused without being opened. With `[minify] enable = true` (off by default) it also offers `minified: true`, a whole-file view of source code with formatting whitespace removed — see [`[minify]`](#minified-reads-and-edits-minify). | None inside the working directory — **outside it, a protected ask** |
-| `edit` | Exact string replacement in a file. The lines it shows back after an edit, and the nearby lines it shows when `old_string` is not found, are numbered the same way as `read`. With `[minify] enable = true` it also offers `minified: true`, which matches against the minified view and replaces the matching bytes in the real file; see the known problems under [`[minify]`](#minified-reads-and-edits-minify) first. | Ask (protected paths escalate) |
+| `edit` | Exact string replacement in a file. The lines it shows back after an edit, and the nearby lines it shows when `old_string` is not found, are numbered the same way as `read`. With `[minify] enable = true` it also offers `minified: true`, which matches against the minified view and replaces the matching bytes in the real file; see [`[minify]`](#minified-reads-and-edits-minify). | Ask (protected paths escalate) |
 | `write` | Write a whole file, creating parent directories. Inside the working directory or a granted writable folder, the new contents go to a temporary file first and then replace the old file in one step, so an interrupted write leaves the old file whole; the file keeps its permissions. Because the file is replaced: a second hard link keeps the old contents, a read-only file is replaced too (as `edit` already did), and the file is a new file on disk, so a program watching the old one loses it and a file mounted on its own into a container cannot be written. Outside them, the file is written in place and flushed to disk before the call returns. | Ask (protected paths escalate) |
 | `bash` | Run a shell command under the sandbox floor. stdout and stderr share one pipe, so output arrives in the order the command actually wrote it; a failure ends with `[exit N]` or `[killed by SIGNAME]`. Terminal color codes are removed, and a line redrawn in place (a progress bar) shows only its last state. Output over 50 KB keeps its first 10 KB and its last 40 KB, cut at line breaks, with a line in between saying how many bytes were left out. The default time limit is 120 s; `timeout_ms` sets it, from 100 ms up to 600 s. On timeout or cancel the output so far is returned, followed by a line saying the command was stopped, and the call still counts as failed. `background: true` starts the command as a **job** instead: the call returns at once with the job's files under `<data>/sessions/<session>.jobs/<id>/` — `cmd`, `pid`, `started`, `log` (stdout + stderr, written by the child), `rc` (exit code or `killed:SIG…`, absent while running) — and the literal line that stops it (`kill -- -<pid>`). The same ask, the same floor, no timeout unless `timeout_ms` is set; the model is told when the job ends through a small notification carrying the last 8 KiB of the log. `detach: true` (implies background) lets the job outlive the session; it asks like a write to an execute-later path. Jobs die with the session otherwise. `[behavior] max_jobs` caps running jobs (default 8); `/jobs` keeps the 32 most recently finished. | Ask |
 | `glob` | List files under the working directory matching a **real glob**: `*` (does not cross `/`), `**` (recurses), `?`, `[a-z]`, `{a,b}`. A pattern with no `/` matches the file name at any depth (`*.rs`). A leading `./` is dropped and pins the pattern to `path` (`./*.rs` matches only the top level); an absolute pattern under `path` is read relative to it, and one anywhere else is refused. Newest-first by default (`sort`: `"mtime"` \| `"path"`), capped at 1000. Respects `.gitignore`; `.git` is never walked; symlinks are never followed. In-process — no subprocess, so it still works with no `rg` on `PATH` or when the sandbox floor degrades, and the walk runs on the blocking pool so a large or hostile tree cannot stall the runtime. | None — read-only |
@@ -569,17 +569,6 @@ Strings, characters, regular expressions and template strings are shown exactly
 as they are in the file. Code written inside a template string or an f-string
 (`${…}`, `{…}`) is shown as it is too, not minified.
 
-#### Known problems
-
-Read this before you turn it on. It lets a minified edit change a file in a way
-nobody asked for, and the edit still reports success.
-
-- **Comments deleted with `keep_comments = false`.** The view leaves comments
-  out, but the bytes an edit replaces still include them. An edit across a
-  hidden comment deletes it without a word.
-
-New code also lands in whatever style the model typed; no formatter runs.
-
 #### What it saves
 
 Measured on 21 source files (876,205 bytes) with three tokenizers: OpenAI
@@ -602,7 +591,8 @@ shown that it saves anything in a real session.
 #### How it behaves
 
 **`keep_comments` defaults to `true`,** because comments carry meaning. Setting
-it to `false` hides them from the view; see the known problems above.
+it to `false` hides them from the view. A minified edit then refuses to replace
+a stretch of the file that holds a hidden comment, so it never deletes one.
 
 **Not just whitespace removal.** Some languages depend on whitespace: Python's
 indentation is syntax, and Go and JavaScript insert semicolons at line breaks.
@@ -627,10 +617,12 @@ the view made up is not copied into the file: when `old_string` and
 `new_string` both start (or both end) with the same made-up spacing, such as a
 Python line's one-space indent or the space after `let`, that spacing is left
 out of what is written, and the file keeps its own. Matching is exact and must
-be unique in the view. Three refusals to expect: a `new_string` with a line
+be unique in the view. Four refusals to expect: a `new_string` with a line
 break in a Python file, a `new_string` that would change a Python line's
-indentation, and any edit that would leave the file no longer parsing, checked
-before anything is written.
+indentation, an edit whose match spans a comment the view hid (with
+`keep_comments = false`), and any edit that would leave the file no longer
+parsing, checked before anything is written. New code lands in whatever style
+the model typed; no formatter runs.
 
 **Build footprint.** The tree-sitter grammars compile C. They sit behind a
 default-on `minify` cargo feature, so `cargo install hotl --no-default-features`
