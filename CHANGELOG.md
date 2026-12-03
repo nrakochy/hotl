@@ -32,7 +32,10 @@ semver promise of their own.
   subcommand prints its usage and exits 0, and an unknown argument, a second
   prompt to `hotl bg`, or a flag with a missing or non-numeric value prints
   the usage and exits 2 before anything is done. Headless `--json-schema` and
-  `--shell-trace` with no value are usage errors too.
+  `--shell-trace` with no value are usage errors too. This covers every
+  subcommand, including `hotl resume`, `hotl approve` and the verbs of
+  `hotl mcp`, `plugins`, `skills` and `workflows`, which no longer ignore a
+  word they have no use for.
 - `hotl doctor` now reads `config.toml` instead of only checking that it
   exists. A file that does not load shows as `FAIL config: ... not loaded`
   with the reason, and doctor exits with code 1.

@@ -249,3 +249,119 @@ fn headless_refuses_a_spend_cap_it_cannot_read() {
     let sessions = files_under(&home.data().join("hotl/sessions"));
     assert!(sessions.is_empty(), "{sessions:?}");
 }
+
+fn snapshot(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all: Vec<(PathBuf, Vec<u8>)> = files_under(&home.root)
+        .into_iter()
+        .map(|p| {
+            let bytes = std::fs::read(&p).unwrap_or_default();
+            (p, bytes)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn assert_refused_untouched(home: &Home, args: &[&str], cmd: &str, bad: &str) {
+    let before = snapshot(home);
+    let out = home.run(args);
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {stdout}{stderr}");
+    assert!(
+        stderr.contains(&format!("hotl {cmd}: unknown argument `{bad}`")),
+        "{args:?}: {stderr}"
+    );
+    assert!(stderr.contains("usage:"), "{args:?}: {stderr}");
+    assert!(
+        stderr.contains(&format!("hotl {cmd}")),
+        "{args:?}: {stderr}"
+    );
+    assert!(!stdout.contains("started background session"), "{stdout}");
+    assert_eq!(snapshot(home), before, "{args:?} changed files");
+}
+
+#[test]
+fn resume_rejects_an_unknown_flag_and_starts_nothing() {
+    let home = with_three_sessions();
+    assert_refused_untouched(
+        &home,
+        &["resume", "01OLDSESSIONA", "-p", "hi", "--bogus"],
+        "resume",
+        "--bogus",
+    );
+    assert_refused_untouched(&home, &["resume", "--bogus"], "resume", "--bogus");
+    assert_refused_untouched(
+        &home,
+        &["resume", "01OLDSESSIONA", "01OLDSESSIONB"],
+        "resume",
+        "01OLDSESSIONB",
+    );
+    assert_eq!(session_count(&home), 3);
+}
+
+#[test]
+fn subcommand_verbs_reject_words_they_do_not_take() {
+    let home = with_three_sessions();
+    let cases: &[(&[&str], &str, &str)] = &[
+        (&["skills", "update", "--bogus"], "skills", "--bogus"),
+        (&["skills", "remove", "x", "--force"], "skills", "--force"),
+        (&["skills", "list", "extra"], "skills", "extra"),
+        (&["plugins", "remove", "x", "--force"], "plugins", "--force"),
+        (&["plugins", "update", "x", "y"], "plugins", "y"),
+        (
+            &["plugins", "add", "h", "./src", "--bogus"],
+            "plugins",
+            "--bogus",
+        ),
+        (&["mcp", "show", "x", "extra"], "mcp", "extra"),
+        (&["mcp", "untrust", "x", "--force"], "mcp", "--force"),
+        (&["mcp", "test", "x", "--bogus"], "mcp", "--bogus"),
+        (&["mcp", "list", "--bogus"], "mcp", "--bogus"),
+        (
+            &[
+                "mcp",
+                "add",
+                "srv",
+                "--url",
+                "http://127.0.0.1:9",
+                "--bogus",
+            ],
+            "mcp",
+            "--bogus",
+        ),
+        (
+            &["workflows", "check", "f.toml", "--bogus"],
+            "workflows",
+            "--bogus",
+        ),
+        (
+            &["workflows", "show", "w", "--mermaid", "x"],
+            "workflows",
+            "x",
+        ),
+        (
+            &["workflows", "show", "w", "--bogus"],
+            "workflows",
+            "--bogus",
+        ),
+        (&["schema", "acp", "extra"], "schema", "extra"),
+        (&["schema", "--bogus"], "schema", "--bogus"),
+        (&["features", "--md", "extra"], "features", "extra"),
+        (&["features", "--bogus"], "features", "--bogus"),
+        (&["update", "--bogus"], "update", "--bogus"),
+        (
+            &["approve", "01NOSUCHSESSION", "--bogus"],
+            "approve",
+            "--bogus",
+        ),
+        (
+            &["approve", "01NOSUCHSESSION", "--ask", "1", "allow", "extra"],
+            "approve",
+            "extra",
+        ),
+    ];
+    for (args, cmd, bad) in cases {
+        assert_refused_untouched(&home, args, cmd, bad);
+    }
+}

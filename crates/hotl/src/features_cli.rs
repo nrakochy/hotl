@@ -3,14 +3,17 @@
 
 use crate::features::{markdown, FEATURES};
 
+pub const USAGE: &str =
+    "usage: hotl features [--md]\n  list feature switches and their stages; --md prints the docs table.";
+
 pub fn features_main(args: &[String]) -> i32 {
-    if args.iter().any(|a| a == "--md") {
+    if let Some(bad) = args.iter().find(|a| *a != "--md") {
+        eprintln!("hotl features: unknown argument `{bad}`\n{}", USAGE);
+        return 2;
+    }
+    if !args.is_empty() {
         print!("{}", markdown());
         return 0;
-    }
-    if let Some(bad) = args.first() {
-        eprintln!("hotl features: unknown argument `{bad}` (try --md)");
-        return 2;
     }
     for f in FEATURES {
         println!(

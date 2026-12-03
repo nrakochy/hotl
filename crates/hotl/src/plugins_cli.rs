@@ -17,6 +17,9 @@ use hotl_mcp::trust::{Fingerprint, TrustStore};
 pub fn plugins_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::config_dir();
     let data_dir = crate::agent::data_dir();
+    if let Some(code) = extra_words(args) {
+        return code;
+    }
     match args.get(1).map(String::as_str) {
         None | Some("list") => {
             print!("{}", render_list(&config_dir, &data_dir));
@@ -33,6 +36,16 @@ pub fn plugins_main(args: &[String]) -> i32 {
         },
         _ => usage(),
     }
+}
+
+fn extra_words(args: &[String]) -> Option<i32> {
+    let takes = match args.get(1).map(String::as_str) {
+        None | Some("list") => 2,
+        Some("add") => 4,
+        Some("update" | "remove") => 3,
+        _ => return None,
+    };
+    crate::checked_words(args, takes, true, "plugins", USAGE)
 }
 
 fn report(result: Result<String, String>) -> i32 {

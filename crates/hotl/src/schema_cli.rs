@@ -17,6 +17,14 @@ pub fn render(which: &str) -> Option<String> {
 pub const USAGE: &str = "usage: hotl schema json-stream|acp";
 
 pub fn schema_main(args: &[String]) -> i32 {
+    let extra = match args.first() {
+        Some(w) if render(w).is_none() && w.starts_with('-') => Some(w),
+        _ => args.get(1),
+    };
+    if let Some(extra) = extra {
+        eprintln!("hotl schema: unknown argument `{extra}`\n{USAGE}");
+        return 2;
+    }
     match args.first().and_then(|w| render(w)) {
         Some(text) => {
             print!("{text}");

@@ -417,7 +417,7 @@ impl Options {
                     o.target_version = Some(v["--version=".len()..].to_string());
                 }
                 other => {
-                    eprintln!("hotl update: unrecognized argument {other:?}\n{USAGE}");
+                    eprintln!("hotl update: unknown argument `{other}`\n{USAGE}");
                     return Err(2);
                 }
             }

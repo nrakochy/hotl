@@ -248,10 +248,7 @@ const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
     ("export", export::USAGE),
     ("stats", stats::USAGE),
     ("schema", schema_cli::USAGE),
-    (
-        "features",
-        "usage: hotl features [--md]\n  list feature switches and their stages; --md prints the docs table.",
-    ),
+    ("features", features_cli::USAGE),
 ];
 
 fn usage_of(cmd: &str) -> Option<&'static str> {
@@ -275,6 +272,34 @@ fn usage_error(cmd: &str, msg: &str) -> ! {
         eprintln!("{text}");
     }
     std::process::exit(2)
+}
+
+pub(crate) fn unknown_argument(cmd: &str, arg: &str, usage: &str) -> i32 {
+    eprintln!("hotl {cmd}: unknown argument `{arg}`\n{usage}");
+    2
+}
+
+pub(crate) fn extra_word(args: &[String], takes: usize, cmd: &str, usage: &str) -> Option<i32> {
+    args.get(takes)
+        .map(|extra| unknown_argument(cmd, extra, usage))
+}
+
+pub(crate) fn checked_words(
+    args: &[String],
+    takes: usize,
+    named: bool,
+    cmd: &str,
+    usage: &str,
+) -> Option<i32> {
+    let flag_as_name = args
+        .iter()
+        .take(takes)
+        .skip(2)
+        .find(|w| named && w.starts_with('-'));
+    match flag_as_name {
+        Some(flag) => Some(unknown_argument(cmd, flag, usage)),
+        None => extra_word(args, takes, cmd, usage),
+    }
 }
 
 fn no_arguments(cmd: &str, rest: &[String]) {
@@ -352,7 +377,14 @@ fn main() {
             rest.extend(args[1..].iter().cloned());
             // `hotl resume <s> -p "…"` is the headless resume, not the console's.
             if is_headless(&rest) {
+                if !agent::headless_args_parse("hotl resume", &rest) {
+                    eprintln!("{}", usage_of("resume").unwrap_or_default());
+                    std::process::exit(2);
+                }
                 std::process::exit(block_on(agent::agent_main(rest)));
+            }
+            if let Err(e) = tui::parse_tui_flags(&rest) {
+                usage_error("resume", e.trim_end_matches(" (try --help)"));
             }
             std::process::exit(block_on(tui::tui_main(rest)));
         }
@@ -540,7 +572,9 @@ fn parse_bg_args(rest: &[String]) -> Result<BgArgs, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-n" | "--name" => {
-                let value = it.next().ok_or("--name needs a value")?;
+                let value = it
+                    .next_if(|v| !v.starts_with('-'))
+                    .ok_or("--name needs a value")?;
                 parsed.name = Some(
                     hotl_types::normalize_session_name(value)
                         .ok_or("--name needs a value of 1–64 characters")?,
@@ -936,6 +970,10 @@ mod tests {
         );
         assert_eq!(
             super::parse_bg_args(&v(&["-n"])),
+            Err("--name needs a value".to_string())
+        );
+        assert_eq!(
+            super::parse_bg_args(&v(&["-n", "--foo"])),
             Err("--name needs a value".to_string())
         );
     }

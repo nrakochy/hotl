@@ -6,6 +6,9 @@ use std::path::Path;
 
 pub fn workflows_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::config_dir();
+    if let Some(code) = extra_words(args) {
+        return code;
+    }
     match args.get(1).map(String::as_str) {
         None | Some("list") => {
             print!("{}", render_list(&config_dir));
@@ -13,7 +16,7 @@ pub fn workflows_main(args: &[String]) -> i32 {
         }
         Some("show") => match args.get(2) {
             Some(name) => {
-                let mermaid = args.iter().any(|a| a == "--mermaid");
+                let mermaid = args.get(3).is_some_and(|a| a == "--mermaid");
                 report(show(&config_dir, name, mermaid))
             }
             None => usage(),
@@ -23,6 +26,19 @@ pub fn workflows_main(args: &[String]) -> i32 {
             None => usage(),
         },
         _ => usage(),
+    }
+}
+
+fn extra_words(args: &[String]) -> Option<i32> {
+    let takes = match args.get(1).map(String::as_str) {
+        None | Some("list") => 2,
+        Some("show") if args.get(3).is_some_and(|a| a == "--mermaid") => 4,
+        Some("show" | "check") => 3,
+        _ => return None,
+    };
+    match args.get(2).filter(|w| takes > 2 && w.starts_with('-')) {
+        Some(flag) => Some(crate::unknown_argument("workflows", flag, USAGE)),
+        None => crate::extra_word(args, takes, "workflows", USAGE),
     }
 }
 

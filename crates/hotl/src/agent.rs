@@ -4843,6 +4843,14 @@ struct Args {
 }
 
 fn parse_args(args: Vec<String>) -> Result<Args, i32> {
+    parse_args_as("hotl", args)
+}
+
+pub(crate) fn headless_args_parse(who: &str, args: &[String]) -> bool {
+    parse_args_as(who, args.to_vec()).is_ok()
+}
+
+fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
     let mut prompt: Option<Prompt> = None;
     let mut json_events = false;
     let mut shell_trace: Option<PathBuf> = None;
@@ -4892,7 +4900,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
             "--sandbox" => match iter.next() {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => sandbox = Some(v),
                 _ => {
-                    eprintln!("hotl: --sandbox takes one value: container-sandbox");
+                    eprintln!("{who}: --sandbox takes one value: container-sandbox");
                     return Err(2);
                 }
             },
@@ -4900,7 +4908,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
                 Some(v) if !v.starts_with('-') => resume = Some(v),
                 _ => {
                     eprintln!(
-                        "hotl: {arg} needs a session: a list number only means something in the \
+                        "{who}: {arg} needs a session: a list number only means something in the \
                          console; use an id, a name, or @last"
                     );
                     return Err(2);
@@ -4908,7 +4916,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
             },
             "--json-schema" | "--shell-trace" => {
                 let Some(v) = iter.next() else {
-                    eprintln!("hotl: {arg} needs a value");
+                    eprintln!("{who}: {arg} needs a value");
                     return Err(2);
                 };
                 if arg == "--json-schema" {
@@ -4919,12 +4927,12 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
             }
             "--fork-from" | "--keep" | "--keep-turns" => {
                 let Some(v) = iter.next() else {
-                    eprintln!("hotl: {arg} needs a value");
+                    eprintln!("{who}: {arg} needs a value");
                     return Err(2);
                 };
                 let number = |raw: &str| -> Result<usize, i32> {
                     raw.parse().map_err(|_| {
-                        eprintln!("hotl: {arg} needs a non-negative whole number, got `{raw}`");
+                        eprintln!("{who}: {arg} needs a non-negative whole number, got `{raw}`");
                         2
                     })
                 };
@@ -4942,7 +4950,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
                 {
                     Some(n) => name = Some(n),
                     None => {
-                        eprintln!("hotl: -n/--name needs a value of 1–64 chars");
+                        eprintln!("{who}: -n/--name needs a value of 1–64 chars");
                         return Err(2);
                     }
                 }
@@ -4951,40 +4959,44 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
                 Some(g) => goal = Some(g),
                 None => {
                     eprintln!(
-                        "hotl: --goal needs a completion condition of 1–{} chars",
+                        "{who}: --goal needs a completion condition of 1–{} chars",
                         hotl_types::GOAL_MAX_CHARS
                     );
                     return Err(2);
                 }
             },
             other => {
-                eprintln!("hotl: unknown argument `{other}` (try --help)");
+                if who == "hotl" {
+                    eprintln!("{who}: unknown argument `{other}` (try --help)");
+                } else {
+                    eprintln!("{who}: unknown argument `{other}`");
+                }
                 return Err(2);
             }
         }
     }
     if schema.is_some() && prompt.is_none() {
-        eprintln!("hotl: --json-schema requires -p \"<prompt>\"");
+        eprintln!("{who}: --json-schema requires -p \"<prompt>\"");
         return Err(2);
     }
     // `structured_main` is its own session-construction path and does not seed
     // from a lineage. Say so rather than accepting the flag and ignoring it.
     if schema.is_some() && fork_from.is_some() {
-        eprintln!("hotl: --fork-from is not supported with --json-schema");
+        eprintln!("{who}: --fork-from is not supported with --json-schema");
         return Err(2);
     }
     // Same posture for the goal loop: a structured run is one validated
     // turn by construction.
     if schema.is_some() && goal.is_some() {
-        eprintln!("hotl: --goal is not supported with --json-schema");
+        eprintln!("{who}: --goal is not supported with --json-schema");
         return Err(2);
     }
     if schema.is_some() && ephemeral {
-        eprintln!("hotl: --ephemeral is not supported with --json-schema");
+        eprintln!("{who}: --ephemeral is not supported with --json-schema");
         return Err(2);
     }
     if schema.is_some() && resume.is_some() {
-        eprintln!("hotl: --resume is not supported with --json-schema");
+        eprintln!("{who}: --resume is not supported with --json-schema");
         return Err(2);
     }
     // The shared check owns resume-vs-fork, --keep-without-a-fork and the
@@ -4992,18 +5004,18 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
     if let Err(e) =
         crate::tui::check_lineage_flags(resume.is_some(), fork_from.is_some(), keep, keep_turns)
     {
-        eprintln!("hotl: {e}");
+        eprintln!("{who}: {e}");
         return Err(2);
     }
     if let Err(e) =
         crate::tui::check_worktree_flags(worktree.is_some(), resume.is_some(), no_worktree)
     {
-        eprintln!("hotl: {e}");
+        eprintln!("{who}: {e}");
         return Err(2);
     }
     // `structured_main` is its own construction path; no root is threaded.
     if schema.is_some() && worktree.is_some() {
-        eprintln!("hotl: -w/--worktree is not supported with --json-schema");
+        eprintln!("{who}: -w/--worktree is not supported with --json-schema");
         return Err(2);
     }
     let name = name.or_else(|| crate::tui::implied_name(worktree.as_ref()));

@@ -24,6 +24,9 @@ use hotl_mcp::trust::{Fingerprint, TrustState, TrustStore};
 pub fn mcp_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::config_dir();
     let data_dir = crate::agent::data_dir();
+    if let Some(code) = extra_words(args) {
+        return code;
+    }
     match args.get(1).map(String::as_str) {
         None | Some("list") => {
             print!("{}", render_list(&config_dir, &data_dir));
@@ -36,7 +39,13 @@ pub fn mcp_main(args: &[String]) -> i32 {
         Some("add") => match (args.get(2), args.get(3).map(String::as_str)) {
             // `add <name> --url <url> [--bearer-env VAR] [--header N=V]…`
             (Some(name), Some("--url")) => match args.get(4) {
-                Some(url) => report(add_url_args(name, url, &args[5..])),
+                Some(url) => match add_url_args(name, url, &args[5..]) {
+                    Err(e) if e.starts_with("unknown argument") || e.ends_with("needs a value") => {
+                        eprintln!("hotl mcp: {e}\n{USAGE}");
+                        2
+                    }
+                    result => report(result),
+                },
                 None => usage(),
             },
             (Some(name), Some(command)) => report(add(name, command, &args[4..])),
@@ -52,6 +61,17 @@ pub fn mcp_main(args: &[String]) -> i32 {
         },
         _ => usage(),
     }
+}
+
+fn extra_words(args: &[String]) -> Option<i32> {
+    let name = args.get(2);
+    let (takes, named) = match args.get(1).map(String::as_str) {
+        None | Some("list") => (2, false),
+        Some("show" | "test") => (3, true),
+        Some("untrust") => (3, name.is_some_and(|n| n != "--all")),
+        _ => return None,
+    };
+    crate::checked_words(args, takes, named, "mcp", USAGE)
 }
 
 fn report(result: Result<String, String>) -> i32 {
@@ -223,7 +243,10 @@ fn add_url_args(name: &str, url: &str, rest: &[String]) -> Result<String, String
                 headers.push((k.trim().to_string(), v.to_string()));
                 i += 2;
             }
-            (flag, _) => return Err(format!("unknown flag `{flag}` after --url")),
+            (flag @ ("--bearer-env" | "--header"), None) => {
+                return Err(format!("{flag} needs a value"))
+            }
+            (flag, _) => return Err(format!("unknown argument `{flag}`")),
         }
     }
     add_url(name, url, bearer_env.as_deref(), &headers)

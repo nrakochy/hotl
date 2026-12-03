@@ -23,16 +23,20 @@ pub async fn approve_main(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
-    let Some(id) = resolve(id) else {
-        eprintln!("hotl approve: no live session `{id}` (`hotl attach` lists them)");
-        return 1;
-    };
+    if id.starts_with('-') {
+        eprintln!("hotl approve: unknown argument `{id}`\n{USAGE}");
+        return 2;
+    }
     let answer = match parse(&args[1..]) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("hotl approve: {e}\n{USAGE}");
             return 2;
         }
+    };
+    let Some(id) = resolve(id) else {
+        eprintln!("hotl approve: no live session `{id}` (`hotl attach` lists them)");
+        return 1;
     };
     connect(&id, answer).await
 }
@@ -63,6 +67,9 @@ impl Answer {
 
 /// What the caller asked us to send, or `None` to just list.
 fn parse(args: &[String]) -> Result<Option<Answer>, String> {
+    if let Some(extra) = args.get(3) {
+        return Err(format!("unknown argument `{extra}`"));
+    }
     match args.first().map(String::as_str) {
         None => Ok(None),
         Some("--ask") => {
@@ -90,7 +97,7 @@ fn parse(args: &[String]) -> Result<Option<Answer>, String> {
                 option: option.clone(),
             }))
         }
-        Some(other) => Err(format!("`{other}` is not an option")),
+        Some(other) => Err(format!("unknown argument `{other}`")),
     }
 }
 
@@ -260,13 +267,22 @@ mod tests {
         assert!(parse(&s(&["--ask", "x", "allow"]))
             .unwrap_err()
             .contains("takes a number"));
+        assert_eq!(
+            parse(&s(&["--ask", "3", "allow", "extra"])).unwrap_err(),
+            "unknown argument `extra`"
+        );
+        assert_eq!(
+            parse(&s(&["--bogus"])).unwrap_err(),
+            "unknown argument `--bogus`"
+        );
         assert!(parse(&s(&["--ask"])).unwrap_err().contains("the id"));
         assert!(parse(&s(&["--question", "7"]))
             .unwrap_err()
             .contains("option label"));
-        assert!(parse(&s(&["--nope"]))
-            .unwrap_err()
-            .contains("not an option"));
+        assert_eq!(
+            parse(&s(&["--nope"])).unwrap_err(),
+            "unknown argument `--nope`"
+        );
     }
 
     fn decoded(msg: Value) -> ServerMsg {

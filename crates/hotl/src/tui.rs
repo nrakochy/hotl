@@ -1491,7 +1491,7 @@ pub(crate) struct RawTuiArgs {
 /// `-n/--name <name>`, `--fork-from <arg>` with `--keep`/`--keep-turns`,
 /// `-w/--worktree [name]`, `--no-worktree`.
 /// `hotl resume [arg]` arrives here rewritten to `--resume` by main.rs.
-fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
+pub(crate) fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
     let mut out = RawTuiArgs::default();
     let mut it = args.iter().peekable();
     let value = |it: &mut std::iter::Peekable<std::slice::Iter<String>>, flag: &str| {
@@ -1540,6 +1540,7 @@ fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument `{flag}` (try --help)"))
             }
+            extra if out.spec.is_some() => return Err(format!("unknown argument `{extra}`")),
             prefix => {
                 out.spec = Some(prefix.to_string());
                 out.spec_is_positional = true;
