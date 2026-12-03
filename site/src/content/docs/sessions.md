@@ -141,9 +141,10 @@ Rules worth knowing:
   lock for `gc` to read. A lock belongs to one session: hotl refuses a
   worktree another running session holds (`worktree <path> is in use by
   session <id> (pid <n>)`), takes over a lock whose process is gone, and
-  never touches a lock it did not write (`worktree <path> is locked by
+  never takes a lock it did not write (`worktree <path> is locked by
   something other than hotl (<reason>); unlock it with git worktree
-  unlock`). `/reload`, or an editor loading or forking the session it has
+  unlock`); `hotl gc` asks before removing such a worktree and names the
+  lock. `/reload`, or an editor loading or forking the session it has
   open, passes the lock from that session to the new one. Exiting unlocks
   only a lock that still names this session.
 - **Resume reopens it.** `hotl -r` on a worktree session relocks and roots

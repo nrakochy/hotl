@@ -332,6 +332,7 @@ pub struct Listed {
     pub branch: Option<String>,
     /// `Some` only for a lock hotl wrote; a foreign reason reads as `None`.
     pub lock: Option<Lock>,
+    pub foreign_lock: Option<String>,
 }
 
 /// The ownership record a session leaves in `git worktree lock --reason`.
@@ -717,10 +718,12 @@ fn parse_worktree_list(text: &str, under: &Path) -> Vec<Listed> {
     for (path, branch, locked) in worktree_blocks(text) {
         let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if canon.starts_with(under) || path.starts_with(under) {
+            let lock = locked.as_deref().and_then(parse_lock_reason);
             out.push(Listed {
                 path: canon,
                 branch,
-                lock: locked.as_deref().and_then(parse_lock_reason),
+                foreign_lock: locked.filter(|_| lock.is_none()),
+                lock,
             });
         }
     }
@@ -1398,7 +1401,8 @@ mod session_tests {
             Listed {
                 path: "/r/.git/hotl-worktrees/b".into(),
                 branch: None,
-                lock: None
+                lock: None,
+                foreign_lock: Some(String::new()),
             }
         );
         assert_eq!(rows[2].lock, None);
@@ -1683,7 +1687,11 @@ pub fn bin_worktree(
     }
     let mut reasons = Vec::new();
     match &listed.lock {
-        None => reasons.push("no owner recorded".to_string()),
+        None => reasons.push(match listed.foreign_lock.as_deref() {
+            None => "no owner recorded".to_string(),
+            Some("") => "locked by something other than hotl".to_string(),
+            Some(reason) => format!("locked by something other than hotl ({reason})"),
+        }),
         Some(lock) => match lock.kind {
             LockKind::Session => {
                 if sessions_dir
@@ -2235,6 +2243,28 @@ mod owner_tests {
             false
         });
         assert_eq!(seen, vec!["no owner recorded"]);
+    }
+
+    #[test]
+    fn the_sweep_names_a_lock_hotl_did_not_write() {
+        let Some(tmp) = repo() else { return };
+        let root = tmp.path();
+        let sessions = tempfile::tempdir().unwrap();
+        let wt = SessionWorktree::open(root, "foreign").unwrap();
+        lock_by_hand(&wt, "on a usb stick");
+        let mut seen = Vec::new();
+        sweep_worktrees(root, sessions.path(), false, &|_| false, &mut |_, r| {
+            seen.push(r.to_string());
+            false
+        });
+        assert_eq!(
+            seen,
+            vec!["locked by something other than hotl (on a usb stick)"]
+        );
+        assert_eq!(
+            raw_reason(root, wt.path()),
+            Some("on a usb stick".to_string())
+        );
     }
 
     #[test]

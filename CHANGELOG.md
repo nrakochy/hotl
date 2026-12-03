@@ -338,7 +338,8 @@ semver promise of their own.
   process is gone, `hotl gc` asks with `left by a sub-agent of session <id>,
   which is no longer running`, and a worktree kept after a merge conflict
   asks with `kept after a merge conflict in session <id>`. A worktree with no
-  lock now says `no owner recorded`. When isolation cannot be used, the
+  lock now says `no owner recorded`, and one locked by something else says
+  `locked by something other than hotl (<reason>)`. When isolation cannot be used, the
   sub-agent result says why.
 - A workflow that a `human_input` step sends back to an earlier phase no
   longer shows that phase's agents as running forever. Each visit's agents
