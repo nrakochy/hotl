@@ -583,9 +583,9 @@ async fn on_line(msg: Value, connection: &mut Connection) -> ClientAction {
                 .map(serde_json::from_value::<crate::acp_types::ResumeSessionRequest>);
             match request {
                 Some(Ok(r)) if r.session_id == session_id => {
-                    crate::acp::reply_ok(&writer, id, connection.resume_result()).await;
+                    crate::acp::reply_ok(&writer, id, &connection.resume_result()).await;
                     for request in connection.parked_requests() {
-                        crate::acp::send(&writer, &request).await;
+                        crate::acp::send_line(&writer, request).await;
                     }
                 }
                 Some(Ok(r)) => {
@@ -612,7 +612,7 @@ async fn on_line(msg: Value, connection: &mut Connection) -> ClientAction {
             }
         }
         Some("session/close") => {
-            crate::acp::reply_ok(&writer, id, json!({})).await;
+            crate::acp::reply_ok(&writer, id, &json!({})).await;
             return ClientAction::Detach;
         }
         Some("_hotl/session/stop") => {

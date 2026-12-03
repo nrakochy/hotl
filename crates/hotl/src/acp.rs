@@ -145,16 +145,17 @@ pub(crate) enum Request {
 }
 
 impl Request {
-    fn build(&self, id: u64, caps: &ClientCaps) -> Option<Value> {
-        let (method, params) = match self {
+    fn build(&self, id: u64, caps: &ClientCaps) -> Option<Vec<u8>> {
+        let line = match self {
             Request::Ask {
                 session_id,
                 ext,
                 plain,
                 options,
-            } => (
+            } => hotl_rpc::encode(&hotl_rpc::Request::new(
+                id,
                 "session/request_permission",
-                to_json(&RequestPermissionRequest {
+                RequestPermissionRequest {
                     session_id: session_id.clone(),
                     tool_call: if caps.ext {
                         (**ext).clone()
@@ -163,47 +164,46 @@ impl Request {
                     },
                     options: options.clone(),
                     meta: None,
-                }),
-            ),
-            Request::Egress { session_id, host } => (
+                },
+            )),
+            Request::Egress { session_id, host } => hotl_rpc::encode(&hotl_rpc::Request::new(
+                id,
                 "session/request_permission",
-                to_json(&RequestPermissionRequest {
+                RequestPermissionRequest {
                     session_id: session_id.clone(),
                     tool_call: crate::acp_map::egress_tool_call(id, host, caps),
                     options: crate::acp_map::egress_options(),
                     meta: None,
-                }),
-            ),
+                },
+            )),
             Request::Question {
                 session_id,
                 question,
-            } if caps.elicitation_form => (
+            } if caps.elicitation_form => hotl_rpc::encode(&hotl_rpc::Request::new(
+                id,
                 "elicitation/create",
-                to_json(&crate::acp_map::question_form(
-                    session_id, question, caps.ext,
-                )),
-            ),
+                crate::acp_map::question_form(session_id, question, caps.ext),
+            )),
             Request::Question {
                 session_id,
                 question,
-            } if caps.ext => (
+            } if caps.ext => hotl_rpc::encode(&hotl_rpc::Request::new(
+                id,
                 "_hotl/session/request_question",
-                to_json(&RequestQuestionParams {
+                RequestQuestionParams {
                     session_id: session_id.clone(),
                     header: question.header.clone(),
                     prompt: question.prompt.clone(),
                     options: question.options.clone(),
                     multi: question.multi,
-                }),
-            ),
+                },
+            )),
             Request::Question { .. } => return None,
         };
-        Some(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        line.ok()
     }
-}
 
-impl Request {
-    fn announce(&self, id: u64, caps: &ClientCaps) -> Option<Value> {
+    fn announce(&self, id: u64, caps: &ClientCaps) -> Option<Vec<u8>> {
         let (session_id, call) = match self {
             Request::Ask {
                 session_id,
@@ -227,7 +227,7 @@ impl Request {
             session_id: session_id.clone(),
             update: crate::acp_map::announce(&call),
         };
-        Some(json!({"jsonrpc": "2.0", "method": "session/update", "params": to_json(&params)}))
+        hotl_rpc::encode(&hotl_rpc::Notification::new("session/update", &params)).ok()
     }
 }
 
@@ -455,10 +455,10 @@ async fn reply_cancelled(writer: &Writer, id: Value) {
     reply_ok(
         writer,
         id,
-        to_json(&PromptResponse {
+        &PromptResponse {
             stop_reason: crate::acp_types::StopReason::Cancelled,
             meta: None,
-        }),
+        },
     )
     .await;
 }
@@ -983,14 +983,14 @@ impl Connection {
         })
     }
 
-    pub(crate) fn parked_requests(&self) -> Vec<Value> {
+    pub(crate) fn parked_requests(&self) -> Vec<Vec<u8>> {
         let caps = match self.session.as_ref() {
             Some(state) => *lock_caps(&state.caps),
             None => self.client_caps,
         };
         let client = self.writer.client();
         let fresh = |sent: &Sent| sent.client.get() != client;
-        let mut parked: Vec<(u64, Value)> = Vec::new();
+        let mut parked: Vec<(u64, Vec<u8>)> = Vec::new();
         {
             let mut asks = self
                 .pending
@@ -1227,12 +1227,7 @@ async fn handle_request(
                 .and_then(|p| serde_json::from_value(p.clone()).ok())
                 .unwrap_or_default();
             *client_caps = client_caps_of(&request);
-            reply_ok(
-                writer,
-                id,
-                to_json(&initialize_response(info, *client_caps)),
-            )
-            .await;
+            reply_ok(writer, id, &initialize_response(info, *client_caps)).await;
         }
         "authenticate" => {
             let request: AuthenticateRequest = msg
@@ -1251,7 +1246,7 @@ async fn handle_request(
                         }
                     }
                     if key_available(info) {
-                        reply_ok(writer, id, json!({})).await;
+                        reply_ok(writer, id, &json!({})).await;
                     } else {
                         reply_err(writer, id, codes::AUTH_REQUIRED, NO_KEY_MESSAGE).await;
                     }
@@ -1414,7 +1409,7 @@ async fn handle_request(
                     meta,
                 }),
             };
-            reply_ok(writer, id, result).await;
+            reply_ok(writer, id, &result).await;
             if let Some(state) = session.as_mut() {
                 state.release_drain();
             }
@@ -1517,7 +1512,7 @@ async fn handle_request(
             .await
             .unwrap_or_else(|e| Err(format!("session/list failed: {e}")));
             match listed {
-                Ok(list) => reply_ok(writer, id, to_json(&list)).await,
+                Ok(list) => reply_ok(writer, id, &list).await,
                 Err(e) => reply_err(writer, id, codes::INVALID_PARAMS, &e).await,
             }
         }
@@ -1538,11 +1533,11 @@ async fn handle_request(
             if session.as_ref().is_some_and(|s| s.id == request.session_id) {
                 retire_session(writer, session, pending, pending_questions, pending_egress).await;
             }
-            reply_ok(writer, id, json!({})).await;
+            reply_ok(writer, id, &json!({})).await;
         }
         "_hotl/session/stop" => {
             retire_session(writer, session, pending, pending_questions, pending_egress).await;
-            reply_ok(writer, id, to_json(&Ack { ok: true })).await;
+            reply_ok(writer, id, &Ack { ok: true }).await;
         }
         "session/prompt" => {
             let Some(state) = session.as_ref() else {
@@ -1661,7 +1656,7 @@ async fn handle_request(
                 .await;
             };
             state.handle.rename(name.clone()).await;
-            reply_ok(writer, id, to_json(&Ack { ok: true })).await;
+            reply_ok(writer, id, &Ack { ok: true }).await;
             send_update(
                 writer,
                 &state.id,
@@ -1708,7 +1703,7 @@ async fn handle_request(
                 }
             };
             state.handle.set_color(color).await;
-            reply_ok(writer, id, to_json(&Ack { ok: true })).await;
+            reply_ok(writer, id, &Ack { ok: true }).await;
         }
         "session/set_mode" => {
             let Some(state) = session.as_mut() else {
@@ -1745,7 +1740,7 @@ async fn handle_request(
             state.handle.set_mode(mode).await;
             state.mode = effective.as_str().into();
             let session_id = state.id.clone();
-            reply_ok(writer, id, json!({})).await;
+            reply_ok(writer, id, &json!({})).await;
             send_update(
                 writer,
                 &session_id,
@@ -1889,10 +1884,10 @@ async fn handle_request(
             reply_ok(
                 writer,
                 id,
-                to_json(&SetSessionConfigOptionResponse {
+                &SetSessionConfigOptionResponse {
                     config_options: config_options.clone(),
                     meta,
-                }),
+                },
             )
             .await;
             if !model_change {
@@ -1950,7 +1945,7 @@ async fn handle_request(
                 }
             };
             state.handle.set_goal(goal.clone()).await;
-            reply_ok(writer, id, to_json(&GoalAck { ok: true, goal })).await;
+            reply_ok(writer, id, &GoalAck { ok: true, goal }).await;
         }
         // `/remember` (0069). With `params.note`: the engine asks the owner
         // through the ordinary `session/request_permission` while this request
@@ -1987,7 +1982,7 @@ async fn handle_request(
                 reply_ok(
                     writer,
                     id,
-                    to_json(&AcpOnlyUpdate::MemoryReport {
+                    &AcpOnlyUpdate::MemoryReport {
                         mode: report.mode.as_str().into(),
                         path: report.path.display().to_string(),
                         bytes: report.bytes,
@@ -2000,7 +1995,7 @@ async fn handle_request(
                                 note: e.note.clone(),
                             })
                             .collect(),
-                    }),
+                    },
                 )
                 .await;
                 return;
@@ -2023,7 +2018,7 @@ async fn handle_request(
             let writer = writer.linked();
             tokio::spawn(async move {
                 match pending.await {
-                    Ok(()) => reply_ok(&writer, id, to_json(&Ack { ok: true })).await,
+                    Ok(()) => reply_ok(&writer, id, &Ack { ok: true }).await,
                     Err(why) => {
                         reply_err(
                             &writer,
@@ -2069,7 +2064,7 @@ async fn handle_request(
                     }
                 };
             state.handle.steer_with(text.to_string(), images).await;
-            reply_ok(writer, id, to_json(&Queued { queued: true })).await;
+            reply_ok(writer, id, &Queued { queued: true }).await;
         }
         "_hotl/session/shell_note" => {
             let Some(state) = session.as_ref() else {
@@ -2104,7 +2099,7 @@ async fn handle_request(
                 .handle
                 .shell_note(command, output, exit_code, end)
                 .await;
-            reply_ok(writer, id, to_json(&Ack { ok: true })).await;
+            reply_ok(writer, id, &Ack { ok: true }).await;
         }
         // `/compact [focus]` (0066): ack with whether it ran now or waits for
         // the turn boundary; the fold's own frames ride `session/update`.
@@ -2144,10 +2139,10 @@ async fn handle_request(
             };
             match state.handle.fold(focus).await {
                 Some(hotl_engine::FoldAdmission::Started) => {
-                    reply_ok(writer, id, to_json(&Queued { queued: false })).await
+                    reply_ok(writer, id, &Queued { queued: false }).await
                 }
                 Some(hotl_engine::FoldAdmission::Queued) => {
-                    reply_ok(writer, id, to_json(&Queued { queued: true })).await
+                    reply_ok(writer, id, &Queued { queued: true }).await
                 }
                 None => {
                     reply_err(
@@ -2203,7 +2198,7 @@ async fn handle_request(
                 tokio::spawn(answer_dropped(writer, state.book.clone(), dropped));
             }
             if msg.get("id").is_some() {
-                reply_ok(writer, id, Value::Null).await;
+                reply_ok(writer, id, &Value::Null).await;
             }
         }
         // Re-read `config.toml` and rebuild the engine behind this connection,
@@ -2233,7 +2228,7 @@ async fn handle_request(
                     error.data = Some(to_json(&AcpOnlyUpdate::ConfigReloadFailed {
                         reason: e.to_string(),
                     }));
-                    send(writer, &json!({"jsonrpc": "2.0", "id": id, "error": error})).await;
+                    reply_error(writer, id, error).await;
                     return;
                 }
             };
@@ -2255,11 +2250,11 @@ async fn handle_request(
                 return reply_ok(
                     writer,
                     id,
-                    to_json(&ReloadAck {
+                    &ReloadAck {
                         ok: true,
                         model: info.model.clone(),
                         warnings,
-                    }),
+                    },
                 )
                 .await;
             };
@@ -2305,7 +2300,7 @@ async fn handle_request(
                     reply_ok(
                         writer,
                         id,
-                        to_json(&ReloadSessionAck {
+                        &ReloadSessionAck {
                             kind: "config_reloaded",
                             ok: true,
                             session_id: sid,
@@ -2316,7 +2311,7 @@ async fn handle_request(
                             skills: skill_roster(info),
                             workflows: workflow_roster(info),
                             warnings,
-                        }),
+                        },
                     )
                     .await;
                 }
@@ -2361,7 +2356,7 @@ async fn handle_request(
                 .await;
             };
             state.handle.aside(question.to_string()).await;
-            reply_ok(writer, id, to_json(&Ack { ok: true })).await;
+            reply_ok(writer, id, &Ack { ok: true }).await;
         }
         "_hotl/session/context" => {
             let Some(state) = session.as_ref() else {
@@ -2378,10 +2373,10 @@ async fn handle_request(
                     reply_ok(
                         writer,
                         id,
-                        to_json(&AcpOnlyUpdate::ContextReport {
+                        &AcpOnlyUpdate::ContextReport {
                             window: b.window,
                             rows: b.rows,
-                        }),
+                        },
                     )
                     .await;
                 }
@@ -2409,7 +2404,7 @@ async fn handle_request(
             }
             let mut payload = (info.workflows_report)();
             payload["type"] = json!("workflows_report");
-            reply_ok(writer, id, payload).await;
+            reply_ok(writer, id, &payload).await;
         }
         // `/jobs` (0064): the reply is the `jobs_report`.
         "_hotl/session/jobs" => {
@@ -2448,12 +2443,7 @@ async fn handle_request(
                     }
                 })
                 .collect();
-            reply_ok(
-                writer,
-                id,
-                to_json(&AcpOnlyUpdate::JobsReport { jobs: rows }),
-            )
-            .await;
+            reply_ok(writer, id, &AcpOnlyUpdate::JobsReport { jobs: rows }).await;
         }
         // `/agents` (0072): the reply is the `children_report`.
         "_hotl/session/children" => {
@@ -2497,7 +2487,7 @@ async fn handle_request(
             reply_ok(
                 writer,
                 id,
-                to_json(&AcpOnlyUpdate::ChildrenReport { children: rows }),
+                &AcpOnlyUpdate::ChildrenReport { children: rows },
             )
             .await;
         }
@@ -2528,7 +2518,7 @@ async fn handle_request(
                 .await;
             };
             let stopped = state.handle.stop_child(child).await;
-            reply_ok(writer, id, to_json(&StoppedAck { ok: true, stopped })).await;
+            reply_ok(writer, id, &StoppedAck { ok: true, stopped }).await;
         }
         // `/jobs stop <id>` (0064): kills the tree; the `job_done` frame that
         // follows is the outcome.
@@ -2557,7 +2547,7 @@ async fn handle_request(
                 .await;
             };
             let stopped = state.handle.stop_job(job).await;
-            reply_ok(writer, id, to_json(&StoppedAck { ok: true, stopped })).await;
+            reply_ok(writer, id, &StoppedAck { ok: true, stopped }).await;
         }
         other => {
             reply_err(
@@ -3361,7 +3351,7 @@ async fn drain_events(
                         },
                     );
                 if let Some(request) = request {
-                    send(&out, &request).await;
+                    send_line(&out, request).await;
                 }
             }
             EngineEvent::Question {
@@ -3386,7 +3376,7 @@ async fn drain_events(
                                     sent: Sent::to(what, ShownTo::new(out.client())),
                                 },
                             );
-                        send(&out, &request).await;
+                        send_line(&out, request).await;
                     }
                     None => {
                         let _ = reply.send(hotl_types::QuestionAnswer::NoHuman);
@@ -3428,7 +3418,7 @@ async fn drain_events(
                         },
                     );
                 if let Some(request) = request {
-                    send(&out, &request).await;
+                    send_line(&out, request).await;
                 }
             }
             EngineEvent::TurnDone {
@@ -3594,9 +3584,7 @@ async fn reply_turn_end(
         crate::acp_map::stop_reason(outcome)
     };
     match stop {
-        Ok(stop_reason) => {
-            reply_ok(writer, id, to_json(&PromptResponse { stop_reason, meta })).await
-        }
+        Ok(stop_reason) => reply_ok(writer, id, &PromptResponse { stop_reason, meta }).await,
         Err(mut data) => {
             if let (Some(meta), Some(obj)) = (meta, data.as_object_mut()) {
                 obj.insert("_meta".into(), Value::Object(meta));
@@ -3605,13 +3593,14 @@ async fn reply_turn_end(
                 Outcome::Error { message } => message.clone(),
                 _ => "the turn failed".into(),
             };
-            send(
+            reply_error(
                 writer,
-                &json!({"jsonrpc": "2.0", "id": id, "error": ErrorObject {
+                id,
+                ErrorObject {
                     code: codes::INTERNAL,
                     message,
                     data: Some(data),
-                }}),
+                },
             )
             .await;
         }
@@ -3624,28 +3613,33 @@ async fn reply_output_invalid(writer: &Writer, id: Value, reason: &str, ext: boo
         meta.insert(META_TURN.into(), to_json(&turn));
         to_json(&TurnErrorData { meta })
     });
-    send(
+    reply_error(
         writer,
-        &json!({"jsonrpc": "2.0", "id": id, "error": ErrorObject {
+        id,
+        ErrorObject {
             code: codes::OUTPUT_INVALID,
             message: format!(
                 "output did not validate after {} retries: {reason}",
                 hotl_workflow::structured::MAX_RETRIES
             ),
             data,
-        }}),
+        },
     )
     .await;
 }
 
+#[derive(Serialize)]
+struct ExtParams<'a> {
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+    update: Value,
+}
+
 async fn notify_ext(writer: &Writer, session_id: &str, update: Value) {
+    let method = crate::acp_ext::ext("session/update");
     send(
         writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": crate::acp_ext::ext("session/update"),
-            "params": {"sessionId": session_id, "update": update},
-        }),
+        &hotl_rpc::Notification::new(&method, ExtParams { session_id, update }),
     )
     .await;
 }
@@ -3657,35 +3651,36 @@ pub(crate) async fn send_update(writer: &Writer, session_id: &str, update: Sessi
     };
     send(
         writer,
-        &json!({"jsonrpc": "2.0", "method": "session/update", "params": to_json(&params)}),
+        &hotl_rpc::Notification::new("session/update", &params),
     )
     .await;
 }
 
-pub(crate) async fn reply_ok(writer: &Writer, id: Value, result: Value) {
-    send(
-        writer,
-        &json!({"jsonrpc": "2.0", "id": id, "result": result}),
-    )
-    .await;
+pub(crate) async fn reply_ok(writer: &Writer, id: Value, result: &impl Serialize) {
+    send(writer, &hotl_rpc::Response::new(&id, result)).await;
 }
 
 pub(crate) async fn reply_err(writer: &Writer, id: Value, code: i64, message: &str) {
-    send(
-        writer,
-        &json!({"jsonrpc": "2.0", "id": id, "error": ErrorObject::new(code, message)}),
-    )
-    .await;
+    reply_error(writer, id, ErrorObject::new(code, message)).await;
 }
 
-pub(crate) async fn send(writer: &Writer, msg: &Value) {
-    let mut line = msg.to_string();
-    line.push('\n');
+async fn reply_error(writer: &Writer, id: Value, error: ErrorObject) {
+    send(writer, &hotl_rpc::ErrorResponse::new(&id, error)).await;
+}
+
+pub(crate) async fn send(writer: &Writer, msg: &impl Serialize) {
+    let Ok(line) = hotl_rpc::encode(msg) else {
+        return;
+    };
+    send_line(writer, line).await;
+}
+
+pub(crate) async fn send_line(writer: &Writer, line: Vec<u8>) {
     let mut w = writer.sink.lock().await;
     if writer.stale() {
         return;
     }
-    let _ = w.write_all(line.as_bytes()).await;
+    let _ = w.write_all(&line).await;
     let _ = w.flush().await;
 }
 
@@ -3850,6 +3845,158 @@ mod drain_tests {
         let b = lock_prompts(&book);
         assert!(!b.ids.contains_key(&3));
         assert!(b.ids.contains_key(&4));
+    }
+
+    #[tokio::test]
+    async fn every_outgoing_line_parses_to_the_same_value_as_before() {
+        let (write, mut read) = tokio::io::duplex(1 << 20);
+        let writer = Writer::new(write);
+        let mut before = Vec::new();
+
+        let usage = SessionUpdate::UsageUpdate(UsageUpdate {
+            used: 5,
+            size: 10,
+            cost: Some(Cost {
+                amount: 0.5,
+                currency: "USD".into(),
+            }),
+        });
+        before.push(json!({"jsonrpc": "2.0", "method": "session/update", "params": to_json(&SessionNotification {
+            session_id: "acp-test".into(),
+            update: usage.clone(),
+        })}));
+        send_update(&writer, "acp-test", usage).await;
+
+        before.push(json!({
+            "jsonrpc": "2.0",
+            "method": crate::acp_ext::ext("session/update"),
+            "params": {"sessionId": "acp-test", "update": {"kind": "job_done", "n": 1}},
+        }));
+        notify_ext(&writer, "acp-test", json!({"kind": "job_done", "n": 1})).await;
+
+        let done = PromptResponse {
+            stop_reason: crate::acp_types::StopReason::EndTurn,
+            meta: None,
+        };
+        before.push(json!({"jsonrpc": "2.0", "id": 7, "result": to_json(&done)}));
+        reply_ok(&writer, json!(7), &done).await;
+
+        before.push(json!({"jsonrpc": "2.0", "id": "a", "result": {}}));
+        reply_ok(&writer, json!("a"), &json!({})).await;
+
+        before.push(json!({"jsonrpc": "2.0", "id": 8, "result": null}));
+        reply_ok(&writer, json!(8), &Value::Null).await;
+
+        before.push(json!({"jsonrpc": "2.0", "id": 9, "error": ErrorObject::new(codes::INVALID_PARAMS, "bad")}));
+        reply_err(&writer, json!(9), codes::INVALID_PARAMS, "bad").await;
+
+        before.push(json!({"jsonrpc": "2.0", "id": null, "error": ErrorObject::new(codes::INTERNAL, "gone")}));
+        reply_err(&writer, Value::Null, codes::INTERNAL, "gone").await;
+
+        reply_cancelled(&writer, json!(10)).await;
+        before.push(json!({"jsonrpc": "2.0", "id": 10, "result": {"stopReason": "cancelled"}}));
+
+        let egress = Request::Egress {
+            session_id: "acp-test".into(),
+            host: "example.com".into(),
+        };
+        let requests = [
+            (ask_request("ls"), ClientCaps::default()),
+            (
+                ask_request("ls"),
+                ClientCaps {
+                    ext: true,
+                    ..ClientCaps::default()
+                },
+            ),
+            (egress, ClientCaps::default()),
+            (
+                question_request(&["a", "b"]),
+                ClientCaps {
+                    ext: true,
+                    ..ClientCaps::default()
+                },
+            ),
+            (
+                question_request(&["a", "b"]),
+                ClientCaps {
+                    elicitation_form: true,
+                    ..ClientCaps::default()
+                },
+            ),
+        ];
+        for (n, (what, caps)) in requests.iter().enumerate() {
+            let id = 100 + n as u64;
+            let (method, params) = match what {
+                Request::Ask {
+                    session_id,
+                    ext,
+                    plain,
+                    options,
+                } => (
+                    "session/request_permission",
+                    to_json(&RequestPermissionRequest {
+                        session_id: session_id.clone(),
+                        tool_call: if caps.ext {
+                            (**ext).clone()
+                        } else {
+                            (**plain).clone()
+                        },
+                        options: options.clone(),
+                        meta: None,
+                    }),
+                ),
+                Request::Egress { session_id, host } => (
+                    "session/request_permission",
+                    to_json(&RequestPermissionRequest {
+                        session_id: session_id.clone(),
+                        tool_call: crate::acp_map::egress_tool_call(id, host, caps),
+                        options: crate::acp_map::egress_options(),
+                        meta: None,
+                    }),
+                ),
+                Request::Question {
+                    session_id,
+                    question,
+                } if caps.elicitation_form => (
+                    "elicitation/create",
+                    to_json(&crate::acp_map::question_form(
+                        session_id, question, caps.ext,
+                    )),
+                ),
+                Request::Question {
+                    session_id,
+                    question,
+                } => (
+                    "_hotl/session/request_question",
+                    to_json(&RequestQuestionParams {
+                        session_id: session_id.clone(),
+                        header: question.header.clone(),
+                        prompt: question.prompt.clone(),
+                        options: question.options.clone(),
+                        multi: question.multi,
+                    }),
+                ),
+            };
+            if let Some(announce) = what.announce(id, caps) {
+                let sent = serde_json::from_slice::<Value>(&announce).unwrap();
+                let session_id = params["sessionId"].clone();
+                let call = sent["params"]["update"].clone();
+                before.push(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": call}}));
+                send_line(&writer, announce).await;
+            }
+            before.push(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+            send_line(&writer, what.build(id, caps).expect("a request")).await;
+        }
+
+        drop(writer);
+        let mut buf = String::new();
+        read.read_to_string(&mut buf).await.unwrap();
+        let after: Vec<Value> = buf
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("every line is JSON"))
+            .collect();
+        assert_eq!(after, before);
     }
 
     fn turn_done() -> EngineEvent {
@@ -4064,6 +4211,14 @@ mod parked_tests {
         connection
     }
 
+    fn parked_values(connection: &Connection) -> Vec<Value> {
+        connection
+            .parked_requests()
+            .iter()
+            .map(|line| serde_json::from_slice(line).expect("a parked request is JSON"))
+            .collect()
+    }
+
     fn sent_at(what: Request, at: std::time::Instant) -> Sent {
         Sent {
             what,
@@ -4108,7 +4263,7 @@ mod parked_tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(connection.pending.lock().unwrap().len(), 1);
-        let parked = connection.parked_requests();
+        let parked = parked_values(&connection);
         assert_eq!(parked.len(), 2);
         assert_eq!(parked[0]["params"]["update"]["sessionUpdate"], "tool_call");
         assert_eq!(parked[1]["id"], 2);
@@ -4162,7 +4317,7 @@ mod parked_tests {
             1
         );
         assert!(matches!(ask_rx.await, Ok(AskReply::Deny { .. })));
-        let parked = connection.parked_requests();
+        let parked = parked_values(&connection);
         assert_eq!(parked.len(), 1);
         assert_eq!(parked[0]["method"], "elicitation/create");
         assert_eq!(
