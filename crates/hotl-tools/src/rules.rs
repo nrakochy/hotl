@@ -864,11 +864,20 @@ fn match_allow(
         };
         // The allow-side escape hatch, applied uniformly across every kind: an
         // argument the user excluded narrows the grant back to the ask.
-        if rule
-            .args_must_not_contain
-            .iter()
-            .any(|needle| values.iter().any(|v| v.contains(needle.as_str())))
-        {
+        let shell_words: Vec<String> = match kind {
+            SubjectKind::Command if !rule.args_must_not_contain.is_empty() => values
+                .iter()
+                .flat_map(|v| crate::shlex::read(v))
+                .map(|t| t.text)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if rule.args_must_not_contain.iter().any(|needle| {
+            values
+                .iter()
+                .chain(shell_words.iter())
+                .any(|v| v.contains(needle.as_str()))
+        }) {
             continue; // narrowed out: fall through to the ask
         }
         match kind {
@@ -3171,6 +3180,54 @@ args_must_not_contain = ["--config", "--manifest-path"]
                 facts(true, false, false)
             ),
             Verdict::Deny { .. }
+        ));
+    }
+
+    fn cargo_grant_without_config() -> Rules {
+        Rules::from_toml(
+            "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\nargs_must_not_contain = [\"--config\"]\n",
+        )
+        .unwrap()
+    }
+
+    fn ask_mode_bash_verdict(r: &Rules, cmd: &str) -> Verdict {
+        r.evaluate(
+            PermissionMode::Ask,
+            false,
+            "bash",
+            &json!({"command": cmd}),
+            facts(true, false, false),
+        )
+    }
+
+    #[test]
+    fn a_quoted_spelling_of_an_excluded_argument_still_asks() {
+        let r = cargo_grant_without_config();
+        assert_eq!(
+            ask_mode_bash_verdict(&r, "cargo test --con\"fig\" x"),
+            Verdict::Ask
+        );
+        assert_eq!(
+            ask_mode_bash_verdict(&r, "cargo test '--config' x"),
+            Verdict::Ask
+        );
+    }
+
+    #[test]
+    fn a_backslashed_spelling_of_an_excluded_argument_still_asks() {
+        let r = cargo_grant_without_config();
+        assert_eq!(
+            ask_mode_bash_verdict(&r, "cargo test --conf\\ig x"),
+            Verdict::Ask
+        );
+    }
+
+    #[test]
+    fn an_excluded_argument_absent_from_the_command_still_auto_approves() {
+        let r = cargo_grant_without_config();
+        assert!(matches!(
+            ask_mode_bash_verdict(&r, "cargo test --release \"some name\""),
+            Verdict::Auto { .. }
         ));
     }
 

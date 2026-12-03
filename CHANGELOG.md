@@ -1037,6 +1037,12 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- A bash `[[allow]]` rule's `args_must_not_contain` now reads the command as
+  the shell will. `cargo test --con"fig" x` and `cargo test --conf\ig x` are
+  `--config` to the shell, so they now ask like `--config` does. Before this,
+  quotes or a backslash inside an excluded argument got it past the check and
+  the command ran without asking.
+
 - Linux: under `egress = "off"` or `"allowlist"`, shell commands can no
   longer send UDP. A system call filter now lets a command open only plain
   TCP connections and unix sockets, so DNS lookups it makes itself, DNS
