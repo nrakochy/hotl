@@ -1271,7 +1271,8 @@ brake hotl pulled: a doom loop, the tool-failure budget or a denial spiral.
 no goal), `1` when it was `impossible` or `errored`, `5` when it was `stalled`.
 `1` also means a `doctor` row read FAIL. `2` is also a reserved subcommand
 (`fleet`) or the console with no terminal. `3` counts only files the `--plan`
-run changed, not files that were already changed before it started. `141`
+run changed, not files that were already changed before it started; inside a
+git repository it also means hotl could not check, and the reason is on stderr. `141`
 means stdout closed before the run ended (`… | head -1`), and the turn was
 stopped. `143` is `SIGTERM` or `SIGHUP`.
 

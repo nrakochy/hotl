@@ -2179,18 +2179,33 @@ impl PlanCheck {
 }
 
 #[allow(clippy::disallowed_methods)]
-fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
+fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = hotl_platform::git::local_command(workspace)
-        .ok()?
+        .map_err(|e| e.to_string())?
         .arg("--no-optional-locks")
         .args(args)
         .env_remove("GIT_INDEX_FILE")
         .output()
-        .ok()?;
-    out.status.success().then_some(out.stdout)
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr);
+        Err(why
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or("git failed")
+            .to_string())
+    }
 }
 
 fn plan_tree(workspace: &std::path::Path) -> Option<PlanTree> {
+    plan_tree_or_why(workspace).ok()
+}
+
+fn plan_tree_or_why(workspace: &std::path::Path) -> Result<PlanTree, String> {
     let top = plan_git(workspace, &["rev-parse", "--show-toplevel"])?;
     let top = PathBuf::from(String::from_utf8_lossy(&top).trim_end_matches(['\n', '\r']));
     let raw = plan_git(
@@ -2219,11 +2234,11 @@ fn plan_tree(workspace: &std::path::Path) -> Option<PlanTree> {
         let modified = meta.and_then(|m| m.modified().ok());
         paths.insert(path, (letters, size, modified));
     }
-    Some(PlanTree { top, paths })
+    Ok(PlanTree { top, paths })
 }
 
-fn plan_changed_paths(check: &PlanCheck) -> Option<Vec<String>> {
-    let after = plan_tree(&check.workspace)?;
+fn plan_changed_paths(check: &PlanCheck) -> Result<Vec<String>, String> {
+    let after = plan_tree_or_why(&check.workspace)?;
     let before = check.before.as_ref().map(|t| &t.paths);
     let settled = |p: &std::path::Path| {
         dunce::canonicalize(p).unwrap_or_else(|_| match (p.parent(), p.file_name()) {
@@ -2254,17 +2269,23 @@ fn plan_changed_paths(check: &PlanCheck) -> Option<Vec<String>> {
         .cloned()
         .collect();
     paths.sort();
-    Some(paths)
+    Ok(paths)
 }
 
 fn plan_exit_code(check: &PlanCheck) -> i32 {
     match plan_changed_paths(check) {
-        Some(changed) if changed.is_empty() => 0,
-        Some(changed) => {
+        Ok(changed) if changed.is_empty() => 0,
+        Ok(changed) => {
             eprintln!("hotl: plan mode changed files: {}", changed.join(", "));
             EXIT_PLAN_CHANGED
         }
-        None => {
+        Err(why) if check.workspace.ancestors().any(|d| d.join(".git").exists()) => {
+            eprintln!(
+                "hotl: could not check whether plan mode changed files ({why}); exiting 3 because the check did not pass"
+            );
+            EXIT_PLAN_CHANGED
+        }
+        Err(_) => {
             eprintln!("hotl: not a git repository — cannot verify that plan mode changed no files");
             0
         }
@@ -10298,6 +10319,16 @@ mod tests {
 
         std::fs::write(cwd.path().join("a.txt"), "yy").unwrap();
         assert_eq!(plan_exit_code(&check), 3, "a dirty tree exits 3");
+
+        std::fs::write(cwd.path().join("a.txt"), "x").unwrap();
+        let check = PlanCheck::before(cwd.path(), None);
+        assert_eq!(plan_exit_code(&check), 0);
+        git(&["config", "include.path", "config"]);
+        assert_eq!(
+            plan_exit_code(&check),
+            3,
+            "a repo whose check could not run does not pass"
+        );
     }
 
     #[test]
@@ -10364,7 +10395,7 @@ mod tests {
         std::fs::write(repo.path().join("a.txt"), "dirty before").unwrap();
         std::fs::write(repo.path().join("loose.txt"), "untracked before").unwrap();
         let check = PlanCheck::before(repo.path(), None);
-        assert_eq!(plan_changed_paths(&check), Some(Vec::new()));
+        assert_eq!(plan_changed_paths(&check), Ok(Vec::new()));
         assert_eq!(plan_exit_code(&check), 0);
     }
 
@@ -10377,7 +10408,7 @@ mod tests {
         std::fs::write(repo.path().join("b.txt"), "dirty too").unwrap();
         let check = PlanCheck::before(repo.path(), None);
         std::fs::write(repo.path().join("a.txt"), "touched again by the run").unwrap();
-        assert_eq!(plan_changed_paths(&check), Some(vec!["a.txt".to_string()]));
+        assert_eq!(plan_changed_paths(&check), Ok(vec!["a.txt".to_string()]));
         assert_eq!(plan_exit_code(&check), 3);
     }
 
@@ -10390,7 +10421,7 @@ mod tests {
         let check = PlanCheck::before(repo.path(), Some(mirror.clone()));
         std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
         std::fs::write(&mirror, "- [ ] step one").unwrap();
-        assert_eq!(plan_changed_paths(&check), Some(Vec::new()));
+        assert_eq!(plan_changed_paths(&check), Ok(Vec::new()));
         assert_eq!(plan_exit_code(&check), 0);
     }
 
@@ -10409,7 +10440,7 @@ mod tests {
         std::fs::remove_file(&mirror).unwrap();
         assert_eq!(
             plan_changed_paths(&check),
-            Some(vec!["a.txt".to_string(), "notes.txt".to_string()])
+            Ok(vec!["a.txt".to_string(), "notes.txt".to_string()])
         );
         assert_eq!(plan_exit_code(&check), 3);
     }
@@ -10424,7 +10455,7 @@ mod tests {
         std::fs::write(repo.path().join("new").join("c.txt"), "made by the run").unwrap();
         assert_eq!(
             plan_changed_paths(&check),
-            Some(vec!["new/c.txt".to_string()])
+            Ok(vec!["new/c.txt".to_string()])
         );
         assert_eq!(plan_exit_code(&check), 3);
     }

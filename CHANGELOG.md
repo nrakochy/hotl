@@ -437,6 +437,9 @@ semver promise of their own.
   warning now shows at the next start, on every surface, until a check finds
   nothing. The log of a stopped background session is now removed once it
   is a week old, with that session's leftover socket, token and status files.
+- A headless plan-mode run inside a git repository now exits 3 when hotl
+  could not check whether it changed files, with the reason on stderr.
+  Before this it exited 0, as if the tree were clean.
 - `HOTL_SCRUB_ENV_STRICT=0`, `HOTL_PROXY_AUTH=off` and
   `HOTL_WEB_ALLOW_METADATA=1` now each print a warning line at start. Before
   this, each turned a protection off and only `hotl doctor` said so.
