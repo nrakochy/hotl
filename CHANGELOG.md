@@ -557,6 +557,7 @@ semver promise of their own.
   and a zero or past value waits the ordinary half to one second. A
   `Retry-After` over 60 seconds ends the request at once with
   `rate limited by the provider (HTTP 429): … it asked hotl to wait <N>s, longer than hotl waits on its own (60s)`
+  (a 5xx opens with its own words, such as `the provider is overloaded (HTTP 529)`)
   instead of sleeping 30 to 60 seconds and re-sending early.
 - Provider errors now say what happened and what to do next. A 401 reads
   `the provider rejected the API key (HTTP 401): … — check ANTHROPIC_API_KEY or [provider] api_key_helper`,

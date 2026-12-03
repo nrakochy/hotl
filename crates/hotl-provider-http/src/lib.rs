@@ -576,10 +576,18 @@ fn asked_to_wait_too_long(err: ProviderError) -> ProviderError {
             status,
             message,
             retry_after: Some(secs),
-            ..
-        } if (status == 429 || status >= 500) && secs > cap => ProviderError::Transport(format!(
-            "rate limited by the provider (HTTP {status}): {message} — it asked hotl to wait {secs}s, longer than hotl waits on its own ({cap}s). Send again after that, or switch model with /model"
-        )),
+            request_id,
+        } if (status == 429 || status >= 500) && secs > cap => {
+            let shown = ProviderError::Http {
+                status,
+                message,
+                retry_after: None,
+                request_id,
+            };
+            ProviderError::Transport(format!(
+                "{shown} — it asked hotl to wait {secs}s, longer than hotl waits on its own ({cap}s). Send again after that, or switch model with /model"
+            ))
+        }
         other => other,
     }
 }
@@ -1345,6 +1353,20 @@ mod transport_tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_long_retry_after_on_a_server_error_is_not_called_a_rate_limit() {
+        let err = asked_to_wait_too_long(ProviderError::Http {
+            status: 529,
+            message: "busy".into(),
+            retry_after: Some(120),
+            request_id: None,
+        });
+        assert_eq!(
+            err.to_string(),
+            "the provider is overloaded (HTTP 529): busy — it asked hotl to wait 120s, longer than hotl waits on its own (60s). Send again after that, or switch model with /model"
+        );
     }
 
     #[tokio::test]
