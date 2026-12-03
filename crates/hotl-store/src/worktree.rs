@@ -546,8 +546,6 @@ impl SessionWorktree {
         &self.workspace
     }
 
-    /// `git worktree lock --reason "hotl <id> pid <pid>"`: the ownership
-    /// record `hotl gc` reads.
     pub fn lock(&self, session_id: &str) -> Result<(), String> {
         self.lock_after(session_id, None)
     }

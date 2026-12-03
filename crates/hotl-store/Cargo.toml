@@ -11,18 +11,12 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-# Fault injection, skipped syncs and held acks for tests. Never in the default
-# build: a switch that skips the sync reaching production is a worse bug than
-# the one it was written to catch.
 test-seams = []
 
 [dependencies]
 hotl-types = { path = "../hotl-types", version = "0.36.0" }
 hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
 serde = { workspace = true }
-# `raw_value`: `append_prepared`'s envelope splice needs `RawValue` to embed
-# an already-serialized payload without a second JSON pass (commit-protocol.md
-# §Proposal payloads).
 serde_json = { workspace = true }
 bytes = { workspace = true }
 # The session log's writer runs on its own blocking thread; the actor awaits

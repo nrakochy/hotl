@@ -63,11 +63,6 @@ pub struct Entry {
     pub reply: Value,
 }
 
-/// A run's journal: what has already been answered, and where to append.
-///
-/// A journal that cannot be
-/// written degrades to no caching rather than failing the run — it is an
-/// optimization, and losing it costs time, not correctness.
 pub struct Journal {
     path: PathBuf,
     answers: Mutex<HashMap<String, VecDeque<Value>>>,
