@@ -9,17 +9,14 @@ pub const JSONRPC: &str = "2.0";
 pub enum Id {
     Num(u64),
     Str(String),
+    Other(String),
 }
 
 impl Id {
     pub fn from_json(v: &Value) -> Option<Self> {
         match v {
             Value::Number(n) => n.as_u64().map(Id::Num),
-            Value::String(s) => Some(
-                s.parse::<u64>()
-                    .map(Id::Num)
-                    .unwrap_or_else(|_| Id::Str(s.clone())),
-            ),
+            Value::String(s) => Some(Id::Str(s.clone())),
             _ => None,
         }
     }
@@ -27,7 +24,8 @@ impl Id {
     pub fn as_num(&self) -> Option<u64> {
         match self {
             Id::Num(n) => Some(*n),
-            Id::Str(_) => None,
+            Id::Str(s) => s.parse().ok(),
+            Id::Other(_) => None,
         }
     }
 }
@@ -37,6 +35,9 @@ impl Serialize for Id {
         match self {
             Id::Num(n) => s.serialize_u64(*n),
             Id::Str(t) => s.serialize_str(t),
+            Id::Other(json) => serde_json::from_str::<Value>(json)
+                .unwrap_or(Value::Null)
+                .serialize(s),
         }
     }
 }
@@ -156,6 +157,7 @@ impl ErrorObject {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Incoming {
     pub id: Option<Id>,
+    pub odd_id: Option<Id>,
     pub method: Option<String>,
     pub params: Option<Value>,
     pub result: Option<Value>,
@@ -186,8 +188,15 @@ pub fn decode(line: &[u8]) -> Result<Incoming, Malformed> {
 }
 
 fn incoming(mut fields: Map<String, Value>) -> Incoming {
+    let id = fields.get("id").and_then(Id::from_json);
+    let odd_id = match (&id, fields.get("id")) {
+        (None, Some(raw)) => Some(Id::Other(raw.to_string())),
+        _ => None,
+    };
+    let answered = fields.contains_key("result");
     Incoming {
-        id: fields.get("id").and_then(Id::from_json),
+        id,
+        odd_id,
         method: match fields.remove("method") {
             Some(Value::String(m)) => Some(m),
             _ => None,
@@ -196,10 +205,11 @@ fn incoming(mut fields: Map<String, Value>) -> Incoming {
             .remove("params")
             .filter(|p| p.is_object() || p.is_array()),
         result: fields.remove("result"),
-        error: fields
-            .remove("error")
-            .filter(|e| !e.is_null())
-            .and_then(ErrorObject::lenient),
+        error: fields.remove("error").and_then(|e| match e {
+            Value::Object(_) => ErrorObject::lenient(e),
+            _ if answered => None,
+            _ => Some(ErrorObject::new(0, "unknown error")),
+        }),
     }
 }
 
@@ -249,7 +259,7 @@ mod tests {
     #[test]
     fn a_string_id_that_is_a_number_matches() {
         let msg = decode(br#"{"jsonrpc":"2.0","id":"42","result":{}}"#).unwrap();
-        assert_eq!(msg.id, Some(Id::Num(42)));
+        assert_eq!(msg.id.as_ref().and_then(Id::as_num), Some(42));
         let msg = decode(br#"{"jsonrpc":"2.0","id":42,"result":{}}"#).unwrap();
         assert_eq!(msg.id, Some(Id::Num(42)));
         let msg = decode(br#"{"jsonrpc":"2.0","id":"abc","method":"ping"}"#).unwrap();
@@ -290,6 +300,35 @@ mod tests {
                 data: Some(json!([1])),
             })
         );
+    }
+
+    #[test]
+    fn an_error_that_is_not_an_object_is_still_an_error_when_there_is_no_result() {
+        for error in ["null", "\"text\"", "5"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":1,"error":{error}}}"#);
+            let msg = decode(line.as_bytes()).unwrap();
+            assert_eq!(
+                msg.error,
+                Some(ErrorObject::new(0, "unknown error")),
+                "{error}"
+            );
+        }
+        let msg = decode(br#"{"jsonrpc":"2.0","id":1,"result":{},"error":null}"#).unwrap();
+        assert_eq!((msg.error, msg.result), (None, Some(json!({}))));
+    }
+
+    #[test]
+    fn an_id_hotl_cannot_use_is_kept_as_sent() {
+        let msg = decode(br#"{"jsonrpc":"2.0","id":[1],"method":"m"}"#).unwrap();
+        assert_eq!(msg.id, None);
+        assert_eq!(msg.odd_id, Some(Id::Other("[1]".into())));
+        let echoed: Value = serde_json::from_slice(
+            &encode(&Response::new(&msg.odd_id.unwrap(), json!(null))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(echoed["id"], json!([1]));
+        let msg = decode(br#"{"jsonrpc":"2.0","id":"7","method":"m"}"#).unwrap();
+        assert_eq!((msg.id, msg.odd_id), (Some(Id::Str("7".into())), None));
     }
 
     #[test]

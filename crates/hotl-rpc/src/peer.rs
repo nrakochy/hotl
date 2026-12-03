@@ -221,6 +221,10 @@ impl Peer {
         self.shared.die(reason);
     }
 
+    pub async fn flushed(&self) {
+        self.shared.outbox.flushed().await;
+    }
+
     pub fn dead(&self) -> Option<String> {
         self.shared.dead()
     }
@@ -314,11 +318,13 @@ async fn route(
 ) -> bool {
     let Incoming {
         id,
+        odd_id,
         method,
         params,
         result,
         error,
     } = msg;
+    let id = id.or(method.as_ref().and(odd_id));
     let message = match (method, id) {
         (None, Some(id)) => {
             let Some(shared) = shared.upgrade() else {
@@ -653,6 +659,33 @@ mod tests {
             refusal.error.map(|e| (e.code, e.message)),
             Some((-32601, "no".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_with_its_id_exactly_as_it_was_sent() {
+        let (peer, mut inbound, mut remote) = pair();
+        for id in [json!("901"), json!(null), json!([1])] {
+            remote
+                .say(json!({"jsonrpc": "2.0", "id": id, "method": "ask"}))
+                .await;
+            let asked = tokio::time::timeout(LIMIT, inbound.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let Inbound::Request { id: got, .. } = asked else {
+                panic!("expected a request, got {asked:?}");
+            };
+            peer.respond(&got, &json!({})).unwrap();
+            let answer = tokio::time::timeout(LIMIT, remote.lines.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let Line::Message(bytes) = answer else {
+                panic!("expected a line, got {answer:?}");
+            };
+            let answer: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(answer["id"], id);
+        }
     }
 
     #[tokio::test]

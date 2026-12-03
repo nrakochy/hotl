@@ -411,6 +411,12 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- A request from an MCP server whose id is a string of digits, null, or
+  something other than a number or string is now answered with that id
+  exactly as the server sent it. Before this, hotl answered `"7"` as `7`,
+  and did not answer at all when the id was null or a list, so the server
+  could wait for ever. A reply that carries `error` but no `result` now
+  counts as a refusal even when `error` is not an object.
 - An external agent run as a sub-agent is stopped the same way as an MCP
   server: after its grace it is asked to stop, then given the grace once
   more before it and everything it started are stopped. If hotl cannot set
