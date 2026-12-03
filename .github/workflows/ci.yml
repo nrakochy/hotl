@@ -46,7 +46,9 @@ jobs:
       - name: Install the Rust version rust-toolchain.toml names
         run: rustup toolchain install && rustc --version
       - name: rustfmt
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path conformance/acp/Cargo.toml --check
 
   watch:
     needs: changes
@@ -85,9 +87,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: harness
-          workspaces: |
-            . -> target
-            conformance/acp -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # The grep tool spawns the `rg` binary, which the runner image does not
@@ -111,6 +110,38 @@ jobs:
           HOTL_SANDBOX_TESTS: required
           HOTL_GIT_TESTS: required
         run: cargo test ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
+      - name: No test equipment in the shipped graph
+        run: |
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            if cargo tree -p hotl -e normal,features --target "$target" --locked | grep 'feature "testing"'; then
+              echo "::error::a crate's testing feature is on in the hotl build for $target; turn it on only from [dev-dependencies] or hotl-testkit"
+              exit 1
+            fi
+          done
+
+  # The four variant passes of `harness`, in their own job so they run beside
+  # it instead of after it.
+  harness-variants:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install the Rust version rust-toolchain.toml names
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: harness-variants
+          workspaces: |
+            . -> target
+            conformance/acp -> target
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Clippy (ACP conformance)
+        run: cargo clippy --manifest-path conformance/acp/Cargo.toml --all-targets --locked -- -D warnings
       - name: ACP conformance (official SDK client)
         run: |
           cargo build -p hotl --bin hotl --locked
@@ -145,14 +176,6 @@ jobs:
           for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
             if cargo tree -p hotl --no-default-features -e normal --target "$target" | grep -q tree-sitter; then
               echo "::error::tree-sitter is in the no-minify graph for $target"
-              exit 1
-            fi
-          done
-      - name: No test equipment in the shipped graph
-        run: |
-          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            if cargo tree -p hotl -e normal,features --target "$target" --locked | grep 'feature "testing"'; then
-              echo "::error::a crate's testing feature is on in the hotl build for $target; turn it on only from [dev-dependencies] or hotl-testkit"
               exit 1
             fi
           done

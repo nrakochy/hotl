@@ -37,7 +37,8 @@ is the one exception; it checks the build at the `rust-version` in `Cargo.toml`.
 CI is also the release gate: a version tag is not created until CI is green on
 the exact commit being tagged, and the crates.io publish re-checks it. The jobs that
 must be green (or skipped because nothing they test changed) are `fmt`, `changes`,
-`watch`, `harness`, `harness-windows`, `harness-macos`, `msrv`, `docs` and `audit`;
+`watch`, `harness`, `harness-variants`, `harness-windows`, `harness-macos`, `msrv`, `docs`
+and `audit`;
 `scripts/wait-for-ci.sh` holds the list. The `nix` legs are not part of the gate.
 
 Local conventions on top of that:

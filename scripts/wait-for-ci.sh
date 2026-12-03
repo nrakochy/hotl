@@ -27,7 +27,7 @@ set -euo pipefail
 # nix darwin build has to skip.
 # `changes` is required because the jobs after it skip when it says nothing
 # they test changed — and they skip just the same when it fails.
-REQUIRED=(fmt changes watch harness harness-windows harness-macos msrv docs audit)
+REQUIRED=(fmt changes watch harness harness-variants harness-windows harness-macos msrv docs audit)
 
 timeout="${HOTL_CI_WAIT_TIMEOUT:-1800}"
 interval="${HOTL_CI_POLL_INTERVAL:-15}"
