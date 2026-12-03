@@ -1806,6 +1806,16 @@ async fn glob_run_input(
     input: &Value,
     cancel: CancellationToken,
 ) -> ToolResult {
+    glob_run_bounded(root, rules, input, cancel, GLOB_MAX_ENTRIES).await
+}
+
+async fn glob_run_bounded(
+    root: &std::path::Path,
+    rules: &Arc<Rules>,
+    input: &Value,
+    cancel: CancellationToken,
+    max_entries: usize,
+) -> ToolResult {
     let pattern = str_arg(input, "pattern")?.to_string();
     let base = input.get("path").and_then(Value::as_str).unwrap_or(".");
     let sort_mtime = input.get("sort").and_then(Value::as_str) != Some("path");
@@ -1869,16 +1879,22 @@ async fn glob_run_input(
             })
             .build();
         for entry in walker {
-            seen += 1;
+            let hidden = entry.as_ref().is_ok_and(|e| covered(e.path()));
+            if !hidden {
+                seen += 1;
+            }
             // `spawn_blocking` tasks cannot be aborted from outside, so the
             // token is polled *here*; the caller's `select!` only stops
             // waiting. Both halves are needed.
             if c.is_cancelled() {
                 return Err(());
             }
-            if seen > GLOB_MAX_ENTRIES || std::time::Instant::now() > deadline {
+            if seen > max_entries || std::time::Instant::now() > deadline {
                 bounded = true;
                 break; // report what we have with a truncation hint
+            }
+            if hidden {
+                continue;
             }
             let Ok(entry) = entry else { continue };
             if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -6300,6 +6316,33 @@ mod tests {
         )
         .await;
         assert!(!out.content.contains("deny rule"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn glob_s_entry_bound_does_not_count_denied_files() {
+        let rules = Arc::new(
+            Rules::from_toml("[[deny]]\ntool = \"glob\"\npath_prefix = \"secret\"\n").unwrap(),
+        );
+        let mut seen = Vec::new();
+        for denied in [0, 12] {
+            let names: Vec<String> = (0..denied).map(|n| format!("secret{n}.txt")).collect();
+            let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x")).collect();
+            files.push(("c.rs", "x"));
+            let (_dir, root) = deny_tree(&files);
+            let out = done(
+                glob_run_bounded(
+                    &root,
+                    &rules,
+                    &json!({"pattern": "*", "sort": "path"}),
+                    CancellationToken::new(),
+                    5,
+                )
+                .await,
+            );
+            seen.push(out.content);
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert!(!seen[0].contains("bound"), "{}", seen[0]);
     }
 
     #[tokio::test]

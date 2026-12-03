@@ -1160,7 +1160,8 @@ semver promise of their own.
   whether or not anything there matched, and only the lines `grep` will show
   count toward its 50 KB output cap, so the reply does not tell whether a
   covered file holds the pattern. A search whose covered files produce more
-  than 64 MB of matching lines stops as if it had timed out. Before
+  than 64 MB of matching lines stops as if it had timed out. `glob`'s limit
+  on how many entries it walks does not count covered files either. Before
   this, only the `path` you searched was checked, so `grep TOKEN` over the
   whole project printed the lines of a `.env` that `read` was not allowed to
   open.
