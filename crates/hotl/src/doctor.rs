@@ -810,7 +810,7 @@ fn memory_check(config_dir: &Path, cwd: &Path, cfg: &crate::config::Config) -> C
         Some((_, None)) => "user file loads".into(),
         None => format!("no user file ({}/memory/MEMORY.md)", config_dir.display()),
     };
-    let project = hotl_store::project::id(cwd);
+    let project = crate::agent::project_id_for(cwd);
     let dir = crate::agent::data_dir().join("memory").join(&project);
     let path = dir.join(hotl_context::memory::MEMORY_FILE);
     let project_line = match std::fs::metadata(&path) {

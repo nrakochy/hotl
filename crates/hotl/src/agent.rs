@@ -2207,23 +2207,42 @@ fn memory_files_for(
     (memory_files_at(project, mode), warning)
 }
 
-fn project_id_for(root: &std::path::Path) -> String {
+pub(crate) fn project_id_for(root: &std::path::Path) -> String {
     let ids = hotl_store::project::ids(root);
     if let Some(old) = &ids.previous {
-        move_old_memory(&data_dir().join("memory"), old, &ids.current);
+        move_old_project_files(&data_dir(), old, &ids.current);
     }
     ids.current
 }
 
-fn move_old_memory(memory: &std::path::Path, old: &str, new: &str) {
-    let file = hotl_context::memory::MEMORY_FILE;
-    let (old_dir, new_dir) = (memory.join(old), memory.join(new));
-    if new_dir.join(file).exists() || !old_dir.join(file).is_file() {
+fn move_old_project_files(data: &std::path::Path, old: &str, new: &str) {
+    move_old_folder(
+        &data.join("memory"),
+        &[hotl_context::memory::MEMORY_FILE],
+        old,
+        new,
+    );
+    move_old_folder(
+        &data.join("plans"),
+        &["current.json", "current.md"],
+        old,
+        new,
+    );
+}
+
+fn move_old_folder(base: &std::path::Path, files: &[&str], old: &str, new: &str) {
+    let (old_dir, new_dir) = (base.join(old), base.join(new));
+    let Some(marker) = files.first() else {
+        return;
+    };
+    if new_dir.join(marker).exists() || !old_dir.join(marker).is_file() {
         return;
     }
     let _ = std::fs::remove_dir(&new_dir);
     if std::fs::rename(&old_dir, &new_dir).is_err() {
-        let _ = std::fs::rename(old_dir.join(file), new_dir.join(file));
+        for file in files {
+            let _ = std::fs::rename(old_dir.join(file), new_dir.join(file));
+        }
     }
 }
 
@@ -10304,6 +10323,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let memory = root.path();
         let file = hotl_context::memory::MEMORY_FILE;
+        let move_old_memory = |memory: &std::path::Path, old: &str, new: &str| {
+            move_old_folder(memory, &[file], old, new)
+        };
         std::fs::create_dir_all(memory.join("old1")).unwrap();
         std::fs::write(memory.join("old1").join(file), "kept note\n").unwrap();
         move_old_memory(memory, "old1", "new1");
@@ -10339,6 +10361,48 @@ mod tests {
 
         move_old_memory(memory, "absent", "new4");
         assert!(!memory.join("new4").exists());
+    }
+
+    #[test]
+    fn a_plan_under_the_old_id_moves_with_the_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        let old_plan = data.join("plans").join("old1");
+        std::fs::create_dir_all(&old_plan).unwrap();
+        std::fs::write(old_plan.join("current.json"), "{}").unwrap();
+        std::fs::write(old_plan.join("current.md"), "# plan\n").unwrap();
+        let old_memory = data.join("memory").join("old1");
+        std::fs::create_dir_all(&old_memory).unwrap();
+        std::fs::write(old_memory.join(hotl_context::memory::MEMORY_FILE), "note\n").unwrap();
+        move_old_project_files(data, "old1", "new1");
+        let new_plan = data.join("plans").join("new1");
+        assert_eq!(
+            std::fs::read_to_string(new_plan.join("current.json")).unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_plan.join("current.md")).unwrap(),
+            "# plan\n"
+        );
+        assert!(!old_plan.exists());
+        assert!(data
+            .join("memory")
+            .join("new1")
+            .join(hotl_context::memory::MEMORY_FILE)
+            .is_file());
+
+        let kept = data.join("plans").join("new2");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("current.json"), "new").unwrap();
+        let older = data.join("plans").join("old2");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::write(older.join("current.json"), "old").unwrap();
+        move_old_project_files(data, "old2", "new2");
+        assert_eq!(
+            std::fs::read_to_string(kept.join("current.json")).unwrap(),
+            "new"
+        );
+        assert!(older.join("current.json").is_file());
     }
 
     #[test]

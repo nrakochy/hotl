@@ -302,9 +302,10 @@ semver promise of their own.
   the end of `old_string` now has to match a blank line in the file.
 - A repository cloned over SSH and the same one cloned over HTTPS are now
   one project, so they share project memory and the plan file. The origin
-  URL is read as `host/path` before it names the project. A `MEMORY.md`
-  kept under the name an older hotl gave the project is moved to the new
-  name the first time a session starts there.
+  URL is read as `host/path` before it names the project, so the project's
+  name changes once for every repository that has a remote. The project
+  `MEMORY.md` and the saved plan kept under the old name are moved to the
+  new one the first time a session or `hotl doctor` runs there.
 - A new session log's folder is now saved to disk right after the log is
   created, so a power cut cannot lose a session whose first lines were
   already reported as saved.
