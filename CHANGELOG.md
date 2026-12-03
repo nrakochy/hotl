@@ -52,7 +52,9 @@ semver promise of their own.
   share one scratch file, and the JSON and Markdown copies no longer share
   one either. Before this, both wrote to `current.tmp`, so one could rename
   the other's half-written file into place. Each save now uses its own
-  scratch file and flushes it to disk before putting it in place.
+  scratch file and flushes it to disk before putting it in place, and a
+  save removes scratch files left by hotl processes that are no longer
+  running.
 - Folding a session that wrote large files no longer falls back to the
   "history dropped" placeholder. Before this, the text sent to write the
   summary cut tool results short but kept every tool call's input whole, so
