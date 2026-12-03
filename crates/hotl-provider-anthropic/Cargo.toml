@@ -19,8 +19,6 @@ serde_json = { workspace = true }
 bytes = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
-async-stream = { workspace = true }
-tokio = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "macros", "rt"] }
