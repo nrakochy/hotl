@@ -16,8 +16,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::anim;
 use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
 use crate::scroll::Viewport;
+use crate::select::RowInfo;
 use crate::vim::Mode;
-use crate::wrap;
+use crate::wrap::{self, Join};
 
 /// A settled, successful card's glyph. Deliberately not a tick: success is
 /// the common case and should read as a quiet hand-off to the next thing.
@@ -101,13 +102,24 @@ fn selector_height(state: &State) -> u16 {
 /// region holds nothing but whitespace.
 pub fn selection_text(
     state: &State,
+    cache: &TranscriptCache,
     buf: &ratatui::buffer::Buffer,
     sel: &crate::select::Selection,
 ) -> String {
     let transcript = regions(state, buf.area)[0];
-    // Where `Spine::wrap` hands the line over to content.
-    let text_col = state.density.gutter() as u16 + 2;
-    crate::select::region_text(buf, sel, transcript, text_col)
+    let mut rows = cache.pane_rows.clone();
+    rows.resize(
+        transcript.height as usize,
+        plain_row(state.density.gutter()),
+    );
+    crate::select::region_text(buf, sel, transcript, &rows)
+}
+
+fn plain_row(gutter: usize) -> RowInfo {
+    RowInfo {
+        join: Join::Newline,
+        text_col: (gutter + 2) as u16,
+    }
 }
 
 /// Reverse the selected cells. Runs last of all, so the highlight sits above
@@ -153,6 +165,7 @@ pub struct TranscriptCache {
     line_wraps: u64,
     viewport: Viewport,
     agent_viewport: Viewport,
+    pane_rows: Vec<RowInfo>,
 }
 
 impl TranscriptCache {
@@ -180,7 +193,7 @@ impl TranscriptCache {
 
 struct CachedItem {
     fingerprint: u64,
-    rows: Vec<Line<'static>>,
+    rows: Wrapped<'static>,
     /// Streaming state for a growing assistant item — `None` for every other
     /// kind. Dropped with the rows on any geometry change.
     incremental: Option<Incremental>,
@@ -373,6 +386,16 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     if state.theme_picker.is_some() {
         render_theme_picker(state, p, frame, area);
     }
+    let covered = state.completion.is_some()
+        || state.help_open
+        || state.theme_picker.is_some()
+        || matches!(
+            state.phase,
+            Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
+        );
+    if covered {
+        cache.pane_rows = vec![plain_row(state.density.gutter()); transcript.height as usize];
+    }
     if let Some(sel) = &state.selection {
         highlight(sel, frame);
     }
@@ -440,7 +463,7 @@ fn render_transcript(
                         .filter(|inc| inc.seed == text.seed() && text.len() >= inc.consumed)
                         .map(|inc| (std::mem::take(&mut slot.rows), inc))
                 })
-                .unwrap_or_else(|| (Vec::new(), Incremental::new(text.seed())));
+                .unwrap_or_else(|| (Wrapped::default(), Incremental::new(text.seed())));
             cache.line_wraps +=
                 assistant_append(&mut rows, &mut inc, text, p, width, gutter, state.measure);
             CachedItem {
@@ -475,7 +498,7 @@ fn render_transcript(
     // unfolding costs nothing — the cached rows are identical either way,
     // which is why `Geometry` deliberately does not carry `tools_expanded`.
     let folds = fold_plan(&state.transcript, state.tools_expanded);
-    let rollups: Vec<Option<Vec<Line>>> = folds
+    let rollups: Vec<Option<Wrapped>> = folds
         .iter()
         .enumerate()
         .map(|(i, f)| match *f {
@@ -485,10 +508,11 @@ fn render_transcript(
             _ => None,
         })
         .collect();
-    let rows_for = |i: usize| -> &[Line] {
+    let none = Wrapped::default();
+    let rows_for = |i: usize| -> &Wrapped {
         match folds[i] {
-            RunFold::Hidden => &[],
-            RunFold::Head { .. } => rollups[i].as_deref().unwrap_or(&[]),
+            RunFold::Hidden => &none,
+            RunFold::Head { .. } => rollups[i].as_ref().unwrap_or(&none),
             RunFold::Show => &cache.items[i].rows,
         }
     };
@@ -502,7 +526,7 @@ fn render_transcript(
 
     let height = area.height as usize;
     let total: usize = (0..cache.items.len())
-        .map(|i| rows_for(i).len() + blank_of(i))
+        .map(|i| rows_for(i).lines.len() + blank_of(i))
         .sum();
     cache.viewport = Viewport {
         total_rows: total,
@@ -512,7 +536,7 @@ fn render_transcript(
     let mut first = 0;
     let mut above = 0;
     while first < cache.items.len() {
-        let rows = rows_for(first).len() + blank_of(first);
+        let rows = rows_for(first).lines.len() + blank_of(first);
         if above + rows > top {
             break;
         }
@@ -527,21 +551,55 @@ fn render_transcript(
     // just over the strip from the first prompt on and the first overflow
     // moves nothing that was already on screen.
     let blank = Line::raw("");
+    let pad = plain_row(gutter);
     let rows = (first..cache.items.len())
-        .flat_map(|i| std::iter::repeat_n(&blank, blank_of(i)).chain(rows_for(i)));
-    let visible = window(height, top - above, rows);
+        .flat_map(|i| std::iter::repeat_n((&blank, pad), blank_of(i)).chain(rows_for(i).iter()));
+    let (visible, info) = window(height, top - above, rows, pad);
+    cache.pane_rows = info;
     frame.render_widget(Paragraph::new(visible), area);
 }
 
 fn window<'a, 'b: 'a>(
     height: usize,
     skip: usize,
-    rows: impl Iterator<Item = &'a Line<'b>>,
-) -> Vec<Line<'b>> {
-    let shown: Vec<Line<'b>> = rows.skip(skip).take(height).cloned().collect();
-    let mut visible: Vec<Line<'b>> = (shown.len()..height).map(|_| Line::raw("")).collect();
-    visible.extend(shown);
-    visible
+    rows: impl Iterator<Item = (&'a Line<'b>, RowInfo)>,
+    pad: RowInfo,
+) -> (Vec<Line<'b>>, Vec<RowInfo>) {
+    let shown: Vec<(&Line<'b>, RowInfo)> = rows.skip(skip).take(height).collect();
+    let padding = height.saturating_sub(shown.len());
+    let mut visible: Vec<Line<'b>> = (0..padding).map(|_| Line::raw("")).collect();
+    let mut info = vec![pad; padding];
+    for (line, row) in shown {
+        visible.push(line.clone());
+        info.push(row);
+    }
+    (visible, info)
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Wrapped<'a> {
+    lines: Vec<Line<'a>>,
+    info: Vec<RowInfo>,
+}
+
+impl<'a> Wrapped<'a> {
+    fn push(&mut self, spine: &Spine, gutter: usize, (line, join): (Line<'a>, Join)) {
+        let first = self.lines.is_empty();
+        self.lines.push(spine.wrap(line, gutter, first));
+        self.info.push(RowInfo {
+            join,
+            text_col: (gutter + spine.indent + 2) as u16,
+        });
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.lines.truncate(len);
+        self.info.truncate(len);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&Line<'a>, RowInfo)> {
+        self.lines.iter().zip(self.info.iter().copied())
+    }
 }
 
 /// A lone settled card is already one line; folding it would only cost the
@@ -663,7 +721,7 @@ fn rollup_lines(
     p: &Palette,
     width: usize,
     gutter: usize,
-) -> Vec<Line<'static>> {
+) -> Wrapped<'static> {
     let spine = Spine {
         indent: 1,
         marker: SETTLED_OK_GLYPH,
@@ -676,10 +734,9 @@ fn rollup_lines(
         Span::styled(rollup_text(run), Style::new().fg(p.muted)),
         Span::styled(" · ctrl-o", Style::new().fg(p.faint)),
     ]);
-    let mut out = Vec::new();
-    for wl in wrap::line(&content, inner) {
-        let first = out.is_empty();
-        out.push(spine.wrap(wl, gutter, first));
+    let mut out = Wrapped::default();
+    for row in wrap::joined(&content, inner) {
+        out.push(&spine, gutter, row);
     }
     out
 }
@@ -782,22 +839,21 @@ fn item_visual_lines<'a>(
     thinking_expanded: bool,
     measure: usize,
     band_keys: bool,
-) -> Vec<Line<'a>> {
+) -> Wrapped<'a> {
     // `gutter + 2` = the pad plus the one-column glyph and its trailing space;
     // a card's own indent narrows it further, so `inner` is known before the
     // block is built and `item_block` can clip to the width it will get.
     let inner = width.saturating_sub(gutter + item_indent(item) + 2).max(1);
     let (spine, content) = item_block(item, p, thinking_expanded, inner, band_keys);
-    let mut out = Vec::new();
+    let mut out = Wrapped::default();
     for (cl, full) in &content {
         let cl = untab(cl);
-        for wl in wrap::line(&cl, if *full { inner } else { inner.min(measure) }) {
-            let first = out.is_empty();
-            out.push(spine.wrap(wl, gutter, first));
+        for row in wrap::joined(&cl, if *full { inner } else { inner.min(measure) }) {
+            out.push(&spine, gutter, row);
         }
     }
-    if out.is_empty() {
-        out.push(spine.wrap(Line::raw(""), gutter, true));
+    if out.lines.is_empty() {
+        out.push(&spine, gutter, (Line::raw(""), Join::Newline));
     }
     out
 }
@@ -970,7 +1026,7 @@ fn inline_spans<'a>(raw: &str, base: Style, p: &Palette) -> Vec<Span<'a>> {
 /// (`incremental_assistant_rows_equal_cold_render`): same split, same
 /// classifier, same wrap, same spine-first rule.
 fn assistant_append(
-    rows: &mut Vec<Line<'static>>,
+    rows: &mut Wrapped<'static>,
     inc: &mut Incremental,
     text: &str,
     p: &Palette,
@@ -989,22 +1045,20 @@ fn assistant_append(
         for raw in tail[..nl].split('\n') {
             let (cl, full) = assistant_line(raw, &mut inc.in_fence, p);
             classified += 1;
-            for wl in wrap::line(&cl, width_of(full)) {
-                let first = rows.is_empty();
-                rows.push(spine.wrap(wl, gutter, first));
+            for row in wrap::joined(&cl, width_of(full)) {
+                rows.push(&spine, gutter, row);
             }
         }
         inc.consumed += nl + 1;
-        inc.frozen_rows = rows.len();
+        inc.frozen_rows = rows.lines.len();
     }
     // The trailing (possibly partial) line. Its fence toggle must not leak
     // into frozen state — the line may still grow into something else.
     let mut fence = inc.in_fence;
     let (cl, full) = assistant_line(&text[inc.consumed..], &mut fence, p);
     classified += 1;
-    for wl in wrap::line(&cl, width_of(full)) {
-        let first = rows.is_empty();
-        rows.push(spine.wrap(wl, gutter, first));
+    for row in wrap::joined(&cl, width_of(full)) {
+        rows.push(&spine, gutter, row);
     }
     classified
 }
@@ -2391,21 +2445,21 @@ fn render_agent_stream(
         marker_style: Style::new().fg(p.muted),
         cont_style: Style::new(),
     };
-    let mut rows: Vec<Line> = Vec::new();
+    let mut rows = Wrapped::default();
     for cl in &content {
         let cl = untab(cl);
-        for wl in wrap::line(&cl, inner) {
-            let first = rows.is_empty();
-            rows.push(spine.wrap(wl, gutter, first));
+        for row in wrap::joined(&cl, inner) {
+            rows.push(&spine, gutter, row);
         }
     }
     cache.agent_viewport = Viewport {
-        total_rows: rows.len(),
+        total_rows: rows.lines.len(),
         height: area.height as usize,
     };
     let top = crate::scroll::top(state.agent_scroll, cache.agent_viewport);
     // Anchored to the strip like the main transcript (0049 T4).
-    let visible = window(area.height as usize, top, rows.iter());
+    let (visible, info) = window(area.height as usize, top, rows.iter(), plain_row(gutter));
+    cache.pane_rows = info;
     frame.render_widget(Paragraph::new(visible), area);
 }
 
@@ -3794,13 +3848,14 @@ mod tests {
             head: (TEXT_COL + 9, PROSE_ROW),
         };
         s.selection = Some(sel);
-        let buffer = raw_buffer(&s);
+        let mut cache = TranscriptCache::default();
+        let buffer = render_at(&s, &mut cache, 80, 24);
         let highlighted: String = reversed_rows(&buffer)
             .into_iter()
             .map(|(_, text)| text.trim_end().to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(highlighted, selection_text(&s, &buffer, &sel));
+        assert_eq!(highlighted, selection_text(&s, &cache, &buffer, &sel));
         assert_eq!(highlighted, "alpha beta");
     }
 
@@ -3812,7 +3867,31 @@ mod tests {
             head: (79, PROSE_ROW),
         };
         s.selection = Some(sel);
-        assert_eq!(selection_text(&s, &raw_buffer(&s), &sel), PROSE);
+        let mut cache = TranscriptCache::default();
+        let buffer = render_at(&s, &mut cache, 80, 24);
+        assert_eq!(selection_text(&s, &cache, &buffer, &sel), PROSE);
+    }
+
+    #[test]
+    fn selection_over_a_wrapped_answer_matches_the_answer_text() {
+        let answer = "The quick brown fox jumps over the lazy dog and keeps on running far away.\n\nSee https://example.com/a/very/long/path/that/cannot/fit/on/one/row/at/all for more.\n\n日本語のテキストです これは折り返しのテストです";
+        let mut s = State::test_default();
+        s.transcript = vec![TranscriptItem::Assistant {
+            text: answer.into(),
+        }];
+        let mut cache = TranscriptCache::default();
+        let buffer = render_at(&s, &mut cache, 40, 24);
+        let pane = regions(&s, buffer.area)[0];
+        let sel = crate::select::Selection {
+            anchor: (pane.x, pane.y),
+            head: (pane.right() - 1, pane.bottom() - 1),
+        };
+        assert!(
+            rows_of(&buffer).iter().filter(|r| r.contains('│')).count() >= 6,
+            "the answer must wrap at width 40: {:#?}",
+            rows_of(&buffer)
+        );
+        assert_eq!(selection_text(&s, &cache, &buffer, &sel), answer);
     }
 
     #[test]
@@ -7437,7 +7516,7 @@ mod tests {
         let p = Palette::default();
         for chunk in 1..=9usize {
             let mut item = TranscriptItem::Assistant { text: "".into() };
-            let mut rows: Vec<Line<'static>> = Vec::new();
+            let mut rows = Wrapped::default();
             let mut inc = Incremental::new(match &item {
                 TranscriptItem::Assistant { text } => text.seed(),
                 _ => unreachable!(),

@@ -7,6 +7,9 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
+
+use crate::wrap::Join;
 
 /// Where the left button went down, and where the pointer is now. Both are
 /// absolute terminal cells. `head` moves with every drag event; `anchor` does
@@ -61,22 +64,21 @@ impl Selection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowInfo {
+    pub join: Join,
+    pub text_col: u16,
+}
+
 /// The text under a selection, read back out of the rendered buffer.
-///
-/// `trim_rows` is the transcript pane and `text_col` the column its prose
-/// starts at (`Spine::wrap` puts it at `gutter + 2`). A selected row inside
-/// that pane whose span reaches the spine is trimmed to `text_col`, so
-/// dragging across a paragraph yields the prose without the gutter pad and
-/// role glyph. Rows outside the pane — the input box, the hint — are taken
-/// verbatim, and a span that already starts right of `text_col` is left alone.
 ///
 /// Returns empty for an all-whitespace region: callers must not write that to
 /// the clipboard.
-pub fn region_text(buf: &Buffer, sel: &Selection, trim_rows: Rect, text_col: u16) -> String {
+pub fn region_text(buf: &Buffer, sel: &Selection, pane: Rect, rows: &[RowInfo]) -> String {
     let ((start_col, start_row), (end_col, end_row)) = sel.ordered();
     let area = buf.area;
     let (left, right) = (area.x, area.right().saturating_sub(1));
-    let mut rows: Vec<String> = Vec::new();
+    let mut out: Vec<(Join, String)> = Vec::new();
 
     for row in area.y..area.bottom() {
         if row < start_row || row > end_row {
@@ -87,27 +89,51 @@ pub fn region_text(buf: &Buffer, sel: &Selection, trim_rows: Rect, text_col: u16
         let first = if row == start_row { start_col } else { left };
         let last = if row == end_row { end_col } else { right };
         let (mut lo, hi) = (first.max(left), last.min(right));
-        let in_transcript = row >= trim_rows.y && row < trim_rows.bottom();
-        if in_transcript && lo <= text_col {
-            lo = text_col;
+        let info = (row >= pane.y && row < pane.bottom()).then(|| {
+            rows.get(usize::from(row - pane.y))
+                .copied()
+                .unwrap_or_default()
+        });
+        if let Some(info) = info {
+            if lo <= info.text_col {
+                lo = info.text_col;
+            }
         }
         let mut text = String::new();
+        let mut skip = false;
         if lo <= hi {
             for col in lo..=hi {
+                if std::mem::take(&mut skip) {
+                    continue;
+                }
                 if let Some(cell) = buf.cell((col, row)) {
                     text.push_str(cell.symbol());
+                    skip = cell.symbol().width() == 2;
                 }
             }
         }
-        rows.push(text.trim_end().to_string());
+        let join = info.map_or(Join::Newline, |i| i.join);
+        out.push((join, text.trim_end().to_string()));
     }
 
     // Trailing blank rows would copy as a trailing newline; a selection made
     // entirely of them copies as nothing at all.
-    while rows.last().is_some_and(String::is_empty) {
-        rows.pop();
+    while out.last().is_some_and(|(_, t)| t.is_empty()) {
+        out.pop();
     }
-    rows.join("\n")
+    let lead = out.iter().take_while(|(_, t)| t.is_empty()).count();
+    let mut joined = String::new();
+    for (i, (join, text)) in out.into_iter().skip(lead).enumerate() {
+        if i > 0 {
+            match join {
+                Join::Newline => joined.push('\n'),
+                Join::Space if !joined.ends_with(char::is_whitespace) => joined.push(' '),
+                Join::Space | Join::None => {}
+            }
+        }
+        joined.push_str(&text);
+    }
+    joined
 }
 
 #[cfg(test)]
@@ -129,7 +155,22 @@ mod tests {
     const TEXT_COL: u16 = 3;
 
     fn copied(sel: &Selection) -> String {
-        region_text(&screen(), sel, transcript(), TEXT_COL)
+        let rows = [RowInfo {
+            join: Join::Newline,
+            text_col: TEXT_COL,
+        }; 2];
+        region_text(&screen(), sel, transcript(), &rows)
+    }
+
+    fn row(join: Join, text_col: u16) -> RowInfo {
+        RowInfo { join, text_col }
+    }
+
+    fn copy_pane(lines: &[&str], rows: &[RowInfo]) -> String {
+        let buf = Buffer::with_lines(lines.iter().copied());
+        let pane = Rect::new(0, 0, buf.area.width, rows.len() as u16);
+        let sel = drag(0, 0, buf.area.width - 1, buf.area.height - 1);
+        region_text(&buf, &sel, pane, rows)
     }
 
     /// A drag from `(ax, ay)` to `(hx, hy)`.
@@ -260,5 +301,65 @@ mod tests {
         // `contains` reports u16::MAX for every non-final row, and a drag can
         // end past the last column; scraping must not index outside the buffer.
         assert_eq!(copied(&drag(0, 0, 999, 1)), "alpha beta\ngamma");
+    }
+
+    #[test]
+    fn a_wrapped_line_copies_as_one_line() {
+        let text = copy_pane(
+            &[" | the quick brown ", " | fox jumps"],
+            &[row(Join::Newline, 3), row(Join::Space, 3)],
+        );
+        assert_eq!(text, "the quick brown fox jumps");
+    }
+
+    #[test]
+    fn a_long_url_cut_mid_word_copies_with_no_break() {
+        let text = copy_pane(
+            &[" | see ", " | https://example.c", " | om/a/b"],
+            &[
+                row(Join::Newline, 3),
+                row(Join::Space, 3),
+                row(Join::None, 3),
+            ],
+        );
+        assert_eq!(text, "see https://example.com/a/b");
+    }
+
+    #[test]
+    fn wide_characters_copy_without_added_spaces() {
+        let text = copy_pane(
+            &[" | 日本語のテキスト", " | > 🦀 ok"],
+            &[row(Join::Newline, 3)],
+        );
+        assert_eq!(text, "日本語のテキスト\n | > 🦀 ok");
+    }
+
+    #[test]
+    fn a_tool_card_row_copies_without_a_leading_space() {
+        let text = copy_pane(
+            &[" | prose", "  ✓ Read src/main.rs"],
+            &[row(Join::Newline, 3), row(Join::Newline, 4)],
+        );
+        assert_eq!(text, "prose\nRead src/main.rs");
+    }
+
+    #[test]
+    fn two_paragraphs_still_copy_with_a_newline_between() {
+        let text = copy_pane(
+            &[" | first one ", " | wraps", " |", " | second"],
+            &[
+                row(Join::Newline, 3),
+                row(Join::Space, 3),
+                row(Join::Newline, 3),
+                row(Join::Newline, 3),
+            ],
+        );
+        assert_eq!(text, "first one wraps\n\nsecond");
+    }
+
+    #[test]
+    fn blank_rows_above_the_first_text_are_not_copied() {
+        let text = copy_pane(&["", " | text"], &[row(Join::Newline, 3); 2]);
+        assert_eq!(text, "text");
     }
 }

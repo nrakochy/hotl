@@ -224,6 +224,12 @@ elsewhere gives you the text and nothing else. Start the drag partway into a
 line and you get exactly the span you dragged. The input box and hint row have
 no spine and copy verbatim.
 
+The copy is the text as it was written, not as the screen broke it. A line
+that wrapped onto several rows comes back as one line, with one space where
+the screen broke it. A long link cut in the middle comes back whole. Wide
+characters such as Chinese, Japanese and emoji come back without a space after
+each one, and tool-card rows come back without a leading space.
+
 Selection is a region of the *screen*, not of the conversation, so it cannot
 reach above the top of the window — scroll first, then drag.
 

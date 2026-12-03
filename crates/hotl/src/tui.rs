@@ -1116,7 +1116,7 @@ fn copy_region(
     sel: &hotl_tui::select::Selection,
 ) -> io::Result<usize> {
     let frame = guard.terminal.draw(|f| view(state, palette, cache, f))?;
-    let text = hotl_tui::view::selection_text(state, frame.buffer, sel);
+    let text = hotl_tui::view::selection_text(state, cache, frame.buffer, sel);
     if text.is_empty() {
         return Ok(0);
     }

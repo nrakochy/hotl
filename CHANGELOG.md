@@ -35,6 +35,10 @@ semver promise of their own.
   `!` output and the diff in a permission ask lost their indent. The
   transcript now draws a tab as spaces up to the next multiple of 4 columns.
   A tab in the draft is still sent as a tab and is drawn 4 columns wide.
+- Dragging to copy gives back the text as it was written. A line the screen
+  wrapped used to come back as several lines, a long link cut across rows
+  came back broken, Chinese, Japanese and emoji came back with a space after
+  each character, and tool-card rows came back with a leading space.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

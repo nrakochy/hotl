@@ -628,7 +628,12 @@ async fn drag_select_copies_transcript_prose_without_the_spine_golden() {
         panic!("a finished drag must ask for a copy, got {cmds:?}");
     };
 
-    let copied = hotl_tui::view::selection_text(&state, &draw_buffer(&state), sel);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut cache = TranscriptCache::default();
+    terminal
+        .draw(|f| view(&state, &Palette::default(), &mut cache, f))
+        .unwrap();
+    let copied = hotl_tui::view::selection_text(&state, &cache, terminal.backend().buffer(), sel);
     assert_eq!(
         copied, REPLY,
         "the gutter pad and role glyph must not reach the clipboard"

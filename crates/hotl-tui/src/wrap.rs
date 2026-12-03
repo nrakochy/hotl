@@ -97,13 +97,34 @@ pub fn slice(text: &str, a: usize, b: usize) -> String {
 /// Split one styled line into as many rows as it needs, preserving each span's
 /// style across the break. A line that already fits is handed back untouched.
 pub fn line<'a>(line: &Line<'a>, width: usize) -> Vec<Line<'a>> {
+    joined(line, width).into_iter().map(|(l, _)| l).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Join {
+    #[default]
+    Newline,
+    Space,
+    None,
+}
+
+pub fn joined<'a>(line: &Line<'a>, width: usize) -> Vec<(Line<'a>, Join)> {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let rows = rows(&text, width);
     if rows.len() <= 1 {
-        return vec![line.clone()];
+        return vec![(line.clone(), Join::Newline)];
+    }
+    let mut ends_in_space = Vec::with_capacity(rows.len());
+    let mut chars = text.chars();
+    let mut at = 0;
+    for &(_, b) in &rows {
+        let last = chars.by_ref().take(b - at).last();
+        at = b;
+        ends_in_space.push(last == Some(' '));
     }
     rows.iter()
-        .map(|&(a, b)| {
+        .enumerate()
+        .map(|(i, &(a, b))| {
             let mut spans = Vec::new();
             let mut at = 0;
             for span in &line.spans {
@@ -117,11 +138,19 @@ pub fn line<'a>(line: &Line<'a>, width: usize) -> Vec<Line<'a>> {
                 }
                 at += len;
             }
-            Line {
-                spans,
-                style: line.style,
-                alignment: line.alignment,
-            }
+            let join = match i {
+                0 => Join::Newline,
+                _ if ends_in_space[i - 1] => Join::Space,
+                _ => Join::None,
+            };
+            (
+                Line {
+                    spans,
+                    style: line.style,
+                    alignment: line.alignment,
+                },
+                join,
+            )
         })
         .collect()
 }
@@ -265,6 +294,20 @@ mod tests {
                 ("bb".into(), Some(Color::Blue)),
                 ("bb".into(), Some(Color::Blue)),
             ]
+        );
+    }
+
+    #[test]
+    fn each_row_says_how_it_joins_the_row_above() {
+        let joins: Vec<Join> = joined(&Line::raw("one two abcdefghij"), 8)
+            .into_iter()
+            .map(|(_, j)| j)
+            .collect();
+        assert_eq!(joins, vec![Join::Newline, Join::Space, Join::None]);
+        assert_eq!(
+            joined(&Line::raw("short"), 8)[0].1,
+            Join::Newline,
+            "a line that fits starts a new line"
         );
     }
 
