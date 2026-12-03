@@ -365,7 +365,7 @@ impl McpTool {
                             detail: Some(format!(
                                 "`{}` stopped ({}); starting it again, restart {n} of {MAX_RECONNECTS}",
                                 cfg.name,
-                                dead.last_error().unwrap_or_else(|| "no reason given".into())
+                                dead.reason().unwrap_or_else(|| "no reason given".into())
                             )),
                             ..Default::default()
                         }

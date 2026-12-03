@@ -144,13 +144,17 @@ impl Client {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        let reason = self.peer.dead_in_words()?;
+        let reason = self.reason()?;
         let tail = self.stderr.text();
         Some(if tail.is_empty() {
             reason
         } else {
             format!("{reason}\nserver stderr:\n{tail}")
         })
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.peer.dead_in_words()
     }
 
     pub fn tools_changed(&self) -> bool {

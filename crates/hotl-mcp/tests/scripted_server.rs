@@ -446,6 +446,66 @@ async fn a_crashed_server_is_reconnected_not_waited_on() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_restart_log_leaves_out_the_servers_stderr() {
+    use hotl_types::debug_log::{capture, captured, Kind};
+    const SERVER: &str = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"tools/call"'*)
+      echo 'stderr-marker-q7x secret-arg' >&2
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echo: ok"}],"isError":false}}\n' "$id"
+      exit 3;;
+    *) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id";;
+  esac
+done"#;
+    assert!(capture());
+    let dir = tempfile::tempdir().unwrap();
+    let bin = hashable_binary(dir.path());
+    let tool = McpTool::with_connector(
+        vec![docs_cfg_for(&bin)],
+        TrustStore::load(dir.path()),
+        Box::new(|_cfg| {
+            Box::pin(async {
+                let client = Client::connect("/bin/sh", &["-c".into(), SERVER.into()])?;
+                client.initialize().await?;
+                Ok(client)
+            })
+        }),
+    );
+    let _ = tool.permission(&json!({"server": "docs", "tool": "echo"}));
+    let first = run(
+        &tool,
+        json!({"server":"docs","tool":"echo","arguments":{"msg":"a"}}),
+    )
+    .await;
+    assert!(!first.is_error, "{}", first.content);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        run(
+            &tool,
+            json!({"server":"docs","tool":"echo","arguments":{"msg":"b"}}),
+        ),
+    )
+    .await
+    .expect("must not wait out the 600s tools/call timeout");
+    assert!(second.content.contains("echo: ok"), "{}", second.content);
+    let restarts = captured(Kind::Retry, "mcp.restart");
+    let ours: Vec<_> = restarts
+        .iter()
+        .filter(|r| r.to_string().contains("restart 1 of 3"))
+        .collect();
+    assert!(!ours.is_empty(), "{restarts:?}");
+    let leaked: Vec<_> = restarts
+        .iter()
+        .filter(|r| r.to_string().contains("stderr-marker-q7x"))
+        .collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
 #[tokio::test]
 async fn a_server_restart_is_logged_with_its_reason() {
     use hotl_types::debug_log::{capture, captured, Kind};
