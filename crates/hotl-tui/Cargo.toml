@@ -25,6 +25,7 @@ hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = fa
 # A leaf crate with no I/O — added to *remove* a hand-copied
 # `normalize_session_name`, not to reach the engine (§7).
 hotl-types = { path = "../hotl-types", version = "0.36.0" }
+hotl-rpc = { path = "../hotl-rpc", version = "0.36.0" }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 serde_json = { workspace = true }

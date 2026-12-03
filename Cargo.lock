@@ -1264,6 +1264,7 @@ name = "hotl-tui"
 version = "0.36.0"
 dependencies = [
  "crossterm",
+ "hotl-rpc",
  "hotl-theme",
  "hotl-tools",
  "hotl-types",

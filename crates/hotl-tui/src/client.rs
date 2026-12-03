@@ -13,7 +13,7 @@ use crate::app::{Cmd, DiffLine, DiffOp, Msg};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io;
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// A server-sent skill roster as `(name, description)` pairs — the `skills`
 /// array of an `initialize` result or of a `config_reloaded` update.
@@ -207,50 +207,14 @@ impl<W: AsyncWrite + Unpin> AcpClient<W> {
     }
 }
 
-/// Line framing that survives being dropped mid-line. `read_line` keeps its
-/// partial bytes in the future; the run loop's `select!` drops that future
-/// on every tick, so under backlog a frame's head vanished and its tail was
-/// skipped as malformed. Here the partial lives in the struct.
 pub struct FrameReader<R> {
-    inner: tokio::io::BufReader<R>,
-    partial: Vec<u8>,
+    inner: hotl_rpc::LineReader<R>,
 }
 
 impl<R: tokio::io::AsyncRead + Unpin> FrameReader<R> {
     pub fn new(inner: R) -> Self {
         FrameReader {
-            inner: tokio::io::BufReader::new(inner),
-            partial: Vec::new(),
-        }
-    }
-
-    /// One whole line without its `\n`, or `None` at EOF. Cancel-safe: bytes
-    /// move from the buffer into `partial` only after `fill_buf` returned
-    /// them, and `partial` outlives any one call.
-    async fn next_line(&mut self) -> Option<String> {
-        loop {
-            let buf = self.inner.fill_buf().await.ok()?;
-            if buf.is_empty() {
-                // `read_line` parity: an unterminated last line still counts.
-                if self.partial.is_empty() {
-                    return None;
-                }
-                let line = std::mem::take(&mut self.partial);
-                return Some(String::from_utf8_lossy(&line).into_owned());
-            }
-            match buf.iter().position(|&b| b == b'\n') {
-                Some(pos) => {
-                    self.partial.extend_from_slice(&buf[..pos]);
-                    self.inner.consume(pos + 1);
-                    let line = std::mem::take(&mut self.partial);
-                    return Some(String::from_utf8_lossy(&line).into_owned());
-                }
-                None => {
-                    let n = buf.len();
-                    self.partial.extend_from_slice(buf);
-                    self.inner.consume(n);
-                }
-            }
+            inner: hotl_rpc::LineReader::new(inner, hotl_rpc::SERVER_LINE_MAX),
         }
     }
 }
@@ -261,8 +225,12 @@ pub async fn read_server_msg<R: tokio::io::AsyncRead + Unpin>(
     r: &mut FrameReader<R>,
 ) -> Option<ServerMsg> {
     loop {
-        let line = r.next_line().await?;
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let line = match r.inner.next().await {
+            Ok(hotl_rpc::Line::Message(line)) => line,
+            Ok(hotl_rpc::Line::TooLong { .. }) => continue,
+            Ok(hotl_rpc::Line::Eof) | Err(_) => return None,
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)) else {
             continue;
         };
         if let Some(decoded) = decode(&msg) {
@@ -1177,6 +1145,36 @@ mod tests {
             )),
             "the head was lost with the dropped future"
         );
+    }
+
+    #[tokio::test]
+    async fn an_over_long_line_is_skipped_and_the_next_message_is_read() {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let writer = tokio::spawn(async move {
+            let mut big = vec![b'x'; hotl_rpc::SERVER_LINE_MAX + 1];
+            big.push(b'\n');
+            tokio::io::AsyncWriteExt::write_all(&mut server, &big)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(
+                &mut server,
+                b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n",
+            )
+            .await
+            .unwrap();
+        });
+        let mut r = FrameReader::new(client);
+        let got = tokio::time::timeout(std::time::Duration::from_secs(30), read_server_msg(&mut r))
+            .await
+            .expect("read in time");
+        assert_eq!(
+            got,
+            Some(ServerMsg::Response {
+                id: 2,
+                result: Ok(json!({}))
+            })
+        );
+        writer.await.unwrap();
     }
 
     #[tokio::test]
