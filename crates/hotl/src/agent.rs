@@ -3186,6 +3186,8 @@ fn build_registry(
         .as_deref()
         .map(hotl_tools::formatters::Formatters::from_toml)
         .unwrap_or_default();
+    discovery_warnings.extend(formatters.warnings().iter().cloned());
+    discovery_warnings.extend(diagnostics.warnings().iter().cloned());
     let (mut minify, minify_warning) = minify_config(cfg);
     minify.line_numbers = line_numbers;
     discovery_warnings.extend(minify_warning);
@@ -7083,6 +7085,29 @@ mod tests {
             Default::default(),
         );
         assert!(catalog.is_empty(), "{catalog:?}");
+    }
+
+    #[test]
+    fn build_registry_reports_a_bad_formatter_or_check_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config_from_toml("[formatters]\nrs = 3\n\n[diagnostics]\npy = true\n");
+        cfg.skills.claude = Some(false);
+        cfg.skills.agents = Some(false);
+        cfg.skills.project = Some(false);
+        let BuiltRegistry { warnings, .. } = build_registry(
+            &cfg,
+            dir.path(),
+            dir.path(),
+            None,
+            test_concurrency(),
+            Default::default(),
+        );
+        for wanted in [
+            "[formatters] rs: the value must be a string holding a shell command; this entry is ignored",
+            "[diagnostics] py: the value must be a string holding a shell command; this entry is ignored",
+        ] {
+            assert!(warnings.iter().any(|w| w == wanted), "{warnings:?}");
+        }
     }
 
     #[test]

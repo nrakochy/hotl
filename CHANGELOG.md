@@ -173,6 +173,9 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- A `[formatters]` or `[diagnostics]` entry whose value is not a text
+  command is now reported as a start-up warning instead of being skipped
+  without a word.
 - A skill whose `description:` is a block (`>`, `>-`, `|` or `|-`
   followed by indented lines) now shows the whole text, joined into one
   line, instead of `>`. A skill file that cannot be read or is not UTF-8
