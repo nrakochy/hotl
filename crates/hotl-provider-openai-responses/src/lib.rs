@@ -2519,4 +2519,239 @@ mod tests {
         let guard = Provider::arm(&p);
         drop(guard);
     }
+
+    mod pinned_wire {
+        use super::*;
+        use hotl_provider::{CachePolicy, CacheTtl};
+        use hotl_types::{SyntheticReason, ToolResultItem, UserImage};
+        use std::path::PathBuf;
+
+        const MODEL: &str = "gpt-5.6-luna-1";
+        const LIST_KEY: &str = "input";
+
+        fn render(req: &SamplingRequest) -> String {
+            let provider = OpenAiResponsesProvider::new(
+                "http://127.0.0.1:9/v1".into(),
+                Arc::new(hotl_provider::key::StaticKey(None)),
+            );
+            let explicit = provider.wants_explicit(req);
+            serde_json::to_string(&body_for(req, explicit)).unwrap()
+        }
+
+        fn user(text: &str, images: usize) -> Item {
+            Item::User {
+                text: text.into(),
+                synthetic: None,
+                images: (0..images)
+                    .map(|i| UserImage {
+                        media_type: "image/png".into(),
+                        data: format!("aGVsbG8t{i}").into(),
+                    })
+                    .collect(),
+            }
+        }
+
+        fn assistant(blocks: Vec<Value>) -> Item {
+            Item::Assistant {
+                blocks,
+                model: None,
+            }
+        }
+
+        fn call(id: &str, name: &str) -> Value {
+            json!({"type": "tool_use", "id": id, "name": name, "input": {"path": "src/lib.rs"}})
+        }
+
+        fn results(outcomes: &[(&str, bool)]) -> Item {
+            Item::ToolResults {
+                results: outcomes
+                    .iter()
+                    .map(|(id, failed)| ToolResultItem {
+                        tool_use_id: (*id).into(),
+                        content: format!("output of {id} with \"quotes\" and \nnewlines"),
+                        is_error: *failed,
+                    })
+                    .collect(),
+            }
+        }
+
+        fn request(items: Vec<Item>) -> SamplingRequest {
+            SamplingRequest {
+                model: MODEL.into(),
+                max_tokens: 4096,
+                system: "you are a careful assistant".into(),
+                items: hotl_provider::arc_items(items),
+                ephemeral_tail: hotl_provider::arc_items(Vec::new()),
+                tools: vec![
+                    ToolDef {
+                        name: "read".into(),
+                        description: "read a file".into(),
+                        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+                    },
+                    ToolDef {
+                        name: "bash".into(),
+                        description: "run a command".into(),
+                        input_schema: json!({"type": "object"}),
+                    },
+                ]
+                .into(),
+                thinking: false,
+                effort: None,
+                cache: CachePolicy::Off,
+                turn_context: None,
+                cache_key: None,
+                output_format: None,
+            }
+        }
+
+        fn tool_turn(failed: bool) -> Vec<Item> {
+            vec![
+                user("read the file", 0),
+                assistant(vec![
+                    json!({"type": "text", "text": "reading it"}),
+                    call("tu-0", "read"),
+                ]),
+                results(&[("tu-0", failed)]),
+                user("thanks", 0),
+            ]
+        }
+
+        fn long_history() -> Vec<Item> {
+            let mut items = vec![user("hello with [Image #1]", 1)];
+            for turn in 0..6 {
+                let ids = [format!("a{turn}"), format!("b{turn}"), format!("c{turn}")];
+                items.push(assistant(vec![
+                    json!({"type": "text", "text": format!("step {turn}")}),
+                    call(&ids[0], "read"),
+                    call(&ids[1], "bash"),
+                    call(&ids[2], "read"),
+                ]));
+                items.push(results(&[
+                    (&ids[0], false),
+                    (&ids[1], turn == 2),
+                    (&ids[2], false),
+                ]));
+                if turn % 2 == 1 {
+                    items.push(user(&format!("keep going {turn}"), 0));
+                }
+            }
+            items.push(user("latest question", 0));
+            items
+        }
+
+        fn pinned_requests() -> Vec<(&'static str, SamplingRequest)> {
+            let mut tail = request(tool_turn(false));
+            tail.ephemeral_tail = hotl_provider::arc_items(vec![Item::User {
+                text: "<todos>\n[~] a\n</todos>".into(),
+                synthetic: Some(SyntheticReason::Todos),
+                images: Vec::new(),
+            }]);
+            tail.turn_context = Some("<turn-context t=1/>".into());
+            let mut effort = request(tool_turn(false));
+            effort.effort = Some(Effort::High);
+            let mut cached = request(long_history());
+            cached.cache = CachePolicy::Static {
+                prefix_ttl: CacheTtl::FiveMinutes,
+            };
+            vec![
+                ("plain-text", request(vec![user("plain", 0)])),
+                (
+                    "text-and-two-images",
+                    request(vec![user("look at [Image #1] and [Image #2]", 2)]),
+                ),
+                ("tool-call-and-result", request(tool_turn(false))),
+                ("failed-tool-result", request(tool_turn(true))),
+                (
+                    "three-result-batch",
+                    request(vec![
+                        user("run all three", 0),
+                        assistant(vec![
+                            call("t0", "read"),
+                            call("t1", "bash"),
+                            call("t2", "read"),
+                        ]),
+                        results(&[("t0", false), ("t1", false), ("t2", false)]),
+                    ]),
+                ),
+                ("ephemeral-tail-and-turn-context", tail),
+                ("effort-without-thinking", effort),
+                ("static-cache-with-markers", cached),
+            ]
+        }
+
+        fn golden_dir() -> PathBuf {
+            PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+                .join("tests")
+                .join("golden")
+        }
+
+        #[test]
+        fn request_bytes_match_the_pinned_files() {
+            let update = std::env::var("UPDATE_WIRE_GOLDEN").as_deref() == Ok("1");
+            let mut changed = Vec::new();
+            for (name, req) in pinned_requests() {
+                let path = golden_dir().join(format!("{name}.json"));
+                let want = render(&req);
+                let have = std::fs::read_to_string(&path).unwrap_or_default();
+                if have == want {
+                    continue;
+                }
+                if update {
+                    std::fs::create_dir_all(golden_dir()).unwrap();
+                    std::fs::write(&path, &want).unwrap();
+                    continue;
+                }
+                changed.push(name);
+            }
+            assert!(
+                changed.is_empty(),
+                "the request bytes changed for {changed:?}. If that is on purpose, regenerate: \
+                 UPDATE_WIRE_GOLDEN=1 cargo nextest run -p {} request_bytes_match_the_pinned_files",
+                env!("CARGO_PKG_NAME")
+            );
+        }
+
+        fn message_list_prefix<'a>(body: &'a str, key: &str) -> &'a str {
+            let label = format!("\"{key}\":[");
+            let start = body.find(&label).expect("the body has a message list") + label.len();
+            let (mut depth, mut in_string, mut escaped) = (1usize, false, false);
+            for (i, b) in body.bytes().enumerate().skip(start) {
+                if in_string {
+                    match b {
+                        _ if escaped => escaped = false,
+                        b'\\' => escaped = true,
+                        b'"' => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match b {
+                    b'"' => in_string = true,
+                    b'[' | b'{' => depth += 1,
+                    b']' | b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &body[..i];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("the message list never closes");
+        }
+
+        #[test]
+        fn a_longer_history_keeps_the_earlier_bytes() {
+            let items = long_history();
+            for n in 1..=items.len() - 2 {
+                let short = render(&request(items[..n].to_vec()));
+                let long = render(&request(items[..n + 2].to_vec()));
+                let earlier = message_list_prefix(&short, LIST_KEY);
+                assert!(
+                    long.starts_with(earlier),
+                    "adding two items changed the bytes of the first {n}"
+                );
+            }
+        }
+    }
 }
