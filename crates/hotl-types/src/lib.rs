@@ -1,6 +1,6 @@
 //! L1 — canonical conversation types.
 //!
-//! Pure data + serde. No tokio, no I/O. Forward-compat serde is policy:
+//! Pure data + serde. No tokio. Forward-compat serde is policy:
 //! `#[serde(other)] Unknown` on persisted enums, `format_version` in the
 //! session header, optional fields default + skip-when-none.
 //!
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+pub mod debug_log;
 pub mod sanitize;
 
 /// Bumped only on breaking changes to the persisted entry format.
