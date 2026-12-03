@@ -282,15 +282,17 @@ and it carries on from the crates already uploaded. `publish.yml` re-checks
 the same CI evidence before it publishes, which covers a tag cut by hand or
 from another machine.
 
-The publish job runs in the `crates-io` environment, which takes only `v*`
-tags and waits for the owner to approve it. Each release stops once at that
-job until you click approve; nothing reaches crates.io before then. A run by
-hand must be started from the tag (pick it under "Use workflow from"), not
-from a branch, or the environment turns it away.
+The publish job runs in the `crates-io` environment. Once the owner sets that
+environment to take only `v*` tags and to wait for the owner's approval (a
+repository setting, not a file here), each release stops once at that job
+until you click approve, and nothing reaches crates.io before then. Until that
+setting is made, any tag publishes without a click. A run by hand must be
+started from the tag (pick it under "Use workflow from"), not from a branch.
 
 The wait requires these `ci.yml` jobs to be green on the commit:
 
-    fmt  watch  harness  msrv  docs  audit
+    fmt  changes  watch  harness  harness-variants  harness-windows
+    harness-macos  msrv  docs  audit
 
 The `nix` legs are deliberately advisory — they are master-only, legitimately
 skipped when no build input moved, and re-verified against the published tag by
@@ -307,7 +309,7 @@ It re-reads the version from `Cargo.toml`, refuses unless `HEAD` is what
 
 **There is no way to tag without green CI.** No flag, no env var. If CI is red,
 still running, or unreachable, the script exits without creating a tag — so
-none of the three release workflows can fire. Recover with `--tag-only`.
+neither of the two workflows a tag starts can fire. Recover with `--tag-only`.
 
 | Env var | Effect |
 |---|---|

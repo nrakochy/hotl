@@ -891,7 +891,13 @@ semver promise of their own.
   longer leaves a version on crates.io with no binaries. If the upload fails,
   re-run it alone from the release run, or start "Publish to crates.io" by
   hand from the tag; it carries on from the crates already uploaded. The
-  upload waits for the owner to approve it, and only runs from a `v*` tag.
+  upload runs in the `crates-io` environment; it waits for the owner's
+  approval and takes only `v*` tags once the owner turns those rules on in
+  the repository settings.
+- For anyone using the library crates: `hotl_retrieval::testing` is no
+  longer public, `hotl_tui::client::FrameReader::next_line` is now public,
+  and `hotl_store::Masker::from_vars` builds a masker from a list of
+  name and value pairs instead of the process environment.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:
