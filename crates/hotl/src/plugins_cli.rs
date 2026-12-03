@@ -10,6 +10,7 @@
 //! plugin's data directory (the spec MAY delete it; hotl keeps it and
 //! prints the path).
 
+use hotl_platform::PrivateFs;
 use std::path::Path;
 
 use hotl_mcp::trust::{Fingerprint, TrustStore};
@@ -151,7 +152,8 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
         if dest.exists() {
             return Err(format!("{} already exists", dest.display()));
         }
-        std::fs::create_dir_all(config_dir.join("plugins"))
+        hotl_platform::PRIVATE_FS
+            .create_dir_all(&config_dir.join("plugins"))
             .map_err(|e| format!("cannot create plugins dir: {e}"))?;
         git(&["clone", source, &dest.to_string_lossy()])?;
         note = format!(" (cloned to {})", dest.display());
@@ -169,7 +171,9 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
         .as_table_mut()
         .ok_or("[plugins.sources] in config.toml is not a table")?;
     sources.insert(&handle, toml_edit::value(source));
-    std::fs::create_dir_all(config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
+    hotl_platform::PRIVATE_FS
+        .create_dir_all(config_dir)
+        .map_err(|e| format!("cannot create config dir: {e}"))?;
     crate::settings_write::write_atomic(&path, &doc.to_string())
         .map_err(|e| format!("cannot write config.toml: {e}"))?;
 
@@ -213,7 +217,8 @@ fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
             git(&["-C", &dest.to_string_lossy(), "pull", "--ff-only"])?;
             lines.push(format!("{handle}: updated"));
         } else {
-            std::fs::create_dir_all(config_dir.join("plugins"))
+            hotl_platform::PRIVATE_FS
+                .create_dir_all(&config_dir.join("plugins"))
                 .map_err(|e| format!("cannot create plugins dir: {e}"))?;
             git(&["clone", source, &dest.to_string_lossy()])?;
             lines.push(format!("{handle}: cloned"));
@@ -331,6 +336,20 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn add_creates_a_private_config_dir_and_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("hotl");
+        let plug = dir.path().join("team-plugin");
+        write_plugin(&plug, "team-plugin", true);
+        add(&cfg, dir.path(), "team-plugin", &plug.to_string_lossy()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cfg), 0o700);
+        assert_eq!(mode(&cfg.join("config.toml")), 0o600);
     }
 
     #[test]

@@ -242,8 +242,12 @@ fn keep_copy(path: &Path, stamp: &str) -> std::io::Result<std::path::PathBuf> {
     let mut src = std::fs::File::open(path)?;
     let mut dst =
         hotl_platform::PRIVATE_FS.create_file_new(&backup, hotl_platform::Writes::FromStart)?;
-    std::io::copy(&mut src, &mut dst)?;
-    dst.sync_all()?;
+    let copied = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
+    drop(dst);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&backup);
+        return Err(e);
+    }
     Ok(backup)
 }
 
@@ -401,6 +405,17 @@ mod tests {
         let wrote = write_if_absent(&cfg, DEFAULT_CONFIG, true, "20261202-101500");
         assert!(matches!(wrote, Wrote::BackupFailed(_)));
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "# mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_leaves_no_partial_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::create_dir(&cfg).unwrap();
+        let wrote = write_if_absent(&cfg, DEFAULT_CONFIG, true, "20261202-101500");
+        assert!(matches!(wrote, Wrote::BackupFailed(_)));
+        assert!(!dir.path().join("config.toml.bak-20261202-101500").exists());
     }
 
     #[test]

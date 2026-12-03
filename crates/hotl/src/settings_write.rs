@@ -105,7 +105,15 @@ pub(crate) fn set_theme_preset(config_path: &Path, name: &str) -> io::Result<()>
 pub(crate) fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     let path = if linked {
-        dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        dunce::canonicalize(path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{} is a link to a file that cannot be found: {e}",
+                    path.display()
+                ),
+            )
+        })?
     } else {
         path.to_path_buf()
     };
@@ -165,6 +173,55 @@ mod tests {
             .get("preset")?
             .as_str()
             .map(String::from)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_is_updated_in_place_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let real_dir = d.path().join("dotfiles");
+        let link_dir = d.path().join("config");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let real = real_dir.join("config.toml");
+        std::fs::write(&real, "# old\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link = link_dir.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, "# new\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "# new\n");
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        for dir in [&real_dir, &link_dir] {
+            let names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, vec!["config.toml"], "{dir:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_config_link_fails_cleanly_and_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let link = d.path().join("config.toml");
+        let missing = d.path().join("gone").join("config.toml");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        assert!(write_atomic(&link, "# new\n").is_err());
+        assert_eq!(std::fs::read_link(&link).unwrap(), missing);
+        let names: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["config.toml"]);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! management (`add` / `update` / `remove`) lives here too; git runs only
 //! on those explicit commands — discovery never touches the network.
 
+use hotl_platform::PrivateFs;
 use std::path::Path;
 
 pub fn skills_main(args: &[String]) -> i32 {
@@ -90,7 +91,8 @@ fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
         if dest.exists() {
             return Err(format!("{} already exists", dest.display()));
         }
-        std::fs::create_dir_all(config_dir.join("marketplaces"))
+        hotl_platform::PRIVATE_FS
+            .create_dir_all(&config_dir.join("marketplaces"))
             .map_err(|e| format!("cannot create marketplaces dir: {e}"))?;
         git(&["clone", source, &dest.to_string_lossy()])?;
         note = format!(" (cloned to {})", dest.display());
@@ -105,7 +107,9 @@ fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
         .as_table_mut()
         .ok_or("[skills.marketplaces] in config.toml is not a table")?;
     mkts.insert(&name, toml_edit::value(source));
-    std::fs::create_dir_all(config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
+    hotl_platform::PRIVATE_FS
+        .create_dir_all(config_dir)
+        .map_err(|e| format!("cannot create config dir: {e}"))?;
     crate::settings_write::write_atomic(&path, &doc.to_string())
         .map_err(|e| format!("cannot write config.toml: {e}"))?;
     Ok(format!("registered marketplace `{name}`{note}"))
@@ -132,7 +136,8 @@ fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
             git(&["-C", &dest.to_string_lossy(), "pull", "--ff-only"])?;
             lines.push(format!("{name}: updated"));
         } else {
-            std::fs::create_dir_all(config_dir.join("marketplaces"))
+            hotl_platform::PRIVATE_FS
+                .create_dir_all(&config_dir.join("marketplaces"))
                 .map_err(|e| format!("cannot create marketplaces dir: {e}"))?;
             git(&["clone", source, &dest.to_string_lossy()])?;
             lines.push(format!("{name}: cloned"));
@@ -336,6 +341,20 @@ fn clip(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn add_creates_a_private_config_dir_and_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("hotl");
+        let mkt = dir.path().join("mkt");
+        std::fs::create_dir_all(&mkt).unwrap();
+        add(&cfg, "acme", &mkt.to_string_lossy()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cfg), 0o700);
+        assert_eq!(mode(&cfg.join("config.toml")), 0o600);
+    }
 
     #[test]
     fn render_list_shows_sources_and_missing_checkout_warning() {
