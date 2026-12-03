@@ -1510,12 +1510,12 @@ mod tests {
             })
             .collect();
         assert_eq!(retrying.len(), 1, "the user must be told a retry happened");
-        // 0061 T15: the status is what a surface shows, and `retry-after: 0`
-        // means there is no countdown to run.
+        let (max, delay_ms, status) = retrying[0];
         assert_eq!(
-            retrying[0],
-            (hotl_provider::retry::MAX_ATTEMPTS, 0, Some(429))
+            (max, status),
+            (hotl_provider::retry::MAX_ATTEMPTS, Some(429))
         );
+        assert!((500..=1000).contains(&delay_ms), "{delay_ms}");
         assert!(matches!(
             events.last(),
             Some(Ok(StreamEvent::Completed { .. }))

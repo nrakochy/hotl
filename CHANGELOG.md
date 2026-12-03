@@ -551,6 +551,23 @@ semver promise of their own.
   Before this, the call after each refusal started it again, so a broken
   server was restarted for ever. A remote server that answers that it no
   longer knows the session is reconnected and not counted as a crash.
+- A provider's `Retry-After` is now a minimum. Before this, hotl could
+  re-send after as little as half the wait it asked for, and `Retry-After: 0` or a date in the
+  past re-sent at once. Now a `Retry-After: 30` waits 30 to 30.5 seconds,
+  and a zero or past value waits the ordinary half to one second. A
+  `Retry-After` over 60 seconds ends the request at once with
+  `rate limited by the provider (HTTP 429): … it asked hotl to wait <N>s, longer than hotl waits on its own (60s)`
+  instead of sleeping 30 to 60 seconds and re-sending early.
+- A provider that accepts the request and then sends nothing is re-sent once,
+  not four times. After the second wait of `[provider] headers_secs` the
+  request ends with `<host> accepted the request but sent nothing for <N>s, twice — giving up`.
+  At the default that is 20 minutes, not 50. Refused and reset connections
+  are still tried five times.
+- `hotl_provider::retry::Decision::Retry` now carries `floor`, the provider's
+  `Retry-After`, beside `delay`, the ladder's own wait. New:
+  `retry::sleep_for(delay, floor)` and `retry::HEADER_TIMEOUT_RESENDS`.
+  `classify` no longer panics when given attempt 0.
+
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty

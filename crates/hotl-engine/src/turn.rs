@@ -2909,7 +2909,7 @@ impl Turn {
                         // changes — that path still falls through to the
                         // availability rung below.
                         if saw_first_byte && !sealed_tool_use && attempt <= STREAM_RETRY_MAX {
-                            if let retry::Decision::Retry { delay } = retry::classify(&e, attempt) {
+                            if let retry::Decision::Retry { delay, .. } = retry::classify(&e, attempt) {
                                 drain_to_end(&mut stream).await;
                                 return Err(SampleEnd::Interrupted {
                                     attempt,

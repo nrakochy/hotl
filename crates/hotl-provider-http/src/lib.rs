@@ -146,6 +146,7 @@ impl HttpTransport {
 
         Box::pin(async_stream::stream! {
             let mut attempts_used: u32 = 0;
+            let mut header_timeouts: u32 = 0;
             let mut auth_retry = AuthRetry::default();
             let record = |attempt: u32, started: Instant, outcome: &'static str, status: Option<u16>, wait: Option<Duration>, request_id: Option<String>| {
                 observer.record(&AttemptEvent {
@@ -189,16 +190,26 @@ impl HttpTransport {
                         .body(body.clone()),
                     key.as_deref(),
                 );
+                let mut counts_toward_budget = true;
                 let outcome = match tokio::time::timeout(timeouts.headers, send(request, attempt)).await {
                     Ok(a) => a,
-                    Err(_) => classify_send(
-                        ProviderError::Transport(format!(
-                            "no response headers within {}s",
-                            timeouts.headers.as_secs()
-                        )),
-                        attempt,
-                        "response header timeout".into(),
-                    ),
+                    Err(_) if header_timeouts < hotl_provider::retry::HEADER_TIMEOUT_RESENDS => {
+                        header_timeouts += 1;
+                        counts_toward_budget = false;
+                        Attempt::Retry {
+                            reason: "response header timeout".into(),
+                            wait: hotl_provider::retry::sleep_for(
+                                hotl_provider::retry::base_delay(attempt),
+                                Duration::ZERO,
+                            ),
+                            status: None,
+                            request_id: None,
+                        }
+                    }
+                    Err(_) => Attempt::Fail(ProviderError::Transport(format!(
+                        "{host} accepted the request but sent nothing for {}s, twice — giving up. If this provider thinks longer than that before it starts replying, raise [provider] headers_secs",
+                        timeouts.headers.as_secs()
+                    ))),
                 };
                 match outcome {
                     Attempt::Ok(resp) => {
@@ -208,7 +219,9 @@ impl HttpTransport {
                     }
                     Attempt::Retry { reason, wait, status, request_id } => {
                         record(attempt, started, "retry", status, Some(wait), request_id.clone());
-                        attempts_used = attempt;
+                        if counts_toward_budget {
+                            attempts_used = attempt;
+                        }
                         yield Ok(StreamEvent::Retrying {
                             attempt,
                             max: hotl_provider::retry::MAX_ATTEMPTS,
@@ -370,16 +383,31 @@ pub enum Attempt {
 
 pub fn classify_send(err: ProviderError, attempt: u32, reason: String) -> Attempt {
     match hotl_provider::retry::classify(&err, attempt) {
-        hotl_provider::retry::Decision::Retry { delay } => Attempt::Retry {
+        hotl_provider::retry::Decision::Retry { delay, floor } => Attempt::Retry {
             reason,
-            wait: hotl_provider::retry::with_jitter(delay),
+            wait: hotl_provider::retry::sleep_for(delay, floor),
             status: hotl_provider::retry::status_of(&err),
             request_id: match &err {
                 ProviderError::Http { request_id, .. } => request_id.clone(),
                 _ => None,
             },
         },
-        hotl_provider::retry::Decision::Fatal => Attempt::Fail(err),
+        hotl_provider::retry::Decision::Fatal => Attempt::Fail(asked_to_wait_too_long(err)),
+    }
+}
+
+fn asked_to_wait_too_long(err: ProviderError) -> ProviderError {
+    let cap = hotl_provider::retry::RETRY_AFTER_CAP.as_secs();
+    match err {
+        ProviderError::Http {
+            status,
+            message,
+            retry_after: Some(secs),
+            ..
+        } if (status == 429 || status >= 500) && secs > cap => ProviderError::Transport(format!(
+            "rate limited by the provider (HTTP {status}): {message} — it asked hotl to wait {secs}s, longer than hotl waits on its own ({cap}s). Send again after that, or switch model with /model"
+        )),
+        other => other,
     }
 }
 
@@ -969,6 +997,64 @@ mod transport_tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, 1);
         assert_eq!(found[0].1, "response header timeout");
+    }
+
+    #[tokio::test]
+    async fn a_second_header_timeout_gives_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let sends = Arc::new(AtomicUsize::new(0));
+        let counted = sends.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                held.push(socket);
+            }
+        });
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)))
+            .with_timeouts(
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(5),
+            );
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert_eq!(sends.load(Ordering::SeqCst), 2, "{events:?}");
+        assert_eq!(retries(&events).len(), 1, "{events:?}");
+        match events.last() {
+            Some(Err(ProviderError::Transport(message))) => assert_eq!(
+                message,
+                "127.0.0.1 accepted the request but sent nothing for 1s, twice — giving up. If this provider thinks longer than that before it starts replying, raise [provider] headers_secs"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_retry_after_fails_without_sleeping() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(
+            vec![
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after: 120\r\ncontent-length: 5\r\nconnection: close\r\n\r\nslow!",
+                SSE_OK,
+            ],
+            Record::Body,
+            seen.clone(),
+        )
+        .await;
+        let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
+        let started = Instant::now();
+        let events = collect(&transport, dialect(base, KeyUse::Optional)).await;
+        assert!(started.elapsed() < Duration::from_secs(5), "{events:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(retries(&events).is_empty(), "{events:?}");
+        match events.last() {
+            Some(Err(ProviderError::Transport(message))) => assert_eq!(
+                message,
+                "rate limited by the provider (HTTP 429): slow! — it asked hotl to wait 120s, longer than hotl waits on its own (60s). Send again after that, or switch model with /model"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]

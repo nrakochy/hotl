@@ -860,9 +860,10 @@ pub mod retry {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Decision {
-        /// Wait this long, then retry. The value is the *deterministic* base;
-        /// apply [`with_jitter`] at the sleep site.
-        Retry { delay: Duration },
+        Retry {
+            delay: Duration,
+            floor: Duration,
+        },
         /// Not recoverable by retrying (auth, parse, client errors).
         Fatal,
     }
@@ -891,23 +892,32 @@ pub mod retry {
         if attempt >= MAX_ATTEMPTS {
             return Decision::Fatal;
         }
-        let backoff = Duration::from_secs(1u64 << (attempt - 1));
+        let delay = base_delay(attempt);
         match err {
             ProviderError::Http {
                 status,
                 retry_after,
                 ..
-            } if *status == 429 || *status >= 500 => Decision::Retry {
-                delay: retry_after
-                    .map(Duration::from_secs)
-                    .unwrap_or(backoff)
-                    .min(RETRY_AFTER_CAP),
-            },
+            } if *status == 429 || *status >= 500 => {
+                let floor = Duration::from_secs(retry_after.unwrap_or(0));
+                if floor > RETRY_AFTER_CAP {
+                    return Decision::Fatal;
+                }
+                Decision::Retry { delay, floor }
+            }
             ProviderError::Transport(_) => Decision::Retry {
-                delay: backoff.min(RETRY_AFTER_CAP),
+                delay,
+                floor: Duration::ZERO,
             },
             _ => Decision::Fatal,
         }
+    }
+
+    pub const HEADER_TIMEOUT_RESENDS: u32 = 1;
+
+    pub fn sleep_for(delay: Duration, floor: Duration) -> Duration {
+        let half = delay / 2;
+        floor.max(half) + random_up_to(delay.saturating_sub(half))
     }
 
     /// The ladder's own base delay for `attempt` (1 s doubling, capped) —
@@ -928,6 +938,11 @@ pub mod retry {
     /// cross-process divergence a thundering herd needs. Not a security
     /// context — do not reuse this for anything that is.
     pub fn with_jitter(base: Duration) -> Duration {
+        let half = base / 2;
+        half + random_up_to(base.saturating_sub(half))
+    }
+
+    fn random_up_to(span: Duration) -> Duration {
         use std::hash::{BuildHasher, Hasher};
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -936,12 +951,11 @@ pub mod retry {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u32(nanos);
         h.write_u32(std::process::id());
-        let half = base / 2;
-        let span = base.saturating_sub(half).as_nanos() as u64;
+        let span = span.as_nanos() as u64;
         if span == 0 {
-            return base;
+            return Duration::ZERO;
         }
-        half + Duration::from_nanos(h.finish() % (span + 1))
+        Duration::from_nanos(h.finish() % (span + 1))
     }
 
     /// Seconds since the Unix epoch, for [`parse_retry_after`].
@@ -1133,23 +1147,74 @@ pub mod retry {
             assert!(!is_context_overflow(&plain_400));
         }
 
-        /// INVARIANT (T2-16): a server-supplied `Retry-After` never sleeps the
-        /// session for longer than `RETRY_AFTER_CAP`. `Retry-After: 3600` used
-        /// to sleep an hour, escapable only by killing the process.
-        #[test]
-        fn retry_after_is_capped() {
-            let hostile = ProviderError::Http {
+        fn limited(retry_after: Option<u64>) -> ProviderError {
+            ProviderError::Http {
                 status: 429,
                 message: String::new(),
-                retry_after: Some(3600),
+                retry_after,
                 request_id: None,
-            };
-            assert_eq!(
-                classify(&hostile, 1),
-                Decision::Retry {
-                    delay: RETRY_AFTER_CAP
-                }
-            );
+            }
+        }
+
+        fn draw(err: &ProviderError, attempt: u32) -> std::time::Duration {
+            match classify(err, attempt) {
+                Decision::Retry { delay, floor } => sleep_for(delay, floor),
+                Decision::Fatal => panic!("{err:?} on attempt {attempt} was not retried"),
+            }
+        }
+
+        #[test]
+        fn a_server_wait_is_never_cut_short() {
+            let asked = limited(Some(30));
+            let low = std::time::Duration::from_secs(30);
+            let high = std::time::Duration::from_millis(30_500);
+            for _ in 0..1_000 {
+                let wait = draw(&asked, 1);
+                assert!(wait >= low && wait <= high, "{wait:?}");
+            }
+        }
+
+        #[test]
+        fn retry_after_zero_still_waits() {
+            let asked = limited(Some(0));
+            for _ in 0..1_000 {
+                let wait = draw(&asked, 1);
+                assert!(wait >= std::time::Duration::from_millis(500), "{wait:?}");
+                assert!(wait <= std::time::Duration::from_secs(1), "{wait:?}");
+            }
+        }
+
+        #[test]
+        fn a_past_date_still_waits() {
+            const WHEN: u64 = 1_445_412_480;
+            let past = parse_retry_after("Wed, 21 Oct 2015 07:00:00 GMT", WHEN);
+            let asked = limited(past);
+            for _ in 0..1_000 {
+                let wait = draw(&asked, 1);
+                assert!(wait >= std::time::Duration::from_millis(500), "{wait:?}");
+            }
+        }
+
+        #[test]
+        fn a_wait_longer_than_the_cap_fails_now() {
+            assert_eq!(classify(&limited(Some(3600)), 1), Decision::Fatal);
+            assert_eq!(classify(&limited(Some(61)), 1), Decision::Fatal);
+            assert!(matches!(
+                classify(&limited(Some(60)), 1),
+                Decision::Retry { .. }
+            ));
+        }
+
+        #[test]
+        fn attempt_zero_does_not_panic() {
+            assert!(matches!(
+                classify(&limited(None), 0),
+                Decision::Retry { .. }
+            ));
+            assert!(matches!(
+                classify(&ProviderError::Transport("reset".into()), 0),
+                Decision::Retry { .. }
+            ));
         }
 
         /// Backoff deepens for 529s: five attempts, base 1/2/4/8s.
@@ -1166,7 +1231,8 @@ pub mod retry {
                 assert_eq!(
                     classify(&overload, attempt),
                     Decision::Retry {
-                        delay: std::time::Duration::from_secs(secs)
+                        delay: std::time::Duration::from_secs(secs),
+                        floor: std::time::Duration::ZERO,
                     },
                     "attempt {attempt}"
                 );
@@ -1266,7 +1332,8 @@ pub mod retry {
             assert_eq!(
                 classify(&overload, 1),
                 Decision::Retry {
-                    delay: std::time::Duration::from_secs(7)
+                    delay: std::time::Duration::from_secs(1),
+                    floor: std::time::Duration::from_secs(7),
                 }
             );
             assert_eq!(classify(&overload, MAX_ATTEMPTS), Decision::Fatal);
@@ -1277,7 +1344,8 @@ pub mod retry {
             assert_eq!(
                 classify(&transport, 2),
                 Decision::Retry {
-                    delay: std::time::Duration::from_secs(2)
+                    delay: std::time::Duration::from_secs(2),
+                    floor: std::time::Duration::ZERO,
                 }
             );
             assert!(is_availability(&transport));
