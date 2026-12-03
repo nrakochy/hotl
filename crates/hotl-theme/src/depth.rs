@@ -183,7 +183,7 @@ mod lower {
             ColorDepth::NoColor => {
                 for cell in &mut buf.content {
                     if cell.bg != Color::Reset {
-                        cell.modifier.insert(Modifier::REVERSED);
+                        cell.modifier.toggle(Modifier::REVERSED);
                     }
                     cell.fg = Color::Reset;
                     cell.bg = Color::Reset;
@@ -451,6 +451,17 @@ mod downgrade_tests {
         assert_eq!(buf[(1, 0)].modifier, Modifier::ITALIC | Modifier::REVERSED);
         assert_eq!(buf[(2, 0)].modifier, Modifier::DIM | Modifier::REVERSED);
         assert_eq!(buf[(1, 0)].symbol(), "b");
+    }
+
+    #[test]
+    fn a_reversed_cell_over_a_fill_still_stands_out_with_no_colour() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        let fill = Style::new().bg(Color::Rgb(40, 40, 60));
+        buf[(0, 0)].set_symbol("a").set_style(fill);
+        buf[(1, 0)].set_symbol("b").set_style(fill.reversed());
+        downgrade(&mut buf, ColorDepth::NoColor);
+        assert_ne!(buf[(0, 0)].modifier, buf[(1, 0)].modifier);
+        assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

@@ -37,7 +37,8 @@ semver promise of their own.
   shows. They pick 24-bit, 256, 16 or no colour from `HOTL_COLOR`,
   `NO_COLOR`, `COLORTERM` and `TERM`, and turn each palette colour into the
   nearest one the terminal has. With no colour, anything that had a
-  background is drawn in reverse video. A `TERM` with `256color` and no
+  background is drawn in reverse video, and a drag selection over it turns
+  the reverse video off so the selection still shows. A `TERM` with `256color` and no
   `COLORTERM=truecolor` now gets 256 colours where it used to get 24-bit;
   set `HOTL_COLOR=truecolor` to keep the old look. `hotl doctor` names the
   level and the rule that picked it. `TERM=dumb`, or no `TERM` outside

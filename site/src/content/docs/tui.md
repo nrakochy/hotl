@@ -104,7 +104,7 @@ The palettes are written in 24-bit colour. Not every terminal shows 24-bit colou
 6. `TERM` containing `256color`: 256 colours.
 7. Anything else: the 16 basic colours.
 
-At 256 colours hotl uses only the colour cube and the grey ramp, never the first 16 colours, which many people set to their own scheme. At no colour, all colour is dropped and anything that had a background colour, such as the status strip and its mode badge, is drawn in reverse video instead. Bold, dim and italic text stay as they are.
+At 256 colours hotl uses only the colour cube and the grey ramp, never the first 16 colours, which many people set to their own scheme. At no colour, all colour is dropped and anything that had a background colour, such as the status strip and its mode badge, is drawn in reverse video instead. A drag selection over such a cell turns the reverse video off, so the selection still shows. Bold, dim and italic text stay as they are.
 
 `hotl doctor` prints the level hotl picked and the rule that picked it. If your terminal shows 24-bit colour but hotl picked 256 (common over SSH, or under a tmux that does not pass `COLORTERM` through), set `HOTL_COLOR=truecolor`.
 
