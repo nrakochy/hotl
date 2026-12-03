@@ -21,7 +21,7 @@ SESSION=hotl-demo
 # server, so wrap it once rather than repeating -L at each call site.
 tm() { tmux -L "$SOCKET" "$@"; }
 
-cd ~/sources/hotl
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # Clear a leftover demo session so the run starts clean. Scoped to the session
 # by name, never `kill-server`: killing a server is not this script's business,
