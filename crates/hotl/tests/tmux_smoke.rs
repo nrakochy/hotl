@@ -1054,6 +1054,45 @@ async fn slash_resume_lists_sessions_and_switches_to_the_picked_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_session_shows_the_earlier_prompt_and_answer() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            seed_prompt: Some("seed question"),
+            ..SmokeConfig::default()
+        },
+        Script::queue(vec![fake::text("seeded answer").into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("/resume");
+    let rows = smoke.wait_any_row("the session listing", "  seeded  ", s(5));
+    let row = rows.iter().find(|r| r.contains("  seeded  ")).unwrap();
+    let n: String = row
+        .split(')')
+        .next()
+        .unwrap()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    smoke.tmux.type_line(&format!("/resume {n}"));
+    let rows = smoke.tmux.wait_for(
+        "the earlier prompt and answer in the resumed transcript",
+        |rows| {
+            !rows.iter().any(|r| r.contains("saved sessions"))
+                && rows[TRANSCRIPT].iter().any(|r| r.contains("seed question"))
+                && rows[TRANSCRIPT].iter().any(|r| r.contains("seeded answer"))
+        },
+        s(10),
+    );
+    let question = rows.iter().position(|r| r.contains("seed question"));
+    let answer = rows.iter().position(|r| r.contains("seeded answer"));
+    assert!(question < answer, "{rows:#?}");
+    assert_eq!(smoke.fake.request_count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slash_color_completes_and_colors_the_pane_title() {
     let Some((smoke, _serial)) = launch(SmokeConfig::default(), Script::default()).await else {
         return;
