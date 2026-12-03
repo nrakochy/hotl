@@ -532,18 +532,22 @@ pub(crate) fn create_session_log_in(
     Ok(log)
 }
 
-pub async fn agent_main(args: Vec<String>) -> i32 {
+pub async fn agent_main(
+    args: Vec<String>,
+    loaded: Result<crate::config::Config, crate::config::ConfigError>,
+) -> i32 {
     let parsed = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
-    let cfg = crate::config::Config::load_or_refuse(&config_dir());
+    let cfg = crate::config::Config::or_refuse(loaded);
     if parsed.plan {
         std::env::set_var("HOTL_PLAN", "1");
     }
     if let Some(value) = &parsed.sandbox {
         std::env::set_var("HOTL_SANDBOX", value);
     }
+    warm_sandbox_probe(&cfg);
     let fork = parsed.fork_from.map(|from| ForkArgs {
         from,
         keep: parsed.keep,
@@ -625,7 +629,7 @@ async fn structured_main(
         provider,
         model,
         &secrets,
-        cfg,
+        &cfg,
         key_source,
         provider_warnings,
     )
@@ -730,9 +734,10 @@ async fn structured_main(
 /// `hotl acp`: serve the ACP JSON-RPC protocol over stdio (M4). Wires the
 /// real engine deps into a session factory and hands the streams to the
 /// protocol loop. One connection, one process (process-per-session).
-pub async fn acp_main() -> i32 {
-    crate::config::Config::load_or_refuse(&config_dir());
-    let (factory, _model, info) = match acp_factory().await {
+pub async fn acp_main(loaded: Result<crate::config::Config, crate::config::ConfigError>) -> i32 {
+    let cfg = crate::config::Config::or_refuse(loaded);
+    warm_sandbox_probe(&cfg);
+    let (factory, _model, info) = match acp_factory(cfg).await {
         Ok(triple) => triple,
         Err(code) => return code,
     };
@@ -789,7 +794,9 @@ mod acp_stop_tests {
     }
 }
 
-pub(crate) async fn build_acp_strict() -> Result<
+pub(crate) async fn build_acp_strict(
+    cfg: crate::config::Config,
+) -> Result<
     (
         crate::acp::SessionFactory,
         crate::acp::ServerInfo,
@@ -797,19 +804,16 @@ pub(crate) async fn build_acp_strict() -> Result<
     ),
     String,
 > {
-    let (factory, info, warnings) = build_acp().await?;
+    let cfg = Arc::new(cfg);
+    let (factory, info, warnings) = build_acp_shared(cfg.clone(), &EnvSecrets).await?;
     if !info.key_available {
-        return Err(missing_key_message());
+        return Err(missing_key_message(&cfg));
     }
     Ok((factory, info, warnings))
 }
 
-fn missing_key_message() -> String {
-    let cfg = match crate::config::Config::load(&config_dir()) {
-        Ok(cfg) => cfg,
-        Err(e) => return e.to_string(),
-    };
-    match select_provider_typed(&cfg, &EnvSecrets) {
+fn missing_key_message(cfg: &crate::config::Config) -> String {
+    match select_provider_typed(cfg, &EnvSecrets) {
         Err(e) => e.into(),
         Ok(_) => crate::acp::NO_KEY_MESSAGE.to_string(),
     }
@@ -845,6 +849,20 @@ pub(crate) async fn build_acp_with(
     ),
     String,
 > {
+    build_acp_shared(Arc::new(cfg), secrets).await
+}
+
+async fn build_acp_shared(
+    cfg: Arc<crate::config::Config>,
+    secrets: &dyn SecretStore,
+) -> Result<
+    (
+        crate::acp::SessionFactory,
+        crate::acp::ServerInfo,
+        Vec<String>,
+    ),
+    String,
+> {
     let (provider, model, key_source, provider_warnings, key_available) =
         match select_provider_typed(&cfg, secrets) {
             Ok((p, m, s, w)) => (p, m, s, w, true),
@@ -856,8 +874,15 @@ pub(crate) async fn build_acp_with(
             }
             Err(e) => return Err(e.into()),
         };
-    let mut scaffold =
-        scaffold(provider, model, secrets, cfg, key_source, provider_warnings).await?;
+    let mut scaffold = scaffold(
+        provider,
+        model,
+        secrets,
+        &cfg,
+        key_source,
+        provider_warnings,
+    )
+    .await?;
     // §Task 4 (mode-derived 1h TTL): `hotl tui`/`hotl acp` sessions are
     // human-approval-gated and long-lived — pauses > 5 min are the dominant
     // cost pattern, and the stable prefix and rolling anchors are read every
@@ -868,9 +893,19 @@ pub(crate) async fn build_acp_with(
     scaffold.config.cache_ttl = CacheTtl::OneHour;
     // Taken before the closure below moves `scaffold` out of reach.
     let mut warnings = std::mem::take(&mut scaffold.warnings);
-    let info = acp_server_info(&scaffold, key_available, &mut warnings);
+    let info = acp_server_info(&scaffold, &cfg, key_available, &mut warnings);
     let factory: crate::acp::SessionFactory = Box::new(move |spec| {
-        let current_cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
+        // §S3.2 (TUI/ACP handshake trigger): the provider is process-wide
+        // and shared for the ACP connection's lifetime, so every
+        // session/new or session/load re-arms it. `Warmable`'s own
+        // in-flight guard makes this idempotent (a session switch shortly
+        // after another is a cheap no-op, not a duplicate handshake), and
+        // `detach` is correct here: no session-scoped value exists yet to
+        // hold the guard across (`SessionOpen` is built below and returned
+        // out of this closure), and the warm task is short-lived and
+        // bounded by its own internal timeout regardless. The true
+        // typing-time trigger (first composer keystroke) has no ACP signal
+        // to hang off today — see the task report for that deferral.
         scaffold.provider.arm().detach();
         scaffold.use_sessions_dir(sessions_dir());
         let ephemeral = matches!(
@@ -1025,7 +1060,7 @@ pub(crate) async fn build_acp_with(
         // the model too (it is the history's dialect). The entry copies
         // forward so this log is self-contained.
         let configured_spec = {
-            let (p, m) = selected_model(&current_cfg, &EnvSecrets);
+            let (p, m) = selected_model(&cfg, &EnvSecrets);
             format!("{p}/{m}")
         };
         let mut running_spec = configured_spec.clone();
@@ -1033,7 +1068,7 @@ pub(crate) async fn build_acp_with(
         let mut model_notices: Vec<String> = Vec::new();
         if let Some(spec) = resumed.as_ref().and_then(|r| r.model.clone()) {
             if spec != configured_spec {
-                match resolve_switch(&current_cfg, &EnvSecrets, &spec) {
+                match resolve_switch(&cfg, &EnvSecrets, &spec) {
                     Ok((switch, mut switch_warnings)) => {
                         model_notices.append(&mut switch_warnings);
                         running_spec = switch.spec.clone();
@@ -1280,11 +1315,10 @@ pub(crate) async fn build_acp_with(
     Ok((factory, info, warnings))
 }
 
-/// `build_acp` for the startup paths: prints what it collected (plain lines,
-/// before any guard takes the screen) and reports failure as an exit code.
 pub(crate) async fn acp_factory(
+    cfg: crate::config::Config,
 ) -> Result<(crate::acp::SessionFactory, String, crate::acp::ServerInfo), i32> {
-    match build_acp().await {
+    match build_acp_with(cfg, &EnvSecrets).await {
         Ok((factory, info, warnings)) => {
             print_warnings(&warnings);
             let model = info.model.clone();
@@ -1299,6 +1333,7 @@ pub(crate) async fn acp_factory(
 
 fn acp_server_info(
     scaffold: &Scaffold,
+    cfg: &Arc<crate::config::Config>,
     key_available: bool,
     warnings: &mut Vec<String>,
 ) -> crate::acp::ServerInfo {
@@ -1331,7 +1366,7 @@ fn acp_server_info(
         context_window: scaffold.config.context_window,
         stream_idle_secs: scaffold.stream_idle_secs,
         model: scaffold.model.clone(),
-        model_resolver: Some(model_resolver()),
+        model_resolver: Some(model_resolver(Arc::clone(cfg))),
         key_available,
         sessions_dir: Some(sessions_dir()),
         fallback_models: scaffold.config.fallback_models.clone(),
@@ -1353,17 +1388,19 @@ pub async fn serve_main(
     name: Option<String>,
     worktree: Option<crate::tui::WorktreeArg>,
     resume: Option<String>,
+    loaded: Result<crate::config::Config, crate::config::ConfigError>,
 ) -> i32 {
-    crate::config::Config::load_or_refuse(&config_dir());
+    let cfg = crate::config::Config::or_refuse(loaded);
+    warm_sandbox_probe(&cfg);
     let run = hotl_platform::Ipc::liveness(&hotl_platform::IPC, &id);
-    let (mut served, _lease) = match serve_start(&id, name, worktree, resume.as_deref(), run).await
-    {
-        Ok(opened) => opened,
-        Err((code, msg)) => {
-            eprintln!("hotl serve: {msg}");
-            return code;
-        }
-    };
+    let (mut served, _lease) =
+        match serve_start(&id, name, worktree, resume.as_deref(), run, cfg).await {
+            Ok(opened) => opened,
+            Err((code, msg)) => {
+                eprintln!("hotl serve: {msg}");
+                return code;
+            }
+        };
     if resume.is_some() {
         served.handle.continue_turn().await;
     }
@@ -1377,6 +1414,7 @@ async fn serve_start(
     worktree: Option<crate::tui::WorktreeArg>,
     resume: Option<&str>,
     run: hotl_platform::Liveness,
+    cfg: crate::config::Config,
 ) -> Result<
     (
         crate::session_server::Served,
@@ -1391,7 +1429,7 @@ async fn serve_start(
         Some(_) => crate::run_status::read_live(),
         None => Vec::new(),
     };
-    serve_open(id, name, worktree, resume, &live).await
+    serve_open(id, name, worktree, resume, &live, cfg).await
 }
 
 pub(crate) fn running_as(
@@ -1409,6 +1447,7 @@ async fn serve_open(
     worktree: Option<crate::tui::WorktreeArg>,
     resume: Option<&str>,
     live: &[crate::run_status::RunStatus],
+    cfg: crate::config::Config,
 ) -> Result<
     (
         crate::session_server::Served,
@@ -1417,7 +1456,7 @@ async fn serve_open(
     (i32, String),
 > {
     if let Some(asked) = resume {
-        return serve_resumed(id, name, asked, live)
+        return serve_resumed(id, name, asked, live, cfg)
             .await
             .map(|served| (served, None));
     }
@@ -1430,17 +1469,14 @@ async fn serve_open(
         }
     }
     let secrets = EnvSecrets;
-    let cfg = crate::config::Config::load(&config_dir()).map_err(|e| (2, e.to_string()))?;
     let (provider, model, key_source, provider_warnings) =
         select_provider(&cfg, &secrets).map_err(|msg| (1, msg))?;
-    // Read before `cfg` moves into the scaffold: a parked ask nobody answers
-    // must not hold a detached session open forever (0059 T5).
     let ask_expiry = cfg.behavior.ask_expiry();
     let mut scaffold = scaffold(
         provider,
         model,
         &secrets,
-        cfg,
+        &cfg,
         key_source,
         provider_warnings,
     )
@@ -1512,7 +1548,7 @@ async fn serve_open(
         },
     );
     let mut warnings = Vec::new();
-    let info = acp_server_info(&scaffold, true, &mut warnings);
+    let info = acp_server_info(&scaffold, &Arc::new(cfg), true, &mut warnings);
     print_warnings(&warnings);
     Ok((
         crate::session_server::Served {
@@ -1537,6 +1573,7 @@ async fn serve_resumed(
     name: Option<String>,
     asked: &str,
     live: &[crate::run_status::RunStatus],
+    cfg: crate::config::Config,
 ) -> Result<crate::session_server::Served, (i32, String)> {
     let dir = sessions_dir();
     if !crate::acp::stored_session(&dir, asked) {
@@ -1549,7 +1586,8 @@ async fn serve_resumed(
             format!("session {asked} is already running as {run_id} — attach to it instead"),
         ));
     }
-    let (mut factory, info, warnings) = build_acp_strict().await.map_err(|e| (1, e))?;
+    let ask_expiry = cfg.behavior.ask_expiry();
+    let (mut factory, info, warnings) = build_acp_strict(cfg).await.map_err(|e| (1, e))?;
     print_warnings(&warnings);
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let open = factory(crate::acp::SessionSpec::Load {
@@ -1577,10 +1615,7 @@ async fn serve_resumed(
         effort,
         handle: open.handle,
         prompt: None,
-        ask_expiry: crate::config::Config::load(&config_dir())
-            .map_err(|e| (2, e.to_string()))?
-            .behavior
-            .ask_expiry(),
+        ask_expiry,
         client_write_timeout: crate::session_server::CLIENT_WRITE_TIMEOUT,
         open: Some(crate::acp::HostedOpen {
             mode: open.mode,
@@ -1667,11 +1702,11 @@ async fn scaffold(
     provider: Arc<dyn hotl_provider::Provider>,
     model: String,
     secrets: &dyn SecretStore,
-    cfg: crate::config::Config,
+    cfg: &crate::config::Config,
     key_source: Arc<dyn hotl_provider::key::KeySource>,
     provider_warnings: Vec<String>,
 ) -> Result<Scaffold, String> {
-    let (mut config, config_warnings) = engine_config(&model, secrets, &cfg)?;
+    let (mut config, config_warnings) = engine_config(&model, secrets, cfg)?;
     let initial_helper_key = match key_source.get().await {
         Ok(k) => k.filter(|_| key_source.refreshable()),
         Err(e) => return Err(e.to_string()),
@@ -1698,8 +1733,8 @@ async fn scaffold(
             sandbox_off,
         ));
     }
-    let system = system_prompt(&config_dir, &cfg);
-    let (rules, rule_warnings) = load_rules_reporting(&cfg)?;
+    let system = system_prompt(&config_dir, cfg);
+    let (rules, rule_warnings) = load_rules_reporting(cfg)?;
     crate::timing::mark("rules");
     warnings.extend(rule_warnings);
     let (sandbox_extras, sandbox_warnings) = cfg.sandbox.resolve(&config_dir, &data_dir(), &rules);
@@ -1780,11 +1815,11 @@ async fn scaffold(
     }
     let concurrency = hotl_tools::concurrency::SessionConcurrency::new(concurrency_limits(
         secrets,
-        &cfg,
+        cfg,
         &mut number_warnings,
     ));
     if key_source.refreshable() {
-        helper_ttl(&cfg, secrets, &mut number_warnings);
+        helper_ttl(cfg, secrets, &mut number_warnings);
     }
     warnings.extend(
         number_warnings
@@ -1793,7 +1828,7 @@ async fn scaffold(
     );
     // Loaded before the child builder, not after: a child now runs the
     // parent's hooks (0058 T3), so the builder has to be handed them.
-    let hooks = load_hooks(&cfg, concurrency.clone())?;
+    let hooks = load_hooks(cfg, concurrency.clone())?;
     let line_numbers = line_numbers_format(secrets.get("HOTL_READ_LINE_NUMBERS").as_deref())?;
     let sessions_dir = sessions_dir();
     let (agents_isolation, isolation_warnings) = cfg.agents.isolation();
@@ -1809,7 +1844,7 @@ async fn scaffold(
         cfg.hooks_toml(),
         hotl_tools::MinifyConfig {
             line_numbers,
-            ..minify_config(&cfg).0
+            ..minify_config(cfg).0
         },
         system.clone(),
         model.clone(),
@@ -1834,7 +1869,7 @@ async fn scaffold(
     // `agents` cap and the `requests` cap draw from one shared budget, not
     // two independently-built ones.
     let catalog_budget =
-        skill_catalog_budget_bytes(&cfg, config.context_window, &config.token_profile);
+        skill_catalog_budget_bytes(cfg, config.context_window, &config.token_profile);
     let BuiltRegistry {
         registry,
         skills,
@@ -1843,7 +1878,7 @@ async fn scaffold(
         skill_paths,
         mcp_servers,
     } = build_registry(
-        &cfg,
+        cfg,
         &config_dir,
         &cwd,
         Some(catalog_budget),
@@ -1871,7 +1906,7 @@ async fn scaffold(
     crate::timing::mark("project_id");
     let plan_files = plan_files_at(&project, cfg.plan.repo_dir.as_deref(), &cwd);
     // The memory dial (0069): on the session config, read once here.
-    let (memory_files, memory_warning) = memory_files_for(&cfg, project);
+    let (memory_files, memory_warning) = memory_files_for(cfg, project);
     warnings.extend(memory_warning.map(|w| format!("WARNING — {w}")));
     config.memory_files = memory_files;
     config.ask_expiry = cfg.behavior.ask_expiry();
@@ -1958,6 +1993,33 @@ fn container_sandbox_request(
         );
     }
     On
+}
+
+static SANDBOX_PROBE_WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+pub(crate) fn warm_sandbox_probe(cfg: &crate::config::Config) {
+    if sandbox_off_by_config(
+        cfg.behavior.sandbox,
+        EnvSecrets.get("HOTL_SANDBOX").as_deref(),
+    ) {
+        return;
+    }
+    if SANDBOX_PROBE_WARMED.set(()).is_err() {
+        return;
+    }
+    std::thread::spawn(|| {
+        if !matches!(
+            sandbox::probe(),
+            sandbox::SandboxStatus::Disabled | sandbox::SandboxStatus::ContainerSandbox
+        ) {
+            crate::timing::add(crate::timing::Count::Subprocesses, 1);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn sandbox_probe_warmed() -> bool {
+    SANDBOX_PROBE_WARMED.get().is_some()
 }
 
 pub(crate) fn sandbox_off_by_config(cfg_value: Option<bool>, env_value: Option<&str>) -> bool {
@@ -2602,13 +2664,8 @@ fn fallback_chain(
     chain
 }
 
-/// The `session/set_model` resolver the ACP server is handed (0067): reads
-/// `config.toml` and the environment at call time, like `reload_hook`.
-pub(crate) fn model_resolver() -> crate::acp::ModelResolver {
-    Arc::new(|raw: &str| {
-        let cfg = crate::config::Config::load(&config_dir()).map_err(|e| e.to_string())?;
-        resolve_switch(&cfg, &EnvSecrets, raw)
-    })
+pub(crate) fn model_resolver(cfg: Arc<crate::config::Config>) -> crate::acp::ModelResolver {
+    Arc::new(move |raw: &str| resolve_switch(&cfg, &EnvSecrets, raw))
 }
 
 /// Env-named secrets plus, when a helper minted this process's key, that
@@ -2683,11 +2740,12 @@ async fn run_session(
     // `scaffold`; harmless to keep alive longer than needed since a
     // finished warm task's guard is a no-op on drop.
     let _wire_arm = provider.arm();
+    let retention = crate::gc::auto_policy(&cfg);
     let mut scaffold = match scaffold(
         provider,
         model,
         &secrets,
-        cfg,
+        &cfg,
         key_source,
         provider_warnings,
     )
@@ -2812,12 +2870,11 @@ async fn run_session(
     let _lease = opened.map(|o| o.lease);
     let session_id = log.session_id.clone();
     let secret_audit = spawn_secret_audit(log.path().to_path_buf());
-    let gc_config_dir = scaffold.config_dir.clone();
-    std::thread::spawn(move || crate::gc::auto_gc(&gc_config_dir)); // retention, off the hot path
-                                                                    // A fork seeds from its inherited projection; memory and project
-                                                                    // instructions are already items 0..k of it, so re-injecting them would
-                                                                    // both duplicate the content and rewrite the very prefix the fork exists
-                                                                    // to reuse (D-A6).
+    std::thread::spawn(move || crate::gc::auto_gc(retention)); // retention, off the hot path
+                                                               // A fork seeds from its inherited projection; memory and project
+                                                               // instructions are already items 0..k of it, so re-injecting them would
+                                                               // both duplicate the content and rewrite the very prefix the fork exists
+                                                               // to reuse (D-A6).
     let (initial_items, notices) = session_context(
         &scaffold,
         &lineage,
@@ -7368,7 +7425,7 @@ mod tests {
             (
                 "build_acp",
                 "pub(crate) async fn build_acp(",
-                "\n/// `build_acp` for the startup paths",
+                "\npub(crate) async fn acp_factory(",
             ),
         ] {
             let body = src
@@ -12623,8 +12680,12 @@ mod serve_open_tests {
             .clone()
     }
 
+    fn test_config() -> crate::config::Config {
+        crate::config::Config::load(&config_dir()).unwrap()
+    }
+
     async fn opened(resume: Option<&str>) -> crate::session_server::Served {
-        match serve_open("run-1", None, None, resume, &[]).await {
+        match serve_open("run-1", None, None, resume, &[], test_config()).await {
             Ok((served, _lease)) => served,
             Err((code, msg)) => panic!("{code}: {msg}"),
         }
@@ -12675,10 +12736,17 @@ mod serve_open_tests {
             return;
         }
         let before = logs_in_store();
-        let err = serve_open("run-1", None, None, Some("01NOSUCHSESSION"), &[])
-            .await
-            .err()
-            .unwrap();
+        let err = serve_open(
+            "run-1",
+            None,
+            None,
+            Some("01NOSUCHSESSION"),
+            &[],
+            test_config(),
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(err, (1, "no stored session `01NOSUCHSESSION`".to_string()));
         assert_eq!(logs_in_store(), before);
     }
@@ -12696,10 +12764,17 @@ mod serve_open_tests {
         let newest = hotl_store::newest_continuation(&sessions_dir(), &old);
         assert_eq!(newest, first.stored_session_id);
         let before = logs_in_store();
-        let err = serve_open("run-2", None, None, Some(&old), &[live("bg-42", newest)])
-            .await
-            .err()
-            .unwrap();
+        let err = serve_open(
+            "run-2",
+            None,
+            None,
+            Some(&old),
+            &[live("bg-42", newest)],
+            test_config(),
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(
             err,
             (
@@ -12721,10 +12796,17 @@ mod serve_open_tests {
         let old = stored_with_one_turn(&[]);
         let before = logs_in_store();
         for resume in [None, Some(old.as_str())] {
-            let err = serve_start("bg-live", None, None, resume, hotl_platform::Liveness::Live)
-                .await
-                .err()
-                .unwrap();
+            let err = serve_start(
+                "bg-live",
+                None,
+                None,
+                resume,
+                hotl_platform::Liveness::Live,
+                test_config(),
+            )
+            .await
+            .err()
+            .unwrap();
             assert_eq!(
                 err,
                 (1, "session `bg-live` is already running".to_string()),
@@ -13010,14 +13092,10 @@ mod timing_tests {
         let fake = server.block_on(FakeAnthropic::start(Script::default()));
         std::env::set_var("HOTL_PROVIDER_BASE_URL", fake.base_url());
         crate::timing::switch_on();
-        let code = crate::block_on(agent_main(vec!["-p".into(), "hello".into()]));
+        let code = crate::block_on(|loaded| agent_main(vec!["-p".into(), "hello".into()], loaded));
         assert_eq!(code, 0);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut text = crate::timing::text().expect("the switch is on");
-        while config_loads(&text) < 3 && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            text = crate::timing::text().unwrap();
-        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let text = crate::timing::text().expect("the switch is on");
         assert!(
             text.starts_with("hotl: start-up timing (ms since process start)\n"),
             "{text}"
@@ -13029,6 +13107,6 @@ mod timing_tests {
                 .count();
             assert_eq!(lines, 1, "{mark}:\n{text}");
         }
-        assert!(config_loads(&text) >= 3, "{text}");
+        assert_eq!(config_loads(&text), 1, "{text}");
     }
 }

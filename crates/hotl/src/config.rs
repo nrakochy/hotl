@@ -1576,7 +1576,11 @@ impl Config {
     }
 
     pub fn load_or_refuse(config_dir: &Path) -> Self {
-        match Self::load(config_dir) {
+        Self::or_refuse(Self::load(config_dir))
+    }
+
+    pub fn or_refuse(loaded: Result<Self, ConfigError>) -> Self {
+        match loaded {
             Ok(cfg) => cfg,
             Err(e) => {
                 eprintln!("hotl: {e}");

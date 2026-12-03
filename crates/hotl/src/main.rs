@@ -384,16 +384,16 @@ fn main() {
                     eprintln!("{}", usage_of("resume").unwrap_or_default());
                     std::process::exit(2);
                 }
-                std::process::exit(block_on(agent::agent_main(rest)));
+                std::process::exit(block_on(|loaded| agent::agent_main(rest, loaded)));
             }
             if let Err(e) = tui::parse_tui_flags(&rest) {
                 usage_error("resume", e.trim_end_matches(" (try --help)"));
             }
-            std::process::exit(block_on(tui::tui_main(rest)));
+            std::process::exit(block_on(|loaded| tui::tui_main(rest, loaded)));
         }
         Some("acp") => {
             no_arguments("acp", &args[1..]);
-            std::process::exit(block_on(agent::acp_main()))
+            std::process::exit(block_on(agent::acp_main))
         }
         Some("bg") => {
             let BgArgs {
@@ -416,9 +416,9 @@ fn main() {
         Some("attach") => {
             let parsed =
                 attach::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("attach", &e));
-            std::process::exit(block_on(attach::attach_main(parsed)))
+            std::process::exit(block_on(|_| attach::attach_main(parsed)))
         }
-        Some("approve") => std::process::exit(block_on(approve_cli::approve_main(&args[1..]))),
+        Some("approve") => std::process::exit(block_on(|_| approve_cli::approve_main(&args[1..]))),
         Some("serve") => {
             let ServeArgs {
                 id,
@@ -431,9 +431,9 @@ fn main() {
                 eprintln!("hotl serve: {msg}");
                 std::process::exit(code);
             }
-            std::process::exit(block_on(agent::serve_main(
-                id, prompt, name, worktree, resume,
-            )));
+            std::process::exit(block_on(|loaded| {
+                agent::serve_main(id, prompt, name, worktree, resume, loaded)
+            }));
         }
         Some("setup") => {
             let force = parse_setup_args(&args[1..]).unwrap_or_else(|e| usage_error("setup", &e));
@@ -451,7 +451,10 @@ fn main() {
         Some("plugins") => std::process::exit(plugins_cli::plugins_main(&args)),
         Some("skills") => std::process::exit(skills_cli::skills_main(&args)),
         Some("workflows") => std::process::exit(workflows_cli::workflows_main(&args)),
-        Some("update") => std::process::exit(block_on(update::update_main(&args, &version_line()))),
+        Some("update") => {
+            let version = version_line();
+            std::process::exit(block_on(|_| update::update_main(&args, &version)))
+        }
         Some("init") => {
             no_arguments("init", args.get(2..).unwrap_or_default());
             match args.get(1).map(String::as_str).and_then(init_script) {
@@ -467,9 +470,9 @@ fn main() {
         Some("--version") | Some("-V") | Some("version") => print_version(),
         _ => {
             if is_headless(&args) {
-                std::process::exit(block_on(agent::agent_main(args)));
+                std::process::exit(block_on(|loaded| agent::agent_main(args, loaded)));
             }
-            std::process::exit(block_on(tui::tui_main(args)));
+            std::process::exit(block_on(|loaded| tui::tui_main(args, loaded)));
         }
     }
 }
@@ -655,25 +658,20 @@ fn parse_serve_args(rest: &[String]) -> Result<ServeArgs, String> {
     })
 }
 
-fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
+type Loaded = Result<crate::config::Config, crate::config::ConfigError>;
+
+fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> F) -> i32 {
     timing::mark("args");
-    std::thread::spawn(|| {
-        if !matches!(
-            hotl_tools::sandbox::probe(),
-            hotl_tools::sandbox::SandboxStatus::Disabled
-                | hotl_tools::sandbox::SandboxStatus::ContainerSandbox
-        ) {
-            timing::add(timing::Count::Subprocesses, 1);
-        }
-    });
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all();
-    let cfg = crate::config::Config::load(&agent::config_dir()).unwrap_or_default();
-    let blocking_threads = resolve_blocking_threads(&cfg);
+    let loaded = crate::config::Config::load(&agent::config_dir());
+    let fallback = crate::config::Config::default();
+    let cfg = loaded.as_ref().unwrap_or(&fallback);
+    let blocking_threads = resolve_blocking_threads(cfg);
     timing::mark("config");
     debug_log::start(
         std::env::var("HOTL_LOG").ok().as_deref(),
-        &cfg,
+        cfg,
         &agent::data_dir(),
     );
     if let Some(n) = blocking_threads {
@@ -685,7 +683,7 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
         if hotl_types::debug_log::enabled() {
             tokio::spawn(debug_log::watch_stalls("runtime"));
         }
-        f.await
+        entry(loaded).await
     });
     // Bounded, not `Drop`: dropping the runtime waits forever for running
     // blocking-pool tasks, and `drain_capped_blocking` strands one whenever a
@@ -1212,6 +1210,20 @@ mod tests {
 
     #[test]
     #[allow(clippy::disallowed_methods)]
+    fn attach_starts_no_sandbox_probe() {
+        if !crate::agent::runs_in_its_own_process(module_path!(), "attach_starts_no_sandbox_probe")
+        {
+            return;
+        }
+        std::env::remove_var("HOTL_SANDBOX");
+        let args = crate::attach::parse_args(&v(&["no-such-session"])).unwrap();
+        let code = super::block_on(|_| crate::attach::attach_main(args));
+        assert_eq!(code, 1);
+        assert!(!crate::agent::sandbox_probe_warmed());
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
     fn exit_is_not_held_hostage_by_a_stranded_blocking_task() {
         // A bash descendant that escapes its process group keeps the merged
         // output pipe open, so `drain_capped_blocking` parks a blocking-pool
@@ -1221,7 +1233,7 @@ mod tests {
         // here", and only a second ctrl-c (now a real SIGINT) ends it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let code = super::block_on(async {
+            let code = super::block_on(|_| async {
                 let (started_tx, started_rx) = tokio::sync::oneshot::channel();
                 tokio::task::spawn_blocking(move || {
                     let _ = started_tx.send(());

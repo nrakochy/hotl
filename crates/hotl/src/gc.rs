@@ -286,14 +286,14 @@ fn sweep_dead_sockets(dry_run: bool) -> usize {
 
 /// Automatic prune on startup when a policy is configured (best-effort, quiet).
 /// Called off the hot path; a configured policy means the owner opted in.
-pub fn auto_gc(config_dir: &std::path::Path) {
-    let Ok(cfg) = crate::config::Config::load(config_dir) else {
-        return;
-    };
-    let policy = RetentionPolicy {
+pub fn auto_policy(cfg: &crate::config::Config) -> RetentionPolicy {
+    RetentionPolicy {
         max_age: cfg.retention.max_age_days.map(max_age),
         max_sessions: cfg.retention.max_sessions,
-    };
+    }
+}
+
+pub fn auto_gc(policy: RetentionPolicy) {
     if policy.is_noop() {
         return;
     }

@@ -37,7 +37,7 @@ hotl: start-up timing (ms since process start)
   provider  1.2  (+0.6)
   ...
   first_byte  412.5  (+380.0)
-  counts: config loads 3, subprocesses 5, fsyncs 4
+  counts: config loads 1, subprocesses 5, fsyncs 4
 ```
 
 The number in brackets is the time since the line above, so the biggest one is the slow step. `key_helper` is your `api_key_helper` command, `sandbox_probe` is the sandbox check, `registry` is reading skills, plugins and MCP settings, `project_id` and `seed_built` run `git` in your folder, and `first_byte` is the first reply from the model. The last line counts how often `config.toml` was read, how many programs hotl started before the first request, and how many times it waited for the session log to reach the disk.

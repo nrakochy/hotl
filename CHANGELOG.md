@@ -73,6 +73,15 @@ semver promise of their own.
   console starts waiting on you: a permission ask, a question, or a network
   prompt. It is off by default, and `/reload` picks it up.
 
+### Changed
+
+- `config.toml` is read once when hotl starts, and again only on `/reload`.
+  `/model`, `/model default` and a new session opened from the console now
+  use the file as it was at start or at the last `/reload`; before, each
+  read the file again. The sandbox check starts only for commands that open
+  a session, after the file is read: `hotl attach`, `hotl approve` and
+  `hotl update` no longer start it.
+
 ### Fixed
 
 - The console scrolls by screen rows, not by transcript items. The first

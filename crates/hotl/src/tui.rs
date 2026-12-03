@@ -27,7 +27,10 @@ use tokio::sync::mpsc;
 type ServerReader = FrameReader<ReadHalf<DuplexStream>>;
 type Client = AcpClient;
 
-pub async fn tui_main(args: Vec<String>) -> i32 {
+pub async fn tui_main(
+    args: Vec<String>,
+    loaded: Result<crate::config::Config, crate::config::ConfigError>,
+) -> i32 {
     use std::io::IsTerminal;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!(
@@ -48,7 +51,8 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         Ok(a) => a,
         Err(code) => return code,
     };
-    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
+    let cfg = crate::config::Config::or_refuse(loaded);
+    crate::agent::warm_sandbox_probe(&cfg);
     // Prompt-history tail, loaded (and startup-compacted) before the screen is
     // taken; the store is handed to the loop to append each submitted prompt.
     // Startup-only on purpose — `/reload` does not re-read `[history]`.
@@ -109,7 +113,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     let mut cache = TranscriptCache::default();
     let mut ticker = tokio::time::interval(Duration::from_millis(1_000 / hotl_tui::anim::TICK_HZ));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut open = std::pin::pin!(open_session(tui_args));
+    let mut open = std::pin::pin!(open_session(tui_args, cfg));
     let mut pastes = Pastes::new(PasteDir::new(std::env::temp_dir()));
     let opened = loop {
         if let Err(e) = guard
@@ -313,8 +317,11 @@ fn seed_state(state: &mut State, model: String, opened: Opened, first_run_hint: 
 /// Build the engine and open the session. Runs with the screen already
 /// taken, so nothing here prints: startup warnings ride `Opened::warnings`
 /// into transcript notices and a failure comes back as its message.
-async fn open_session(tui_args: TuiArgs) -> Result<(Client, ServerReader, String, Opened), String> {
-    let (factory, info, startup_warnings) = crate::agent::build_acp_strict().await?;
+async fn open_session(
+    tui_args: TuiArgs,
+    cfg: crate::config::Config,
+) -> Result<(Client, ServerReader, String, Opened), String> {
+    let (factory, info, startup_warnings) = crate::agent::build_acp_strict(cfg).await?;
     let model = info.model.clone();
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server_io);
