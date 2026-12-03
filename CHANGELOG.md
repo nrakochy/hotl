@@ -54,6 +54,14 @@ semver promise of their own.
   you`, until something else set one.
 - When the status line below the transcript is too narrow and has to be cut,
   it keeps its last character before the `…`. It used to lose one.
+- A resumed session opens showing its last 20 turns, with `-r` and with
+  `/resume`. It used to open with an empty transcript. Prompts, answers,
+  one finished card per tool call and `!` commands come back; tool output
+  and thinking do not. When there are more turns, the first line says how
+  many are not shown and names `hotl export <id>`. ACP clients ask for this
+  with `replayTurns` in `_meta["hotl.dev/open"]` on `session/resume` and get
+  four new `_hotl/session/update` frames: `replay_gap`, `user_replay`,
+  `assistant_replay` and `tool_replay`.
 - Paging or arrowing down in a permission ask, a question or the help box
   stops at the last screen. Keys pressed past the end used to pile up, so
   coming back needed as many `PgUp` presses.

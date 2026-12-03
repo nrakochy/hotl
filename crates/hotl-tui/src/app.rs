@@ -605,6 +605,7 @@ pub struct State {
     pub held_prompt: Option<(String, paste::PromptPayload)>,
     pub held_count: u64,
     pub session_color: Option<String>,
+    pub session_id: Option<String>,
     /// A `/btw` in flight (0071 T5): the question and ticks since it was
     /// sent, for the strip's `aside · Ns` segment. `None` = none pending.
     pub aside_pending: Option<(String, u64)>,
@@ -809,6 +810,7 @@ impl State {
             held_prompt: None,
             held_count: 0,
             session_color: None,
+            session_id: None,
             aside_pending: None,
             mode: "ask".into(),
             plan: false,
@@ -2002,6 +2004,53 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             if let Some(card) = replayed_shell_card(v) {
                 state.transcript.push(card);
             }
+        }
+        "replay_gap" => {
+            let turns = v.get("turns").and_then(Value::as_u64).unwrap_or(0);
+            let id = state.session_id.as_deref().unwrap_or("<id>");
+            notice(
+                state,
+                format!("… {turns} earlier turns not shown · hotl export {id} prints them"),
+            );
+        }
+        "user_replay" => {
+            let text = text_of("text").into();
+            let item = if v.get("steer").and_then(Value::as_bool).unwrap_or(false) {
+                TranscriptItem::Steer {
+                    text,
+                    queued: false,
+                }
+            } else {
+                TranscriptItem::User { text }
+            };
+            state.transcript.push(item);
+        }
+        "assistant_replay" => state.transcript.push(TranscriptItem::Assistant {
+            text: text_of("text").into(),
+        }),
+        "tool_replay" => {
+            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let id = text_of("id");
+            state.transcript.push(TranscriptItem::Tool {
+                id: id.clone(),
+                name: text_of("name"),
+                summary: text_of("summary"),
+                status: if ok {
+                    ToolStatus::Done
+                } else {
+                    ToolStatus::Failed
+                },
+                ticks: 0,
+                calls: vec![ToolCall {
+                    id,
+                    ok: Some(ok),
+                    lines: v.get("lines").and_then(Value::as_u64),
+                    bytes: v.get("bytes").and_then(Value::as_u64),
+                }],
+                children: Vec::new(),
+                child_text: String::new(),
+                progress: None,
+            });
         }
         "goal_changed" => {
             state.goal_evaluating = false;
@@ -11438,6 +11487,86 @@ mod tests {
             card,
             TranscriptItem::Shell { end: None, ref output, .. } if output == "no label here"
         ));
+    }
+
+    #[test]
+    fn replay_frames_build_settled_items_and_leave_the_phase_idle() {
+        let mut s = State::test_default();
+        s.session_id = Some("01ABC".into());
+        let frames = [
+            json!({"type": "replay_gap", "turns": 3}),
+            json!({"type": "user_replay", "text": "fix the build", "steer": false}),
+            json!({"type": "user_replay", "text": "and the tests", "steer": true}),
+            json!({"type": "assistant_replay", "text": "Looking."}),
+            json!({"type": "tool_replay", "id": "t1", "name": "bash", "summary": "bash: cargo build",
+                   "ok": true, "lines": 4, "bytes": 120}),
+            json!({"type": "tool_replay", "id": "t2", "name": "read", "summary": "read x.rs",
+                   "ok": false, "lines": 1, "bytes": 12}),
+            json!({"type": "assistant_replay", "text": "Fixed."}),
+        ];
+        let mut cmds = Vec::new();
+        for f in frames {
+            cmds.extend(upd(&mut s, f));
+        }
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(s.phase, Phase::Idle);
+        assert_eq!(s.work_ticks, 0);
+        assert_eq!(s.session_usage, SessionUsage::default());
+        assert_eq!(s.transcript.len(), 7);
+        assert_eq!(
+            s.transcript[0],
+            TranscriptItem::Notice {
+                text: "… 3 earlier turns not shown · hotl export 01ABC prints them".into()
+            }
+        );
+        assert_eq!(
+            s.transcript[1],
+            TranscriptItem::User {
+                text: "fix the build".into()
+            }
+        );
+        assert_eq!(
+            s.transcript[2],
+            TranscriptItem::Steer {
+                text: "and the tests".into(),
+                queued: false
+            }
+        );
+        assert_eq!(
+            s.transcript[3],
+            TranscriptItem::Assistant {
+                text: "Looking.".into()
+            }
+        );
+        assert_eq!(
+            s.transcript[4],
+            TranscriptItem::Tool {
+                id: "t1".into(),
+                name: "bash".into(),
+                summary: "bash: cargo build".into(),
+                status: ToolStatus::Done,
+                ticks: 0,
+                calls: vec![ToolCall {
+                    id: "t1".into(),
+                    ok: Some(true),
+                    lines: Some(4),
+                    bytes: Some(120),
+                }],
+                children: Vec::new(),
+                child_text: String::new(),
+                progress: None,
+            }
+        );
+        assert!(matches!(
+            &s.transcript[5],
+            TranscriptItem::Tool { status: ToolStatus::Failed, calls, .. } if calls[0].ok == Some(false)
+        ));
+        assert_eq!(
+            s.transcript[6],
+            TranscriptItem::Assistant {
+                text: "Fixed.".into()
+            }
+        );
     }
 
     #[test]

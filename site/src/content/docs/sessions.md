@@ -46,6 +46,12 @@ To reopen a stored session as a background session instead, run
 Inside the console, `/resume` does the same without leaving: bare lists the
 sessions, `/resume <n|id|name>` switches to one.
 
+A resumed session opens showing its last 20 turns: your prompts, the answers,
+one finished card per tool call and your `!` commands. Tool output and
+thinking are not shown again. When the session has more turns than that, the
+first line says how many are not shown and names `hotl export <id>`, which
+prints the whole session. Turns already folded into a summary cannot be shown.
+
 The picker's label is the session's name, else a generated title marked
 `(auto)`: after an unnamed console session's first completed turn, a
 ~50-token call on the utility model names it in at most six words. Names

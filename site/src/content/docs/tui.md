@@ -16,8 +16,9 @@ hotl --fork-from [id] # NEW session seeded with that one's history (--keep-turns
 ```
 
 Resume continues a conversation; fork branches a new one from it, leaving the
-original free to keep running. See [sessions.md](../sessions/) for the full
-semantics and for phase pipelines.
+original free to keep running. A resumed session opens showing its last 20
+turns, with a first line naming `hotl export <id>` when there are more. See
+[sessions.md](../sessions/) for the full semantics and for phase pipelines.
 
 Bare `hotl` **is** the console (the `tui` subcommand and the old line-based REPL are gone). It needs a real terminal: piped stdin/stdout exits with a pointer at `hotl -p "prompt"`, the headless path for scripts and CI.
 
@@ -370,7 +371,7 @@ own.
 | `/btw <question>` | A side question the model answers but will not remember: one extra sample, on the model the session is using now, over the same cached prefix the turn uses (cache-read prices for the whole history), the answer as a muted `?` card, nothing in the transcript or the log beyond the spend. Works mid-turn. A tool call the aside wanted is reported, never run. |
 | `/review [target]` | Spawn the built-in read-only reviewer on a file, a diff, a commit range, or (bare) the working tree, and relay its findings. A built-in, so a skill named `review` is shadowed — rename the skill. See [agents.md](../agents/#reviewing-with-review). |
 | `/clear` | Clear the **transcript view**. The session log and the model's context are untouched. |
-| `/resume [n\|id\|name]` | Switch this console to another saved session — `hotl -r` without leaving. Bare `/resume` lists the 20 newest (`/resume --search <text>` only those mentioning the text); `/resume <number>` picks a listed row, and an id prefix or a session name works as with `-r`. Idle only: the session you leave is interrupted and stays on disk. The view starts clean; the strip, title, mode and todos follow the session you switched to. |
+| `/resume [n\|id\|name]` | Switch this console to another saved session — `hotl -r` without leaving. Bare `/resume` lists the 20 newest (`/resume --search <text>` only those mentioning the text); `/resume <number>` picks a listed row, and an id prefix or a session name works as with `-r`. Idle only: the session you leave is interrupted and stays on disk. The view shows the last 20 turns of the session you switched to, as `-r` does ([sessions.md](../sessions/#resuming)); the strip, title, mode and todos follow it. |
 | `/quit` | Leave the console (the session log is already on disk). |
 | `/<skill> [args]` | Load one of your skills by name and follow it, with the rest of the line passed as arguments — they fill the body's `$ARGUMENTS` / `$1` placeholders at load ([skills.md](../skills/#forcing-one-yourself)) — and any attached images ride along too. |
 | `/<workflow> [args]` | Run a saved workflow recipe (`~/.config/hotl/workflows/<name>.toml`) with the rest of the line as its arguments. Names resolve builtin → skill → workflow, so a recipe named like a skill is unreachable here (and hidden from completion); rename it. |

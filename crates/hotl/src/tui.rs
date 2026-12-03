@@ -219,8 +219,11 @@ fn seed_state(state: &mut State, model: String, opened: Opened, first_run_hint: 
         memory_mode,
         worktree,
         color,
+        session_id,
+        replay,
     } = opened;
     state.model = model;
+    state.session_id = session_id;
     state.memory_mode = memory_mode;
     state.session_name = session_name;
     state.session_title = title;
@@ -260,6 +263,9 @@ fn seed_state(state: &mut State, model: String, opened: Opened, first_run_hint: 
     }
     state.set_skills(skills);
     state.set_workflows(workflows);
+    for frame in replay {
+        update(state, Msg::Update(frame));
+    }
     if let Some(prev) = previous_model {
         state
             .transcript
@@ -483,6 +489,8 @@ struct Opened {
     /// The memory dial (0069) as the server spelled it; `None` on an older
     /// server.
     memory_mode: Option<String>,
+    session_id: Option<String>,
+    replay: Vec<Value>,
 }
 
 /// initialize + session/new|load before entering raw mode, so wiring errors
@@ -502,7 +510,7 @@ async fn handshake(
             }),
         )
         .map_err(|e| e.to_string())?;
-    let reply = wait_response(reader, init).await?;
+    let (reply, _) = wait_response(reader, init).await?;
     let hello = reply
         .pointer("/agentCapabilities/_meta")
         .and_then(|m| m.get("hotl.dev/init"))
@@ -547,7 +555,7 @@ async fn handshake(
             )
         }
         (Some(sid), None) => {
-            let mut extras = json!({"name": name});
+            let mut extras = json!({"name": name, "replayTurns": REPLAY_TURNS});
             if no_worktree {
                 extras["noWorktree"] = json!(true);
             }
@@ -558,15 +566,16 @@ async fn handshake(
         }
     }
     .map_err(|e| e.to_string())?;
-    let result = wait_response(reader, open).await?;
-    if let Some(id) = result
+    let (result, frames) = wait_response(reader, open).await?;
+    let session_id = result
         .get("sessionId")
         .and_then(Value::as_str)
         .map(String::from)
-        .or(resumed)
-    {
-        client.set_session_id(id);
+        .or(resumed);
+    if let Some(id) = &session_id {
+        client.set_session_id(id.clone());
     }
+    let replay = frames.into_iter().filter(is_replay_frame).collect();
     let (mode, plan, context_window, stream_idle_secs) = open_settings(&hello, &result);
     let v = open_meta(&result);
     let (context_tokens, todos, effort, previous_model) = open_extras(&v);
@@ -606,7 +615,18 @@ async fn handshake(
         title: v.get("title").and_then(Value::as_str).map(String::from),
         worktree: parse_worktree(&v),
         color: v.get("color").and_then(Value::as_str).map(String::from),
+        session_id,
+        replay,
     })
+}
+
+const REPLAY_TURNS: u64 = 20;
+
+fn is_replay_frame(frame: &Value) -> bool {
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("replay_gap" | "user_replay" | "assistant_replay" | "tool_replay" | "shell_replay")
+    )
 }
 
 /// The open reply's `worktree: {path, branch}` (0065); absent on a
@@ -619,11 +639,18 @@ fn parse_worktree(opened: &Value) -> Option<(String, String)> {
     ))
 }
 
-async fn wait_response(reader: &mut ServerReader, want: u64) -> Result<Value, String> {
+async fn wait_response(
+    reader: &mut ServerReader,
+    want: u64,
+) -> Result<(Value, Vec<Value>), String> {
+    let mut frames = Vec::new();
     loop {
         match read_server_msg(reader).await {
             None => return Err("server closed during handshake".into()),
-            Some(ServerMsg::Response { id, result }) if id == want => return result,
+            Some(ServerMsg::Response { id, result }) if id == want => {
+                return result.map(|r| (r, frames))
+            }
+            Some(ServerMsg::Update(frame)) => frames.push(frame),
             Some(_) => {}
         }
     }
@@ -2259,6 +2286,44 @@ mod tests {
             json!({"type": "tool_start", "name": "bash", "summary": ""})
         )));
         assert!(!defers_draw(&Msg::Tick));
+    }
+
+    #[tokio::test]
+    async fn frames_seen_during_the_handshake_are_kept_in_order() {
+        use tokio::io::AsyncWriteExt;
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let (cread, _cwrite) = tokio::io::split(client);
+        let lines = [
+            json!({"jsonrpc":"2.0","method":"_hotl/session/update","params":{"sessionId":"s","update":{"type":"replay_gap","turns":2}}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{}}),
+            json!({"jsonrpc":"2.0","method":"_hotl/session/update","params":{"sessionId":"s","update":{"type":"user_replay","text":"hi","steer":false}}}),
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"yo"},"_meta":{"hotl.dev/frame":{"type":"assistant_replay","text":"yo"}}}}}),
+            json!({"jsonrpc":"2.0","id":5,"result":{"ok":true}}),
+            json!({"jsonrpc":"2.0","method":"_hotl/session/update","params":{"sessionId":"s","update":{"type":"text_delta","text":"late"}}}),
+        ];
+        for line in lines {
+            server
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let mut reader = super::FrameReader::new(cread);
+        let (result, frames) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::wait_response(&mut reader, 5),
+        )
+        .await
+        .expect("the reply arrives")
+        .expect("a reply, not an error");
+        assert_eq!(result, json!({"ok": true}));
+        assert_eq!(
+            frames,
+            vec![
+                json!({"type":"replay_gap","turns":2}),
+                json!({"type":"user_replay","text":"hi","steer":false}),
+                json!({"type":"assistant_replay","text":"yo"}),
+            ]
+        );
     }
 
     #[tokio::test]
