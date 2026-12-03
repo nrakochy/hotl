@@ -1,0 +1,204 @@
+use hotl_tools::rules::{argv, CallFacts, PermissionMode, Rules, Verdict};
+use hotl_tools::ProtectedClass;
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
+use serde_json::json;
+
+const DENY: &str = "[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n\n\
+[[deny]]\ntool = \"bash\"\nprefix = \"git push\"\n\n\
+[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n\n\
+[[deny]]\ntool = \"web_fetch\"\nfield = \"url\"\nprefix = \"http://169.254.\"\n";
+
+const ALLOW: &str = "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n\
+args_must_not_contain = [\"--config\"]\n\n\
+[[allow]]\ntool = \"read\"\npath_prefix = \"src/\"\n";
+
+fn rules() -> Rules {
+    let (rules, why) = Rules::from_sections(Some(ALLOW), Some(DENY)).unwrap();
+    assert_eq!(why, None);
+    rules
+}
+
+const MODES: [PermissionMode; 3] = [
+    PermissionMode::Ask,
+    PermissionMode::Bypass,
+    PermissionMode::DontAsk,
+];
+
+const PROTECTED: [Option<ProtectedClass>; 3] = [
+    None,
+    Some(ProtectedClass::OutsideWrite),
+    Some(ProtectedClass::TrustFirstUse),
+];
+
+fn facts(bits: u8, protected: Option<ProtectedClass>) -> CallFacts {
+    CallFacts {
+        sandbox_enforced: bits & 1 != 0,
+        container_sandbox: bits & 2 != 0,
+        protected,
+        read_only: bits & 4 != 0,
+        edits_files: bits & 8 != 0,
+    }
+}
+
+fn any_command() -> impl Strategy<Value = String> {
+    prop_oneof![
+        any::<String>(),
+        "[ a-zA-Z0-9'\"\\\\;&|<>(){}$`=\n\r\t./:~*?!#-]{0,60}",
+        "[ cCuUrRlLgGiItTpPsShH'\";&|=-]{0,40}",
+        "[ a-z'\"é漢🦀\u{202e}\u{0}\u{a0}\u{3000};|&=-]{0,40}",
+        (
+            "(sh|bash|env|sudo|xargs|nohup) ",
+            "(-c )?",
+            "['\"]{0,3}",
+            "[a-z ;&|'\"$`]{0,30}"
+        )
+            .prop_map(|(a, b, c, d)| format!("{a}{b}{c}{d}")),
+    ]
+}
+
+#[derive(Debug, Clone)]
+enum Layer {
+    Env {
+        name: String,
+        value: String,
+    },
+    Shell(&'static str),
+    After {
+        before: &'static str,
+        op: &'static str,
+    },
+}
+
+fn layer() -> impl Strategy<Value = Layer> {
+    prop_oneof![
+        ("[A-Z_][A-Z0-9_]{0,6}", "[a-z0-9./:]{0,6}")
+            .prop_map(|(name, value)| Layer::Env { name, value }),
+        prop::sample::select(vec![
+            "sh",
+            "bash",
+            "zsh",
+            "dash",
+            "/bin/sh",
+            "/usr/bin/bash"
+        ])
+        .prop_map(Layer::Shell),
+        (
+            prop::sample::select(vec!["true", "echo hi", "ls -la", "cargo test", "printf ok"]),
+            prop::sample::select(vec![";", "&&", "|", " ; ", " && ", " | "]),
+        )
+            .prop_map(|(before, op)| Layer::After { before, op }),
+    ]
+}
+
+fn word() -> impl Strategy<Value = String> {
+    "[a-zA-Z0-9./:=_-]{1,12}"
+}
+
+fn denied_core() -> impl Strategy<Value = String> {
+    let args = || prop::collection::vec(word(), 0..4);
+    prop_oneof![
+        (
+            prop::sample::select(vec!["curl", "/usr/bin/curl", "CURL", "./curl"]),
+            args()
+        )
+            .prop_map(|(name, args)| {
+                let mut parts = vec![name.to_string()];
+                parts.extend(args);
+                parts.join(" ")
+            }),
+        (
+            prop::sample::select(vec!["git", "/usr/bin/git"]),
+            prop::sample::select(vec![vec![], vec!["-c", "core.pager=x"], vec!["-C", "repo"]]),
+            args()
+        )
+            .prop_map(|(name, before, after)| {
+                let mut parts = vec![name.to_string()];
+                parts.extend(before.into_iter().map(str::to_string));
+                parts.push("push".to_string());
+                parts.extend(after);
+                parts.join(" ")
+            }),
+    ]
+}
+
+fn wrap(core: &str, layers: &[Layer]) -> String {
+    let mut cmd = core.to_string();
+    let mut wrapped = false;
+    for layer in layers {
+        cmd = match layer {
+            Layer::Env { name, value } => format!("{name}={value} {cmd}"),
+            Layer::Shell(sh) if !wrapped => {
+                let quote = if cmd.contains('\'') { '"' } else { '\'' };
+                if cmd.contains(quote) {
+                    continue;
+                }
+                wrapped = true;
+                format!("{sh} -c {quote}{cmd}{quote}")
+            }
+            Layer::Shell(_) => continue,
+            Layer::After { before, op } => format!("{before}{op}{cmd}"),
+        };
+    }
+    cmd
+}
+
+fn is_deny(verdict: &Verdict) -> bool {
+    matches!(verdict, Verdict::Deny { .. })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("proptest-regressions/prop_rules.txt"))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn matching_never_panics_on_any_command(cmd in any_command(), bits in 0u8..16) {
+        let rules = rules();
+        let _ = argv(&cmd);
+        let inputs = [
+            ("bash", json!({"command": cmd})),
+            ("read", json!({"path": cmd})),
+            ("write", json!({"path": cmd, "content": cmd})),
+            ("web_fetch", json!({"url": cmd})),
+            ("bash", json!({"command": [cmd]})),
+            ("bash", json!({})),
+        ];
+        for (tool, input) in &inputs {
+            let _ = rules.denied(tool, input);
+            for mode in MODES {
+                for plan in [false, true] {
+                    for protected in PROTECTED {
+                        let _ = rules.evaluate(mode, plan, tool, input, facts(bits, protected));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_denied_command_stays_denied_when_wrapped(
+        core in denied_core(),
+        layers in prop::collection::vec(layer(), 0..5),
+        bits in 0u8..16,
+    ) {
+        let rules = rules();
+        let bare = json!({"command": core});
+        prop_assert!(rules.denied("bash", &bare).is_some(), "the bare command `{}` is not denied", core);
+        let cmd = wrap(&core, &layers);
+        let input = json!({"command": cmd});
+        prop_assert!(
+            rules.denied("bash", &input).is_some(),
+            "`{}` runs `{}`, which a deny rule refuses, but the wrapped form is not denied",
+            cmd,
+            core
+        );
+        for mode in MODES {
+            for plan in [false, true] {
+                let verdict = rules.evaluate(mode, plan, "bash", &input, facts(bits, None));
+                prop_assert!(is_deny(&verdict), "`{}` got {:?} under {:?}", cmd, verdict, mode);
+            }
+        }
+    }
+}
