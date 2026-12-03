@@ -173,6 +173,16 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- `web_fetch` no longer flattens a page into one long line. Headings,
+  paragraphs, table rows and list items start their own lines, list items
+  start with `- `, and code blocks keep their line breaks and spacing. A link
+  now shows where it goes, as `text (https://…)`, with relative links made
+  full against the page address; links to a spot on the same page,
+  `javascript:` and `mailto:` links, and links whose text is already the
+  address show the text only. A `>` inside a quoted attribute no longer cuts
+  a tag short, comments and the page head are dropped, and dashes, curly
+  quotes, `&hellip;`, `&copy;` and every numbered character such as `&#8212;`
+  are turned back into their characters.
 - `grep` no longer throws away its matches when ripgrep cannot read one
   folder or file. The matches come back with a note naming up to three paths
   it could not read, and a search that found nothing says which paths it

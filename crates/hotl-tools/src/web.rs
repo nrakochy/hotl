@@ -208,75 +208,356 @@ pub fn envelope(source: &str, content: &str) -> String {
     )
 }
 
-/// A small hand-rolled HTML→text pass: not a full parser, just enough to
-/// feed a model. Drops `<script>`/`<style>` bodies, strips every tag,
-/// decodes a handful of entities, and collapses whitespace.
-pub fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut chars = html.chars().peekable();
-    let mut skipping = false;
-    while let Some(c) = chars.next() {
-        if c == '<' {
-            let closing = chars.peek() == Some(&'/');
-            if closing {
-                chars.next();
-            }
-            let mut tag = String::new();
-            while let Some(&c2) = chars.peek() {
-                if c2.is_ascii_alphanumeric() || c2 == '-' {
-                    tag.push(c2);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            // Consume the rest of the tag (attributes) up to `>`.
-            for c2 in chars.by_ref() {
-                if c2 == '>' {
-                    break;
-                }
-            }
-            match (tag.to_ascii_lowercase().as_str(), closing) {
-                ("script", false) | ("style", false) => skipping = true,
-                ("script", true) | ("style", true) => skipping = false,
-                _ => {}
-            }
-            out.push(' '); // a tag boundary is a word break
+pub fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut out = TextOut::default();
+    let mut pre_depth = 0usize;
+    let mut link: Option<(Option<String>, usize)> = None;
+    let mut text_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
             continue;
         }
-        if skipping {
+        let Some(next) = bytes.get(i + 1).copied() else {
+            break;
+        };
+        let is_tag = next == b'/' || next == b'!' || next == b'?' || next.is_ascii_alphabetic();
+        if !is_tag {
+            i += 1;
             continue;
         }
-        out.push(c);
+        out.text(&html[text_start..i], pre_depth > 0);
+        if lower[i..].starts_with("<!--") {
+            i = lower[i + 4..]
+                .find("-->")
+                .map_or(bytes.len(), |p| i + 4 + p + 3);
+            text_start = i;
+            continue;
+        }
+        if next == b'!' || next == b'?' {
+            i = lower[i..].find('>').map_or(bytes.len(), |p| i + p + 1);
+            text_start = i;
+            continue;
+        }
+        let closing = next == b'/';
+        let name_start = if closing { i + 2 } else { i + 1 };
+        let name_end = name_start
+            + lower[name_start..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .unwrap_or(lower.len() - name_start);
+        let name = &lower[name_start..name_end];
+        let close_at = tag_end(bytes, name_end);
+        let attrs = &html[name_end..close_at.saturating_sub(1).max(name_end)];
+        i = close_at;
+        text_start = i;
+        if name.is_empty() {
+            continue;
+        }
+        let self_closing = attrs.trim_end().ends_with('/');
+        if !closing && !self_closing && DROPPED_TAGS.contains(&name) {
+            let close = format!("</{name}");
+            let mut end = lower[i..].find(&close).map(|p| i + p);
+            if name == "head" {
+                if let Some(body) = lower[i..].find("<body").map(|p| i + p) {
+                    end = Some(end.map_or(body, |e| e.min(body)));
+                }
+            }
+            i = match end {
+                Some(e) if lower[e..].starts_with("<body") => e,
+                Some(e) => tag_end(bytes, e + close.len()),
+                None => bytes.len(),
+            };
+            text_start = i;
+            continue;
+        }
+        match name {
+            "pre" if closing => {
+                pre_depth = pre_depth.saturating_sub(1);
+                out.line_break();
+            }
+            "pre" => {
+                out.line_break();
+                pre_depth += 1;
+                if html[i..].starts_with("\r\n") {
+                    i += 2;
+                } else if html[i..].starts_with('\n') {
+                    i += 1;
+                }
+                text_start = i;
+            }
+            "br" => out.hard_break(),
+            "li" => {
+                out.line_break();
+                if !closing {
+                    out.push_raw("- ");
+                }
+            }
+            "a" if !closing => {
+                let href = attr_value(attrs, "href").map(|h| decode_entities(&h));
+                link = Some((href, out.buf.len()));
+            }
+            "a" => {
+                if let Some((Some(href), start)) = link.take() {
+                    let shown = out.buf[start.min(out.buf.len())..].trim().to_string();
+                    if let Some(target) = link_target(&href, &shown, base) {
+                        out.push_raw(&format!(" ({target})"));
+                    }
+                }
+            }
+            _ if BLOCK_TAGS.contains(&name) => out.line_break(),
+            _ if pre_depth == 0 => out.space(),
+            _ => {}
+        }
     }
-    collapse_whitespace(&decode_entities(&out))
+    if text_start < bytes.len() {
+        out.text(&html[text_start..], pre_depth > 0);
+    }
+    out.finish()
+}
+
+const DROPPED_TAGS: [&str; 6] = ["script", "style", "noscript", "template", "svg", "head"];
+
+const BLOCK_TAGS: [&str; 18] = [
+    "p",
+    "div",
+    "tr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "table",
+    "section",
+    "article",
+    "blockquote",
+    "li",
+    "pre",
+    "br",
+];
+
+fn tag_end(bytes: &[u8], from: usize) -> usize {
+    let mut j = from;
+    let mut quote: Option<u8> = None;
+    let mut after_eq = false;
+    while j < bytes.len() {
+        let b = bytes[j];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'>' => return j + 1,
+            None if (b == b'"' || b == b'\'') && after_eq => {
+                quote = Some(b);
+                after_eq = false;
+            }
+            None if b == b'=' => after_eq = true,
+            None if b.is_ascii_whitespace() => {}
+            None => after_eq = false,
+        }
+        j += 1;
+    }
+    bytes.len()
+}
+
+fn attr_value(attrs: &str, want: &str) -> Option<String> {
+    let b = attrs.as_bytes();
+    let mut j = 0;
+    while j < b.len() {
+        while j < b.len() && (b[j].is_ascii_whitespace() || b[j] == b'/') {
+            j += 1;
+        }
+        let name_start = j;
+        while j < b.len() && !b[j].is_ascii_whitespace() && b[j] != b'=' && b[j] != b'/' {
+            j += 1;
+        }
+        let name = &attrs[name_start..j];
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let mut value = None;
+        if j < b.len() && b[j] == b'=' {
+            j += 1;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
+                let q = b[j];
+                let v_start = j + 1;
+                let v_end = attrs[v_start..]
+                    .bytes()
+                    .position(|c| c == q)
+                    .map_or(b.len(), |p| v_start + p);
+                value = Some(&attrs[v_start..v_end]);
+                j = (v_end + 1).min(b.len());
+            } else {
+                let v_start = j;
+                while j < b.len() && !b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                value = Some(&attrs[v_start..j]);
+            }
+        }
+        if name.eq_ignore_ascii_case(want) {
+            return value.map(str::to_string);
+        }
+        if name.is_empty() && value.is_none() {
+            j += 1;
+        }
+    }
+    None
+}
+
+fn link_target(href: &str, shown: &str, base: Option<&reqwest::Url>) -> Option<String> {
+    let href = href.trim();
+    let lowered = href.to_ascii_lowercase();
+    if href.is_empty()
+        || href.starts_with('#')
+        || lowered.starts_with("javascript:")
+        || lowered.starts_with("mailto:")
+    {
+        return None;
+    }
+    let target = match base {
+        Some(b) => b
+            .join(href)
+            .map_or_else(|_| href.to_string(), |u| u.to_string()),
+        None => href.to_string(),
+    };
+    if shown == href || shown == target {
+        return None;
+    }
+    Some(target)
+}
+
+#[derive(Default)]
+struct TextOut {
+    buf: String,
+    pending_space: bool,
+}
+
+impl TextOut {
+    fn text(&mut self, raw: &str, in_pre: bool) {
+        if raw.is_empty() {
+            return;
+        }
+        let decoded = decode_entities(raw);
+        if in_pre {
+            self.flush_space();
+            self.buf.push_str(&decoded);
+            return;
+        }
+        for c in decoded.chars() {
+            if c.is_whitespace() {
+                self.pending_space = true;
+            } else {
+                self.flush_space();
+                self.buf.push(c);
+            }
+        }
+    }
+
+    fn flush_space(&mut self) {
+        if self.pending_space && !self.buf.is_empty() && !self.buf.ends_with(['\n', ' ']) {
+            self.buf.push(' ');
+        }
+        self.pending_space = false;
+    }
+
+    fn space(&mut self) {
+        self.pending_space = true;
+    }
+
+    fn push_raw(&mut self, s: &str) {
+        self.flush_space();
+        self.buf.push_str(s);
+    }
+
+    fn trim_line_end(&mut self) {
+        let kept = self.buf.trim_end_matches([' ', '\t']).len();
+        self.buf.truncate(kept);
+    }
+
+    fn line_break(&mut self) {
+        self.pending_space = false;
+        self.trim_line_end();
+        if !self.buf.is_empty() && !self.buf.ends_with('\n') {
+            self.buf.push('\n');
+        }
+    }
+
+    fn hard_break(&mut self) {
+        self.pending_space = false;
+        self.trim_line_end();
+        if !self.buf.is_empty() && !self.buf.ends_with("\n\n") {
+            self.buf.push('\n');
+        }
+    }
+
+    fn finish(self) -> String {
+        self.buf.trim().to_string()
+    }
 }
 
 fn decode_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
-
-fn collapse_whitespace(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
     let mut out = String::with_capacity(s.len());
-    let mut prev_ws = false;
-    for c in s.chars() {
-        if c.is_whitespace() {
-            if !prev_ws {
-                out.push(' ');
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest[1..]
+            .find(';')
+            .filter(|&semi| semi > 0 && semi <= 32)
+            .and_then(|semi| entity_char(&rest[1..1 + semi]).map(|c| (c, semi + 2)));
+        match decoded {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[used..];
             }
-            prev_ws = true;
-        } else {
-            out.push(c);
-            prev_ws = false;
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
         }
     }
-    out.trim().to_string()
+    out.push_str(rest);
+    out
+}
+
+fn entity_char(name: &str) -> Option<char> {
+    if let Some(num) = name.strip_prefix('#') {
+        let code = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => num.parse::<u32>().ok()?,
+        };
+        return char::from_u32(code).filter(|c| *c != '\0');
+    }
+    Some(match name {
+        "nbsp" => ' ',
+        "quot" => '"',
+        "apos" => '\'',
+        "lt" => '<',
+        "gt" => '>',
+        "amp" => '&',
+        "mdash" => '\u{2014}',
+        "ndash" => '\u{2013}',
+        "hellip" => '\u{2026}',
+        "rsquo" => '\u{2019}',
+        "lsquo" => '\u{2018}',
+        "rdquo" => '\u{201D}',
+        "ldquo" => '\u{201C}',
+        "copy" => '\u{00A9}',
+        "reg" => '\u{00AE}',
+        "trade" => '\u{2122}',
+        _ => return None,
+    })
 }
 
 /// `urls` is required: an array so a batch of pages is one call, one ask,
@@ -627,6 +908,7 @@ async fn fetch_one(
         }
         body.extend_from_slice(&chunk);
     }
+    let page = resp.url().clone();
     drop(resp);
 
     if kind == BodyKind::Unlabelled && body[..body.len().min(SNIFF_BYTES)].contains(&0) {
@@ -640,7 +922,7 @@ async fn fetch_one(
     let raw = String::from_utf8_lossy(&body).into_owned();
     drop(body);
     let mut text = if kind == BodyKind::Html {
-        tokio::task::spawn_blocking(move || html_to_text(&raw))
+        tokio::task::spawn_blocking(move || html_to_text(&raw, Some(&page)))
             .await
             .map_err(|e| format!("the page from {host} could not be turned into text: {e}"))?
     } else {
@@ -1032,9 +1314,84 @@ mod tests {
     #[test]
     fn html_to_text_strips_tags_scripts_and_collapses() {
         let html = "<html><head><style>x{}</style></head><body><h1>Hi</h1><script>evil()</script><p>a  b</p></body></html>";
-        let t = html_to_text(html);
+        let t = html_to_text(html, None);
         assert!(t.contains("Hi") && t.contains("a b"));
         assert!(!t.contains("evil") && !t.contains("x{}"));
+    }
+
+    #[test]
+    fn pre_blocks_keep_their_line_breaks() {
+        let html = "<p>Run this:</p><pre>fn main() {\n    let x = 1 &lt; 2;\n\n    print(x);\n}</pre><p>done</p>";
+        let t = html_to_text(html, None);
+        assert_eq!(
+            t,
+            "Run this:\nfn main() {\n    let x = 1 < 2;\n\n    print(x);\n}\ndone"
+        );
+    }
+
+    #[test]
+    fn block_tags_start_new_lines_and_list_items_get_a_dash() {
+        let html = "<h1>Title</h1><div>one   two</div><ul><li>first</li><li>second</li></ul><table><tr><td>a</td><td>b</td></tr></table>line<br>next<br><br><br>after";
+        let t = html_to_text(html, None);
+        assert_eq!(
+            t,
+            "Title\none two\n- first\n- second\na b\nline\nnext\n\nafter"
+        );
+    }
+
+    #[test]
+    fn links_show_their_target_resolved_against_the_page() {
+        let base = reqwest::Url::parse("https://example.com/docs/page.html").unwrap();
+        let html = "<p>See <a href=\"guide.html\">the guide</a> and <a href='/api?a=1&amp;b=2'>the API</a> or <a href=https://other.org/x>other</a>.</p>";
+        let t = html_to_text(html, Some(&base));
+        assert_eq!(
+            t,
+            "See the guide (https://example.com/docs/guide.html) and the API \
+             (https://example.com/api?a=1&b=2) or other (https://other.org/x)."
+        );
+    }
+
+    #[test]
+    fn fragment_script_and_self_named_links_show_text_only() {
+        let base = reqwest::Url::parse("https://example.com/").unwrap();
+        let html = "<a href=\"#top\">top</a> <a href=\"javascript:void(0)\">click</a> \
+                    <a href=\"mailto:a@b.c\">mail</a> <a>bare</a> \
+                    <a href=\"https://example.com/x\">https://example.com/x</a>";
+        let t = html_to_text(html, Some(&base));
+        assert_eq!(t, "top click mail bare https://example.com/x");
+        let unbalanced = html_to_text("<ul><li><a href=\"/u\"></li></ul></a>", Some(&base));
+        assert!(unbalanced.contains("(https://example.com/u)"));
+    }
+
+    #[test]
+    fn numeric_and_common_named_entities_are_decoded() {
+        let html = "a&mdash;b &ndash; c&hellip; &lsquo;q&rsquo; &ldquo;d&rdquo; &copy;&reg;&trade; &#65;&#x42;&#X43; &#x1F600; &bogus; &#xD800; &nbsp;&quot;&apos;&#39;&lt;&gt;";
+        let t = html_to_text(html, None);
+        assert_eq!(
+            t,
+            "a\u{2014}b \u{2013} c\u{2026} \u{2018}q\u{2019} \u{201C}d\u{201D} \u{00A9}\u{00AE}\u{2122} ABC \u{1F600} &bogus; &#xD800; \"''<>"
+        );
+    }
+
+    #[test]
+    fn a_greater_than_inside_an_attribute_does_not_end_the_tag() {
+        let html = "<p title=\"a > b\" data-x='c>d'>shown</p>";
+        let t = html_to_text(html, None);
+        assert_eq!(t, "shown");
+    }
+
+    #[test]
+    fn comments_and_head_are_dropped() {
+        let html = "<!DOCTYPE html><html><head><title>Tab title</title><meta name=x></head>\
+                    <body><!-- a <p>hidden</p> comment -->kept<noscript>no js</noscript>\
+                    <template>tpl</template><svg><text>pic</text></svg> too</body></html>";
+        let t = html_to_text(html, None);
+        assert_eq!(t, "kept too");
+    }
+
+    #[test]
+    fn amp_is_decoded_once() {
+        assert_eq!(html_to_text("<p>&amp;lt;</p>", None), "&lt;");
     }
 
     #[test]
