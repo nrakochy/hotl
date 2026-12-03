@@ -557,7 +557,9 @@ semver promise of their own.
   replaced the comment along with the code, without a word. Now such an edit
   is refused with nothing written, and the message quotes the start of the
   comment. An edit beside a hidden comment still lands.
-
+- JavaScript and TypeScript names that start with or hold a `$` (`$0`,
+  `$el`) no longer make a minified read fall back to the plain view. The view
+  keeps the space in `return $0`, which it used to drop.
 ### Changed
 
 - For programs that use hotl's library crates: `Hooks::post_tool` takes a

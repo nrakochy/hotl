@@ -29,14 +29,16 @@ enum Sep {
     Verbatim(usize, usize),
 }
 
-fn wordy(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+fn wordy(lang: Lang, c: char) -> bool {
+    c.is_alphanumeric()
+        || c == '_'
+        || (c == '$' && matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx))
 }
 
 /// The separator between two adjacent emitted tokens. `""` is the default; a
 /// space wherever concatenation could re-lex differently.
-fn base_separator(prev_last: char, next_first: char) -> &'static str {
-    let both_wordy = wordy(prev_last) && wordy(next_first);
+fn base_separator(lang: Lang, prev_last: char, next_first: char) -> &'static str {
+    let both_wordy = wordy(lang, prev_last) && wordy(lang, next_first);
     let both_op = OPERATOR_CHARS.contains(prev_last) && OPERATOR_CHARS.contains(next_first);
     if both_wordy || both_op {
         " "
@@ -146,7 +148,7 @@ impl Gap<'_> {
     fn base(&self) -> &'static str {
         let prev_last = self.text(self.prev).chars().last().unwrap_or(' ');
         let next_first = self.text(self.next).chars().next().unwrap_or(' ');
-        base_separator(prev_last, next_first)
+        base_separator(self.lang, prev_last, next_first)
     }
 
     fn crossed_newline(&self) -> bool {
@@ -417,6 +419,13 @@ mod tests {
         let src = "const a = 1\nconst b = a + 1\n";
         let m = minify(Lang::JavaScript, src, true).unwrap();
         assert_eq!(m.text, "const a=1;const b=a+1");
+    }
+
+    #[test]
+    fn a_js_name_starting_with_a_dollar_keeps_its_space() {
+        let src = "function f($0) { return $0 }\n";
+        let m = minify(Lang::JavaScript, src, true).unwrap();
+        assert!(m.text.contains("return $0"), "got: {:?}", m.text);
     }
 
     #[test]
