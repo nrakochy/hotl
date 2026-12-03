@@ -27,7 +27,7 @@ impl ShellEnd {
             ShellEnd::Exited(n) => crash_label(n).or_else(|| Some(format!("[exit {n}]"))),
             #[cfg(unix)]
             ShellEnd::Signaled(sig) => {
-                Some(format!("[killed by {}]", crate::builtins::signal_name(sig)))
+                Some(format!("[killed by {}]", crate::capture::signal_name(sig)))
             }
             ShellEnd::TimedOut => Some(format!(
                 "[timed out after {}s]",

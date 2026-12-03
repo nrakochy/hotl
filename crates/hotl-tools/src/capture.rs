@@ -379,6 +379,24 @@ fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
     std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+#[cfg(unix)]
+pub(crate) fn signal_name(sig: i32) -> String {
+    match sig {
+        libc::SIGHUP => "SIGHUP".to_string(),
+        libc::SIGINT => "SIGINT".to_string(),
+        libc::SIGQUIT => "SIGQUIT".to_string(),
+        libc::SIGILL => "SIGILL".to_string(),
+        libc::SIGABRT => "SIGABRT".to_string(),
+        libc::SIGFPE => "SIGFPE".to_string(),
+        libc::SIGKILL => "SIGKILL".to_string(),
+        libc::SIGSEGV => "SIGSEGV".to_string(),
+        libc::SIGPIPE => "SIGPIPE".to_string(),
+        libc::SIGALRM => "SIGALRM".to_string(),
+        libc::SIGTERM => "SIGTERM".to_string(),
+        other => format!("signal {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

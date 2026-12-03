@@ -173,6 +173,13 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- A background job killed by `SIGPIPE`, `SIGQUIT`, `SIGILL`, `SIGFPE` or
+  `SIGALRM` now writes the signal's name to `rc` (for example
+  `killed:SIGPIPE`) instead of `killed:signal 13`. The job's completion note
+  reads only the end of its log instead of loading the whole file. A session
+  keeps every running job and the 32 most recently finished ones in `/jobs`;
+  older finished jobs leave the list, and their files stay on disk. Two jobs
+  started at the same moment can no longer both slip past `max_jobs`.
 - An `edit` whose `old_string` matches more than once now names the lines
   it matched (the first five, then how many more), so the model can add the
   right surrounding lines. An edit whose `old_string` and `new_string` are the

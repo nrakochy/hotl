@@ -5,6 +5,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(unix)]
+use crate::capture::signal_name;
 use crate::formatters::Formatted;
 use crate::sandbox::{self, SandboxStatus};
 use crate::{execute_later_reason, fsguard, Permission, ProtectedClass, Tool, ToolOutcome};
@@ -2395,24 +2397,6 @@ fn shell_outcome(
         content.push_str(h);
     }
     ToolOutcome::err(content).with_facts(facts)
-}
-
-#[cfg(unix)]
-pub(crate) fn signal_name(sig: i32) -> String {
-    match sig {
-        libc::SIGHUP => "SIGHUP".to_string(),
-        libc::SIGINT => "SIGINT".to_string(),
-        libc::SIGQUIT => "SIGQUIT".to_string(),
-        libc::SIGILL => "SIGILL".to_string(),
-        libc::SIGABRT => "SIGABRT".to_string(),
-        libc::SIGFPE => "SIGFPE".to_string(),
-        libc::SIGKILL => "SIGKILL".to_string(),
-        libc::SIGSEGV => "SIGSEGV".to_string(),
-        libc::SIGPIPE => "SIGPIPE".to_string(),
-        libc::SIGALRM => "SIGALRM".to_string(),
-        libc::SIGTERM => "SIGTERM".to_string(),
-        other => format!("signal {other}"),
-    }
 }
 
 /// How a child died, when it did not exit with a status of its own.

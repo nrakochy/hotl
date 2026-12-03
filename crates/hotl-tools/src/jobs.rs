@@ -21,6 +21,8 @@ use tokio_util::sync::CancellationToken;
 /// cheap on its own.
 pub const JOB_TAIL_BYTES: usize = 8 * 1024;
 
+const KEPT_FINISHED_JOBS: usize = 32;
+
 /// How a job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobRc {
@@ -182,8 +184,41 @@ impl Jobs {
     }
 
     fn mark_done(&self, id: &str, rc: JobRc, ended_ms: u64) {
-        if let Some(s) = self.lock().iter_mut().find(|s| s.record.id == id) {
+        let mut slots = self.lock();
+        if let Some(s) = slots.iter_mut().find(|s| s.record.id == id) {
             s.record.state = JobState::Done { rc, ended_ms };
+        }
+        prune_finished(&mut slots);
+    }
+
+    fn remove(&self, id: &str) {
+        self.lock().retain(|s| s.record.id != id);
+    }
+
+    fn set_pid(&self, id: &str, pid: u32) {
+        if let Some(s) = self.lock().iter_mut().find(|s| s.record.id == id) {
+            s.record.pid = pid;
+        }
+    }
+}
+
+fn prune_finished(slots: &mut Vec<Slot>) {
+    let ended = |s: &Slot| match s.record.state {
+        JobState::Done { ended_ms, .. } => Some(ended_ms),
+        JobState::Running => None,
+    };
+    while slots.iter().filter_map(ended).count() > KEPT_FINISHED_JOBS {
+        let oldest = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| ended(s).map(|at| (at, i)))
+            .min()
+            .map(|(_, i)| i);
+        match oldest {
+            Some(i) => {
+                slots.remove(i);
+            }
+            None => break,
         }
     }
 }
@@ -244,9 +279,8 @@ fn write_rc(dir: &Path, rc: &JobRc) -> std::io::Result<()> {
 
 /// The last `JOB_TAIL_BYTES` of the log, cut on a char boundary.
 pub fn read_tail(log: &Path) -> String {
-    let bytes = std::fs::read(log).unwrap_or_default();
-    let start = bytes.len().saturating_sub(JOB_TAIL_BYTES);
-    let mut text = String::from_utf8_lossy(&bytes[start..]).into_owned();
+    let (start, bytes) = read_last(log, JOB_TAIL_BYTES).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if start > 0 {
         // A cut mid-line reads better from the next line on.
         if let Some(nl) = text.find('\n') {
@@ -256,20 +290,23 @@ pub fn read_tail(log: &Path) -> String {
     text
 }
 
+fn read_last(path: &Path, max: usize) -> std::io::Result<(u64, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(max as u64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity(max.min(len as usize));
+    file.take(max as u64).read_to_end(&mut bytes)?;
+    Ok((start, bytes))
+}
+
 #[cfg(unix)]
 fn rc_of(status: std::process::ExitStatus) -> JobRc {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(code), _) => JobRc::Exit(code),
-        (None, Some(sig)) => JobRc::Killed(match sig {
-            libc::SIGKILL => "SIGKILL".to_string(),
-            libc::SIGTERM => "SIGTERM".to_string(),
-            libc::SIGINT => "SIGINT".to_string(),
-            libc::SIGHUP => "SIGHUP".to_string(),
-            libc::SIGSEGV => "SIGSEGV".to_string(),
-            libc::SIGABRT => "SIGABRT".to_string(),
-            other => format!("signal {other}"),
-        }),
+        (None, Some(sig)) => JobRc::Killed(crate::capture::signal_name(sig)),
         (None, None) => JobRc::Killed("unknown".into()),
     }
 }
@@ -298,12 +335,49 @@ impl JobContext {
     /// Start a job: files first, then the spawn, then the waiter. Every error
     /// is the message the model reads; nothing is left half-started.
     pub async fn start(&self, spec: JobSpec) -> Result<JobRecord, String> {
-        let running: Vec<String> = self
-            .jobs
-            .list()
-            .into_iter()
+        let egress = crate::net::egress_state().await;
+        let cmd = crate::builtins::prepare_command(&spec.command, &spec.root, &egress);
+        let stop = CancellationToken::new();
+        let record = self.reserve(&spec, stop.clone())?;
+        match self.launch(cmd, &spec, &record) {
+            Ok((child, reaper, pid)) => {
+                self.jobs.set_pid(&record.id, pid);
+                let record = JobRecord { pid, ..record };
+                (self.notify)(JobEvent::Started {
+                    id: record.id.clone(),
+                    call_id: record.call_id.clone(),
+                    pid,
+                    command: spec.command.clone(),
+                    detached: spec.detach,
+                });
+                tokio::spawn(waiter(
+                    child,
+                    reaper,
+                    stop,
+                    spec.timeout,
+                    record.clone(),
+                    Arc::clone(&self.jobs),
+                    Arc::clone(&self.notify),
+                ));
+                Ok(record)
+            }
+            Err(e) => {
+                self.jobs.remove(&record.id);
+                Err(e)
+            }
+        }
+    }
+
+    fn reserve(&self, spec: &JobSpec, stop: CancellationToken) -> Result<JobRecord, String> {
+        let mut slots = self.jobs.lock();
+        let running: Vec<String> = slots
+            .iter()
+            .map(|s| &s.record)
             .filter(|r| r.state == JobState::Running)
-            .map(|r| format!("{} (pid {}: {})", r.id, r.pid, r.stop_line()))
+            .map(|r| match r.pid {
+                0 => format!("{} (starting)", r.id),
+                pid => format!("{} (pid {pid}: {})", r.id, r.stop_line()),
+            })
             .collect();
         if running.len() >= self.max_jobs {
             return Err(format!(
@@ -314,10 +388,31 @@ impl JobContext {
                 running.join("; ")
             ));
         }
-        let egress = crate::net::egress_state().await;
-        let mut cmd = crate::builtins::prepare_command(&spec.command, &spec.root, &egress);
-        let id = fresh_id(&self.jobs.lock());
-        let dir = self.dir.join(&id);
+        let id = fresh_id(&slots);
+        let record = JobRecord {
+            dir: self.dir.join(&id),
+            id,
+            pid: 0,
+            command: spec.command.clone(),
+            started_ms: now_ms(),
+            detached: spec.detach,
+            state: JobState::Running,
+            call_id: crate::current_call_id(),
+        };
+        slots.push(Slot {
+            record: record.clone(),
+            stop,
+        });
+        Ok(record)
+    }
+
+    fn launch(
+        &self,
+        mut cmd: tokio::process::Command,
+        spec: &JobSpec,
+        record: &JobRecord,
+    ) -> Result<(tokio::process::Child, crate::builtins::Reaper, u32), String> {
+        let dir = &record.dir;
         let io_err = |what: &str, e: std::io::Error| {
             format!(
                 "Could not {what} for the background job at {}: {e}.",
@@ -325,11 +420,10 @@ impl JobContext {
             )
         };
         hotl_platform::PRIVATE_FS
-            .create_dir_all(&dir)
+            .create_dir_all(dir)
             .map_err(|e| io_err("create the job directory", e))?;
-        let started_ms = now_ms();
         write_private(&dir.join("cmd"), &spec.command).map_err(|e| io_err("write `cmd`", e))?;
-        write_private(&dir.join("started"), &started_ms.to_string())
+        write_private(&dir.join("started"), &record.started_ms.to_string())
             .map_err(|e| io_err("write `started`", e))?;
         let log = hotl_platform::PRIVATE_FS
             .create_file_truncate(&dir.join("log"))
@@ -347,50 +441,13 @@ impl JobContext {
             .stderr(std::process::Stdio::from(log_err))
             .kill_on_drop(!spec.detach);
         let child = cmd.spawn().map_err(|e| {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(dir);
             format!("Could not start shell: {e}.")
         })?;
         crate::builtins::adopt(&reaper, &child);
         let pid = child.id().unwrap_or(0);
         write_private(&dir.join("pid"), &pid.to_string()).map_err(|e| io_err("write `pid`", e))?;
-        let call_id = crate::current_call_id();
-        let record = JobRecord {
-            id: id.clone(),
-            pid,
-            command: spec.command.clone(),
-            started_ms,
-            detached: spec.detach,
-            state: JobState::Running,
-            dir: dir.clone(),
-            call_id: call_id.clone(),
-        };
-        let stop = CancellationToken::new();
-        self.jobs.lock().push(Slot {
-            record: record.clone(),
-            stop: stop.clone(),
-        });
-        (self.notify)(JobEvent::Started {
-            id: id.clone(),
-            call_id,
-            pid,
-            command: spec.command.clone(),
-            detached: spec.detach,
-        });
-        tokio::spawn(waiter(
-            child,
-            reaper,
-            stop,
-            spec.timeout,
-            record,
-            Arc::clone(&self.jobs),
-            Arc::clone(&self.notify),
-        ));
-        Ok(self
-            .jobs
-            .list()
-            .into_iter()
-            .find(|r| r.id == id)
-            .expect("just pushed"))
+        Ok((child, reaper, pid))
     }
 }
 
@@ -586,6 +643,94 @@ mod tests {
         // Short logs come back whole.
         std::fs::write(&log, "a\nb\n").unwrap();
         assert_eq!(read_tail(&log), "a\nb\n");
+    }
+
+    #[test]
+    fn read_tail_of_a_large_log_reads_only_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let mut body = String::new();
+        let mut n = 0;
+        while body.len() < 4 * 1024 * 1024 {
+            body.push_str(&format!("line {n}\n"));
+            n += 1;
+        }
+        std::fs::write(&log, &body).unwrap();
+        let tail = read_tail(&log);
+        assert!(tail.len() <= JOB_TAIL_BYTES, "{}", tail.len());
+        assert!(tail.ends_with(&format!("line {}\n", n - 1)), "{tail:?}");
+        assert!(tail.starts_with("line "), "starts on a whole line");
+        assert_eq!(read_tail(&dir.path().join("missing")), "");
+    }
+
+    #[tokio::test]
+    async fn a_job_killed_by_sigpipe_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, seen) = ctx(dir.path(), 8);
+        let r = ctx.start(spec(dir.path(), "kill -PIPE $$")).await.unwrap();
+        let JobEvent::Done { rc, .. } = wait_done(&seen, &r.id).await else {
+            unreachable!()
+        };
+        assert_eq!(rc, JobRc::Killed("SIGPIPE".into()));
+        assert_eq!(
+            std::fs::read_to_string(r.dir.join("rc")).unwrap(),
+            "killed:SIGPIPE"
+        );
+    }
+
+    #[tokio::test]
+    async fn finished_jobs_are_pruned_to_the_newest_32() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, seen) = ctx(dir.path(), 8);
+        let running = ctx.start(spec(dir.path(), "sleep 60")).await.unwrap();
+        let mut done = Vec::new();
+        for _ in 0..40 {
+            let r = ctx.start(spec(dir.path(), "true")).await.unwrap();
+            wait_done(&seen, &r.id).await;
+            done.push(r);
+        }
+        let listed: Vec<String> = ctx.jobs.list().into_iter().map(|r| r.id).collect();
+        assert_eq!(listed.len(), 33, "{listed:?}");
+        assert!(
+            listed.contains(&running.id),
+            "a running job is never pruned"
+        );
+        for r in &done[..8] {
+            assert!(!listed.contains(&r.id), "{} should be gone", r.id);
+            assert!(r.dir.join("log").exists(), "files stay on disk");
+        }
+        for r in &done[8..] {
+            assert!(listed.contains(&r.id), "{} should be kept", r.id);
+        }
+        assert!(ctx.jobs.stop(&running.id));
+        wait_done(&seen, &running.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_starts_at_the_cap_admit_only_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, seen) = ctx(dir.path(), 1);
+        let (a, b) = tokio::join!(
+            tokio::spawn({
+                let ctx = Arc::clone(&ctx);
+                let root = dir.path().to_path_buf();
+                async move { ctx.start(spec(&root, "sleep 60")).await }
+            }),
+            tokio::spawn({
+                let ctx = Arc::clone(&ctx);
+                let root = dir.path().to_path_buf();
+                async move { ctx.start(spec(&root, "sleep 60")).await }
+            }),
+        );
+        let results = [a.unwrap(), b.unwrap()];
+        let ok: Vec<&JobRecord> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(ok.len(), 1, "{results:?}");
+        assert_eq!(ctx.jobs.running(), 1);
+        assert_eq!(ctx.jobs.list().len(), 1);
+        let err = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+        assert!(err.contains("the cap is 1"), "{err}");
+        assert!(ctx.jobs.stop(&ok[0].id));
+        wait_done(&seen, &ok[0].id).await;
     }
 
     #[tokio::test]
