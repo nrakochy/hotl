@@ -693,10 +693,15 @@ impl ResponsesAssembler {
             else {
                 continue;
             };
-            if self.cut_off_reported.contains(&wire_idx) || args.trim().is_empty() {
+            if self.cut_off_reported.contains(&wire_idx) {
                 continue;
             }
-            if hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off) {
+            let cut_off = if args.trim().is_empty() {
+                stop == Some(StopReason::MaxTokens)
+            } else {
+                hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off)
+            };
+            if cut_off {
                 self.cut_off_reported.insert(wire_idx);
                 out.push(StreamEvent::ToolInputCutOff {
                     id: call_id.clone(),
@@ -1843,6 +1848,29 @@ mod tests {
         };
         assert_eq!(stop, StopReason::MaxTokens);
         assert_eq!(blocks[1]["input"]["content"], "fn ma");
+    }
+
+    #[test]
+    fn a_call_with_no_arguments_on_a_length_stop_is_cut_off() {
+        let (streamed, _) = run(&[
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"bash"}}"#,
+            r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        ]);
+        assert!(streamed
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { id } if id == "c1")));
+    }
+
+    #[test]
+    fn a_call_with_no_arguments_on_a_completed_reply_is_not_cut_off() {
+        let (streamed, _) = run(&[
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"list"}}"#,
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"list","arguments":""}}"#,
+            r#"{"type":"response.completed","response":{}}"#,
+        ]);
+        assert!(!streamed
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { .. })));
     }
 
     #[test]

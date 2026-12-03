@@ -514,12 +514,17 @@ struct Assembler {
 }
 
 impl Assembler {
-    fn report_cut_off_tools(&mut self, out: &mut Vec<StreamEvent>) {
+    fn report_cut_off_tools(&mut self, length_stop: bool, out: &mut Vec<StreamEvent>) {
         for (idx, (id, _, args)) in self.tools.iter().enumerate() {
-            if self.cut_off_reported.contains(&idx) || args.trim().is_empty() {
+            if self.cut_off_reported.contains(&idx) {
                 continue;
             }
-            if hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off) {
+            let cut_off = if args.trim().is_empty() {
+                length_stop
+            } else {
+                hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off)
+            };
+            if cut_off {
                 self.cut_off_reported.insert(idx);
                 out.push(StreamEvent::ToolInputCutOff { id: id.clone() });
             }
@@ -653,7 +658,7 @@ impl SseAssembler for Assembler {
             // `every_block_start_has_a_matching_block_end`.
             self.close_reasoning(&mut out);
             if !self.got_final {
-                self.report_cut_off_tools(&mut out);
+                self.report_cut_off_tools(self.finish == Some(StopReason::MaxTokens), &mut out);
                 if self.text_started {
                     out.push(StreamEvent::BlockEnd { index: 0 });
                 }
@@ -2338,6 +2343,49 @@ mod tests {
         };
         assert_eq!(stop, StopReason::MaxTokens);
         assert_eq!(blocks[1]["input"]["content"], "fn ma");
+    }
+
+    #[test]
+    fn a_call_with_no_arguments_on_a_length_stop_is_cut_off() {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for line in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        ] {
+            events.extend(a.handle(line).unwrap());
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { id } if id == "c1")));
+    }
+
+    #[test]
+    fn a_call_with_no_arguments_on_a_tool_calls_stop_is_not_cut_off() {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for line in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            events.extend(a.handle(line).unwrap());
+        }
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { .. })));
+    }
+
+    #[test]
+    fn a_stream_with_no_finish_reason_says_so() {
+        let mut a = Assembler::default();
+        a.handle(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\": \"a.rs"}}]}}]}"#)
+            .unwrap();
+        match a.finish() {
+            Err(ProviderError::Parse(m)) => {
+                assert_eq!(m, "stream ended without finish_reason")
+            }
+            other => panic!("expected a parse error, got {other:?}"),
+        }
     }
 
     #[test]

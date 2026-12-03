@@ -14,6 +14,7 @@ pub(crate) struct Assembler {
     blocks: Vec<Value>,
     /// Accumulated partial_json per tool_use block index.
     partial_json: std::collections::HashMap<usize, String>,
+    open_tool_blocks: std::collections::BTreeSet<usize>,
     usage: TokenUsage,
     stop: Option<StopReason>,
     done: Option<StreamEvent>,
@@ -103,6 +104,9 @@ impl Assembler {
         if self.blocks.len() <= index {
             self.blocks.resize(index + 1, Value::Null);
         }
+        if kind == "tool_use" {
+            self.open_tool_blocks.insert(index);
+        }
         self.blocks[index] = block;
         Ok(StreamEvent::BlockStart { index, kind })
     }
@@ -153,6 +157,7 @@ impl Assembler {
     /// Seal accumulated tool input into the block's `input`.
     fn on_block_stop(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
         let index = index_of(v)?;
+        self.open_tool_blocks.remove(&index);
         let mut out = Vec::new();
         if let Some(partial) = self.partial_json.remove(&index) {
             if let Some(id) = self.seal_tool_input(index, &partial, false)? {
@@ -170,7 +175,10 @@ impl Assembler {
         unfinished: bool,
     ) -> Result<Option<String>, ProviderError> {
         if partial.trim().is_empty() {
-            return Ok(None);
+            if !unfinished {
+                return Ok(None);
+            }
+            return Ok(Some(self.tool_id(index)));
         }
         let parsed = hotl_provider::repair::parse_args(partial).ok_or_else(|| {
             ProviderError::Parse(format!("tool input didn't parse at block {index}"))
@@ -185,18 +193,24 @@ impl Assembler {
         if !(parsed.cut_off || unfinished) {
             return Ok(None);
         }
-        Ok(Some(
-            block
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        ))
+        Ok(Some(self.tool_id(index)))
+    }
+
+    fn tool_id(&self, index: usize) -> String {
+        self.blocks
+            .get(index)
+            .and_then(|b| b.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     }
 
     fn seal_unfinished_tool_inputs(&mut self) -> Result<Vec<StreamEvent>, ProviderError> {
-        let mut pending: Vec<(usize, String)> = self.partial_json.drain().collect();
-        pending.sort_by_key(|(index, _)| *index);
+        let mut pending: std::collections::BTreeMap<usize, String> =
+            self.partial_json.drain().collect();
+        for index in std::mem::take(&mut self.open_tool_blocks) {
+            pending.entry(index).or_default();
+        }
         let mut out = Vec::new();
         for (index, partial) in pending {
             if let Some(id) = self.seal_tool_input(index, &partial, true)? {
@@ -397,6 +411,40 @@ mod tests {
             panic!("wrong terminal event")
         };
         assert_eq!(blocks[0]["input"]["command"], "rm -rf /tmp/x");
+    }
+
+    #[test]
+    fn an_unfinished_tool_block_with_no_input_is_reported_as_cut_off() {
+        for lines in [
+            vec![
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t3","name":"bash","input":{}}}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+            vec![
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t3","name":"bash","input":{}}}"#,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        ] {
+            let (events, _) = run_events(&lines);
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolInputCutOff { id } if id == "t3")));
+        }
+    }
+
+    #[test]
+    fn a_finished_tool_block_with_no_input_is_not_cut_off() {
+        let (events, _) = run_events(&[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t4","name":"list","input":{}}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolInputCutOff { .. })));
     }
 
     #[test]
