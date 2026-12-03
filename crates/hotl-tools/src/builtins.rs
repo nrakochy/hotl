@@ -3218,6 +3218,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_with_an_offset_past_a_line_with_no_break_names_the_stop_and_shows_no_lines() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let body = format!("first\n{}", "a".repeat(3 * 1024 * 1024));
+        std::fs::write(root.join("blob.min.js"), body).unwrap();
+        let out = read_at(&root, json!({"path": "blob.min.js", "offset": 5})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content
+                .trim_start()
+                .starts_with("[stopped: line 2 of `blob.min.js`"),
+            "{}",
+            out.content
+        );
+        assert!(!out.content.contains("first"), "{}", out.content);
+        assert!(!out.content.contains("aaaa"), "{}", out.content);
+        assert!(!out.content.contains("continue with offset"));
+    }
+
+    #[tokio::test]
     async fn read_of_a_huge_one_line_file_then_a_short_line_still_reads_under_the_scan_cap() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body = format!("{}\ntail\n", "a".repeat(500 * 1024));
@@ -4839,6 +4858,33 @@ mod tests {
         for line in files.content.lines() {
             assert!(!line.starts_with('/') && !line.starts_with("./"), "{line}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grep_prints_a_file_name_holding_a_colon_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a:b")).unwrap();
+        std::fs::write(dir.path().join("a:b/c:d.txt"), "needle here\n").unwrap();
+        let out = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle"}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.content, "a:b/c:d.txt:1:needle here\n");
+        let files = done(
+            grep_in(
+                dir.path(),
+                &json!({"pattern": "needle", "files_only": true}),
+                CancellationToken::new(),
+            )
+            .await,
+        );
+        assert_eq!(files.content.trim_end(), "a:b/c:d.txt");
     }
 
     #[tokio::test]
