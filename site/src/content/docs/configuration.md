@@ -438,7 +438,7 @@ wildcard (`/usr/bin/cur? x`), or when it holds a brace list (`{curl,x}`).
 Wildcards in arguments (`ls *.rs`) still run.
 
 [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
-`hotl doctor` prints the same sentence when you have a `bash` deny rule.
+`hotl doctor` prints the same sentence when you have a `bash` deny rule, and so does start-up each time.
 
 A `[[deny]]` entry that could never match stops hotl before it starts: one with a
 key hotl does not know (`prefx` for `prefix`), or with neither `prefix` nor

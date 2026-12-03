@@ -1203,11 +1203,13 @@ semver promise of their own.
   are refused by the rule they spell. While any `bash` deny rule is set, a
   command whose name is a wildcard (`/usr/bin/cur? x`), or that holds a brace
   list (`{curl,x}`), is refused and the model is asked for the plain command
-  name; wildcards in arguments (`ls *.rs`) still run. The check for writes to
-  protected files reads redirects with the same quoting rules. `hotl doctor`
-  now says what these rules are: they stop the plain spelling of a command,
-  and a script file, an interpreter one-liner or a copied binary gets past
-  them.
+  name, or to write each name of a brace list out; wildcards in arguments
+  (`ls *.rs`) still run. The check for writes to protected files reads
+  redirects with the same quoting rules. `hotl doctor`, and start-up each
+  time, now say what these rules are: they stop the plain spelling of a
+  command, and a script file, an interpreter one-liner or a copied binary
+  gets past them.
+
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
