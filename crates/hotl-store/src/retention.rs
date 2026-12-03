@@ -149,6 +149,111 @@ pub fn gc(data_dir: &Path, policy: &RetentionPolicy, dry_run: bool) -> GcReport 
     report
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Deleted {
+    pub sessions: Vec<String>,
+    pub paths: Vec<(PathBuf, u64)>,
+}
+
+impl Deleted {
+    pub fn bytes(&self) -> u64 {
+        self.paths.iter().map(|(_, size)| size).sum()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteError {
+    NotFound,
+    InUse,
+    HasDescendants(Vec<String>),
+    Failed { path: PathBuf, error: String },
+}
+
+impl std::fmt::Display for DeleteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "no saved session has that id"),
+            Self::InUse => write!(f, "the session is open in another hotl process"),
+            Self::HasDescendants(ids) => write!(
+                f,
+                "{} later session(s) were resumed from it: {}. Delete them too, or keep it",
+                ids.len(),
+                ids.join(", ")
+            ),
+            Self::Failed { path, error } => {
+                write!(f, "could not delete {}: {error}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for DeleteError {}
+
+pub fn delete_session(
+    data_dir: &Path,
+    id: &str,
+    include_descendants: bool,
+    dry_run: bool,
+) -> Result<Deleted, DeleteError> {
+    let sessions_dir = data_dir.join("sessions");
+    let shadow_dir = data_dir.join("shadow");
+    let listed = crate::catalog::summaries(&sessions_dir);
+    let Some(root) = listed.iter().find(|s| s.id == id) else {
+        return Err(DeleteError::NotFound);
+    };
+    let mut children: std::collections::HashMap<&str, Vec<&crate::SessionSummary>> =
+        std::collections::HashMap::new();
+    for s in &listed {
+        if let Some(parent) = s.parent.as_deref() {
+            children.entry(parent).or_default().push(s);
+        }
+    }
+    let mut chain = vec![root];
+    let mut seen = std::collections::HashSet::from([root.id.as_str()]);
+    let mut at = 0;
+    while let Some(current) = chain.get(at) {
+        for child in children.get(current.id.as_str()).into_iter().flatten() {
+            if seen.insert(child.id.as_str()) {
+                chain.push(child);
+            }
+        }
+        at += 1;
+    }
+    if chain.len() > 1 && !include_descendants {
+        return Err(DeleteError::HasDescendants(
+            chain[1..].iter().map(|s| s.id.clone()).collect(),
+        ));
+    }
+    if chain.iter().any(|s| log_is_open(&s.path)) {
+        return Err(DeleteError::InUse);
+    }
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for s in &chain {
+        let mut paths = session_paths(&s.path, &shadow_dir, &s.id);
+        paths.pop();
+        targets.extend(paths);
+    }
+    targets.extend(chain.iter().rev().map(|s| s.path.clone()));
+    let mut deleted = Deleted {
+        sessions: chain.iter().map(|s| s.id.clone()).collect(),
+        paths: Vec::new(),
+    };
+    for path in targets {
+        if std::fs::symlink_metadata(&path).is_err() {
+            continue;
+        }
+        let size = dir_or_file_size(&path);
+        if !dry_run {
+            remove(&path).map_err(|e| DeleteError::Failed {
+                path: path.clone(),
+                error: e.to_string(),
+            })?;
+        }
+        deleted.paths.push((path, size));
+    }
+    Ok(deleted)
+}
+
 fn log_is_open(log_path: &Path) -> bool {
     match std::fs::File::open(log_path) {
         Ok(file) => !matches!(hotl_platform::try_lock_exclusive(&file), Ok(true)),
@@ -754,5 +859,105 @@ mod tests {
         assert!(RetentionPolicy::default().is_noop());
         let report = gc(data, &RetentionPolicy::default(), false);
         assert!(report.pruned.is_empty());
+    }
+
+    fn exists(sessions: &Path, id: &str) -> bool {
+        sessions.join(format!("{id}.jsonl")).exists()
+    }
+
+    #[test]
+    fn delete_session_refuses_a_session_others_were_resumed_from() {
+        let (dir, sessions, shadow) = store_dirs();
+        let chain = make_chain(&sessions, &shadow, 3);
+        let err = delete_session(dir.path(), &chain[0], false, false).unwrap_err();
+        assert_eq!(
+            err,
+            DeleteError::HasDescendants(vec![chain[1].clone(), chain[2].clone()])
+        );
+        assert!(err.to_string().contains(&chain[2]), "{err}");
+        for id in &chain {
+            assert!(exists(&sessions, id));
+            assert!(sessions.join(format!("{id}.blobs")).is_dir());
+        }
+        assert_eq!(
+            delete_session(dir.path(), "01NOSUCHSESSION", false, false),
+            Err(DeleteError::NotFound)
+        );
+    }
+
+    #[test]
+    fn delete_session_with_descendants_removes_the_whole_chain_downward_only() {
+        let (dir, sessions, shadow) = store_dirs();
+        let chain = make_chain(&sessions, &shadow, 4);
+        let other = make_chain(&sessions, &shadow, 1);
+        let deleted = delete_session(dir.path(), &chain[1], true, false).unwrap();
+        assert_eq!(deleted.sessions, chain[1..].to_vec());
+        assert!(exists(&sessions, &chain[0]));
+        assert!(sessions.join(format!("{}.blobs", chain[0])).is_dir());
+        assert!(shadow.join(format!("{}.git", chain[0])).is_dir());
+        assert!(exists(&sessions, &other[0]));
+        for id in &chain[1..] {
+            assert!(!exists(&sessions, id));
+            assert!(!sessions.join(format!("{id}.blobs")).exists());
+            assert!(!shadow.join(format!("{id}.git")).exists());
+        }
+        let logs: Vec<&PathBuf> = deleted
+            .paths
+            .iter()
+            .map(|(p, _)| p)
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .collect();
+        assert_eq!(logs.len(), 3);
+        let first_log = deleted
+            .paths
+            .iter()
+            .position(|(p, _)| p == logs[0])
+            .unwrap();
+        assert_eq!(first_log, deleted.paths.len() - 3, "logs go last");
+        assert_eq!(logs[2], &sessions.join(format!("{}.jsonl", chain[1])));
+        assert!(deleted.bytes() > 0);
+    }
+
+    #[test]
+    fn delete_session_refuses_an_open_session() {
+        let (dir, sessions, shadow) = store_dirs();
+        let chain = make_chain(&sessions, &shadow, 1);
+        let open = SessionLog::create(
+            &sessions,
+            "m",
+            Some(ParentRef::unpinned(chain[0].clone())),
+            Masker::empty(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            delete_session(dir.path(), &open.session_id, false, false),
+            Err(DeleteError::InUse)
+        );
+        assert_eq!(
+            delete_session(dir.path(), &chain[0], true, false),
+            Err(DeleteError::InUse)
+        );
+        assert!(exists(&sessions, &open.session_id));
+        assert!(exists(&sessions, &chain[0]));
+        drop(open);
+    }
+
+    #[test]
+    fn delete_session_dry_run_deletes_nothing() {
+        let (dir, sessions, shadow) = store_dirs();
+        let chain = make_chain(&sessions, &shadow, 2);
+        let planned = delete_session(dir.path(), &chain[0], true, true).unwrap();
+        assert_eq!(planned.sessions, chain);
+        assert!(planned.bytes() > 0);
+        for (path, _) in &planned.paths {
+            assert!(
+                std::fs::symlink_metadata(path).is_ok(),
+                "{}",
+                path.display()
+            );
+        }
+        let done = delete_session(dir.path(), &chain[0], true, false).unwrap();
+        assert_eq!(done, planned);
     }
 }
