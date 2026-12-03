@@ -110,10 +110,10 @@ impl Detectors {
             return None;
         }
         let tail: Vec<&Call> = self.window.iter().skip(n - ERROR_STREAK).collect();
-        let signature = tail[0].signature();
+        let (signature, result) = (tail[0].signature(), tail[0].result_hash);
         if !tail
             .iter()
-            .all(|c| c.is_error && c.signature() == signature)
+            .all(|c| c.is_error && c.signature() == signature && c.result_hash == result)
         {
             return None;
         }
@@ -207,6 +207,22 @@ mod tests {
         // Two identical calls that succeeded are not a streak.
         let mut d = Detectors::default();
         d.observe(&[call("read", 1, 9, false), call("read", 1, 9, false)]);
+        assert!(d.seen.is_empty());
+    }
+
+    #[test]
+    fn two_different_errors_are_not_the_same_failure() {
+        let mut d = Detectors::default();
+        let first = Call {
+            error_line: "error: no such file".into(),
+            ..call("bash", 1, 9, true)
+        };
+        let second = Call {
+            error_line: "error: permission denied".into(),
+            ..call("bash", 1, 8, true)
+        };
+        let out = d.observe(&[first, second]);
+        assert!(out.is_empty(), "{out:?}");
         assert!(d.seen.is_empty());
     }
 
