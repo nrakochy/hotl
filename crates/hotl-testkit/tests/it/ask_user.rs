@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{EngineConfig, EngineEvent, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{EngineConfig, EngineEvent};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, AskUserTool, Registry};
+use hotl_testkit::session_deps;
+use hotl_tools::{AskUserTool, Registry};
 use hotl_types::{Entry, EntryPayload, Item, QuestionAnswer};
 use serde_json::json;
 
@@ -33,25 +33,13 @@ fn spawn_with_ask_user(
         None,
         notifications.clone(),
     ))));
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.system = "sys".into();
+    deps.cwd = cwd.to_path_buf();
+    deps.config = config;
     hotl_engine::spawn_session_with_channels(
-        SessionDeps {
-            concurrency: Default::default(),
-            provider,
-            registry: Arc::new(registry),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: cwd.to_path_buf(),
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config,
-        },
+        deps,
         cmd_tx,
         cmd_rx,
         event_tx,

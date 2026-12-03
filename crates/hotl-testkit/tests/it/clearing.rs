@@ -3,13 +3,11 @@
 //! entry, and no digest is paid for.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::{assistant_text, Item};
 use serde_json::json;
 
@@ -22,32 +20,10 @@ fn session(provider: Arc<dyn Provider>, config: EngineConfig) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        concurrency: Default::default(),
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// Drive one prompt to its outcome, reporting whether the ladder fired.
@@ -78,7 +54,7 @@ async fn a_clear_announces_no_compacting() {
     let mut cleared = 0usize;
     let mut announced = 0usize;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Cleared { count } => cleared += count,
             EngineEvent::Compacting { .. } => announced += 1,
             EngineEvent::Ask { reply, .. } => {
@@ -102,7 +78,7 @@ async fn run_reporting_usage(
     let mut cleared = 0;
     let mut compacted = false;
     loop {
-        match next_event(s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Cleared { count } => cleared += count,
             EngineEvent::Compacted { .. } => compacted = true,
             EngineEvent::Ask { reply, .. } => {

@@ -6,14 +6,12 @@
 //! the same calls under `Ask` mode still prompt.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::{next_event, session_deps};
 use hotl_tools::rules::{PermissionMode, Rules};
-use hotl_tools::Registry;
 use hotl_types::{EntryPayload, Item};
 use serde_json::{json, Value};
 
@@ -26,13 +24,6 @@ struct Session {
 /// at runtime, so every bypass-premised test is void, not violated.
 fn bypass_unavailable() -> bool {
     hotl_tools::rules::enforced_build()
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// What one scripted call surfaced: asks, flags (by direction), and the log.
@@ -52,30 +43,17 @@ async fn run_one(mode: PermissionMode, tool: &str, input: Value, answer: AskRepl
         ScriptedProvider::tool_call("t1", tool, input),
         ScriptedProvider::text_reply("done"),
     ]));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default().with_mode(mode)),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.rules = Arc::new(Rules::default().with_mode(mode));
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
 
     let (mut asked, mut flagged_allow, mut flagged_deny) = (false, false, false);
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 asked = true;
                 let _ = reply.send(answer.clone());
@@ -239,30 +217,17 @@ async fn run_flag_batches(batches: Vec<Vec<(String, &str, Value)>>) -> Vec<(Stri
         scripts.push(ScriptedProvider::text_reply("done"));
     }
     let provider = Arc::new(ScriptedProvider::new(scripts));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default().with_mode(PermissionMode::Bypass)),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.rules = Arc::new(Rules::default().with_mode(PermissionMode::Bypass));
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     let mut flags = Vec::new();
     for _ in 0..batches.len() {
         s.handle.prompt("go".into()).await;
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::ToolFlagged {
                     summary, denied, ..
                 } => flags.push((summary, denied)),

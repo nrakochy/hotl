@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use hotl_engine::{spawn_session, spawn_session_with_channels, EngineConfig, SessionDeps};
-use hotl_platform::SystemClock;
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
+use hotl_tools::Registry;
 use hotl_types::{ContextBreakdown, ContextKind, Item, SyntheticReason};
 
 /// A stand-in for the `skill` and `spawn` tools. `Registry::builtin()` carries
@@ -47,38 +47,21 @@ fn registry_with_rosters() -> Registry {
     registry
 }
 
-fn deps(dir: &std::path::Path, log: SessionLog, config: EngineConfig) -> SessionDeps {
-    SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
-            "ok",
-        )])),
-        registry: Arc::new(registry_with_rosters()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "you are hotl".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: vec![
-            Item::User {
-                text: "hello there".into(),
-                synthetic: None,
-                images: Vec::new(),
-            },
-            Item::User {
-                text: "<project-instructions>rules</project-instructions>".into(),
-                synthetic: Some(SyntheticReason::ProjectInstructions),
-                images: Vec::new(),
-            },
-        ],
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    }
+fn with_rosters_and_seed(deps: &mut SessionDeps) {
+    deps.registry = Arc::new(registry_with_rosters());
+    deps.system = "you are hotl".into();
+    deps.initial_items = vec![
+        Item::User {
+            text: "hello there".into(),
+            synthetic: None,
+            images: Vec::new(),
+        },
+        Item::User {
+            text: "<project-instructions>rules</project-instructions>".into(),
+            synthetic: Some(SyntheticReason::ProjectInstructions),
+            images: Vec::new(),
+        },
+    ];
 }
 
 /// The same three strings the engine bills per tool definition.
@@ -108,7 +91,15 @@ async fn a_context_breakdown_reads_without_appending() {
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(deps(dir.path(), log, config.clone()));
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    with_rosters_and_seed(&mut deps);
+    deps.config = config.clone();
+    let handle = spawn_session(deps);
 
     let before = std::fs::read_to_string(&log_path).expect("log");
     let epoch_before = handle.head().borrow().epoch();
@@ -135,7 +126,15 @@ async fn the_breakdown_names_the_skill_and_spawn_tools_separately() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
-    let handle = spawn_session(deps(dir.path(), log, config));
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    with_rosters_and_seed(&mut deps);
+    deps.config = config;
+    let handle = spawn_session(deps);
 
     let b = handle.context_breakdown().await.expect("breakdown");
     let schemas = row(&b, ContextKind::ToolSchemas);
@@ -163,10 +162,18 @@ async fn a_dropped_reply_channel_does_not_wedge_the_actor() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    with_rosters_and_seed(&mut deps);
+    deps.config = config;
     let (cmd_tx, cmd_rx) = hotl_engine::session_channel();
     let (event_tx, event_rx) = hotl_engine::event_channel();
     let handle = spawn_session_with_channels(
-        deps(dir.path(), log, config),
+        deps,
         cmd_tx.clone(),
         cmd_rx,
         event_tx,

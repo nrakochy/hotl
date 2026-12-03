@@ -5,13 +5,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
 use hotl_testkit::wire::{durable_wire_body, is_structural_prefix, marker_positions};
-use hotl_tools::rules::Rules;
-use hotl_tools::Registry;
 
 struct Session {
     handle: SessionHandle,
@@ -26,24 +24,10 @@ fn session(scripts: Vec<Vec<Result<StreamEvent, ProviderError>>>, config: Engine
         .expect("session log");
     let log_path = log.path().to_path_buf();
     let provider = Arc::new(ScriptedProvider::new(scripts));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.sandbox_enforced = true;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         provider,

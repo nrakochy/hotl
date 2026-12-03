@@ -8,12 +8,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
 use hotl_testkit::Harness;
-use hotl_tools::{rules::Rules, Registry};
 use hotl_types::{Item, SyntheticReason};
 use serde_json::json;
 
@@ -322,24 +321,10 @@ async fn a_job_notification_is_masked_like_any_entry() {
         ScriptedProvider::text_reply("started"),
         ScriptedProvider::text_reply("seen"),
     ]));
-    let mut handle: SessionHandle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle: SessionHandle = spawn_session(deps);
     handle.prompt("go".into()).await;
     // One turn when the notice lands inside the first turn's last sample,
     // two when it lands behind the turn; the log entry is what is asserted,

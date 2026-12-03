@@ -3,15 +3,12 @@
 //! `<system-hint>` warning that contradicts its own message.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
+use hotl_tools::rules::Rules;
 use serde_json::json;
 
 struct Session {
@@ -29,38 +26,17 @@ fn session_with_rules(provider: Arc<dyn Provider>, config: EngineConfig, rules: 
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(rules),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.rules = Arc::new(rules);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 /// Drive to the terminal outcome, answering every ask with `answer`.
 async fn run_answering(s: &mut Session, answer: impl Fn() -> AskReply) -> Outcome {
     loop {
-        match next_event(s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(answer());
             }
@@ -259,7 +235,7 @@ async fn dont_ask_mode_hard_stops_on_a_doom_loop() {
     s.handle.prompt("loop forever".into()).await;
     let mut saw_ask = false;
     let outcome = loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             // Deliberately unanswered: nobody is watching in an unattended
             // posture, which is the whole point.
             EngineEvent::Ask { .. } => saw_ask = true,
@@ -295,7 +271,7 @@ async fn ask_summaries_are_sanitized_before_they_reach_the_human() {
     s.handle.prompt("run bash".into()).await;
 
     let summary = loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { summary, reply, .. } => {
                 let _ = reply.send(AskReply::Deny { message: None });
                 break summary;
@@ -327,7 +303,7 @@ async fn a_deny_rule_bites_a_permission_none_tool() {
 
     let mut denied = false;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::ToolDenied { .. } => denied = true,
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);

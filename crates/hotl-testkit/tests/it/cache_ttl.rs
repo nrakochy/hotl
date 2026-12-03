@@ -6,11 +6,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent};
 use hotl_provider::{CachePolicy, CacheTtl, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 
 async fn run_one_turn_and_capture(config: EngineConfig) -> hotl_provider::SamplingRequest {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -19,24 +18,10 @@ async fn run_one_turn_and_capture(config: EngineConfig) -> hotl_provider::Sampli
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
     )]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle.prompt("go".into()).await;
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
