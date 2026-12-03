@@ -2542,11 +2542,13 @@ pub fn egress_ask_sink(
         Box::pin(async move {
             let host = ask.host;
             if hotl_tools::net::host_was_shown(&host) {
-                eprintln!("egress: allowed \"{host}\" — shown in an approved call");
+                hotl_types::debug_log::note("egress", || {
+                    format!("allowed \"{host}\" — shown in an approved call")
+                });
                 return EgressDecision::Allow;
             }
             let Some(events) = events_tx.upgrade().filter(|_| !cancel.is_cancelled()) else {
-                eprintln!("egress: denied \"{host}\" — no answer");
+                note_no_answer(&host);
                 return EgressDecision::NoAnswer;
             };
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -2558,7 +2560,7 @@ pub fn egress_ask_sink(
                 .await
                 .is_err()
             {
-                eprintln!("egress: denied \"{host}\" — no answer");
+                note_no_answer(&host);
                 return EgressDecision::NoAnswer;
             }
             let decision = tokio::select! {
@@ -2567,13 +2569,21 @@ pub fn egress_ask_sink(
                 reply = reply_rx => reply.unwrap_or(EgressDecision::NoAnswer),
             };
             match decision {
-                EgressDecision::Allow => eprintln!("egress: allowed \"{host}\" — human"),
-                EgressDecision::Deny => eprintln!("egress: denied \"{host}\" — human"),
-                EgressDecision::NoAnswer => eprintln!("egress: denied \"{host}\" — no answer"),
+                EgressDecision::Allow => {
+                    hotl_types::debug_log::note("egress", || format!("allowed \"{host}\" — human"))
+                }
+                EgressDecision::Deny => {
+                    hotl_types::debug_log::note("egress", || format!("denied \"{host}\" — human"))
+                }
+                EgressDecision::NoAnswer => note_no_answer(&host),
             }
             decision
         })
     })
+}
+
+fn note_no_answer(host: &str) {
+    hotl_types::debug_log::note("egress", || format!("denied \"{host}\" — no answer"));
 }
 
 /// Durable-append helper for [`question_sink`]: best-effort, like
@@ -2596,6 +2606,61 @@ async fn propose_via(cmd_tx: &mpsc::WeakSender<SessionCmd>, entries: Vec<EntryPa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_egress_decision_writes_no_stderr() {
+        const OWN_PROCESS: &str = "HOTL_TEST_ENGINE_OWN_PROCESS";
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::an_egress_decision_writes_no_stderr",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(OWN_PROCESS, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                run.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "{stdout}\n{stderr}"
+            );
+            assert_eq!(stderr, "");
+            return;
+        }
+        assert!(hotl_types::debug_log::capture());
+        let (events_tx, _events_rx) = mpsc::channel::<EngineEvent>(1);
+        let weak = events_tx.downgrade();
+        drop(events_tx);
+        let cancel = TurnCancel(Arc::new(Mutex::new(TurnSlot::idle())));
+        let sink = egress_ask_sink(weak, cancel);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let decision = runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                sink(hotl_tools::net::EgressAsk {
+                    host: "no-stderr.example.com".into(),
+                }),
+            )
+            .await
+            .expect("the ask must resolve")
+        });
+        assert!(matches!(
+            decision,
+            hotl_tools::net::EgressDecision::NoAnswer
+        ));
+        let notes = hotl_types::debug_log::captured(hotl_types::debug_log::Kind::Note, "egress");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            notes[0]["detail"],
+            "denied \"no-stderr.example.com\" — no answer"
+        );
+    }
 
     #[test]
     fn shell_note_text_escapes_a_closing_tag() {
