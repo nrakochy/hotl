@@ -200,7 +200,9 @@ semver promise of their own.
   with images attached, no longer freezes the console: the clipboard is read
   and the images are loaded beside it, and keys typed meanwhile are handled.
   A paste lands wherever the cursor is when it is ready, and messages still
-  leave in the order you sent them. Pasted PNGs now go in one temp folder
+  leave in the order you sent them; an answer to a permission question is
+  not held behind them. Images the disk has not handed over within 5
+  seconds are left out with a note, and the message still sends. Pasted PNGs now go in one temp folder
   per console, removed when you quit, instead of staying in the temp folder
   for good.
 - Opening `$EDITOR` with `Ctrl-G` or `:e` no longer stops a running turn.

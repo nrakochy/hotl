@@ -1150,17 +1150,28 @@ fn local_hhmm() -> Option<String> {
 /// (`MAX_PROMPT_DECODED_BYTES`) — so a well-behaved client never sends what
 /// the server would reject.
 async fn outbound(p: hotl_tui::paste::PromptPayload) -> hotl_tui::paste::PromptPayload {
-    outbound_with(p, crate::setup::expand_file_refs).await
+    outbound_with(
+        p,
+        crate::setup::expand_file_refs,
+        load_image,
+        crate::setup::FILE_REF_WAIT,
+    )
+    .await
 }
+
+type LoadImage = fn(&str, u64) -> Result<(String, usize), String>;
 
 async fn outbound_with(
     p: hotl_tui::paste::PromptPayload,
     expand: fn(&str) -> String,
+    load: LoadImage,
+    wait: std::time::Duration,
 ) -> hotl_tui::paste::PromptPayload {
     let mut text =
         crate::setup::expand_file_refs_within(&p.text, crate::setup::FILE_REF_WAIT, expand).await;
     let mut images = Vec::new();
     let mut total = 0usize;
+    let deadline = tokio::time::Instant::now() + wait;
     for img in p.images {
         if images.len() >= crate::images::MAX_IMAGES_PER_PROMPT {
             let note = format!(
@@ -1178,9 +1189,14 @@ async fn outbound_with(
         let remaining = crate::images::MAX_PROMPT_DECODED_BYTES - total;
         let cap = (crate::images::MAX_IMAGE_DECODED_BYTES).min(remaining);
         let path = img.path.clone();
-        let loaded = tokio::task::spawn_blocking(move || load_image(&path, cap as u64))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let job = tokio::task::spawn_blocking(move || load(&path, cap as u64));
+        let loaded = match tokio::time::timeout_at(deadline, job).await {
+            Ok(done) => done.unwrap_or_else(|e| Err(e.to_string())),
+            Err(_) => Err(format!(
+                "the disk did not answer in {} s",
+                wait.as_secs_f64()
+            )),
+        };
         match loaded {
             Ok((data, decoded)) => {
                 total += decoded;
@@ -1618,6 +1634,7 @@ fn waits_for_earlier_sends(cmd: &Cmd) -> bool {
     !matches!(
         cmd,
         Cmd::Quit
+            | Cmd::ReplyPermission { .. }
             | Cmd::SetTitle(_)
             | Cmd::ProgramStatus(_)
             | Cmd::AppendHistory(_)
@@ -3180,12 +3197,70 @@ mod tests {
         let sent = std::sync::Mutex::new(None);
         let started = std::time::Instant::now();
         let gap = hotl_testkit::stays_live(async {
-            let out = super::outbound_with(payload(&typed, Vec::new()), slow_disk).await;
+            let out = super::outbound_with(
+                payload(&typed, Vec::new()),
+                slow_disk,
+                super::load_image,
+                crate::setup::FILE_REF_WAIT,
+            )
+            .await;
             *sent.lock().unwrap() = Some(out.text);
         });
         assert!(started.elapsed() >= std::time::Duration::from_secs(1));
         assert!(gap < std::time::Duration::from_millis(100), "{gap:?}");
         assert!(sent.into_inner().unwrap().unwrap().contains("CONTENTS"));
+    }
+
+    #[tokio::test]
+    async fn an_image_the_disk_does_not_hand_over_in_time_is_noted_and_the_prompt_goes() {
+        #[allow(clippy::disallowed_methods)]
+        fn stuck(_: &str, _: u64) -> Result<(String, usize), String> {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            Ok(("late".into(), 4))
+        }
+        let att = attachment("[Image #1]", "/mnt/gone/shot.png");
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            super::outbound_with(
+                payload("see [Image #1]", vec![att]),
+                crate::setup::expand_file_refs,
+                stuck,
+                std::time::Duration::from_millis(200),
+            ),
+        )
+        .await
+        .expect("the prompt is not held by the image");
+        assert!(out.images.is_empty());
+        assert!(
+            out.text.contains(
+                "[Image #1] (image /mnt/gone/shot.png could not be attached: the disk did not answer in 0.2 s)"
+            ),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn a_permission_answer_is_not_held_behind_a_loading_prompt() {
+        use hotl_tui::app::Cmd;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut outbox = super::Outbox::new(slow_first);
+            assert_eq!(
+                outbox.admit(Cmd::SendPrompt(payload("first @[a]", Vec::new()))),
+                None
+            );
+            let answer = Cmd::ReplyPermission {
+                req_id: 3,
+                allow: true,
+                secret_reads: false,
+                message: None,
+            };
+            assert_eq!(outbox.admit(answer.clone()), Some(answer));
+        });
     }
 
     #[tokio::test]

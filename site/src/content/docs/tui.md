@@ -319,7 +319,10 @@ file could not be attached.
 Images and `@[path]` files load beside the console when you submit, so the
 console keeps drawing and taking keys while they do. Messages still leave in
 the order you sent them: one sent while an earlier one is loading waits for
-it.
+it. Your answer to a permission question is not held behind them. Images
+that the disk has not handed over within 5 seconds of submitting are left
+out, each with the note `could not be attached: the disk did not answer in
+5 s`, and the rest of the message still sends.
 
 Past roughly 24MB of base64 (~18MB of image data) alive in the session's
 live context, hotl folds older history to make room.
