@@ -2004,7 +2004,7 @@ fn drop_covered(
             (false, _) => text,
         };
         for name in text.split('\0').filter(|name| !name.is_empty()) {
-            if covered(Path::new(name)) {
+            if any_name_covered(name, covered) {
                 dropped += 1;
                 continue;
             }
@@ -2026,7 +2026,7 @@ fn drop_covered(
     }
     let mut rest = text;
     while let Some(nul) = rest.find('\0') {
-        let name = &rest[..nul];
+        let blob = &rest[..nul];
         let after = &rest[nul + 1..];
         let (line, next) = match after.find('\n') {
             Some(end) => (&after[..=end], &after[end + 1..]),
@@ -2034,15 +2034,41 @@ fn drop_covered(
             None => (after, ""),
         };
         rest = next;
-        if covered(Path::new(name)) {
+        if any_name_covered(blob, covered) {
             dropped += 1;
             continue;
         }
+        let (lead, name) = match blob.rfind('\n') {
+            Some(at) => (&blob[..=at], &blob[at + 1..]),
+            None => ("", blob),
+        };
+        push_uncovered_lines(&mut out, lead, covered);
         out.push_str(name);
         out.push(':');
         out.push_str(line);
     }
+    if !capped {
+        push_uncovered_lines(&mut out, rest, covered);
+    }
     (out, dropped)
+}
+
+fn any_name_covered(blob: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) -> bool {
+    std::iter::once(0)
+        .chain(blob.match_indices('\n').map(|(at, _)| at + 1))
+        .any(|start| covered(Path::new(&blob[start..])))
+}
+
+fn push_uncovered_lines(out: &mut String, text: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) {
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let named_covered = std::iter::once(body.len())
+            .chain(body.match_indices(':').map(|(at, _)| at))
+            .any(|end| covered(Path::new(&body[..end])));
+        if !named_covered && !body.is_empty() {
+            out.push_str(line);
+        }
+    }
 }
 
 async fn grep_search(
@@ -5867,6 +5893,50 @@ mod tests {
         );
         assert_eq!(out, "plain.txt:TOKEN=fine\n");
         assert_eq!(dropped, 1);
+    }
+
+    #[test]
+    fn a_binary_file_warning_line_does_not_let_the_next_denied_record_through() {
+        let covered = |p: &Path| p.starts_with("secrets");
+        let text = "aaa/blob.dat\x001:TOKEN=fine\naaa/blob.dat: WARNING: stopped searching binary file after match (found \"\\0\" byte around offset 70000)\nsecrets/key.txt\x001:TOKEN=hunter2\n";
+        let (out, dropped) = drop_covered(text, false, Path::new("."), false, &covered);
+        assert!(!out.contains("hunter2"), "{out}");
+        assert!(out.contains("aaa/blob.dat:1:TOKEN=fine"), "{out}");
+        assert_eq!(dropped, 1);
+        let text = "secrets/key.dat\x001:TOKEN=hunter2\nsecrets/key.dat: WARNING: stopped searching binary file after match (found \"\\0\" byte around offset 70000)\nplain.txt\x001:TOKEN=fine\n";
+        let (out, _) = drop_covered(text, false, Path::new("."), false, &covered);
+        assert!(!out.contains("secrets"), "{out}");
+        let text = "aaa/blob.dat: WARNING: stopped\nsecrets/a\nb.txt\x001:TOKEN=hunter2\n";
+        let (out, dropped) = drop_covered(text, false, Path::new("."), false, &covered);
+        assert!(!out.contains("hunter2"), "{out}");
+        assert_eq!(dropped, 1);
+        let text =
+            "plain.txt\x001:TOKEN=fine\nsecrets/key.dat: WARNING: stopped searching binary file\n";
+        let (out, _) = drop_covered(text, false, Path::new("."), false, &covered);
+        assert_eq!(out, "plain.txt:1:TOKEN=fine\n");
+    }
+
+    #[tokio::test]
+    async fn grep_drops_a_denied_file_listed_after_a_binary_file_warning() {
+        let mut blob = b"TOKEN=fine\n".to_vec();
+        blob.extend(std::iter::repeat_n(b'x', 70_000));
+        blob.extend(b"\n\0\n");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for n in 0..8 {
+            let path = root.join(format!("d/a{n}/blob.dat"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &blob).unwrap();
+            let path = root.join(format!("d/secrets{n}/key.txt"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "TOKEN=hunter2\n").unwrap();
+        }
+        let rules = (0..8)
+            .map(|n| format!("[[deny]]\ntool = \"read\"\npath_prefix = \"d/secrets{n}\"\n"))
+            .collect::<String>();
+        let out = grep_under(&root, &rules, json!({"pattern": "TOKEN", "path": "d"})).await;
+        assert!(out.content.contains("TOKEN=fine"), "{}", out.content);
+        assert!(!out.content.contains("hunter2"), "{}", out.content);
     }
 
     #[tokio::test]
