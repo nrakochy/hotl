@@ -265,6 +265,12 @@ semver promise of their own.
   the deepest one. A path that leaves the starting folder through `..` or a
   symbolic link no longer loads an instruction file from outside it, and a
   very large instruction file is no longer read whole before it is cut.
+- An apostrophe in a `/goal` condition no longer hides the checks after it.
+  `don't stop and tests_green("cargo test")` used to read as one piece of
+  prose, so the test run was never checked by hotl itself. Quotes now count
+  only inside a check's parentheses. The record of commands a goal reads
+  also keeps only the newest run of each command instead of every run in
+  the session.
 
 ### Changed
 

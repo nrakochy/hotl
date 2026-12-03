@@ -64,6 +64,7 @@ pub struct CommandLedger {
     /// Seq of the newest successful `edit`/`write`. A green run older than
     /// this proves nothing about the code as it stands now.
     last_edit_seq: u64,
+    last_green_seq: u64,
     next_seq: u64,
 }
 
@@ -120,21 +121,26 @@ impl CommandLedger {
             return;
         }
         self.next_seq += 1;
-        self.runs.push(CommandRun {
+        if exit == Some(0) {
+            self.last_green_seq = self.next_seq;
+        }
+        let run = CommandRun {
             argv,
             exit,
             seq: self.next_seq,
             output: (!output.is_empty()).then(|| clip(output, LEDGER_OUTPUT_BYTES)),
-        });
+        };
+        match self.runs.iter_mut().find(|r| r.argv == run.argv) {
+            Some(slot) => *slot = run,
+            None => self.runs.push(run),
+        }
     }
 
     /// Has the tree stayed still since something last verified it? True only
     /// when a run is actually green — nothing verified means nothing to be
     /// unchanged since.
     pub fn no_edits_since_verify(&self) -> bool {
-        self.runs
-            .iter()
-            .any(|r| r.exit == Some(0) && r.seq > self.last_edit_seq)
+        self.last_green_seq > self.last_edit_seq
     }
 
     /// A successful `edit`/`write`: everything green before this is stale.
@@ -145,7 +151,7 @@ impl CommandLedger {
 
     /// The newest thing known about `argv`.
     pub fn status(&self, argv: &[String]) -> RunStatus {
-        let Some(run) = self.runs.iter().rev().find(|r| r.argv == argv) else {
+        let Some(run) = self.runs.iter().find(|r| r.argv == argv) else {
             return RunStatus::Unrun;
         };
         match run.exit {
@@ -160,7 +166,6 @@ impl CommandLedger {
     pub fn output(&self, argv: &[String]) -> Option<&str> {
         self.runs
             .iter()
-            .rev()
             .find(|r| r.argv == argv)
             .and_then(|r| r.output.as_deref())
     }
@@ -419,7 +424,7 @@ fn lex(text: &str) -> Vec<Tok> {
                 cur.push(c);
             }
             (Some(_), c) => cur.push(c),
-            (None, c @ ('\'' | '"')) => {
+            (None, c @ ('\'' | '"')) if depth > 0 => {
                 quote = Some(c);
                 cur.push(c);
             }
@@ -904,6 +909,91 @@ mod tests {
             l.status(&["cargo".into(), "test".into()]),
             RunStatus::Red(Some(101))
         );
+    }
+
+    #[test]
+    fn an_apostrophe_in_prose_does_not_swallow_the_rest_of_the_condition() {
+        let c = cond("don't stop and tests_green(\"cargo test\")");
+        assert_eq!(
+            c,
+            Condition::And(vec![
+                Condition::Leaf(Leaf::Prose("don't stop".into())),
+                Condition::Leaf(Leaf::TestsGreen("cargo test".into())),
+            ])
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = CommandLedger::default();
+        ledger.record_run(argv_words("cargo test").unwrap(), Some(1), "boom");
+        assert_eq!(
+            evaluate_machine(&c, &oracle(&ledger, dir.path(), 1)).decided,
+            Some(false),
+            "the leaf is machine-checked"
+        );
+        assert_eq!(
+            cond("it's done and \"quoted words\" or the user's tests pass"),
+            Condition::Or(vec![
+                Condition::And(vec![
+                    Condition::Leaf(Leaf::Prose("it's done".into())),
+                    Condition::Leaf(Leaf::Prose("\"quoted words\"".into())),
+                ]),
+                Condition::Leaf(Leaf::Prose("the user's tests pass".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_quoted_and_inside_a_call_is_still_one_atom() {
+        assert_eq!(
+            cond("tests_green('make lint and test') and turns <= 3"),
+            Condition::And(vec![
+                Condition::Leaf(Leaf::TestsGreen("make lint and test".into())),
+                Condition::Leaf(Leaf::TurnsLe(3)),
+            ])
+        );
+        assert_eq!(
+            cond("output_matches(\"echo it's (fine) or not\", \"*it's*\")"),
+            Condition::Leaf(Leaf::OutputMatches(
+                "echo it's (fine) or not".into(),
+                "*it's*".into()
+            ))
+        );
+        assert!(matches!(
+            cond("tests_green(\"unbalanced and more"),
+            Condition::Leaf(Leaf::Prose(_))
+        ));
+    }
+
+    #[test]
+    fn the_ledger_keeps_one_run_per_command() {
+        let test = argv_words("cargo test").unwrap();
+        let lint = argv_words("cargo clippy").unwrap();
+        let mut l = CommandLedger::default();
+        for i in 0..1_000 {
+            let exit = if i % 3 == 1 { Some(1) } else { Some(0) };
+            l.record_run(test.clone(), exit, &format!("test run {i}"));
+            l.record_run(lint.clone(), Some(i), &format!("lint run {i}"));
+        }
+        assert_eq!(l.runs.len(), 2);
+        assert_eq!(l.output(&test), Some("test run 999"));
+        assert_eq!(l.output(&lint), Some("lint run 999"));
+        assert_eq!(l.status(&test), RunStatus::Green(1999));
+        assert_eq!(l.status(&lint), RunStatus::Red(Some(999)));
+        assert!(l.no_edits_since_verify());
+
+        l.record_edit();
+        assert_eq!(l.status(&test), RunStatus::Stale);
+        assert_eq!(l.status(&test).to_string(), "not run since last edit");
+        assert!(!l.no_edits_since_verify());
+
+        l.record_run(test.clone(), Some(0), "");
+        l.record_run(test.clone(), Some(2), "red again");
+        assert_eq!(l.output(&test), Some("red again"));
+        assert_eq!(l.status(&test), RunStatus::Red(Some(2)));
+        assert!(
+            l.no_edits_since_verify(),
+            "a green run after the edit still counts, as before"
+        );
+        assert_eq!(l.runs.len(), 2);
     }
 
     #[test]
