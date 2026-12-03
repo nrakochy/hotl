@@ -308,6 +308,7 @@ pub fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
                 if let Some((Some(href), start)) = link.take() {
                     let shown = out.buf[start..].trim().to_string();
                     if let Some(target) = link_target(&href, &shown, base) {
+                        out.pending_space = false;
                         out.push_raw(&format!(" ({target})"));
                     }
                 }
@@ -427,6 +428,8 @@ fn link_target(href: &str, shown: &str, base: Option<&reqwest::Url>) -> Option<S
         || href.starts_with('#')
         || lowered.starts_with("javascript:")
         || lowered.starts_with("mailto:")
+        || lowered.starts_with("data:")
+        || lowered.starts_with("tel:")
     {
         return None;
     }
@@ -1420,6 +1423,35 @@ mod tests {
         let cut = &page.as_bytes()[..page.len() - 1];
         let text = html_to_text(&String::from_utf8_lossy(cut), None);
         assert!(text.ends_with('x'), "{}", &text[text.len() - 20..]);
+    }
+
+    #[test]
+    fn a_link_around_nested_tags_has_one_space_before_its_target() {
+        let base = reqwest::Url::parse("https://example.com/").unwrap();
+        let t = html_to_text(
+            "<a href=\"/x\"><b>bold</b></a> and <a href=\"/y\"> spaced </a>.",
+            Some(&base),
+        );
+        assert_eq!(
+            t,
+            "bold (https://example.com/x) and spaced (https://example.com/y)."
+        );
+    }
+
+    #[test]
+    fn data_and_tel_links_show_text_only() {
+        let base = reqwest::Url::parse("https://example.com/").unwrap();
+        let t = html_to_text(
+            "<a href=\"data:image/png;base64,AAAA\">pic</a> <a href=\"TEL:+15551234\">call</a>",
+            Some(&base),
+        );
+        assert_eq!(t, "pic call");
+    }
+
+    #[test]
+    fn relative_links_with_no_base_are_shown_as_written() {
+        let t = html_to_text("<a href=\"/docs\">docs</a>", None);
+        assert_eq!(t, "docs (/docs)");
     }
 
     #[test]
