@@ -23,7 +23,7 @@ use hotl_tools::sandbox::SandboxStatus;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +43,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// before its process group is killed (D8).
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// One JSON-RPC line, bounded like `hotl-mcp`'s.
-const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = hotl_rpc::CLIENT_LINE_MAX;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The engine's own event channel width.
 const EVENTS_CAP: usize = 256;
@@ -798,32 +798,29 @@ fn write_response(path: &Path, v: &Value) -> std::io::Result<()> {
 }
 
 async fn reader_task(read: impl AsyncRead + Send + Unpin, shared: Weak<Shared>) {
-    let mut reader = BufReader::new(read);
-    let mut buf = Vec::new();
+    let mut reader = hotl_rpc::LineReader::early(read, hotl_rpc::CLIENT_LINE_MAX);
     loop {
-        buf.clear();
-        let mut limited = (&mut reader).take(MAX_LINE_BYTES);
-        let read = limited.read_until(b'\n', &mut buf).await;
+        let read = reader.next().await;
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        match read {
-            Ok(0) => {
+        let buf = match read {
+            Ok(hotl_rpc::Line::Message(buf)) => buf,
+            Ok(hotl_rpc::Line::Eof) => {
                 shared.die("the agent closed its output".into());
                 return;
             }
-            Ok(_) if buf.last() != Some(&b'\n') && buf.len() as u64 >= MAX_LINE_BYTES => {
+            Ok(hotl_rpc::Line::TooLong { .. }) => {
                 shared.die(format!(
                     "the agent sent a message over {MAX_LINE_BYTES} bytes with no newline"
                 ));
                 return;
             }
-            Ok(_) => {}
             Err(e) => {
                 shared.die(format!("read error from the agent: {e}"));
                 return;
             }
-        }
+        };
         let Ok(Field::Valid(msg)) = serde_json::from_slice::<Field<Message>>(&buf) else {
             continue;
         };
@@ -2378,5 +2375,23 @@ pub(crate) mod tests {
             .await
             .expect("the agent answers while its stderr is still being read")
             .expect("the handshake completes");
+    }
+
+    #[tokio::test]
+    async fn an_unbounded_line_from_the_agent_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, agent) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let (_r, mut w) = tokio::io::split(agent);
+            let chunk = vec![b'x'; 64 * 1024];
+            while w.write_all(&chunk).await.is_ok() {}
+        });
+        let (r, w) = tokio::io::split(client);
+        let mut child = AcpChild::from_streams(r, w, spec(dir.path(), None));
+        let err = tokio::time::timeout(Duration::from_secs(20), child.start())
+            .await
+            .expect("must not hang")
+            .expect_err("an endless line ends the connection");
+        assert!(err.contains("with no newline"), "{err}");
     }
 }

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 use crate::client::{Client, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use crate::config::{ServerConfig, Transport};
@@ -356,20 +356,16 @@ pub fn connect_http(cfg: &ServerConfig, token: Option<Secret>) -> Result<Arc<Cli
 /// Read the client's lines and POST each one on its own task. Ends when the
 /// client is dropped (EOF on the pipe), then tells the server goodbye.
 async fn outgoing_loop(adapter: Arc<Adapter>, read: tokio::io::ReadHalf<tokio::io::DuplexStream>) {
-    let mut reader = BufReader::new(read);
-    let mut buf = Vec::new();
+    let mut reader = hotl_rpc::LineReader::early(read, hotl_rpc::CLIENT_LINE_MAX);
     loop {
-        buf.clear();
-        let mut limited = (&mut reader).take(MAX_LINE_BYTES);
-        match limited.read_until(b'\n', &mut buf).await {
-            Ok(0) => break,
-            Ok(_) if buf.last() != Some(&b'\n') => {
+        let buf = match reader.next().await {
+            Ok(hotl_rpc::Line::Message(buf)) => buf,
+            Ok(hotl_rpc::Line::TooLong { .. }) => {
                 adapter.die(too_large(&adapter.name));
                 break;
             }
-            Ok(_) => {}
-            Err(_) => break,
-        }
+            Ok(hotl_rpc::Line::Eof) | Err(_) => break,
+        };
         if adapter.client.upgrade().is_none() {
             break;
         }

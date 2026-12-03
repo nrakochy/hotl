@@ -17,6 +17,8 @@ pub struct LineReader<R> {
     partial: Vec<u8>,
     dropping: Option<u64>,
     max: usize,
+    early: bool,
+    reported: bool,
 }
 
 impl<R: AsyncRead + Unpin> LineReader<R> {
@@ -26,6 +28,15 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
             partial: Vec::new(),
             dropping: None,
             max,
+            early: false,
+            reported: false,
+        }
+    }
+
+    pub fn early(inner: R, max: usize) -> Self {
+        LineReader {
+            early: true,
+            ..Self::new(inner, max)
         }
     }
 
@@ -34,7 +45,9 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
             let buf = self.inner.fill_buf().await?;
             if buf.is_empty() {
                 if let Some(bytes) = self.dropping.take() {
-                    return Ok(Line::TooLong { bytes });
+                    if !std::mem::take(&mut self.reported) {
+                        return Ok(Line::TooLong { bytes });
+                    }
                 }
                 let line = std::mem::take(&mut self.partial);
                 return Ok(match finish(line) {
@@ -50,7 +63,9 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
                 self.inner.consume(consumed);
                 if newline.is_some() {
                     let bytes = self.dropping.take().unwrap_or_default();
-                    return Ok(Line::TooLong { bytes });
+                    if !std::mem::take(&mut self.reported) {
+                        return Ok(Line::TooLong { bytes });
+                    }
                 }
                 continue;
             }
@@ -63,6 +78,10 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
                     return Ok(Line::TooLong { bytes });
                 }
                 self.dropping = Some(bytes);
+                if self.early {
+                    self.reported = true;
+                    return Ok(Line::TooLong { bytes });
+                }
                 continue;
             }
             let need = self.partial.len() + take;
@@ -227,5 +246,42 @@ mod tests {
                 Line::Message(b"two".to_vec())
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn an_early_reader_reports_an_endless_line_once_it_passes_the_limit() {
+        let (mut write, read) = tokio::io::duplex(4 * 1024);
+        let writer = tokio::spawn(async move {
+            let chunk = vec![b'z'; 1000];
+            while write.write_all(&chunk).await.is_ok() {}
+        });
+        let mut reader = LineReader::early(read, 16 * 1024);
+        let line = tokio::time::timeout(LIMIT, reader.next())
+            .await
+            .expect("reported before the line ends")
+            .expect("no read error");
+        assert!(
+            matches!(line, Line::TooLong { bytes } if bytes > 16 * 1024),
+            "{line:?}"
+        );
+        drop(reader);
+        writer.await.expect("writer");
+    }
+
+    #[tokio::test]
+    async fn an_early_reader_reports_a_long_line_once_and_reads_the_next() {
+        let mut input = vec![b'x'; 40_000];
+        input.extend_from_slice(b"\nnext\n");
+        input.extend(std::iter::repeat_n(b'y', 40_000));
+        let mut reader = LineReader::early(&input[..], 16 * 1024);
+        let mut lines = Vec::new();
+        loop {
+            match reader.next().await.expect("no read error") {
+                Line::Eof => break,
+                Line::TooLong { .. } => lines.push(None),
+                Line::Message(m) => lines.push(Some(m)),
+            }
+        }
+        assert_eq!(lines, vec![None, Some(b"next".to_vec()), None]);
     }
 }

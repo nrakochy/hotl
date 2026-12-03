@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +43,7 @@ const WRITE_TIMEOUT_SECS: u64 = 2;
 /// real) but finite: an endless line without `\n` used to grow a String until
 /// OOM, and the 50 KiB sanitizer cap applies only after the message is in
 /// memory.
-pub(crate) const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: u64 = hotl_rpc::CLIENT_LINE_MAX as u64;
 /// A dying server writes its diagnostics and exits; stdout EOF and the stderr
 /// drain race. One short, bounded wait so the server's own last words make it
 /// into the error we hand back.
@@ -481,17 +481,12 @@ impl Drop for PendingGuard<'_> {
 }
 
 async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) {
-    let mut reader = BufReader::new(read);
-    let mut buf = Vec::new();
+    let mut reader = hotl_rpc::LineReader::early(read, hotl_rpc::CLIENT_LINE_MAX);
     loop {
-        buf.clear();
-        // `take` is recreated each iteration so the limit is per-message.
-        let mut limited = (&mut reader).take(MAX_LINE_BYTES);
-        match limited.read_until(b'\n', &mut buf).await {
-            Ok(0) => break, // EOF
-            Ok(_) if buf.last() != Some(&b'\n') => {
-                // Hit the cap without a terminator: the stream is desynced and
-                // there is no way to resynchronize.
+        let buf = match reader.next().await {
+            Ok(hotl_rpc::Line::Message(buf)) => buf,
+            Ok(hotl_rpc::Line::Eof) => break,
+            Ok(hotl_rpc::Line::TooLong { .. }) => {
                 if let Some(client) = client.upgrade() {
                     client.die(format!(
                         "the server sent a message that is too large (over \
@@ -502,14 +497,13 @@ async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) 
                 }
                 return;
             }
-            Ok(_) => {}
             Err(e) => {
                 if let Some(client) = client.upgrade() {
                     client.die(format!("read error from the server: {e}"));
                 }
                 return;
             }
-        }
+        };
         // Upgrade per message: a Weak here means the last user is gone and
         // the task must not keep the client (and the child's stdin) alive.
         let Some(client) = client.upgrade() else {
@@ -565,7 +559,7 @@ async fn reader_task(read: impl AsyncRead + Send + Unpin, client: Weak<Client>) 
 mod tests {
     use super::*;
     use std::time::Duration;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
     /// Reads one line from a raw half without a `BufReader` wrapper, so the
     /// caller keeps ownership of the stream for the rest of the exchange.
