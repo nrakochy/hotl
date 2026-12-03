@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- Unknown or misspelled names in `config.toml` are reported instead of
+  silently skipped. An unknown section (`[permission]` for `[permissions]`)
+  or an unknown key in `[permissions]`, `[network]` or `[sandbox]` stops hotl
+  before it starts and suggests the nearest name; an unknown key in any other
+  section is a warning, also shown by `hotl doctor`. Before this,
+  `[permission] mode = "ask"` ran in bypass without a word.
 - A spend, tool-call or step cap that cannot be read now stops hotl before it
   starts. Before this, `HOTL_MAX_COST_USD=$5`, `HOTL_MAX_TOOL_CALLS=ten` or a
   negative or `nan` `max_cost_usd` silently meant no cap. `0` still means no

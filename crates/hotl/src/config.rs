@@ -53,6 +53,145 @@ pub struct Config {
     /// Raw document, for reserializing the domain sections to their loaders.
     #[serde(skip)]
     raw: Option<toml::Value>,
+    #[serde(skip)]
+    warnings: Vec<String>,
+}
+
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
+const MCP: &str = "mcp";
+const HOOK: &str = "hook";
+const DIAGNOSTICS: &str = "diagnostics";
+const FORMATTERS: &str = "formatters";
+const RETRIEVAL: &str = "retrieval";
+const WEB: &str = "web";
+const MINIFY: &str = "minify";
+const SETTINGS: &str = "settings";
+
+pub const RAW_SECTIONS: [&str; 10] = [
+    ALLOW,
+    DENY,
+    MCP,
+    HOOK,
+    DIAGNOSTICS,
+    FORMATTERS,
+    RETRIEVAL,
+    WEB,
+    MINIFY,
+    SETTINGS,
+];
+
+const STRICT_SECTIONS: [&str; 3] = ["permissions", "network", "sandbox"];
+
+fn fields_of<'de, T: Deserialize<'de>>() -> &'static [&'static str] {
+    struct Grab(&'static [&'static str]);
+    impl<'de> serde::Deserializer<'de> for &mut Grab {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            _: V,
+        ) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("not a struct"))
+        }
+        fn deserialize_struct<V: serde::de::Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0 = fields;
+            Err(serde::de::Error::custom("fields taken"))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map enum identifier ignored_any
+        }
+    }
+    let mut grab = Grab(&[]);
+    let _ = T::deserialize(&mut grab);
+    grab.0
+}
+
+fn known_keys(section: &str) -> &'static [&'static str] {
+    match section {
+        "provider" => fields_of::<ProviderCfg>(),
+        "context" => fields_of::<ContextCfg>(),
+        "behavior" => fields_of::<BehaviorCfg>(),
+        "retention" => fields_of::<RetentionCfg>(),
+        "history" => fields_of::<HistoryCfg>(),
+        "network" => fields_of::<NetworkCfg>(),
+        "permissions" => fields_of::<PermissionsCfg>(),
+        "skills" => fields_of::<SkillsCfg>(),
+        "plugins" => fields_of::<PluginsCfg>(),
+        "agents" => fields_of::<AgentsCfg>(),
+        "workflows" => fields_of::<WorkflowsCfg>(),
+        "concurrency" => fields_of::<ConcurrencyCfg>(),
+        "sandbox" => fields_of::<SandboxCfg>(),
+        "plan" => fields_of::<PlanCfg>(),
+        "memory" => fields_of::<MemoryCfg>(),
+        _ => &[],
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let here = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(here + 1);
+            prev = here;
+        }
+    }
+    row[b.len()]
+}
+
+fn nearest<'a>(name: &str, known: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    known
+        .into_iter()
+        .map(|k| (edit_distance(name, k), k))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, k)| k)
+}
+
+enum Unknown {
+    Refuse(String),
+    Warn(String),
+}
+
+fn judge_unknown(path: &str) -> Option<Unknown> {
+    let Some((section, key)) = path.split_once('.') else {
+        if RAW_SECTIONS.contains(&path) {
+            return None;
+        }
+        let known = fields_of::<Config>()
+            .iter()
+            .chain(RAW_SECTIONS.iter())
+            .copied();
+        let text = match nearest(path, known) {
+            Some(near) => format!("unknown section [{path}] \u{2014} did you mean [{near}]?"),
+            None => format!("unknown section [{path}]"),
+        };
+        return Some(Unknown::Refuse(text));
+    };
+    let field = key.split('.').next().unwrap_or(key);
+    let text = match nearest(field, known_keys(section).iter().copied()) {
+        Some(near) => format!("unknown key {path} \u{2014} did you mean {section}.{near}?"),
+        None => format!("unknown key {path}"),
+    };
+    if STRICT_SECTIONS.contains(&section) {
+        Some(Unknown::Refuse(text))
+    } else {
+        Some(Unknown::Warn(format!(
+            "config.toml: {text} \u{2014} ignored"
+        )))
+    }
 }
 
 /// `[plan]` (0056 T2). Absent by default: the plan artifact lives in the data
@@ -1386,9 +1525,31 @@ impl Config {
             message: e.to_string(),
         };
         let raw = text.parse::<toml::Value>().map_err(fail)?;
-        let mut cfg: Config = toml::from_str(&text).map_err(fail)?;
+        let mut unknown = Vec::new();
+        let mut cfg: Config = serde_ignored::deserialize(toml::Deserializer::new(&text), |p| {
+            unknown.push(p.to_string())
+        })
+        .map_err(fail)?;
+        let mut refusals = Vec::new();
+        for path in &unknown {
+            match judge_unknown(path) {
+                Some(Unknown::Refuse(text)) => refusals.push(text),
+                Some(Unknown::Warn(text)) => cfg.warnings.push(text),
+                None => {}
+            }
+        }
+        if !refusals.is_empty() {
+            return Err(ConfigError {
+                path,
+                message: refusals.join("\n"),
+            });
+        }
         cfg.raw = Some(raw);
         Ok(cfg)
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     pub fn load_or_refuse(config_dir: &Path) -> Self {
@@ -1402,11 +1563,11 @@ impl Config {
     }
 
     pub fn allow_toml(&self) -> Option<String> {
-        self.rule_section_toml("allow")
+        self.rule_section_toml(ALLOW)
     }
 
     pub fn deny_toml(&self) -> Option<String> {
-        self.rule_section_toml("deny")
+        self.rule_section_toml(DENY)
     }
 
     fn rule_section_toml(&self, key: &str) -> Option<String> {
@@ -1422,7 +1583,7 @@ impl Config {
     /// The `[[mcp]]` servers as a `[[server]]`-shaped TOML string (matching the
     /// legacy `mcp.toml` schema), or `None`.
     pub fn mcp_toml(&self) -> Option<String> {
-        let servers = self.raw.as_ref()?.get("mcp")?;
+        let servers = self.raw.as_ref()?.get(MCP)?;
         toml::to_string(&toml::toml! { server = (servers.clone()) }).ok()
     }
 
@@ -1457,7 +1618,7 @@ impl Config {
     /// The `[[retrieval]]` backends as a `[[backend]]`-shaped TOML string
     /// (for `hotl_retrieval::config::RetrievalConfig`), or `None`.
     pub fn retrieval_toml(&self) -> Option<String> {
-        let backends = self.raw.as_ref()?.get("retrieval")?;
+        let backends = self.raw.as_ref()?.get(RETRIEVAL)?;
         toml::to_string(&toml::toml! { backend = (backends.clone()) }).ok()
     }
 
@@ -1471,33 +1632,33 @@ impl Config {
     /// or `None` when absent — both keys default on, so absence and an empty
     /// section mean the same thing.
     pub fn minify_toml(&self) -> Option<String> {
-        let minify = self.raw.as_ref()?.get("minify")?;
+        let minify = self.raw.as_ref()?.get(MINIFY)?;
         toml::to_string(minify).ok()
     }
 
     pub fn web_toml(&self) -> Option<String> {
-        let web = self.raw.as_ref()?.get("web")?;
+        let web = self.raw.as_ref()?.get(WEB)?;
         toml::to_string(web).ok()
     }
 
     /// The `[[hook]]` + `[diagnostics]` as a `hooks.toml`-shaped string, or None.
     pub fn hooks_toml(&self) -> Option<String> {
         let raw = self.raw.as_ref()?;
-        let hooks = raw.get("hook");
-        let diags = raw.get("diagnostics");
-        let fmts = raw.get("formatters");
+        let hooks = raw.get(HOOK);
+        let diags = raw.get(DIAGNOSTICS);
+        let fmts = raw.get(FORMATTERS);
         if hooks.is_none() && diags.is_none() && fmts.is_none() {
             return None;
         }
         let mut doc = toml::map::Map::new();
         if let Some(h) = hooks {
-            doc.insert("hook".into(), h.clone());
+            doc.insert(HOOK.into(), h.clone());
         }
         if let Some(d) = diags {
-            doc.insert("diagnostics".into(), d.clone());
+            doc.insert(DIAGNOSTICS.into(), d.clone());
         }
         if let Some(f) = fmts {
-            doc.insert("formatters".into(), f.clone());
+            doc.insert(FORMATTERS.into(), f.clone());
         }
         toml::to_string(&toml::Value::Table(doc)).ok()
     }
@@ -3207,6 +3368,122 @@ path_prefix = "/Volumes/secrets"
         let text = Config::load(dir.path()).unwrap_err().to_string();
         assert!(text.starts_with(&path.display().to_string()), "{text}");
         assert!(text.contains("did not start"), "{text}");
+    }
+
+    #[test]
+    fn a_misspelled_permissions_section_is_an_error() {
+        let err = load_text("[permission]\nmode = \"ask\"\n")
+            .expect_err("a section hotl does not know stops start-up");
+        assert!(
+            err.message.contains("unknown section [permission]"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("did you mean [permissions]"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_network_is_an_error() {
+        let err = load_text("[network]\negres = \"off\"\n")
+            .expect_err("an unknown key in a guarding section stops start-up");
+        assert_eq!(
+            err.message,
+            "unknown key network.egres \u{2014} did you mean network.egress?"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_behavior_is_a_warning() {
+        let cfg = load_text("[behavior]\nmax_turn = 5\n").expect("a warning, not an error");
+        assert_eq!(
+            cfg.warnings(),
+            ["config.toml: unknown key behavior.max_turn \u{2014} did you mean behavior.max_turns? \u{2014} ignored"]
+        );
+    }
+
+    #[test]
+    fn a_name_far_from_every_known_one_gets_no_suggestion() {
+        let err = load_text("[zzzzzz]\na = 1\n").expect_err("unknown section");
+        assert_eq!(err.message, "unknown section [zzzzzz]");
+        let cfg = load_text("[behavior]\nzzzzzz = 1\n").unwrap();
+        assert_eq!(
+            cfg.warnings(),
+            ["config.toml: unknown key behavior.zzzzzz \u{2014} ignored"]
+        );
+    }
+
+    #[test]
+    fn every_unknown_key_in_a_guarding_section_is_named() {
+        let err = load_text("[permissions]\nmod = \"ask\"\n[sandbox]\nwritabel = []\n")
+            .expect_err("two unknown keys");
+        assert!(
+            err.message
+                .contains("unknown key permissions.mod \u{2014} did you mean permissions.mode?"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("unknown key sandbox.writabel \u{2014} did you mean sandbox.writable?"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn every_section_hotl_reads_elsewhere_is_known() {
+        let text = RAW_SECTIONS
+            .iter()
+            .map(|name| format!("[{name}]\nsome_key = 1\n"))
+            .collect::<String>();
+        let cfg = load_text(&text).expect("sections read by other loaders are not unknown");
+        assert!(cfg.warnings().is_empty(), "{:?}", cfg.warnings());
+    }
+
+    #[test]
+    fn every_typed_section_has_its_keys_listed() {
+        for section in fields_of::<Config>() {
+            assert!(!known_keys(section).is_empty(), "{section}");
+        }
+    }
+
+    fn uncomment_settings(text: &str) -> String {
+        text.lines()
+            .map(|line| {
+                let body = line.strip_prefix("# ").unwrap_or(line);
+                let first = body.split_whitespace().next().unwrap_or("");
+                let is_header = first.starts_with('[');
+                let is_key = body.split_once(" = ").is_some_and(|(k, _)| {
+                    !k.is_empty()
+                        && k.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                });
+                if line.starts_with("# ") && (is_header || is_key) {
+                    body.to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_starter_config_has_no_unknown_keys() {
+        let cfg = load_text(crate::setup::DEFAULT_CONFIG).expect("the starter config loads");
+        assert!(cfg.warnings().is_empty(), "{:?}", cfg.warnings());
+        let every_line = uncomment_settings(crate::setup::DEFAULT_CONFIG);
+        assert!(
+            every_line.contains("\n[memory]\nmode = \"read-only\""),
+            "{every_line}"
+        );
+        assert!(every_line.contains("\nwindow = 200000"), "{every_line}");
+        let cfg = load_text(&every_line).unwrap_or_else(|e| panic!("{e}\n{every_line}"));
+        assert!(cfg.warnings().is_empty(), "{:?}", cfg.warnings());
     }
 
     #[test]

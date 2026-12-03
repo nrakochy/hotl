@@ -1564,7 +1564,7 @@ async fn scaffold(
         Ok(k) => k.filter(|_| key_source.refreshable()),
         Err(e) => return Err(e.to_string()),
     };
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = cfg.warnings().to_vec();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
     // config.toml [behavior].sandbox = false disables the floor (env still wins).

@@ -103,7 +103,9 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     let mut checks = vec![provider_check(cfg)];
     checks.extend(sandbox_check(&config_dir, &rules, cfg));
     checks.extend(egress_checks(cfg));
-    checks.extend([config_check(&config_dir, &loaded), permissions_check(cfg)]);
+    checks.push(config_check(&config_dir, &loaded));
+    checks.extend(config_warning_rows(&loaded));
+    checks.push(permissions_check(cfg));
     checks.extend(rules_check(rule_report, cfg));
     checks.push(sessions_check(&sessions_dir));
     checks.extend(mcp_check(&config_dir, cfg));
@@ -500,6 +502,15 @@ fn config_check(
     }
 }
 
+fn config_warning_rows(
+    loaded: &Result<crate::config::Config, crate::config::ConfigError>,
+) -> Vec<Check> {
+    loaded
+        .as_ref()
+        .map(|cfg| cfg.warnings().iter().cloned().map(warn).collect())
+        .unwrap_or_default()
+}
+
 fn permissions_check(cfg: &crate::config::Config) -> Check {
     let resolved = cfg.permissions.resolve(
         std::env::var("HOTL_PERMISSIONS").ok().as_deref(),
@@ -818,6 +829,29 @@ mod tests {
     fn a_broken_config_makes_one_row() {
         let (_, report) = load_check("[sandbox]\nwritable = 5\n");
         assert_eq!(report.matches("not loaded").count(), 1, "{report}");
+    }
+
+    #[test]
+    fn an_unknown_key_is_a_warn_row() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[behavior]\nmax_turn = 5\n").unwrap();
+        let loaded = crate::config::Config::load(dir.path());
+        let rows = config_warning_rows(&loaded);
+        assert_eq!(
+            lines(&rows),
+            "warn config.toml: unknown key behavior.max_turn \u{2014} did you mean behavior.max_turns? \u{2014} ignored\n"
+        );
+    }
+
+    #[test]
+    fn an_unknown_section_is_a_fail_row() {
+        let (check, _) = load_check("[permission]\nmode = \"ask\"\n");
+        assert!(matches!(check.status, Status::Fail));
+        assert!(
+            check.line.contains("did you mean [permissions]"),
+            "{}",
+            check.line
+        );
     }
 
     fn lines(checks: &[Check]) -> String {
