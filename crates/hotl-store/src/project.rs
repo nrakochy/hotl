@@ -82,29 +82,15 @@ fn origin_key(url: &str) -> String {
 
 /// `git remote get-url origin`, trimmed. `None` on any failure — not a repo,
 /// no origin, git missing, or the cap expiring.
-#[allow(clippy::disallowed_methods)]
 fn origin_url(cwd: &Path) -> Option<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["--no-optional-locks", "remote", "get-url", "origin"])
-        .current_dir(cwd)
-        // An inherited GIT_DIR would name some other repo entirely — the
-        // same trap `agent::run_capped` guards, and it has corrupted one.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE");
-    // The output is read on a thread, never by polling a piped child: a
-    // `try_wait` loop deadlocks once the child outgrows the pipe buffer. On
-    // timeout the child is disowned, not killed.
-    std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
-    });
-    match rx.recv_timeout(GIT_CAP) {
-        Ok(Ok(o)) if o.status.success() => {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            (!s.is_empty()).then_some(s)
-        }
-        _ => None,
-    }
+    let out = crate::capped::Capped::start(
+        "git",
+        &["--no-optional-locks", "remote", "get-url", "origin"],
+        cwd,
+    )?
+    .finish(std::time::Instant::now() + GIT_CAP)?;
+    let s = String::from_utf8_lossy(&out).trim().to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {

@@ -21,6 +21,7 @@
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 mod audit;
+pub mod capped;
 pub mod catalog;
 pub mod project;
 pub mod retention;
