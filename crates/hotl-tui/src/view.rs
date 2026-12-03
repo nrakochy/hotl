@@ -6294,6 +6294,55 @@ mod tests {
     }
 
     #[test]
+    fn the_input_cursor_counts_two_columns_for_a_wide_character() {
+        let mut s = State::new(true, "m".into());
+        s.editor.set_text(
+            "\u{65e5}\u{672c}\u{8a9e} caf\u{e9} \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        );
+        s.editor.cursor_to((0, 1));
+        assert_eq!(
+            draw_cursor(&s),
+            (TEXT_COL + 2, 21),
+            "on the second CJK char"
+        );
+        s.editor.cursor_to((0, 8));
+        assert_eq!(
+            draw_cursor(&s),
+            (TEXT_COL + 11, 21),
+            "after the accented word"
+        );
+        s.editor.cursor_to((0, 9));
+        assert_eq!(draw_cursor(&s), (TEXT_COL + 12, 21), "on the joined emoji");
+
+        let long = "\u{65e5}".repeat(40);
+        s.editor.set_text(&long);
+        let body = input_body(&draw(&s));
+        assert_eq!(body.len(), 2, "box grew to two rows: {body:#?}");
+        assert_eq!(
+            body.concat().replace(' ', ""),
+            long,
+            "no wide char is split by the wrap"
+        );
+        assert_eq!(
+            body[0].replace(' ', "").chars().count(),
+            37,
+            "a wide char that would cross the edge moves down"
+        );
+        s.editor.cursor_to((0, 36));
+        assert_eq!(
+            draw_cursor(&s),
+            (TEXT_COL + 72, 20),
+            "last char of the first row"
+        );
+        s.editor.cursor_to((0, 37));
+        assert_eq!(
+            draw_cursor(&s),
+            (TEXT_COL, 21),
+            "first char of the second row"
+        );
+    }
+
+    #[test]
     fn input_renders_every_line_of_a_multiline_buffer() {
         let mut s = State::new(true, "m".into());
         s.editor.set_text("first line\nsecond line\nthird line");

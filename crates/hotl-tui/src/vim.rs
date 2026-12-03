@@ -1410,4 +1410,104 @@ mod tests {
             "empty query matches the most recent entry"
         );
     }
+
+    const FAMILY: &str = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+
+    fn wide() -> String {
+        format!("\u{65e5}\u{672c}\u{8a9e} caf\u{e9} {FAMILY}")
+    }
+
+    #[test]
+    fn editing_keys_work_on_wide_and_joined_characters() {
+        let w = wide();
+        let cjk = "\u{65e5}\u{672c}\u{8a9e}";
+        let cases: Vec<(&str, String)> = vec![
+            ("<c-w>", format!("{cjk} caf\u{e9} ")),
+            ("<c-w><c-w>", format!("{cjk} ")),
+            ("<a-left><a-left>x", format!("{cjk} xcaf\u{e9} {FAMILY}")),
+            (
+                "<a-left><a-left><a-right>x",
+                format!("{cjk} caf\u{e9} x{FAMILY}"),
+            ),
+            (
+                "<home><right>x",
+                format!("\u{65e5}x\u{672c}\u{8a9e} caf\u{e9} {FAMILY}"),
+            ),
+            (
+                "<home><del>",
+                format!("\u{672c}\u{8a9e} caf\u{e9} {FAMILY}"),
+            ),
+            ("<home><right><right><right><c-k>", cjk.to_string()),
+            (
+                "<home><right><right><c-u>",
+                format!("\u{8a9e} caf\u{e9} {FAMILY}"),
+            ),
+            ("<a-left><left><bs>", format!("{cjk} caf {FAMILY}")),
+            ("<c-a><c-e>!", format!("{w}!")),
+            ("<esc>0dw", format!("caf\u{e9} {FAMILY}")),
+            ("<esc>0wdw", format!("{cjk} {FAMILY}")),
+            ("<esc>0wwd$", format!("{cjk} caf\u{e9} ")),
+            ("<esc>0x", format!("\u{672c}\u{8a9e} caf\u{e9} {FAMILY}")),
+            ("<esc>0lx", format!("\u{65e5}\u{8a9e} caf\u{e9} {FAMILY}")),
+            ("<esc>0wex", format!("{cjk} caf {FAMILY}")),
+            ("<esc>0wyep", format!("{cjk} ccaf\u{e9}af\u{e9} {FAMILY}")),
+            ("<esc>0cwX", format!("Xcaf\u{e9} {FAMILY}")),
+            ("<esc>03ld$", cjk.to_string()),
+            ("<esc>$a!", format!("{w}!")),
+            ("<esc>0<c-e>a?", format!("{w}?")),
+            ("<esc>yyp", format!("{w}\n{w}")),
+            ("<esc>0dwu", w.clone()),
+            ("<esc>0wbix", format!("x{w}")),
+        ];
+        for (script, want) in cases {
+            let mut e = Editor::new(true);
+            e.set_text(&w);
+            keys(&mut e, script);
+            assert_eq!(e.text(), want, "{script}");
+        }
+
+        let mut e = Editor::new(true);
+        e.set_text(&w);
+        e.cursor_to((0, 4));
+        e.insert_text("\u{4e2d}\n\u{1f600}");
+        assert_eq!(
+            e.text(),
+            format!("{cjk} \u{4e2d}\n\u{1f600}caf\u{e9} {FAMILY}")
+        );
+        assert_eq!(e.cursor(), (1, 1));
+
+        let len = char_len(&w);
+        for script in [
+            "<bs>",
+            "<del>",
+            "<left>",
+            "<right>",
+            "<a-left>",
+            "<a-right>",
+            "<c-w>",
+            "<c-k>",
+            "<c-u>",
+            "x",
+            "<esc>x",
+            "<esc>dw",
+            "<esc>de",
+            "<esc>db",
+            "<esc>yep",
+            "<esc>d$",
+            "<esc>pa",
+            "<esc>ia",
+        ] {
+            for col in 0..=len {
+                let mut e = Editor::new(true);
+                e.set_text(&w);
+                e.cursor_to((0, col));
+                keys(&mut e, script);
+                let (row, at) = e.cursor();
+                assert!(
+                    at <= char_len(&e.lines[row]),
+                    "{script} from column {col} left the cursor past the line"
+                );
+            }
+        }
+    }
 }
