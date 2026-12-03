@@ -1419,6 +1419,16 @@ semver promise of their own.
 - For anyone using the library crates: `hotl_retrieval::testing` is no
   longer public, and `hotl_store::Masker::from_vars` builds a masker from a
   list of name and value pairs instead of the process environment.
+
+- Post-edit checks (`[diagnostics]`) and formatters (`[formatters]`) no
+  longer run on a host with no kernel sandbox: native Windows, Linux without
+  Landlock, or `HOTL_SANDBOX=off`. They run after every edit without asking,
+  and a check like `cargo check` runs code the agent just wrote, so without a
+  sandbox nothing held it back. hotl says so once at start, and the first
+  skipped command in a session adds one line to the edit's result. Add
+  `run_unsandboxed = true` under `[diagnostics]` or `[formatters]` to run
+  them anyway.
+
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

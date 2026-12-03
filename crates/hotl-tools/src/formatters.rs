@@ -19,16 +19,35 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
+use crate::diagnostics::{ext_commands, may_run, ExtCommands};
+use crate::sandbox::SandboxStatus;
+
 use crate::capture::{run_check, CheckOutcome, CHECK_DEADLINE_SECS, CHECK_REPORT_LINES};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Formatters {
     /// extension → shell command
     commands: HashMap<String, String>,
     warnings: Vec<String>,
+    sandbox: SandboxStatus,
+    run_unsandboxed: bool,
+    skip_noted: std::sync::Arc<AtomicBool>,
+}
+
+impl Default for Formatters {
+    fn default() -> Self {
+        Self {
+            commands: HashMap::new(),
+            warnings: Vec::new(),
+            sandbox: SandboxStatus::Disabled,
+            run_unsandboxed: false,
+            skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +55,7 @@ pub enum Formatted {
     Changed { command: String },
     Failed(String),
     Cancelled { command: String },
+    Skipped(String),
 }
 
 /// POSIX single-quoting: safe for a path with spaces, `;`, `$` or quotes.
@@ -46,9 +66,19 @@ pub fn shell_quote(s: &str) -> String {
 impl Formatters {
     /// Parse the `[formatters]` table from a TOML string (the binary feeds the
     /// relevant slice of config.toml).
-    pub fn from_toml(text: &str) -> Self {
-        let (commands, warnings) = crate::diagnostics::ext_commands(text, "formatters");
-        Self { commands, warnings }
+    pub fn from_toml(text: &str, sandbox: SandboxStatus) -> Self {
+        let ExtCommands {
+            commands,
+            warnings,
+            run_unsandboxed,
+        } = ext_commands(text, "formatters");
+        Self {
+            commands,
+            warnings,
+            sandbox,
+            run_unsandboxed,
+            skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -57,6 +87,10 @@ impl Formatters {
 
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+
+    pub fn skipped_on_this_host(&self) -> bool {
+        !self.commands.is_empty() && !may_run(&self.sandbox, self.run_unsandboxed)
     }
 
     /// The command for `path`'s extension, with `$FILE` filled in.
@@ -74,6 +108,14 @@ impl Formatters {
         cancel: &CancellationToken,
     ) -> Option<Formatted> {
         let command = self.command_for(abs)?;
+        if !may_run(&self.sandbox, self.run_unsandboxed) {
+            if self.skip_noted.swap(true, Ordering::Relaxed) {
+                return None;
+            }
+            return Some(Formatted::Skipped(format!(
+                "\n(format `{command}` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [formatters] to run it anyway.)"
+            )));
+        }
         let before = std::fs::read(abs).ok();
         let report = match run_check(&command, root, cancel).await {
             CheckOutcome::Cancelled => return Some(Formatted::Cancelled { command }),
@@ -108,7 +150,81 @@ mod tests {
     use super::*;
 
     fn fmt(toml: &str) -> Formatters {
-        Formatters::from_toml(toml)
+        let mut f = Formatters::from_toml(toml, crate::sandbox::probe());
+        f.run_unsandboxed = true;
+        f
+    }
+
+    const NOT_RUN: &str = "not run: this host has no kernel sandbox. Set run_unsandboxed = true under [formatters] to run it anyway.)";
+
+    #[tokio::test]
+    async fn a_formatter_is_skipped_when_the_sandbox_is_not_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "a.foo", "body\n");
+        for status in [
+            SandboxStatus::Unavailable("no landlock".into()),
+            SandboxStatus::Disabled,
+        ] {
+            let f = Formatters::from_toml("[formatters]\nfoo = \"echo x >> $FILE\"\n", status);
+            assert!(f.skipped_on_this_host());
+            let note = match format(&f, &p).await {
+                Some(Formatted::Skipped(note)) => note,
+                other => panic!("expected the skip notice, got {other:?}"),
+            };
+            assert!(note.starts_with("\n(format `echo x >> '"), "{note}");
+            assert!(note.ends_with(NOT_RUN), "{note}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_formatter_runs_unsandboxed_when_the_owner_opted_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "a.foo", "body\n");
+        let f = Formatters::from_toml(
+            "[formatters]\nrun_unsandboxed = true\nfoo = \"echo x >> $FILE\"\n",
+            SandboxStatus::Disabled,
+        );
+        assert!(!f.skipped_on_this_host());
+        changed(format(&f, &p).await);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\nx\n");
+    }
+
+    #[tokio::test]
+    async fn the_skip_notice_appears_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = file(&dir, "a.foo", "body\n");
+        let b = file(&dir, "b.foo", "body\n");
+        let f = Formatters::from_toml(
+            "[formatters]\nfoo = \"echo x >> $FILE\"\n",
+            SandboxStatus::Unavailable("none".into()),
+        );
+        assert!(format(&f, &a).await.is_some());
+        assert_eq!(format(&f, &b).await, None);
+        assert_eq!(format(&f, &a).await, None);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "body\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "body\n");
+    }
+
+    #[tokio::test]
+    async fn run_unsandboxed_is_not_treated_as_an_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "x.run_unsandboxed", "body\n");
+        let as_flag = Formatters::from_toml(
+            "[formatters]\nrun_unsandboxed = true\n",
+            SandboxStatus::Disabled,
+        );
+        assert!(as_flag.is_empty());
+        assert!(!as_flag.skipped_on_this_host());
+        assert_eq!(format(&as_flag, &p).await, None);
+        let as_text = Formatters::from_toml(
+            "[formatters]\nrun_unsandboxed = \"echo x >> $FILE\"\n",
+            SandboxStatus::Enforced("seatbelt"),
+        );
+        assert!(as_text.is_empty());
+        assert!(!as_text.run_unsandboxed);
+        assert_eq!(format(&as_text, &p).await, None);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\n");
     }
 
     async fn format(f: &Formatters, p: &Path) -> Option<Formatted> {

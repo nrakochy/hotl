@@ -1260,7 +1260,7 @@ pub(crate) async fn with_post_mutation(
     };
     match fmt.format(root, &abs, cancel).await {
         None => outcome.content.push_str(&result_lines),
-        Some(Formatted::Failed(report)) => {
+        Some(Formatted::Failed(report)) | Some(Formatted::Skipped(report)) => {
             outcome.content.push_str(&result_lines);
             outcome.content.push_str(&report);
         }
@@ -5716,12 +5716,18 @@ mod tests {
         let marker = dir.path().join("order.txt");
         let m = marker.to_str().unwrap();
         let w = WriteTool {
-            fmt: Arc::new(crate::formatters::Formatters::from_toml(&format!(
-                "[formatters]\nfoo = \"echo fmt >> {m}; printf changed > $FILE\"\n"
-            ))),
-            diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(&format!(
-                "[diagnostics]\nfoo = \"echo diag >> {m}; echo checked; exit 1\"\n"
-            ))),
+            fmt: Arc::new(crate::formatters::Formatters::from_toml(
+                &format!(
+                    "[formatters]\nrun_unsandboxed = true\nfoo = \"echo fmt >> {m}; printf changed > $FILE\"\n"
+                ),
+                sandbox::probe(),
+            )),
+            diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(
+                &format!(
+                    "[diagnostics]\nrun_unsandboxed = true\nfoo = \"echo diag >> {m}; echo checked; exit 1\"\n"
+                ),
+                sandbox::probe(),
+            )),
             root: default_root(),
         };
         let out = run(&w, json!({"path": p, "content": "one\n"}));
@@ -5736,8 +5742,14 @@ mod tests {
     #[cfg(unix)]
     fn hooked_edit(dir: &tempfile::TempDir, formatters: &str, diagnostics: &str) -> EditTool {
         EditTool {
-            fmt: Arc::new(crate::formatters::Formatters::from_toml(formatters)),
-            diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(diagnostics)),
+            fmt: Arc::new(crate::formatters::Formatters::from_toml(
+                &formatters.replace("[formatters]\n", "[formatters]\nrun_unsandboxed = true\n"),
+                sandbox::probe(),
+            )),
+            diag: Arc::new(crate::diagnostics::Diagnostics::from_toml(
+                &diagnostics.replace("[diagnostics]\n", "[diagnostics]\nrun_unsandboxed = true\n"),
+                sandbox::probe(),
+            )),
             root: Arc::from(dir.path()),
             ..EditTool::default()
         }

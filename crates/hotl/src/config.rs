@@ -1751,7 +1751,10 @@ mod tests {
             t.contains("[formatters]") && t.contains("rustfmt $FILE"),
             "{t}"
         );
-        let f = hotl_tools::formatters::Formatters::from_toml(&t);
+        let f = hotl_tools::formatters::Formatters::from_toml(
+            &t,
+            hotl_tools::sandbox::SandboxStatus::Disabled,
+        );
         assert!(!f.is_empty());
         assert!(cfg_with("[behavior]\nmouse = false\n")
             .hooks_toml()

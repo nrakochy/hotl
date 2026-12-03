@@ -496,6 +496,14 @@ One invalid entry loads **no** servers and warns once naming it and the fix.
 
 `[formatters]` runs a format command after a successful `edit`/`write`, then `[diagnostics]` runs a check command (both under the sandbox floor, 30 s timeout, in the session's working directory — the worktree for `-w` and for isolated sub-agents — and both stop on Esc). `[[hook]]` intercepts tool calls. Full guide: [hooks.md](../hooks/).
 
+On a host with no kernel sandbox (native Windows, Linux without Landlock, or `HOTL_SANDBOX=off`), neither runs, because nothing would hold back a check that builds code the agent just wrote. hotl says so once at start: `hotl: post-edit checks and formatters are off on this host (no kernel sandbox). Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.` The first skipped command in a session also adds one line to the edit's result, for example ``(check `cargo check` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)``; later skips say nothing. To run them anyway, add `run_unsandboxed = true` to the table you want back. It is a setting, not a file extension, and it does nothing where a sandbox is on:
+
+```toml
+[diagnostics]
+run_unsandboxed = true
+rs = "cargo check -q --message-format=short"
+```
+
 ### Network egress (`[network]`)
 
 Restricts what `bash` commands (and diagnostics/hooks, which run under the same floor) may reach over the network. `egress` is one of `open` (default; unrestricted), `off` (loopback and unix-domain sockets only), or `allowlist` (loopback plus the effective allowlist, reached through a local filtering proxy). `allow` entries are hostnames or `*.domain` wildcards — a wildcard matches the apex and any subdomain depth; no ports; matching is case-insensitive. An unknown `egress` value fails closed to `off` with a startup warning. While a restriction is configured, the bash ask label carries `net:off` / `net:allow(N)` (on Linux, `net:off(tcp-only)` where UDP cannot be blocked and `net:allow(N,any-host-on-proxy-port)` for the allowlist) — or `NET:UNENFORCED(reason)` on hosts where the kernel cannot back it (Linux needs kernel ≥ 6.7 for Landlock net; `HOTL_SANDBOX=off` also unenforces it), in which case `bash` allow-rules stop auto-approving. Why and limits: [permissions-and-sandbox.md](../permissions-and-sandbox/#opting-out-of-open-egress).

@@ -143,6 +143,8 @@ Two levers lift Tier B, and neither reaches Tier C. `[sandbox].readable = ["~/.s
 
 Hosts where the floor is unavailable (older Linux kernels) **degrade fail-closed**: every exec is individually human-gated with an `UNSANDBOXED` banner in the ask, and `bash` allow-rules stop applying — auto-approval of commands exists only while the sandbox is enforced. `HOTL_SANDBOX=off` is an explicit escape hatch and is labeled as such in every ask.
 
+**Post-edit checks and formatters are off on those hosts.** A `[diagnostics]` or `[formatters]` command runs after every edit with no ask, and a check like `cargo check` runs the build scripts and macros the agent just wrote. With the floor enforced (or under `container-sandbox`) that code is confined like `bash`; without it, it would run as you with nothing in the way. So where the status is anything else (`Unavailable`, which includes native Windows, or `Disabled` by `HOTL_SANDBOX=off`), hotl does not run them: start-up prints one line, and the first skipped command in a session adds one line to the edit's result. `run_unsandboxed = true` under `[diagnostics]` or `[formatters]` turns that table back on for an owner who accepts the risk.
+
 ### container-sandbox: when a disposable container is the sandbox
 
 The floor exists to keep an approved command from damaging the machine it runs on. A disposable container gives that protection from outside, so hotl has a third sandbox state next to "enforced" and "unavailable":

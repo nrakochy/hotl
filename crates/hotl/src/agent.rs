@@ -1363,6 +1363,10 @@ async fn scaffold(
     if let Some(socket) = daemon_socket {
         warnings.push(daemon_socket_warning(socket));
     }
+    warnings.extend(post_edit_skip_warning(
+        cfg.hooks_toml().as_deref(),
+        &sandbox_status,
+    ));
     let sandbox_enforced = bash_may_auto_approve(
         &sandbox_status,
         hotl_tools::net::auto_allow_permitted(&sandbox_status),
@@ -1692,6 +1696,20 @@ fn allowlist_port_warning(
         "WARNING — on Linux the network allowlist cannot stop a command from reaching another \
          host on the proxy's port. See docs/SECURITY.md, Network egress.",
     )
+}
+
+const POST_EDIT_SKIPPED: &str = "post-edit checks and formatters are off on this host (no kernel \
+     sandbox). Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.";
+
+fn post_edit_skip_warning(
+    hooks_toml: Option<&str>,
+    status: &sandbox::SandboxStatus,
+) -> Option<String> {
+    let text = hooks_toml?;
+    let diagnostics = hotl_tools::diagnostics::Diagnostics::from_toml(text, status.clone());
+    let formatters = hotl_tools::formatters::Formatters::from_toml(text, status.clone());
+    (diagnostics.skipped_on_this_host() || formatters.skipped_on_this_host())
+        .then(|| POST_EDIT_SKIPPED.to_string())
 }
 
 fn daemon_socket_warning(socket: &std::path::Path) -> String {
@@ -2590,8 +2608,8 @@ impl HookSettings {
             return Self::default();
         };
         Self {
-            formatters: hotl_tools::formatters::Formatters::from_toml(text),
-            diagnostics: hotl_tools::diagnostics::Diagnostics::from_toml(text),
+            formatters: hotl_tools::formatters::Formatters::from_toml(text, sandbox::probe()),
+            diagnostics: hotl_tools::diagnostics::Diagnostics::from_toml(text, sandbox::probe()),
         }
     }
 }
@@ -8113,8 +8131,9 @@ mod tests {
     async fn a_child_registry_inherits_the_parent_formatters() {
         let (mut cb, _store) = test_child_builder();
         let dir = tempfile::tempdir().unwrap();
-        cb.hook_settings =
-            HookSettings::parse(Some("[formatters]\nfoo = \"printf fmt > $FILE\"\n"));
+        cb.hook_settings = HookSettings::parse(Some(
+            "[formatters]\nrun_unsandboxed = true\nfoo = \"printf fmt > $FILE\"\n",
+        ));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let reg = cb.child_registry(&general, dir.path(), None);
         let path = dir.path().join("x.foo");
@@ -12036,6 +12055,44 @@ mod tests {
              commands will ask first. Leave the socket's group, or set HOTL_UNIX_SOCKETS=open \
              to accept this."
         );
+    }
+
+    #[test]
+    fn start_up_says_once_when_post_edit_commands_will_be_skipped() {
+        use hotl_tools::sandbox::SandboxStatus;
+        let none = SandboxStatus::Unavailable("no landlock".into());
+        let line = "post-edit checks and formatters are off on this host (no kernel sandbox). \
+                    Set run_unsandboxed = true under [diagnostics] / [formatters] to run them.";
+        let both = "[diagnostics]\nrs = \"cargo check\"\n[formatters]\nrs = \"rustfmt $FILE\"\n";
+        assert_eq!(
+            post_edit_skip_warning(Some(both), &none).as_deref(),
+            Some(line)
+        );
+        assert_eq!(
+            post_edit_skip_warning(Some(both), &SandboxStatus::Disabled).as_deref(),
+            Some(line)
+        );
+        assert_eq!(
+            post_edit_skip_warning(Some("[formatters]\nrs = \"rustfmt $FILE\"\n"), &none)
+                .as_deref(),
+            Some(line)
+        );
+        assert_eq!(
+            post_edit_skip_warning(Some(both), &SandboxStatus::Enforced("seatbelt")),
+            None
+        );
+        assert_eq!(
+            post_edit_skip_warning(Some(both), &SandboxStatus::ContainerSandbox),
+            None
+        );
+        let opted_in = "[diagnostics]\nrun_unsandboxed = true\nrs = \"cargo check\"\n\
+                        [formatters]\nrun_unsandboxed = true\nrs = \"rustfmt $FILE\"\n";
+        assert_eq!(post_edit_skip_warning(Some(opted_in), &none), None);
+        assert_eq!(
+            post_edit_skip_warning(Some("[behavior]\nmouse = false\n"), &none),
+            None
+        );
+        assert_eq!(post_edit_skip_warning(None, &none), None);
     }
 
     #[test]

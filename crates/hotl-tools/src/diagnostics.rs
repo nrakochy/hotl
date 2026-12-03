@@ -16,57 +16,117 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
+use crate::sandbox::SandboxStatus;
+
 use crate::capture::{run_check, CheckOutcome, CHECK_DEADLINE_SECS, CHECK_REPORT_LINES};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Diagnostics {
     /// extension → shell command
     commands: HashMap<String, String>,
     warnings: Vec<String>,
+    sandbox: SandboxStatus,
+    run_unsandboxed: bool,
+    skip_noted: std::sync::Arc<AtomicBool>,
 }
 
-pub(crate) fn ext_commands(text: &str, table_name: &str) -> (HashMap<String, String>, Vec<String>) {
-    let mut commands = HashMap::new();
-    let mut warnings = Vec::new();
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            commands: HashMap::new(),
+            warnings: Vec::new(),
+            sandbox: SandboxStatus::Disabled,
+            run_unsandboxed: false,
+            skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+pub const RUN_UNSANDBOXED: &str = "run_unsandboxed";
+
+pub(crate) fn may_run(status: &SandboxStatus, run_unsandboxed: bool) -> bool {
+    run_unsandboxed
+        || matches!(
+            status,
+            SandboxStatus::Enforced(_) | SandboxStatus::ContainerSandbox
+        )
+}
+
+pub(crate) struct ExtCommands {
+    pub(crate) commands: HashMap<String, String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) run_unsandboxed: bool,
+}
+
+pub(crate) fn ext_commands(text: &str, table_name: &str) -> ExtCommands {
+    let mut found = ExtCommands {
+        commands: HashMap::new(),
+        warnings: Vec::new(),
+        run_unsandboxed: false,
+    };
     let parsed = match text.parse::<toml::Table>() {
         Ok(parsed) => parsed,
         Err(e) => {
-            warnings.push(format!(
+            found.warnings.push(format!(
                 "[{table_name}] could not be read: {}",
                 e.to_string().trim_end()
             ));
-            return (commands, warnings);
+            return found;
         }
     };
     let Some(table) = parsed.get(table_name).and_then(toml::Value::as_table) else {
-        return (commands, warnings);
+        return found;
     };
     for (ext, value) in table {
+        if ext == RUN_UNSANDBOXED {
+            match value.as_bool() {
+                Some(on) => found.run_unsandboxed = on,
+                None => found.warnings.push(format!(
+                    "[{table_name}] {RUN_UNSANDBOXED}: the value must be true or false; this entry is ignored"
+                )),
+            }
+            continue;
+        }
         match value.as_str() {
             Some(command) => {
-                commands.insert(ext.clone(), command.to_string());
+                found.commands.insert(ext.clone(), command.to_string());
             }
-            None => warnings.push(format!(
+            None => found.warnings.push(format!(
                 "[{table_name}] {ext}: the value must be a string holding a shell command; this entry is ignored"
             )),
         }
     }
-    (commands, warnings)
+    found
 }
 
 impl Diagnostics {
     /// Parse the `[diagnostics]` table from a TOML string (the binary feeds the
     /// relevant slice of config.toml).
-    pub fn from_toml(text: &str) -> Self {
-        let (commands, warnings) = ext_commands(text, "diagnostics");
-        Self { commands, warnings }
+    pub fn from_toml(text: &str, sandbox: SandboxStatus) -> Self {
+        let ExtCommands {
+            commands,
+            warnings,
+            run_unsandboxed,
+        } = ext_commands(text, "diagnostics");
+        Self {
+            commands,
+            warnings,
+            sandbox,
+            run_unsandboxed,
+            skip_noted: std::sync::Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    pub fn skipped_on_this_host(&self) -> bool {
+        !self.commands.is_empty() && !may_run(&self.sandbox, self.run_unsandboxed)
     }
 
     /// Run the configured check for `path`'s extension. `Some(report)` when
@@ -85,6 +145,14 @@ impl Diagnostics {
     ) -> Option<String> {
         let ext = Path::new(path).extension()?.to_str()?;
         let command = self.commands.get(ext)?;
+        if !may_run(&self.sandbox, self.run_unsandboxed) {
+            if self.skip_noted.swap(true, Ordering::Relaxed) {
+                return None;
+            }
+            return Some(format!(
+                "\n(check `{command}` not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)"
+            ));
+        }
         let report = match run_check(command, root, cancel).await {
             CheckOutcome::Cancelled => {
                 return Some(format!(
@@ -125,7 +193,86 @@ mod tests {
     use super::*;
 
     fn diag(toml: &str) -> Diagnostics {
-        Diagnostics::from_toml(toml)
+        let mut d = Diagnostics::from_toml(toml, crate::sandbox::probe());
+        d.run_unsandboxed = true;
+        d
+    }
+
+    const NOT_RUN: &str = "not run: this host has no kernel sandbox. Set run_unsandboxed = true under [diagnostics] to run it anyway.)";
+
+    fn marker_check(dir: &tempfile::TempDir, extra: &str) -> (String, std::path::PathBuf) {
+        let marker = dir.path().join("ran");
+        let toml = format!(
+            "[diagnostics]\n{extra}foo = \"echo x >> {}\"\n",
+            marker.display()
+        );
+        (toml, marker)
+    }
+
+    #[tokio::test]
+    async fn a_check_is_skipped_when_the_sandbox_is_not_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (toml, marker) = marker_check(&dir, "");
+        for status in [
+            SandboxStatus::Unavailable("no landlock".into()),
+            SandboxStatus::Disabled,
+        ] {
+            let d = Diagnostics::from_toml(&toml, status);
+            assert!(d.skipped_on_this_host());
+            let note = check(&d, "src/thing.foo").await.expect("the skip notice");
+            assert!(note.starts_with("\n(check `echo x >> "), "{note}");
+            assert!(note.ends_with(NOT_RUN), "{note}");
+            assert!(!marker.exists(), "the check ran without a sandbox");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_runs_unsandboxed_when_the_owner_opted_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (toml, marker) = marker_check(&dir, "run_unsandboxed = true\n");
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Disabled);
+        assert!(!d.skipped_on_this_host());
+        assert_eq!(check(&d, "src/thing.foo").await, None);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x\n");
+    }
+
+    #[tokio::test]
+    async fn the_skip_notice_appears_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (toml, marker) = marker_check(&dir, "");
+        let d = Diagnostics::from_toml(&toml, SandboxStatus::Unavailable("none".into()));
+        assert!(check(&d, "src/a.foo").await.is_some());
+        assert_eq!(check(&d, "src/b.foo").await, None);
+        assert_eq!(check(&d, "src/c.foo").await, None);
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn run_unsandboxed_is_not_treated_as_an_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let as_flag = Diagnostics::from_toml(
+            "[diagnostics]\nrun_unsandboxed = true\n",
+            SandboxStatus::Disabled,
+        );
+        assert!(as_flag.commands.is_empty());
+        assert!(!as_flag.skipped_on_this_host());
+        assert_eq!(check(&as_flag, "x.run_unsandboxed").await, None);
+        let as_text = Diagnostics::from_toml(
+            &format!(
+                "[diagnostics]\nrun_unsandboxed = \"echo x >> {}\"\n",
+                marker.display()
+            ),
+            SandboxStatus::Enforced("seatbelt"),
+        );
+        assert!(as_text.commands.is_empty());
+        assert!(!as_text.run_unsandboxed);
+        assert_eq!(
+            as_text.warnings(),
+            ["[diagnostics] run_unsandboxed: the value must be true or false; this entry is ignored"]
+        );
+        assert_eq!(check(&as_text, "x.run_unsandboxed").await, None);
+        assert!(!marker.exists());
     }
 
     async fn check(d: &Diagnostics, path: &str) -> Option<String> {
