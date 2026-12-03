@@ -1061,6 +1061,22 @@ mod transport_tests {
     }
 
     #[tokio::test]
+    async fn a_dialect_that_never_uses_a_key_shows_a_401_without_a_refresh() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = tcp_double(vec![AUTH_401], Record::Body, seen.clone()).await;
+        let source = FlippingKey::new();
+        let transport = HttpTransport::new(source.clone());
+        let events = collect(&transport, dialect(base, KeyUse::Never)).await;
+        assert!(
+            matches!(&events[..], [Err(ProviderError::Auth(_))]),
+            "{events:?}"
+        );
+        assert!(!*source.refreshed.lock().unwrap());
+        assert_eq!(source.gets.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_required_key_that_is_missing_names_the_dialects_sentence() {
         let transport = HttpTransport::new(Arc::new(hotl_provider::key::StaticKey(None)));
         let events = collect(

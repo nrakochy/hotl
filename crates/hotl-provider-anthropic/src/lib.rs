@@ -1215,31 +1215,8 @@ mod tests {
         assert!(text.contains("omitted"), "the note must be present: {text}");
     }
 
-    use futures_util::future::BoxFuture;
-    use hotl_provider::key::{KeyError, KeySource};
-
-    /// Key source yielding key-1, then key-2 after refresh.
-    struct FlippingKey(StdMutex<u32>);
-    impl KeySource for FlippingKey {
-        fn get(&self) -> BoxFuture<'_, Result<Option<String>, KeyError>> {
-            let n = *self.0.lock().unwrap();
-            Box::pin(async move { Ok(Some(format!("key-{n}"))) })
-        }
-        fn refresh(&self) -> BoxFuture<'_, Result<(), KeyError>> {
-            *self.0.lock().unwrap() += 1;
-            Box::pin(async { Ok(()) })
-        }
-        fn refreshable(&self) -> bool {
-            true
-        }
-    }
-
     const SSE_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-    const AUTH_401: &str = "HTTP/1.1 401 Unauthorized\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nbad api key";
     const RETRY_429: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 5\r\nconnection: close\r\n\r\nslow!";
-    /// No `retry-after`, so the ladder's own 1 s base applies — and is
-    /// jittered before it is reported (0061 T15).
-    const RETRY_500: &str = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
 
     async fn tcp_double(responses: Vec<&'static str>, seen: Arc<StdMutex<Vec<String>>>) -> String {
         hotl_provider_http::test_support::tcp_double(
@@ -1508,113 +1485,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auth_401_refreshes_key_once_and_retries() {
-        let seen = Arc::new(StdMutex::new(Vec::new()));
-        let base = tcp_double(vec![AUTH_401, SSE_OK], seen.clone()).await;
-        let p =
-            AnthropicProvider::new(Arc::new(FlippingKey(StdMutex::new(1)))).with_base_url(&base);
-        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
-        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
-        assert_eq!(*seen.lock().unwrap(), vec!["key-1", "key-2"]);
-    }
-
-    /// INVARIANT (T2-16): an auth refresh is not a retry. A 401 → refresh →
-    /// 429 sequence must still have its full retry budget.
-    #[tokio::test]
-    async fn the_auth_refresh_does_not_consume_a_retry_slot() {
-        let seen = Arc::new(StdMutex::new(Vec::new()));
-        // 401 (refresh), then 429 (retry #1), then success.
-        let base = tcp_double(vec![AUTH_401, RETRY_429, SSE_OK], seen.clone()).await;
-        let p =
-            AnthropicProvider::new(Arc::new(FlippingKey(StdMutex::new(1)))).with_base_url(&base);
-        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
-        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
-        assert_eq!(seen.lock().unwrap().len(), 3);
-        // The HTTP retry reports attempt 1, not attempt 2 — the auth pass did
-        // not consume the counter.
-        let attempts: Vec<u32> = events
-            .iter()
-            .filter_map(|e| match e {
-                Ok(StreamEvent::Retrying {
-                    attempt, reason, ..
-                }) if reason.starts_with("HTTP") => Some(*attempt),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(attempts, vec![1]);
-        // 0061 T15: the auth pass is a re-send, not a backoff — no sleep, no
-        // status to report.
-        let refresh = events
-            .iter()
-            .find_map(|e| match e {
-                Ok(StreamEvent::Retrying {
-                    reason,
-                    delay_ms,
-                    status,
-                    ..
-                }) if reason.starts_with("auth") => Some((*delay_ms, *status)),
-                _ => None,
-            })
-            .expect("the refresh announced itself");
-        assert_eq!(refresh, (0, None));
-    }
-
-    /// 0061 T15: with no `retry-after`, the ladder's 1 s base is jittered to
-    /// somewhere in `[500ms, 1s]` — and what the event reports is the sleep
-    /// actually taken, so a countdown on screen never outlives the wait.
-    #[tokio::test]
-    async fn a_500_reports_the_jittered_delay_it_sleeps() {
-        let seen = Arc::new(StdMutex::new(Vec::new()));
-        let base = tcp_double(vec![RETRY_500, SSE_OK], seen.clone()).await;
-        let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(Some("k".into()))))
-            .with_base_url(&base);
-        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
-        let (delay_ms, status) = events
-            .iter()
-            .find_map(|e| match e {
-                Ok(StreamEvent::Retrying {
-                    delay_ms, status, ..
-                }) => Some((*delay_ms, *status)),
-                _ => None,
-            })
-            .expect("the 500 was retried");
-        assert_eq!(status, Some(500));
-        assert!(
-            (500..=1000).contains(&delay_ms),
-            "full jitter of a 1s base: {delay_ms}"
-        );
-    }
-
-    /// End-to-end retry: 429 → backoff → success, over a real socket.
-    /// `retry-after: 0` keeps it instant; the policy itself is unit-tested.
-    /// 0071 T1: `request-id` rides `Started` on success and the error text on a
-    /// failure, on this dialect.
-    #[tokio::test]
-    async fn the_request_id_header_rides_started_and_http_errors() {
-        const WITH_ID_500: &str = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\nrequest-id: req_bad\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
-        let ok_with_id: &'static str = Box::leak(
-            SSE_OK
-                .replacen("\r\n\r\n", "\r\nrequest-id: req_ok\r\n\r\n", 1)
-                .into_boxed_str(),
-        );
-        let seen = Arc::new(StdMutex::new(Vec::new()));
-        let base = tcp_double(vec![WITH_ID_500, ok_with_id], seen.clone()).await;
-        let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(Some("k".into()))))
-            .with_base_url(&base);
-        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
-        let retry_id = events.iter().find_map(|e| match e {
-            Ok(StreamEvent::Retrying { request_id, .. }) => Some(request_id.clone()),
-            _ => None,
-        });
-        assert_eq!(retry_id, Some(Some("req_bad".into())), "{events:?}");
-        let started_id = events.iter().find_map(|e| match e {
-            Ok(StreamEvent::Started { request_id }) => Some(request_id.clone()),
-            _ => None,
-        });
-        assert_eq!(started_id, Some(Some("req_ok".into())), "{events:?}");
-    }
-
-    #[tokio::test]
     async fn a_429_is_retried_over_a_real_socket() {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let base = tcp_double(vec![RETRY_429, SSE_OK], seen.clone()).await;
@@ -1622,7 +1492,11 @@ mod tests {
             .with_base_url(&base);
         let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
         assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
-        assert_eq!(seen.lock().unwrap().len(), 2, "the request was not retried");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["k", "k"],
+            "the request was not retried"
+        );
         let retrying: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -1657,22 +1531,6 @@ mod tests {
             .with_base_url(&format!("http://{addr}"));
         let guard = Provider::arm(&p);
         drop(guard); // must not panic
-    }
-
-    /// A 400 is terminal — no blind retry, and the message reaches the user.
-    #[tokio::test]
-    async fn a_400_is_not_retried() {
-        const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nbad request";
-        let seen = Arc::new(StdMutex::new(Vec::new()));
-        let base = tcp_double(vec![BAD_REQUEST], seen.clone()).await;
-        let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(Some("k".into()))))
-            .with_base_url(&base);
-        let events: Vec<_> = p.stream(sampling_req()).collect::<Vec<_>>().await;
-        assert!(matches!(
-            events.last(),
-            Some(Err(ProviderError::Http { status: 400, .. }))
-        ));
-        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
