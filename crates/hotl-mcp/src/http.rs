@@ -336,7 +336,7 @@ impl Adapter {
     ) -> Reply {
         use futures_util::StreamExt;
         let mut stream = resp.bytes_stream();
-        let mut buf: Vec<u8> = Vec::new();
+        let mut splitter = SseSplitter::default();
         let mut answered = false;
         while let Some(chunk) = stream.next().await {
             if self.client.upgrade().is_none() {
@@ -349,13 +349,12 @@ impl Adapter {
                     return Reply::Closed;
                 }
             };
-            buf.extend_from_slice(&chunk);
-            if buf.len() as u64 > MAX_LINE_BYTES {
+            let events = splitter.push(&chunk);
+            let limit = MAX_LINE_BYTES as usize;
+            if splitter.held() > limit || events.iter().any(|e| e.len() > limit) {
                 self.die(too_large(&self.name));
                 return Reply::Closed;
             }
-            let (events, consumed) = split_sse(&buf);
-            buf.drain(..consumed);
             for data in events {
                 answered |= self.forward_message(&data, request_id, is_initialize).await;
             }
@@ -441,35 +440,46 @@ fn origin(url: &str) -> &str {
     }
 }
 
-/// Complete SSE events in `buf` (each event's `data:` lines joined with
-/// `\n`; `id:`/`event:`/`retry:` and comments ignored; an event with no data
-/// yields nothing) and the number of bytes consumed. A trailing partial event
-/// stays for the next call.
-pub(crate) fn split_sse(buf: &[u8]) -> (Vec<String>, usize) {
-    let text = String::from_utf8_lossy(buf);
-    let mut events = Vec::new();
-    let mut consumed = 0;
-    let mut data: Vec<String> = Vec::new();
-    let mut pos = 0;
-    while let Some(nl) = text[pos..].find('\n') {
-        let line_end = pos + nl;
-        let line = text[pos..line_end].trim_end_matches('\r');
-        let next = line_end + 1;
-        if line.is_empty() {
-            // Blank line: the event ends here.
-            if !data.is_empty() {
-                events.push(std::mem::take(&mut data).join("\n"));
+#[derive(Default)]
+struct SseSplitter {
+    buf: Vec<u8>,
+    scanned: usize,
+    data: Vec<String>,
+    data_bytes: usize,
+    examined: usize,
+}
+
+impl SseSplitter {
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.buf.extend_from_slice(chunk);
+        self.examined += self.buf.len() - self.scanned;
+        let mut events = Vec::new();
+        let mut start = 0;
+        while let Some(nl) = self.buf[self.scanned..].iter().position(|&b| b == b'\n') {
+            let end = self.scanned + nl;
+            let text = String::from_utf8_lossy(&self.buf[start..end]);
+            let line = text.trim_end_matches('\r');
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    events.push(std::mem::take(&mut self.data).join("\n"));
+                    self.data_bytes = 0;
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                let value = rest.strip_prefix(' ').unwrap_or(rest).to_string();
+                self.data_bytes += value.len();
+                self.data.push(value);
             }
-            consumed = next;
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+            start = end + 1;
+            self.scanned = start;
         }
-        // `:` comments and other fields fall through.
-        pos = next;
+        self.buf.drain(..start);
+        self.scanned = self.buf.len();
+        events
     }
-    // Bytes consumed is measured on the lossy text; valid UTF-8 round-trips
-    // exactly, and an invalid byte only ever moves the boundary earlier.
-    (events, consumed.min(buf.len()))
+
+    fn held(&self) -> usize {
+        self.buf.len() + self.data_bytes
+    }
 }
 
 /// Connect a URL server: the adapter task behind a duplex pipe, and a
@@ -1368,17 +1378,39 @@ mod tests {
     }
 
     #[test]
-    fn split_sse_handles_split_boundaries_and_comments() {
-        let (events, used) = split_sse(b": comment\nevent: message\nid: 1\ndata: {\"a\":1}\n\ndata: part one\ndata: part two\n\ndata: {\"tail");
+    fn an_invalid_byte_does_not_eat_the_next_event() {
+        let mut splitter = SseSplitter::default();
+        let mut events = splitter.push(b"data: \xff\n\ndata: ne");
+        events.extend(splitter.push(b"xt\n\n"));
+        assert_eq!(events, vec!["\u{FFFD}", "next"]);
+    }
+
+    #[test]
+    fn a_large_event_in_small_chunks_is_scanned_once() {
+        let event = format!("data: {}\n\n", "x".repeat(256 * 1024));
+        let mut splitter = SseSplitter::default();
+        let mut events = Vec::new();
+        for chunk in event.as_bytes().chunks(64) {
+            events.extend(splitter.push(chunk));
+        }
+        assert_eq!(events.len(), 1);
+        assert_eq!(splitter.examined, event.len());
+    }
+
+    #[test]
+    fn the_splitter_handles_split_boundaries_and_comments() {
+        let mut splitter = SseSplitter::default();
+        let events = splitter.push(b": comment\nevent: message\nid: 1\ndata: {\"a\":1}\n\ndata: part one\ndata: part two\n\ndata: {\"tail");
         assert_eq!(events, vec!["{\"a\":1}", "part one\npart two"]);
-        let rest = b": comment\nevent: message\nid: 1\ndata: {\"a\":1}\n\ndata: part one\ndata: part two\n\n".len();
-        assert_eq!(used, rest, "the partial event stays buffered");
-        // CRLF and a data line without the space.
-        let (events, _) = split_sse(b"data:x\r\n\r\n");
-        assert_eq!(events, vec!["x"]);
-        // An event with no data yields nothing but is consumed.
-        let (events, used) = split_sse(b"retry: 10\n\n");
-        assert!(events.is_empty());
-        assert_eq!(used, 11);
+        assert_eq!(
+            splitter.held(),
+            b"data: {\"tail".len(),
+            "the partial event stays buffered"
+        );
+        assert_eq!(splitter.push(b"\":2}\n\n"), vec!["{\"tail\":2}"]);
+        assert_eq!(SseSplitter::default().push(b"data:x\r\n\r\n"), vec!["x"]);
+        let mut splitter = SseSplitter::default();
+        assert!(splitter.push(b"retry: 10\n\n").is_empty());
+        assert_eq!(splitter.held(), 0);
     }
 }
