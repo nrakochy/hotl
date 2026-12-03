@@ -296,4 +296,7 @@ word for word at the start.
 `hotl -r`'s picker annotates any session that descends from another with
 `↳ from <parent-id-prefix>`. `hotl gc` never prunes a session that a retained
 session descends from — including its evicted-result blobs — so forking does not
-put the parent's history at risk of collection.
+put the parent's history at risk of collection. It also never prunes a session that is
+open in another hotl process, or any session that one was resumed from: each
+running session holds a lock on its log, and `hotl gc` keeps any session whose
+lock it cannot take. See [configuration.md](../configuration/#hotl-gc).

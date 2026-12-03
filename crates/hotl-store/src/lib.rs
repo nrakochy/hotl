@@ -627,6 +627,7 @@ pub struct SessionLog {
     pause_acks: Arc<AtomicBool>,
     sync_delay_us: Arc<AtomicU64>,
     pub session_id: String,
+    _lock: Option<File>,
     /// Set by `create_ephemeral`: the log's own temp dir, removed after the
     /// writer joins (`Drop` joins first; this field drops last).
     _dir: Option<tempfile::TempDir>,
@@ -721,6 +722,10 @@ impl SessionLog {
         // truncate on both platforms. (See seal_and_truncate.)
         let file =
             hotl_platform::PRIVATE_FS.create_file_new(&path, hotl_platform::Writes::FromStart)?;
+        let lock = file
+            .try_clone()
+            .ok()
+            .filter(|handle| matches!(hotl_platform::try_lock_exclusive(handle), Ok(true)));
         let offset = file.metadata()?.len();
         let (tx, rx) = mpsc::channel::<WriterCmd>();
         let sealed = Arc::new(Mutex::new(None));
@@ -767,6 +772,7 @@ impl SessionLog {
             pause_acks,
             sync_delay_us,
             session_id: session_id.clone(),
+            _lock: lock,
             _dir: None,
         };
         let (parent_session_id, parent_tip_entry_id, inherited_items) = match parent {

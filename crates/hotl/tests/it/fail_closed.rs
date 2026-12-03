@@ -234,8 +234,8 @@ fn gc_help_prunes_nothing() {
     );
     assert!(
         stdout.contains(
-            "\n  --yes (-y) is accepted and changes nothing yet; with --dry-run nothing is \
-             deleted, --yes or not.\n"
+            "\n  --days or --keep typed on a terminal asks before deleting; --yes (-y) skips the \
+             question.\n  with --dry-run nothing is deleted, --yes or not.\n"
         ),
         "{stdout}"
     );

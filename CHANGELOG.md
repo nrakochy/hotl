@@ -300,6 +300,19 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- `hotl gc` no longer deletes a session that is open in another hotl process,
+  or any session that one was resumed from. Each running session now holds a
+  lock on its log, and `hotl gc` and the startup prune keep any session whose
+  lock they cannot take, and say how many. A session is now deleted log last,
+  so a delete that fails partway leaves the log for the next run and is
+  reported as not fully deleted instead of counted as pruned. `hotl gc` also
+  removes `.blobs` and `.jobs` folders that have no session log, and temp
+  folders left behind by `--ephemeral` runs that crashed.
+- `hotl gc --days N` or `--keep N` typed at a terminal now lists what it would
+  delete and asks `delete {n} session(s) ({size})? [y/N]` first; `--yes` (or
+  `-y`) skips the question. A policy from `config.toml`, a script or cron line
+  with no terminal, and `--dry-run` never ask. With no policy set, `hotl gc`
+  now says how many sessions the store holds and how much space they take.
 - When an earlier session of a resumed conversation is left out (its log is
   missing or damaged, its history loops, or the conversation was resumed more
   than 32 times), the newer sessions now keep the right part of their history.

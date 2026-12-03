@@ -6,14 +6,15 @@
 use hotl_platform::Ipc as _;
 use std::time::Duration;
 
-use hotl_store::retention::{gc, RetentionPolicy};
+use hotl_store::retention::{
+    gc, store_size, sweep_ephemeral_folders, sweep_orphan_folders, RetentionPolicy,
+};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GcArgs {
     pub dry_run: bool,
     pub days: Option<u64>,
     pub keep: Option<usize>,
-    #[allow(dead_code)]
     pub yes: bool,
 }
 
@@ -50,51 +51,151 @@ fn max_age(days: u64) -> Duration {
 }
 
 pub fn gc_main(args: GcArgs) -> i32 {
-    let GcArgs {
-        dry_run,
-        days: flag_days,
-        keep: flag_keep,
-        ..
-    } = args;
     let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
-    let policy = RetentionPolicy {
-        max_age: flag_days.or(cfg.retention.max_age_days).map(max_age),
-        max_sessions: flag_keep.or(cfg.retention.max_sessions),
-    };
-
+    let data_dir = data_dir();
     // The session-worktree sweep (0065 T8) runs first and regardless of the
     // policy: it is about the repo you are standing in, not the store.
-    let data_dir = data_dir();
-    sweep_worktrees_here(&data_dir.join("sessions"), dry_run);
+    sweep_worktrees_here(&data_dir.join("sessions"), args.dry_run);
+    let tty = {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal()
+    };
+    let mut ask = |question: &str| -> bool {
+        eprint!("{question}");
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            return false;
+        }
+        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    };
+    prune_store(
+        &Store {
+            data_dir: &data_dir,
+            temp_dir: &std::env::temp_dir(),
+        },
+        &args,
+        &cfg.retention,
+        tty,
+        &mut ask,
+        &mut sweep_dead_sockets,
+        &mut std::io::stdout(),
+    )
+}
+
+struct Store<'a> {
+    data_dir: &'a std::path::Path,
+    temp_dir: &'a std::path::Path,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prune_store(
+    store: &Store,
+    args: &GcArgs,
+    config: &crate::config::RetentionCfg,
+    tty: bool,
+    ask: &mut dyn FnMut(&str) -> bool,
+    sweep_sockets: &mut dyn FnMut(bool) -> usize,
+    out: &mut dyn std::io::Write,
+) -> i32 {
+    let dry_run = args.dry_run;
+    let policy = RetentionPolicy {
+        max_age: args.days.or(config.max_age_days).map(max_age),
+        max_sessions: args.keep.or(config.max_sessions),
+    };
+    let from_flags = args.days.is_some() || args.keep.is_some();
 
     if policy.is_noop() {
-        println!(
-            "no retention policy set — nothing pruned.\n\
-             set [retention] max_age_days / max_sessions in config.toml, or pass --days N / --keep N."
+        sweep_left_behind(store, dry_run, out);
+        let (count, bytes) = store_size(store.data_dir);
+        let _ = writeln!(
+            out,
+            "no retention policy set — nothing pruned. The store holds {count} session(s), {}.\n\
+             set [retention] max_age_days / max_sessions in config.toml, or pass --days N / --keep N.",
+            human_bytes(bytes)
         );
         return 0;
     }
 
-    let report = gc(&data_dir, &policy, dry_run);
-    let sockets = sweep_dead_sockets(dry_run);
+    if from_flags && tty && !dry_run && !args.yes {
+        let preview = gc(store.data_dir, &policy, true);
+        if !preview.pruned.is_empty() {
+            for p in &preview.pruned {
+                let _ = writeln!(out, "  {} ({})", p.id, human_bytes(p.bytes));
+            }
+            let _ = out.flush();
+            let question = format!(
+                "delete {} session(s) ({})? [y/N] ",
+                preview.pruned.len(),
+                human_bytes(preview.bytes_freed())
+            );
+            if !ask(&question) {
+                let _ = writeln!(out, "nothing was deleted.");
+                return 0;
+            }
+        }
+    }
+
+    sweep_left_behind(store, dry_run, out);
+    let report = gc(store.data_dir, &policy, dry_run);
+    let sockets = sweep_sockets(dry_run);
 
     let verb = if dry_run { "would prune" } else { "pruned" };
     if report.pruned.is_empty() && sockets == 0 {
-        println!("nothing to prune — the stores are within the retention policy.");
+        let _ = writeln!(
+            out,
+            "nothing to prune — the stores are within the retention policy."
+        );
     } else {
-        println!(
+        let _ = writeln!(
+            out,
             "{verb} {} session(s), freeing {} — plus {sockets} dead socket(s).",
             report.pruned.len(),
             human_bytes(report.bytes_freed()),
         );
         if dry_run {
             for p in &report.pruned {
-                println!("  {} ({})", p.id, human_bytes(p.bytes));
+                let _ = writeln!(out, "  {} ({})", p.id, human_bytes(p.bytes));
             }
-            println!("(dry run — nothing was deleted; re-run without --dry-run)");
+            let _ = writeln!(
+                out,
+                "(dry run — nothing was deleted; re-run without --dry-run)"
+            );
         }
     }
+    if !report.in_use.is_empty() {
+        let _ = writeln!(
+            out,
+            "kept {} session(s) that are open in another hotl process.",
+            report.in_use.len()
+        );
+    }
+    if !report.failed.is_empty() {
+        let details: Vec<String> = report
+            .failed
+            .iter()
+            .map(|(id, e)| format!("{id}: {e}"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "could not fully delete {} session(s): {}",
+            report.failed.len(),
+            details.join("; ")
+        );
+    }
     0
+}
+
+fn sweep_left_behind(store: &Store, dry_run: bool, out: &mut dyn std::io::Write) {
+    let mut folders = sweep_orphan_folders(&store.data_dir.join("sessions"), dry_run);
+    folders.extend(sweep_ephemeral_folders(store.temp_dir, dry_run));
+    if !folders.is_empty() {
+        let verb = if dry_run { "would remove" } else { "removed" };
+        let _ = writeln!(
+            out,
+            "{verb} {} left-behind folder(s) that belong to no session.",
+            folders.len()
+        );
+    }
 }
 
 /// `hotl gc` inside a git repo: sort every `.git/hotl-worktrees/*` into live
@@ -297,6 +398,147 @@ mod tests {
         let p = parse_args(&a(&["--days", &u64::MAX.to_string()])).unwrap();
         assert_eq!(p.days.map(max_age), Some(Duration::from_secs(u64::MAX)));
         assert_eq!(max_age(2), Duration::from_secs(2 * 86_400));
+    }
+
+    fn closed_session(sessions: &std::path::Path) -> std::path::PathBuf {
+        let log =
+            hotl_store::SessionLog::create(sessions, "m", None, hotl_store::Masker::empty(), 0)
+                .unwrap();
+        log.path().to_path_buf()
+    }
+
+    fn run(
+        data: &std::path::Path,
+        args: GcArgs,
+        config: crate::config::RetentionCfg,
+        tty: bool,
+        answer: bool,
+    ) -> (Vec<String>, String) {
+        let mut questions = Vec::new();
+        let mut out = Vec::new();
+        let temp = data.join("tmp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let code = prune_store(
+            &Store {
+                data_dir: data,
+                temp_dir: &temp,
+            },
+            &args,
+            &config,
+            tty,
+            &mut |q: &str| {
+                questions.push(q.to_string());
+                answer
+            },
+            &mut |_| 0,
+            &mut out,
+        );
+        assert_eq!(code, 0);
+        (questions, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_flag_policy_on_a_terminal_asks_and_no_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = closed_session(&dir.path().join("sessions"));
+        let args = GcArgs {
+            keep: Some(0),
+            ..GcArgs::default()
+        };
+        let (questions, out) = run(dir.path(), args, Default::default(), true, false);
+        assert_eq!(questions.len(), 1, "{out}");
+        assert!(
+            questions[0].starts_with("delete 1 session(s) (")
+                && questions[0].ends_with(")? [y/N] "),
+            "{questions:?}"
+        );
+        assert!(out.contains("nothing was deleted."), "{out}");
+        assert!(log.exists());
+
+        let args = GcArgs {
+            keep: Some(0),
+            yes: true,
+            ..GcArgs::default()
+        };
+        let (questions, _) = run(dir.path(), args, Default::default(), true, false);
+        assert!(questions.is_empty(), "--yes skips the question");
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn a_flag_policy_with_no_terminal_does_not_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = closed_session(&dir.path().join("sessions"));
+        let args = GcArgs {
+            keep: Some(0),
+            ..GcArgs::default()
+        };
+        let (questions, out) = run(dir.path(), args, Default::default(), false, false);
+        assert!(questions.is_empty());
+        assert!(out.contains("pruned 1 session(s)"), "{out}");
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn a_config_policy_never_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = closed_session(&dir.path().join("sessions"));
+        let config = crate::config::RetentionCfg {
+            max_sessions: Some(0),
+            ..Default::default()
+        };
+        let (questions, out) = run(dir.path(), GcArgs::default(), config, true, false);
+        assert!(questions.is_empty());
+        assert!(out.contains("pruned 1 session(s)"), "{out}");
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn an_open_session_and_a_failed_delete_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let open =
+            hotl_store::SessionLog::create(&sessions, "m", None, hotl_store::Masker::empty(), 0)
+                .unwrap();
+        let config = crate::config::RetentionCfg {
+            max_sessions: Some(0),
+            ..Default::default()
+        };
+        let (_, out) = run(dir.path(), GcArgs::default(), config, false, false);
+        assert!(
+            out.contains("kept 1 session(s) that are open in another hotl process."),
+            "{out}"
+        );
+        assert!(open.path().exists());
+    }
+
+    #[test]
+    fn no_policy_says_how_big_the_store_is_and_sweeps_left_behind_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        closed_session(&sessions);
+        closed_session(&sessions);
+        std::fs::create_dir_all(sessions.join("01GONE.blobs")).unwrap();
+        let (questions, out) = run(
+            dir.path(),
+            GcArgs::default(),
+            Default::default(),
+            true,
+            false,
+        );
+        assert!(questions.is_empty());
+        assert!(
+            out.contains(
+                "no retention policy set — nothing pruned. The store holds 2 session(s), "
+            ),
+            "{out}"
+        );
+        assert!(out.contains("pass --days N / --keep N."), "{out}");
+        assert!(
+            out.contains("removed 1 left-behind folder(s) that belong to no session."),
+            "{out}"
+        );
+        assert!(!sessions.join("01GONE.blobs").exists());
     }
 
     #[cfg(unix)]

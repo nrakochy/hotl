@@ -17,7 +17,7 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl --fork-from <n\|id\|name\|@last>` | Start a **new** session seeded with another's history, pinned to that session's state at fork time (the original can keep running). `--keep-turns <n>` / `--keep <items>` fork at a prefix instead of the head; `@last` is the newest session. Works headless too (`hotl -p "…" --fork-from …`). See [sessions.md](../sessions/). |
 | `hotl bg [prompt]` | Background a session as a detached socket server; `hotl attach` to reach it. See [backgrounding.md](../backgrounding/). |
 | `hotl attach [id]` | Connect to a backgrounded session (bare: list live ones). |
-| `hotl gc [--dry-run\|-n] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
+| `hotl gc [--dry-run\|-n] [--yes\|-y] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
 | `hotl setup [--force]` | Write a commented starter `config.toml` (never replaces an existing file without `--force`, and `--force` first keeps the old file as `config.toml.bak-<date>-<time>` beside it; a file holding only `[settings]` gets the defaults added around it). |
 | `hotl doctor` | Non-mutating checks: provider/keys, sandbox, config, allow-rules, session store, MCP trust, memory, secrets audit. Exit 1 if any check FAILs. `--args [--days N]` (`--days` only with `--args`) instead replays recent sessions and prints how many builtin tool calls had arguments that do not fit their schema, per tool and class, plus the turns a tool body ended unparsed — the measurement behind the (not built) argument coercion. |
 | `hotl init zsh\|bash\|fish` | Shell integration to stdout. zsh: the `:` prefix plugin plus tab completion (`eval "$(hotl init zsh)"` in `~/.zshrc`); bash and fish: completion only. See [shell.md](../shell/). |
@@ -833,7 +833,7 @@ repo_dir = "docs/exec-plans/active"
 
 ### Retention (`[retention]`)
 
-Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup. See [`hotl gc`](#hotl-gc).
+Bounds the growth of the session/blob stores. `hotl gc` prunes on demand; with a `[retention]` policy set, a prune also runs quietly at startup. The startup prune never asks and, like `hotl gc`, never deletes a session that is open in another hotl process. See [`hotl gc`](#hotl-gc).
 
 ### History (`[history]`)
 
@@ -870,7 +870,13 @@ rules are loaded.
 
 ## hotl gc
 
-`hotl gc [--dry-run|-n] [--days N] [--keep N]` prunes whole sessions (log + evicted-result blobs, plus any legacy `shadow/<ulid>.git` left by releases before 0.26) older than `max_age_days` or beyond `max_sessions`, and sweeps dead backgrounded-session sockets. Flags override `[retention]`. With no policy and no flags it's a no-op that tells you so. `--dry-run` (or `-n`) lists what would go without deleting. `--days` and `--keep` take a whole number; anything else is a usage error.
+`hotl gc [--dry-run|-n] [--yes|-y] [--days N] [--keep N]` prunes whole sessions (log + evicted-result blobs, plus any legacy `shadow/<ulid>.git` left by releases before 0.26) older than `max_age_days` or beyond `max_sessions`, and sweeps dead backgrounded-session sockets. Flags override `[retention]`. With no policy and no flags nothing is pruned, and it tells you so with the store's size: `no retention policy set — nothing pruned. The store holds 42 session(s), 18.3 MB.` `--dry-run` (or `-n`) lists what would go without deleting. `--days` and `--keep` take a whole number; anything else is a usage error.
+
+When you type `--days` or `--keep` at a terminal, `hotl gc` first lists the sessions it would delete and asks `delete 37 session(s) (1.2 GB)? [y/N] `. Anything but `y` or `yes` prints `nothing was deleted.` and stops. `--yes` (or `-y`) skips the question. A policy from `config.toml`, a run with no terminal (a script or cron line) and `--dry-run` never ask.
+
+A session that is open in another hotl process is never deleted, and neither is any session it was resumed from. Each running session holds a lock on its log; when `hotl gc` cannot take that lock, or cannot tell, it keeps the session and says `kept 2 session(s) that are open in another hotl process.` A session is deleted log last: its blobs, its background-job folder and any legacy shadow repo go first, and if one of them cannot be deleted the log stays, so the next run tries again. Such a session is listed as `could not fully delete 1 session(s): <id>: <first error>` and is not counted as pruned.
+
+`hotl gc` also removes folders left behind with no session: `.blobs` and `.jobs` folders in `sessions/` with no log beside them, and `hotl-ephemeral-*` folders in the temp folder (from `--ephemeral` runs) whose session is no longer running. This runs with or without a retention policy; the startup prune does not do it.
 
 Run inside a git repository, `hotl gc` also sweeps the session worktrees under `.git/hotl-worktrees/` (`hotl -w`, see [sessions.md](../sessions/#worktrees)), with or without a retention policy. Each one lands in one of three bins:
 
@@ -928,7 +934,8 @@ chain. List numbers are console-only. See [Unattended
 loops](../sessions/#unattended-loops-cron) for the cron shape.
 
 **`--ephemeral`** runs the prompt and keeps no session: the log lives in a temp
-dir for the run and is removed at exit, and sub-agents of that run vanish with
+dir for the run and is removed at exit (a temp dir left behind by a crash goes
+at the next `hotl gc`), and sub-agents of that run vanish with
 it. `recall`, eviction and replay work as usual while it runs. `hotl gc` and
 the secrets audit still run against the real store — they are about the store,
 not this run. Not available with `--json-schema`.

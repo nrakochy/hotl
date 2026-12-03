@@ -234,7 +234,7 @@ const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
     ),
     (
         "gc",
-        "usage: hotl gc [--dry-run|-n] [--days N] [--keep N]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.\n  --yes (-y) is accepted and changes nothing yet; with --dry-run nothing is deleted, --yes or not.",
+        "usage: hotl gc [--dry-run|-n] [--days N] [--keep N]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.\n  --days or --keep typed on a terminal asks before deleting; --yes (-y) skips the question.\n  with --dry-run nothing is deleted, --yes or not.",
     ),
     ("mcp", mcp_cli::USAGE),
     ("plugins", plugins_cli::USAGE),

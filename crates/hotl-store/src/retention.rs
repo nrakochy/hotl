@@ -52,6 +52,7 @@ pub struct GcReport {
     /// report can never claim space it did not free (T2-5b).
     pub failed: Vec<(String, String)>,
     pub dry_run: bool,
+    pub in_use: Vec<String>,
 }
 
 impl GcReport {
@@ -98,14 +99,22 @@ pub fn gc(data_dir: &Path, policy: &RetentionPolicy, dry_run: bool) -> GcReport 
     // walks the *whole* chain from each retained session, so a rescued
     // ancestor's own ancestors are already in the set; no fixpoint is needed.
     let mut protected: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for ((id, _, _), over) in sessions.iter().zip(&over_policy) {
+    let mut in_use: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for ((id, log_path, _), over) in sessions.iter().zip(&over_policy) {
         if !over {
+            protected.extend(crate::ancestor_ids(&sessions_dir, id));
+        } else if log_is_open(log_path) {
+            in_use.insert(id);
             protected.extend(crate::ancestor_ids(&sessions_dir, id));
         }
     }
 
     for ((id, log_path, _), over) in sessions.iter().zip(&over_policy) {
         if !over {
+            continue;
+        }
+        if in_use.contains(id.as_str()) {
+            report.in_use.push(id.clone());
             continue;
         }
         if protected.contains(id) {
@@ -123,31 +132,108 @@ pub fn gc(data_dir: &Path, policy: &RetentionPolicy, dry_run: bool) -> GcReport 
             }
             match remove(p) {
                 Ok(()) => bytes += size,
-                Err(e) if failure.is_none() => failure = Some(format!("{}: {e}", p.display())),
-                Err(_) => {}
+                Err(e) => {
+                    failure = Some(format!("{}: {e}", p.display()));
+                    break;
+                }
             }
         }
-        if let Some(e) = failure {
-            report.failed.push((id.clone(), e));
+        match failure {
+            Some(e) => report.failed.push((id.clone(), e)),
+            None => report.pruned.push(PrunedSession {
+                id: id.clone(),
+                bytes,
+            }),
         }
-        report.pruned.push(PrunedSession {
-            id: id.clone(),
-            bytes,
-        });
     }
     report
+}
+
+fn log_is_open(log_path: &Path) -> bool {
+    match std::fs::File::open(log_path) {
+        Ok(file) => !matches!(hotl_platform::try_lock_exclusive(&file), Ok(true)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+pub fn store_size(data_dir: &Path) -> (usize, u64) {
+    let sessions = crate::list_sessions(&data_dir.join("sessions"));
+    let shadow_dir = data_dir.join("shadow");
+    let bytes = sessions
+        .iter()
+        .flat_map(|(id, log_path, _)| session_paths(log_path, &shadow_dir, id))
+        .map(|p| dir_or_file_size(&p))
+        .sum();
+    (sessions.len(), bytes)
+}
+
+pub fn sweep_orphan_folders(sessions_dir: &Path, dry_run: bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if ext != "blobs" && ext != "jobs" {
+            continue;
+        }
+        if std::fs::symlink_metadata(path.with_extension("jsonl")).is_ok() {
+            continue;
+        }
+        if dry_run || remove(&path).is_ok() {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn sweep_ephemeral_folders(temp_dir: &Path, dry_run: bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with("hotl-ephemeral-"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let logs = crate::list_sessions(&path.join("sessions"));
+        if logs.is_empty() || logs.iter().any(|(_, log, _)| log_is_open(log)) {
+            continue;
+        }
+        if dry_run || remove(&path).is_ok() {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The on-disk artifacts of one session: log, blob dir, the background-job
 /// dir (0064), and the legacy shadow repo (undo was removed in 0054; the path
 /// is still swept so old installs drain).
 fn session_paths(log_path: &Path, shadow_dir: &Path, id: &str) -> Vec<PathBuf> {
-    let mut v = vec![log_path.to_path_buf()];
+    let mut v = Vec::new();
     if let Some(stem) = log_path.file_stem().and_then(|s| s.to_str()) {
         v.push(log_path.with_file_name(format!("{stem}.blobs")));
         v.push(log_path.with_file_name(format!("{stem}.jobs")));
     }
     v.push(shadow_dir.join(format!("{id}.git")));
+    v.push(log_path.to_path_buf());
     v
 }
 
@@ -450,7 +536,7 @@ mod tests {
         std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
-            .open(sessions.join(format!("{id}.jsonl")))
+            .open(sessions.join(format!("{id}.blobs/t1.txt")))
             .unwrap()
     }
 
@@ -487,6 +573,155 @@ mod tests {
             "the surviving log's {log_bytes} bytes must not be counted as freed, got {}",
             report.bytes_freed()
         );
+    }
+
+    fn store_dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let shadow = dir.path().join("shadow");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&shadow).unwrap();
+        (dir, sessions, shadow)
+    }
+
+    fn prune_all() -> RetentionPolicy {
+        RetentionPolicy {
+            max_sessions: Some(0),
+            max_age: None,
+        }
+    }
+
+    fn pruned_ids(report: &GcReport) -> Vec<&str> {
+        report.pruned.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn gc_keeps_a_session_whose_log_is_open() {
+        let (dir, sessions, _shadow) = store_dirs();
+        let log = SessionLog::create(&sessions, "m", None, Masker::empty(), 0).unwrap();
+        let id = log.session_id.clone();
+        let report = gc(dir.path(), &prune_all(), false);
+        assert!(sessions.join(format!("{id}.jsonl")).exists());
+        assert_eq!(report.in_use, [id.as_str()]);
+        assert!(pruned_ids(&report).is_empty());
+        drop(log);
+    }
+
+    #[test]
+    fn gc_keeps_the_ancestors_of_an_open_session() {
+        let (dir, sessions, shadow) = store_dirs();
+        let chain = make_chain(&sessions, &shadow, 2);
+        let open = SessionLog::create(
+            &sessions,
+            "m",
+            Some(ParentRef::unpinned(chain[1].clone())),
+            Masker::empty(),
+            0,
+        )
+        .unwrap();
+        let report = gc(dir.path(), &prune_all(), false);
+        assert!(pruned_ids(&report).is_empty(), "{:?}", pruned_ids(&report));
+        assert_eq!(report.in_use, [open.session_id.as_str()]);
+        let mut protected = report.protected.clone();
+        protected.sort();
+        let mut expected = chain.clone();
+        expected.sort();
+        assert_eq!(protected, expected);
+        for id in &chain {
+            assert!(sessions.join(format!("{id}.jsonl")).exists());
+            assert!(sessions.join(format!("{id}.blobs")).is_dir());
+        }
+        drop(open);
+    }
+
+    #[test]
+    fn gc_prunes_the_session_once_its_log_is_closed() {
+        let (dir, sessions, _shadow) = store_dirs();
+        let log = SessionLog::create(&sessions, "m", None, Masker::empty(), 0).unwrap();
+        let id = log.session_id.clone();
+        assert_eq!(gc(dir.path(), &prune_all(), false).in_use, [id.as_str()]);
+        drop(log);
+        let report = gc(dir.path(), &prune_all(), false);
+        assert!(report.in_use.is_empty());
+        assert_eq!(pruned_ids(&report), [id.as_str()]);
+        assert!(!sessions.join(format!("{id}.jsonl")).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc_removes_the_log_last_and_reports_a_partial_failure_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, sessions, shadow) = store_dirs();
+        let id = make_session(&sessions, &shadow);
+        let stuck = sessions.join(format!("{id}.blobs/stuck"));
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::write(stuck.join("f.txt"), "x").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let report = gc(dir.path(), &prune_all(), false);
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            sessions.join(format!("{id}.jsonl")).exists(),
+            "the log goes last"
+        );
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert_eq!(report.failed[0].0, id);
+        assert!(pruned_ids(&report).is_empty(), "{:?}", pruned_ids(&report));
+        assert_eq!(report.bytes_freed(), 0);
+    }
+
+    #[test]
+    fn gc_removes_blob_and_job_folders_that_have_no_log() {
+        let (_dir, sessions, shadow) = store_dirs();
+        let kept = make_session(&sessions, &shadow);
+        let lost = "01LEFTBEHIND";
+        std::fs::create_dir_all(sessions.join(format!("{lost}.blobs"))).unwrap();
+        std::fs::write(sessions.join(format!("{lost}.blobs/t1.txt")), "blob").unwrap();
+        std::fs::create_dir_all(sessions.join(format!("{lost}.jobs/j1"))).unwrap();
+
+        let dry = sweep_orphan_folders(&sessions, true);
+        assert_eq!(dry.len(), 2);
+        assert!(sessions.join(format!("{lost}.blobs")).exists());
+
+        let removed = sweep_orphan_folders(&sessions, false);
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        assert!(!sessions.join(format!("{lost}.blobs")).exists());
+        assert!(!sessions.join(format!("{lost}.jobs")).exists());
+        assert!(sessions.join(format!("{kept}.blobs")).is_dir());
+        assert!(sessions.join(format!("{kept}.jobs")).is_dir());
+        assert!(sessions.join(format!("{kept}.jsonl")).exists());
+    }
+
+    #[test]
+    fn gc_removes_a_left_behind_ephemeral_folder_but_not_a_live_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live_dir = tmp.path().join("hotl-ephemeral-live");
+        let live =
+            SessionLog::create(&live_dir.join("sessions"), "m", None, Masker::empty(), 0).unwrap();
+        let left_dir = tmp.path().join("hotl-ephemeral-left");
+        drop(
+            SessionLog::create(&left_dir.join("sessions"), "m", None, Masker::empty(), 0).unwrap(),
+        );
+        let other = tmp.path().join("not-hotl");
+        std::fs::create_dir_all(&other).unwrap();
+
+        let removed = sweep_ephemeral_folders(tmp.path(), false);
+        assert_eq!(removed, std::slice::from_ref(&left_dir));
+        assert!(!left_dir.exists());
+        assert!(live.path().exists());
+        assert!(other.exists());
+        drop(live);
+    }
+
+    #[test]
+    fn store_size_counts_every_session() {
+        let (dir, sessions, shadow) = store_dirs();
+        make_session(&sessions, &shadow);
+        make_session(&sessions, &shadow);
+        let (count, bytes) = store_size(dir.path());
+        assert_eq!(count, 2);
+        assert!(bytes > 0);
     }
 
     #[test]
