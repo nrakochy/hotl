@@ -202,6 +202,80 @@ const SUBCOMMANDS: [(&str, &str); 24] = [
     ("__sessions", "id<TAB>name lines for completion (internal)"),
 ];
 
+#[cfg(test)]
+const FLAGS: &[(&str, &str, bool)] = &[
+    ("console", "-r", false),
+    ("console", "--resume", false),
+    ("console", "--search", true),
+    ("console", "--fork-from", true),
+    ("console", "--keep", true),
+    ("console", "--keep-turns", true),
+    ("console", "-n", true),
+    ("console", "--name", true),
+    ("console", "-w", false),
+    ("console", "--worktree", false),
+    ("console", "--no-worktree", false),
+    ("console", "--plan", false),
+    ("console", "--sandbox", true),
+    ("-p", "-p", false),
+    ("-p", "--print", false),
+    ("-p", "--json", false),
+    ("-p", "--json-schema", true),
+    ("-p", "--goal", true),
+    ("-p", "--shell-trace", true),
+    ("-p", "--ephemeral", false),
+    ("-p", "--plan", false),
+    ("-p", "--sandbox", true),
+    ("-p", "-r", true),
+    ("-p", "--resume", true),
+    ("-p", "--fork-from", true),
+    ("-p", "--keep", true),
+    ("-p", "--keep-turns", true),
+    ("-p", "-n", true),
+    ("-p", "--name", true),
+    ("-p", "-w", false),
+    ("-p", "--worktree", false),
+    ("-p", "--no-worktree", false),
+    ("doctor", "--args", false),
+    ("doctor", "--days", true),
+    ("bg", "-n", true),
+    ("bg", "--name", true),
+    ("bg", "-w", false),
+    ("bg", "--worktree", false),
+    ("bg", "--resume", true),
+    ("attach", "--json", false),
+    ("approve", "--ask", true),
+    ("approve", "--egress", true),
+    ("approve", "--question", true),
+    ("serve", "--id", true),
+    ("serve", "--prompt", true),
+    ("serve", "--name", true),
+    ("serve", "--worktree", true),
+    ("serve", "--resume", true),
+    ("setup", "--force", false),
+    ("setup", "-f", false),
+    ("gc", "--dry-run", false),
+    ("gc", "-n", false),
+    ("gc", "--days", true),
+    ("gc", "--keep", true),
+    ("gc", "--yes", false),
+    ("gc", "-y", false),
+    ("update", "--check", false),
+    ("update", "--version", true),
+    ("update", "--yes", false),
+    ("update", "-y", false),
+    ("export", "--md", false),
+    ("export", "--html", false),
+    ("stats", "--days", true),
+    ("stats", "--json", false),
+    ("features", "--md", false),
+    ("workflows", "--mermaid", false),
+    ("mcp", "--url", true),
+    ("mcp", "--bearer-env", true),
+    ("mcp", "--header", true),
+    ("mcp", "--all", false),
+];
+
 pub(crate) fn nearest_subcommand(word: &str) -> Option<&'static str> {
     let word = word.to_lowercase();
     let reach = 2.min(word.chars().count().saturating_sub(1));
@@ -399,7 +473,7 @@ fn main() {
         }
         Some("fleet") => {
             no_arguments("fleet", &args[1..]);
-            eprintln!("hotl fleet (orchestrate) is reserved and not built yet — it arrives after the harness's M4 seams.");
+            eprintln!("hotl fleet is not built yet.");
             std::process::exit(2);
         }
         Some("doctor") => {
@@ -532,66 +606,101 @@ fn print_help() {
 
 /// The help text as a string, so a test can check every verb is in it.
 fn help_text() -> &'static str {
-    "hotl — human on the loop\n\n\
-         USAGE:\n  hotl [id-prefix]     console TUI (execute); -n/--name names the session\n  \
-         \x20                   -w/--worktree [name] work in a git worktree on branch <name> (default: hotl/<session id>)\n  \
-         hotl -r [n|id|name]  resume: bare lists sessions; arg = list number, id-prefix, or name\n  \
-         \x20                   -r --search <text> lists only sessions whose transcript mentions it\n  \
-         hotl --fork-from <s> start a NEW session with another's history (s = the -r arg, or @last)\n  \
-         \x20                   --keep <items> / --keep-turns <n> fork at a prefix instead of the head\n  \
-         hotl -p \"prompt\"     headless one-shot (--json for events; --json-schema <f> for validated JSON)\n  \
-         \x20                   --goal <condition> keeps the turn going until a fast evaluator judges it met\n  \
-         \x20                   --shell-trace <file> attaches the zsh plugin's record of the last command (masked, untrusted)\n  \
-         \x20                   --ephemeral keeps no session: the log lives in a temp dir and is removed at exit\n  \
-         \x20                   --sandbox container-sandbox: in a disposable container, with bypass, run shell commands with no kernel sandbox\n  \
-         \x20                   --resume <id|name|@last> continues a session from a script (hotl resume <s> -p works too)\n  \
-         hotl --goal \"<cond>\"   headless goal loop with the condition as the prompt (no -p needed)\n  \
-         hotl bg [prompt]     background a session (detached socket server; attach later)\n  \
-         \x20                   --resume <session-id> reopens a stored session in the background (not with -w)\n  \
-         hotl attach [id]     connect to a backgrounded session (bare: list them)\n  \
-         \x20                   --json lists the live sessions as JSON, one line each\n  \
-         hotl approve <id>    answer what a backgrounded session is waiting on\n  \
-         hotl watch           tmux agent dashboard (watch)\n  \
-         hotl acp             serve the ACP protocol over stdio (for editors and orchestrators)\n  \
-         hotl init <shell>    zsh: the `:` prefix plugin + completion (eval it in ~/.zshrc); bash/fish: completion\n  \
-         hotl doctor          check provider keys, sandbox, config, session store\n  \
-         hotl doctor --args [--days N]  count tool-argument shape mismatches in recent sessions\n  \
-         hotl setup           write a starter config\n  \
-         hotl gc [--dry-run]  prune old sessions/blobs per [retention]; sweeps session worktrees when run in a repo\n  \
-         hotl export <s>      print a session's transcript as Markdown (--html for a page); s = id, name, @last\n  \
-         hotl stats           sessions, turns, tool calls, tokens and cost by model and by day (--days N, --json)\n  \
-         hotl schema <w>      print a published wire schema: json-stream | acp\n  \
-         hotl features        feature switches and their stages (experimental, beta, stable, deprecated); --md\n  \
-         hotl plugins         list Agent Plugins (skills + MCP); add/update/remove packages\n  \
-         hotl mcp             list MCP servers and trust state; show/add/add --url/untrust/test\n  \
-         hotl skills          list skills; add/update/remove marketplaces (skill sources)\n  \
-         hotl workflows       list saved workflows; show <name> [--mermaid]; check <file>\n  \
-         hotl update          install the latest release (--check to only look)\n  \
-         hotl resume [arg]    same as -r\n  \
-         hotl fleet           reserved (orchestrate)\n  \
-         hotl version         print the version (-V, --version)\n  \
-         hotl help            this text (-h, --help)\n\n\
-         PERMISSIONS: [permissions] mode = bypass (default, no per-action y/N) | ask |\n  \
-         dontask (deny anything not pre-approved). `--plan` (or /plan, HOTL_PLAN=1) is a\n  \
-         separate axis that composes with any mode: write/edit always ask, while bash,\n  \
-         MCP, and the web tools still follow the mode.\n\n\
-         CONFIG: ~/.config/hotl/config.toml (one file: [provider] [context] [behavior]\n  \
-         [permissions] [retention], plus [[allow]] [[mcp]] [[hook]] [formatters] [diagnostics]). Env\n  \
-         vars override (HOTL_MODEL, ANTHROPIC_API_KEY / OPENAI_API_KEY,\n  \
-         HOTL_OPENAI_BASE_URL, HOTL_PERMISSIONS, HOTL_PLAN, HOTL_SANDBOX=off). Run\n  \
-         `hotl setup` to write a starter.\n\n\
-         TUI: type to prompt · type mid-turn to steer · y/n answers asks · ? help · ctrl-c quits"
+    r#"hotl — human on the loop
+
+USAGE:
+  hotl [options]               open the console
+  hotl <id-prefix>             reopen a session in the console
+  hotl -r [n|id|name]          resume; a bare -r lists sessions to pick from
+  hotl -p "prompt" [options]   one answer, then exit (-p - reads stdin)
+  hotl <command> [args]        run a command; hotl <command> --help for more
+
+CONSOLE OPTIONS:
+  -n, --name NAME              name the session
+  -w, --worktree [BRANCH]      work in a git worktree (default: hotl/<id>)
+  --no-worktree                with -r: reopen in the main checkout
+  --search TEXT                with a bare -r: only sessions that mention TEXT
+  --fork-from S                a new session with S's history (S as for -r)
+  --keep N, --keep-turns N     with --fork-from: keep the first N items or
+                               turns only
+  --plan                       plan mode: writes and edits always ask
+  --sandbox container-sandbox  in a throwaway container, with bypass: run
+                               shell commands with no kernel sandbox
+
+HEADLESS OPTIONS (-p, --print):
+  --json                       print events as JSON lines
+  --json-schema FILE           answer as JSON checked against FILE
+  --goal COND                  keep working until COND is judged met; with
+                               no -p, COND is the prompt
+  --shell-trace FILE           add the zsh plugin's record of the last command
+  --ephemeral                  keep no session; the log is removed at exit
+  -r, --resume S               continue session S (an id, a name or @last)
+  -n -w --no-worktree --fork-from --keep --keep-turns --plan --sandbox
+                               work as they do in the console
+
+COMMANDS:
+  hotl bg [prompt]             work in the background; hotl attach to look
+  hotl attach [id]             connect to a background session; bare: list
+  hotl approve <id>            answer what a background session waits on
+  hotl resume [s]              same as -r
+  hotl watch                   tmux agent dashboard
+  hotl acp                     serve the ACP protocol on stdio, for editors
+  hotl init <shell>            shell integration: zsh, bash or fish
+  hotl doctor                  check keys, sandbox, config, session store
+  hotl setup                   write a starter config (mode: bypass)
+  hotl gc                      prune old sessions per [retention]
+  hotl export <s>              print a session's transcript
+  hotl stats                   sessions, turns, tokens and cost
+  hotl schema <w>              print a wire schema: json-stream or acp
+  hotl features                feature switches and their stages
+  hotl plugins                 Agent Plugins: list, add, update, remove
+  hotl mcp                     MCP servers: list, show, add, untrust, test
+  hotl skills                  skills: list, add, update, remove sources
+  hotl workflows               saved workflows: list, show, check
+  hotl update                  install the latest release
+  hotl fleet                   not built yet
+  hotl version                 print the version (-V, --version)
+  hotl help                    this text (-h, --help)
+
+EXIT CODES (hotl -p): 0 done · 1 failed or refused · 2 usage
+  3 plan mode changed files · 4 stopped by a cap · 5 stopped by a safety brake
+  130 interrupted · 141 output closed · 143 terminated
+
+EXAMPLES:
+  hotl                              open the console
+  hotl -p "explain this repo"       one answer, then exit
+  git diff | hotl -p -              prompt from stdin
+  hotl -r                           pick a session to resume
+  hotl bg "run the tests and fix"   work in the background; hotl attach to look
+
+PERMISSIONS: [permissions] mode = bypass (the default: no y/N asks) | ask |
+  dontask (refuse anything not allowed ahead). --plan (or /plan, HOTL_PLAN=1)
+  works with any mode: writes and edits always ask, while bash, MCP and the
+  web tools still follow the mode.
+
+CONFIG: config.toml in hotl's config folder (~/.config/hotl on Linux and
+  macOS; hotl doctor shows where). These env vars win over it: HOTL_MODEL,
+  ANTHROPIC_API_KEY or OPENAI_API_KEY, HOTL_PROVIDER_BASE_URL,
+  HOTL_PERMISSIONS, HOTL_PLAN, HOTL_SANDBOX=off.
+
+CONSOLE KEYS: type to prompt · type mid-turn to steer · y/n answers asks
+  ? help · ctrl-c quits"#
 }
 
 /// The one-line version banner, shared by `--version` and `hotl update` so the
 /// two can never disagree about what this build is.
 fn version_line() -> String {
-    let enforced = if hotl_tools::rules::enforced_build() {
-        " (security-enforced)"
-    } else {
-        ""
-    };
-    format!("hotl {}{enforced}", env!("CARGO_PKG_VERSION"))
+    version_line_of(
+        env!("CARGO_PKG_VERSION"),
+        hotl_tools::rules::enforced_build(),
+        env!("HOTL_BUILD_COMMIT"),
+        env!("HOTL_BUILD_TARGET"),
+    )
+}
+
+fn version_line_of(version: &str, enforced: bool, commit: &str, target: &str) -> String {
+    let enforced = if enforced { " (security-enforced)" } else { "" };
+    format!("hotl {version}{enforced} ({commit}, {target})")
 }
 
 /// `hotl --version`. Exists as a bare flag, not just a side effect of
@@ -1143,7 +1252,9 @@ mod tests {
                 "01ABC"
             ]
         );
-        assert!(super::help_text().contains("--resume <session-id> reopens a stored session"));
+        assert!(super::usage_of("bg")
+            .unwrap()
+            .contains("[--resume SESSION-ID]"));
         let fresh = crate::bg::serve_command(
             std::path::Path::new("/bin/hotl"),
             "bg-2",
@@ -1259,8 +1370,10 @@ mod tests {
         );
         assert_eq!(a.prompt.as_deref(), Some("do the thing"));
         assert_eq!(super::parse_bg_args(&v(&["hi"])).unwrap().worktree, None);
-        assert!(super::help_text().contains("-w/--worktree [name]"));
-        assert!(super::help_text().contains("sweeps session worktrees"));
+        assert!(super::help_text().contains("-w, --worktree [BRANCH]"));
+        assert!(super::usage_of("gc")
+            .unwrap()
+            .contains("sweeps leftover session worktrees"));
     }
 
     #[test]
@@ -1278,18 +1391,221 @@ mod tests {
     }
 
     #[test]
-    fn version_line_carries_the_bare_cargo_version() {
-        // nixpkgs' versionCheckHook greps this output for the derivation's
-        // `version` attribute verbatim. A decorated version (a `v` prefix, a
-        // git suffix) would make that hook fail on a correct package.
+    fn version_line_starts_with_the_bare_cargo_version() {
         let line = super::version_line();
-        assert!(line.starts_with("hotl "), "unexpected banner: {line}");
+        let head = format!("hotl {}", env!("CARGO_PKG_VERSION"));
+        let rest = line
+            .strip_prefix(&head)
+            .unwrap_or_else(|| panic!("{line} must start with {head}"));
+        let rest = rest.strip_prefix(" (security-enforced)").unwrap_or(rest);
+        let (commit, target) = rest
+            .strip_prefix(" (")
+            .and_then(|r| r.strip_suffix(')'))
+            .and_then(|r| r.split_once(", "))
+            .unwrap_or_else(|| panic!("{line} must end with (<commit>, <target>)"));
         assert!(
-            line.contains(env!("CARGO_PKG_VERSION")),
-            "{line} must contain {}",
-            env!("CARGO_PKG_VERSION")
+            commit == "unknown"
+                || (commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())),
+            "{line}"
         );
+        assert!(target.contains('-') && !target.contains(' '), "{line}");
         assert!(!line.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn version_line_names_the_commit_and_the_target() {
+        assert_eq!(
+            super::version_line_of("0.36.0", false, "2bd82c2a", "aarch64-apple-darwin"),
+            "hotl 0.36.0 (2bd82c2a, aarch64-apple-darwin)"
+        );
+        assert_eq!(
+            super::version_line_of("0.36.0", true, "unknown", "x86_64-unknown-linux-gnu"),
+            "hotl 0.36.0 (security-enforced) (unknown, x86_64-unknown-linux-gnu)"
+        );
+    }
+
+    fn words(text: &str) -> Vec<&str> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn help_lines_fit_80_columns() {
+        for line in super::help_text().lines() {
+            let width = line.chars().count();
+            assert!(width <= 80, "{width} columns: {line}");
+        }
+    }
+
+    #[test]
+    fn help_has_one_line_per_command() {
+        let help = super::help_text();
+        let start = help.find("COMMANDS:").expect("a COMMANDS section");
+        let section = help[start..].split("\n\n").next().unwrap();
+        for (name, _) in super::SUBCOMMANDS {
+            if matches!(name, "serve" | "__sessions") {
+                continue;
+            }
+            let lines = section
+                .lines()
+                .filter(|l| l.split_whitespace().nth(1) == Some(name))
+                .count();
+            assert_eq!(lines, 1, "`hotl {name}` has {lines} lines in COMMANDS");
+        }
+    }
+
+    #[test]
+    fn help_names_every_flag_in_the_table() {
+        for (scope, flag, _) in super::FLAGS {
+            let text = match *scope {
+                "console" | "-p" => super::help_text(),
+                cmd => super::usage_of(cmd).unwrap_or_else(|| panic!("no usage for {cmd}")),
+            };
+            assert!(words(text).contains(flag), "{scope} help lacks `{flag}`");
+        }
+    }
+
+    #[test]
+    fn help_lists_the_exit_codes() {
+        let help = super::help_text();
+        for phrase in [
+            "EXIT CODES (hotl -p): 0 done · 1 failed or refused · 2 usage",
+            "3 plan mode changed files",
+            "4 stopped by a cap",
+            "5 stopped by a safety brake",
+            "130 interrupted",
+            "141 output closed",
+            "143 terminated",
+            "  hotl                              open the console",
+            "  hotl -p \"explain this repo\"       one answer, then exit",
+            "  git diff | hotl -p -              prompt from stdin",
+            "  hotl -r                           pick a session to resume",
+            "  hotl bg \"run the tests and fix\"   work in the background; hotl attach to look",
+            "hotl setup",
+            "write a starter config (mode: bypass)",
+            "HOTL_PROVIDER_BASE_URL",
+        ] {
+            assert!(help.contains(phrase), "help lacks `{phrase}`:\n{help}");
+        }
+        assert!(!help.contains("HOTL_OPENAI_BASE_URL"));
+    }
+
+    fn sample(scope: &str, flag: &str, takes_value: bool) -> Vec<String> {
+        let value = match flag {
+            "--sandbox" => "container-sandbox",
+            "--header" => "X-Team=core",
+            "--version" => "0.8.0",
+            "--url" => "https://x.com/mcp",
+            "--bearer-env" => "TEAM_TOKEN",
+            "--ask" | "--egress" | "--question" => "1",
+            _ => "3",
+        };
+        let mut args = match (scope, flag) {
+            ("console", "--search") => v(&["-r"]),
+            ("console" | "-p", "--keep" | "--keep-turns") => v(&["--fork-from", "x"]),
+            ("console" | "-p", "--no-worktree") => v(&["-r", "x"]),
+            ("doctor", "--days") => v(&["--args"]),
+            _ => Vec::new(),
+        };
+        if scope == "-p" && !matches!(flag, "-p" | "--print") {
+            args.extend(v(&["-p", "hi"]));
+        }
+        args.push(flag.to_string());
+        if takes_value {
+            args.push(value.to_string());
+        }
+        match (scope, flag) {
+            ("-p", "-p" | "--print") => args.push("hi".to_string()),
+            ("approve", "--ask" | "--egress") => args.push("allow".to_string()),
+            ("approve", "--question") => args.push("yes".to_string()),
+            _ => {}
+        }
+        args
+    }
+
+    fn accepted(scope: &str, args: &[String]) -> bool {
+        let with = |cmd: &str, tail: &[&str]| {
+            let mut all = v(&[cmd]);
+            all.extend(v(tail));
+            all.extend(args.iter().cloned());
+            all
+        };
+        match scope {
+            "console" => crate::tui::parse_tui_flags(args).is_ok(),
+            "-p" => crate::agent::headless_args_parse("hotl", args),
+            "doctor" => crate::doctor::parse_args(args).is_ok(),
+            "bg" => super::parse_bg_args(args).is_ok(),
+            "attach" => crate::attach::parse_args(args).is_ok(),
+            "approve" => crate::approve_cli::parse(args).is_ok(),
+            "serve" => super::parse_serve_args(args).is_ok(),
+            "setup" => super::parse_setup_args(args).is_ok(),
+            "gc" => crate::gc::parse_args(args).is_ok(),
+            "update" => crate::update::Options::parse(args).is_ok(),
+            "export" => crate::export::parse_args(&with("01ABC", &[])[..]).is_ok(),
+            "stats" => crate::stats::parse_args(args).is_ok(),
+            "features" => crate::features_cli::features_main(args) == 0,
+            "workflows" => {
+                crate::workflows_cli::extra_words(&with("workflows", &["show", "x"])).is_none()
+            }
+            "mcp" if args[0] == "--all" => {
+                crate::mcp_cli::extra_words(&with("mcp", &["untrust"])).is_none()
+            }
+            "mcp" if args[0] == "--url" => {
+                crate::mcp_cli::mcp_main(&with("mcp", &["add", "gh"])) == 0
+            }
+            "mcp" => {
+                crate::mcp_cli::mcp_main(&with("mcp", &["add", "gh", "--url", "https://x.com/mcp"]))
+                    == 0
+            }
+            other => panic!("no parser named for `{other}`"),
+        }
+    }
+
+    #[test]
+    fn every_flag_in_the_table_is_accepted_by_its_parser() {
+        if !crate::agent::runs_in_its_own_process(
+            module_path!(),
+            "every_flag_in_the_table_is_accepted_by_its_parser",
+        ) {
+            return;
+        }
+        for (scope, flag, takes_value) in super::FLAGS {
+            let args = sample(scope, flag, *takes_value);
+            assert!(accepted(scope, &args), "{scope} refuses {args:?}");
+        }
+        assert!(!crate::tui::parse_tui_flags(&v(&["--bogus"])).is_ok());
+        assert!(!crate::agent::headless_args_parse(
+            "hotl",
+            &v(&["-p", "hi", "--bogus"])
+        ));
+    }
+
+    #[test]
+    fn every_console_and_headless_flag_is_in_all_three_completions() {
+        let fish_words: Vec<&str> = super::FISH_COMPLETION.split_whitespace().collect();
+        for (scope, flag, _) in super::FLAGS {
+            if !matches!(*scope, "console" | "-p") {
+                continue;
+            }
+            for (shell, script) in [
+                ("zsh", super::ZSH_COMPLETION),
+                ("bash", super::BASH_COMPLETION),
+            ] {
+                assert!(
+                    words(script).contains(flag),
+                    "{shell} completion lacks `{flag}`"
+                );
+            }
+            let (kind, name) = match flag.strip_prefix("--") {
+                Some(long) => ("-l", long),
+                None => ("-s", &flag[1..]),
+            };
+            assert!(
+                fish_words.windows(2).any(|w| w == [kind, name]),
+                "fish completion lacks `{flag}`"
+            );
+        }
     }
 
     #[test]

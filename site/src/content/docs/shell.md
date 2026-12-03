@@ -35,9 +35,12 @@ hotl init fish | source             # ~/.config/fish/config.fish
 `export`, `stats`, `update`, `init`, `mcp`, `skills`, `plugins` and `workflows`
 complete their own flags and verbs. After `-r`, `--resume`, `--fork-from` and
 `export`, the newest 20 session ids and names complete — the source is the
-hidden `hotl __sessions` verb, which prints `id<TAB>name` lines. The scripts are
-hand-written and tied to the binary's dispatch table by a test, so a verb cannot
-exist in one and not the other; a new flag is added to the scripts by hand.
+hidden `hotl __sessions` verb, which prints `id<TAB>name` lines. `--sandbox`
+completes its one value, `container-sandbox`, and `--shell-trace` completes a
+file. The scripts are hand-written, and tests tie them to the binary: every
+subcommand, and every flag of the console and of `-p` (`-w`, `--no-worktree`,
+`--sandbox` and `--shell-trace` included), must be in all three scripts.
+Subcommand flags are added to the scripts by hand.
 There is no PowerShell completion.
 
 ## Use it

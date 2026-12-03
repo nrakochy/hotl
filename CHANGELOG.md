@@ -72,6 +72,13 @@ semver promise of their own.
 - `[behavior] bell_on_ask = true` rings the terminal bell once each time the
   console starts waiting on you: a permission ask, a question, or a network
   prompt. It is off by default, and `/reload` picks it up.
+- `hotl --version` names the commit and the target it was built for:
+  `hotl 0.36.0 (2bd82c2a, aarch64-apple-darwin)`. The line still starts
+  `hotl <version>`. A build made outside a git checkout of hotl shows
+  `unknown` for the commit, unless `HOTL_BUILD_COMMIT` is set when it is
+  built.
+- Tab completion in zsh, bash and fish now offers `-w`/`--worktree`,
+  `--no-worktree`, `--sandbox` and `--shell-trace`.
 
 ### Changed
 
@@ -1199,6 +1206,12 @@ semver promise of their own.
 - A paste longer than 2,048 bytes becomes a `[Pasted text #1 +N lines]`
   token even when it has only one or two lines, the same as a paste of
   three or more lines. Before, it went into the input box as text.
+- `hotl --help` fits in 80 columns, with one line per command. It now lists
+  `--no-worktree`, `--print` and `--plan`, the `-p` exit codes (including
+  141 and 143) and a few examples, names `HOTL_PROVIDER_BASE_URL` instead of
+  `HOTL_OPENAI_BASE_URL`, and says `hotl setup` writes a config in `bypass`
+  mode. A command's own flags are in `hotl <command> --help`.
+- `hotl fleet` prints `hotl fleet is not built yet.` (still exit 2).
 - `hotl attach` prints its status lines (`attached to …`, `[running !…]`,
   `(detached …)`, `(session closed)`) on stderr instead of stdout, so stdout
   holds only the model's answer and `!` command output. A script that reads

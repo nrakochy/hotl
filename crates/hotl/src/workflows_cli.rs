@@ -29,7 +29,7 @@ pub fn workflows_main(args: &[String]) -> i32 {
     }
 }
 
-fn extra_words(args: &[String]) -> Option<i32> {
+pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     let takes = match args.get(1).map(String::as_str) {
         None | Some("list") => 2,
         Some("show") if args.get(3).is_some_and(|a| a == "--mermaid") => 4,

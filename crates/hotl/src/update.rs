@@ -378,7 +378,7 @@ fn unwritable(target: &Path, dir: &Path, e: &std::io::Error) -> String {
 // ---------------------------------------------------------------- CLI ------
 
 #[derive(Debug)]
-struct Options {
+pub(crate) struct Options {
     check_only: bool,
     target_version: Option<String>,
     assume_yes: bool,
@@ -391,7 +391,7 @@ pub const USAGE: &str = "usage: hotl update [--check] [--version X.Y.Z] [-y|--ye
   -y, --yes         do not ask before replacing the binary";
 
 impl Options {
-    fn parse(rest: &[String]) -> Result<Self, i32> {
+    pub(crate) fn parse(rest: &[String]) -> Result<Self, i32> {
         let mut o = Options {
             check_only: false,
             target_version: None,

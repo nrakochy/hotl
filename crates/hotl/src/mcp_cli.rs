@@ -63,7 +63,7 @@ pub fn mcp_main(args: &[String]) -> i32 {
     }
 }
 
-fn extra_words(args: &[String]) -> Option<i32> {
+pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     let name = args.get(2);
     let (takes, named) = match args.get(1).map(String::as_str) {
         None | Some("list") => (2, false),

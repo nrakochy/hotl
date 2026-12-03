@@ -192,7 +192,7 @@ pub(crate) fn render_text(stats: &Stats) -> String {
     out
 }
 
-pub fn stats_main(args: &[String]) -> i32 {
+pub(crate) fn parse_args(args: &[String]) -> Result<(Option<u64>, bool), String> {
     let mut days: Option<u64> = None;
     let mut json = false;
     let mut iter = args.iter();
@@ -201,17 +201,22 @@ pub fn stats_main(args: &[String]) -> i32 {
             "--json" => json = true,
             "--days" => match iter.next().and_then(|v| v.parse::<u64>().ok()) {
                 Some(n) => days = Some(n),
-                None => {
-                    eprintln!("hotl stats: --days needs a whole number of days\n{USAGE}");
-                    return 2;
-                }
+                None => return Err("--days needs a whole number of days".to_string()),
             },
-            other => {
-                eprintln!("hotl stats: unknown argument `{other}`\n{USAGE}");
-                return 2;
-            }
+            other => return Err(format!("unknown argument `{other}`")),
         }
     }
+    Ok((days, json))
+}
+
+pub fn stats_main(args: &[String]) -> i32 {
+    let (days, json) = match parse_args(args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("hotl stats: {e}\n{USAGE}");
+            return 2;
+        }
+    };
     let since = days.map(|d| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

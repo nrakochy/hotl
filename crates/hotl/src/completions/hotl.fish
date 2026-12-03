@@ -38,6 +38,10 @@ complete -c hotl -l json-schema -d 'validated JSON answer' -r -F
 complete -c hotl -l goal -d 'run until the condition is met' -r
 complete -c hotl -l plan -d 'start in plan mode'
 complete -c hotl -l ephemeral -d 'keep no session'
+complete -c hotl -l shell-trace -d 'add the record of the last shell command' -r -F
+complete -c hotl -l sandbox -d 'run shell commands in a throwaway container' -x -a container-sandbox
+complete -c hotl -s w -l worktree -d 'work in a git worktree'
+complete -c hotl -l no-worktree -d 'with -r: reopen in the main checkout'
 complete -c hotl -l search -d 'filter the resume picker by content' -r
 complete -c hotl -s r -l resume -d 'resume a session' -a '(__hotl_sessions)'
 complete -c hotl -l fork-from -d 'start a new session with another history' -r -a '(__hotl_sessions)'

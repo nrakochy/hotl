@@ -10,14 +10,16 @@ _hotl() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   local subcommands="watch doctor resume acp bg attach approve setup gc mcp plugins skills workflows update init export stats schema features help version"
-  local globals="-p --print --json --json-schema --goal --plan --ephemeral --search -r --resume --fork-from --keep --keep-turns -n --name --version --help"
+  local globals="-p --print --json --json-schema --goal --plan --ephemeral --shell-trace --sandbox -w --worktree --no-worktree --search -r --resume --fork-from --keep --keep-turns -n --name --version --help"
   case "$prev" in
     -r|--resume|--fork-from|resume|export)
       COMPREPLY=( $(compgen -W "$(_hotl_sessions)" -- "$cur") ); return ;;
     attach)
       COMPREPLY=( $(compgen -W "--json $(_hotl_sessions)" -- "$cur") ); return ;;
-    --json-schema)
+    --json-schema|--shell-trace)
       COMPREPLY=( $(compgen -f -- "$cur") ); return ;;
+    --sandbox)
+      COMPREPLY=( $(compgen -W "container-sandbox" -- "$cur") ); return ;;
     init) COMPREPLY=( $(compgen -W "zsh bash fish" -- "$cur") ); return ;;
     mcp) COMPREPLY=( $(compgen -W "list show add untrust test" -- "$cur") ); return ;;
     skills|plugins) COMPREPLY=( $(compgen -W "list add update remove" -- "$cur") ); return ;;

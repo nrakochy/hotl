@@ -517,6 +517,7 @@ pub const INTERNAL_NAMES: &[&str] = &[
     "HOTL_T8_",
     "HOTL_TEST_",
     "HOTL_CONCURRENCY_",
+    "HOTL_BUILD_",
 ];
 
 /// The docs page's generated block: one markdown row per feature, in order.

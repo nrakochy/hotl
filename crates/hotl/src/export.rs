@@ -9,14 +9,14 @@ use hotl_types::{Item, SyntheticReason};
 use crate::agent::{resolve_session_ref, sessions_dir, sessions_newest_first};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Format {
+pub(crate) enum Format {
     Markdown,
     Html,
 }
 
 pub const USAGE: &str = "usage: hotl export <id|name|@last> [--md|--html]";
 
-pub fn export_main(args: &[String]) -> i32 {
+pub(crate) fn parse_args(args: &[String]) -> Result<(Option<&str>, Format), String> {
     let mut session: Option<&str> = None;
     let mut format = Format::Markdown;
     for a in args {
@@ -24,12 +24,22 @@ pub fn export_main(args: &[String]) -> i32 {
             "--md" | "--markdown" => format = Format::Markdown,
             "--html" => format = Format::Html,
             other if other.starts_with('-') || session.is_some() => {
-                eprintln!("hotl export: unknown argument `{other}`\n{USAGE}");
-                return 2;
+                return Err(format!("unknown argument `{other}`"));
             }
             other => session = Some(other),
         }
     }
+    Ok((session, format))
+}
+
+pub fn export_main(args: &[String]) -> i32 {
+    let (session, format) = match parse_args(args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("hotl export: {e}\n{USAGE}");
+            return 2;
+        }
+    };
     let Some(session) = session else {
         eprintln!("{USAGE}");
         return 2;

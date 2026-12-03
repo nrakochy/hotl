@@ -45,6 +45,10 @@ _hotl() {
     '--goal[run until the condition is met]:condition:' \
     '--plan[start in plan mode]' \
     '--ephemeral[keep no session]' \
+    '--shell-trace[add the record of the last shell command]:trace file:_files' \
+    '--sandbox[run shell commands in a throwaway container]:value:(container-sandbox)' \
+    '(-w --worktree)'{-w,--worktree}'[work in a git worktree]::branch:' \
+    '--no-worktree[with -r: reopen in the main checkout]' \
     '--search[filter the resume picker by content]:text:' \
     '(-r --resume)'{-r,--resume}'[resume a session]::session:_hotl_sessions' \
     '--fork-from[start a new session with another history]:session:_hotl_sessions' \

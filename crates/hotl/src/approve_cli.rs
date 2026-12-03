@@ -51,7 +51,7 @@ pub async fn approve_main(args: &[String]) -> i32 {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     Ask { id: u64, allow: bool },
     Egress { id: u64, allow: bool },
     Question { id: u64, option: String },
@@ -77,7 +77,7 @@ impl Answer {
 }
 
 /// What the caller asked us to send, or `None` to just list.
-fn parse(args: &[String]) -> Result<Option<Answer>, String> {
+pub(crate) fn parse(args: &[String]) -> Result<Option<Answer>, String> {
     if let Some(extra) = args.get(3) {
         return Err(format!("unknown argument `{extra}`"));
     }

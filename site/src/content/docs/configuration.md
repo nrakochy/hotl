@@ -28,8 +28,9 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl mcp [list\|show\|add\|untrust\|test]` | Inspect configured MCP servers and their trust grants. Read-mostly: it never writes `config.toml`, and there is no verb that grants trust. See [below](#hotl-mcp) and [mcp.md](../mcp/). |
 | `hotl watch` | The tmux dashboard (separate capability; [crates/hotl/README.md](https://github.com/nrakochy/hotl/blob/master/crates/hotl/README.md)). |
 | `hotl update` | Install the latest release. `--check` only looks; `--version X.Y.Z` picks one; `-y` skips the prompt. See [updating](../updating/). |
-| `hotl fleet` | Reserved (orchestrate); not built — exits 2. |
-| `hotl --help` | Usage summary. |
+| `hotl fleet` | Not built: prints `hotl fleet is not built yet.` and exits 2. |
+| `hotl --help` | Usage summary in 80 columns: the console and `-p` flags, one line per command, the `-p` exit codes and a few examples. `hotl <command> --help` shows a command's own flags. |
+| `hotl --version` | Prints `hotl <version> (<commit>, <target>)`, for example `hotl 0.36.0 (2bd82c2a, aarch64-apple-darwin)`. A security-enforced build adds ` (security-enforced)` after the version. The line always starts `hotl <version>`. A build made outside a git checkout of hotl (crates.io, Nix) shows `unknown` for the commit unless `HOTL_BUILD_COMMIT` was set when it was built. |
 
 Every subcommand takes `-h` or `--help`: it prints that command's usage and does nothing else. An argument a subcommand does not know, a second prompt to `hotl bg`, or a flag missing its value stops the command with the usage and exit code 2 before it reads `config.toml` or changes anything — so a mistyped `hotl gc --dryrun` deletes nothing. For `hotl mcp`, `plugins`, `skills` and `workflows`, `--help` counts only in the first two words, because what follows `hotl mcp add <name> <command>` belongs to the server being added.
 
@@ -346,7 +347,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_MODEL` | `[provider].model` | `provider/model`; `openai/…` covers any OpenAI-compatible endpoint, and `openai-responses/…` speaks the OpenAI Responses API — required for effort on OpenAI's reasoning models (they refuse `reasoning_effort` next to tools on chat/completions); same key and base URL sources as `openai/…`. |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | — | Provider keys (never put keys in config.toml). |
 | `HOTL_PROVIDER_BASE_URL` | `[provider].base_url` | Endpoint for the active provider (any provider). Both `https://host/v1` and the bare `https://host` resolve. A non-loopback `http://` URL with a key set warns (cleartext). |
-| `HOTL_OPENAI_BASE_URL` / `HOTL_ANTHROPIC_BASE_URL` | `[provider].base_url` | Legacy vendor-specific aliases for the row above; still honored, and win over the neutral name when both are set. |
+| `HOTL_OPENAI_BASE_URL` / `HOTL_ANTHROPIC_BASE_URL` | `[provider].base_url` | The older names for `HOTL_PROVIDER_BASE_URL`; still honored, and win over it when both are set. `hotl --help` names only `HOTL_PROVIDER_BASE_URL`. |
 | `HOTL_PROVIDER_AUTH` | `[provider].auth` | `api_key` (default) or `subscription` — see [endpoints that authenticate for you](../gateway/#endpoints-that-authenticate-for-you). |
 | `HOTL_API_KEY_HELPER` | `[provider].api_key_helper` | Overrides the config.toml key of the same name. |
 | `HOTL_API_KEY_HELPER_TTL_SECS` | `[provider].api_key_helper_ttl_secs` | Overrides the config.toml key of the same name. A value that is not a whole number, spaces included, is ignored with a warning. |
