@@ -171,11 +171,20 @@ fn append_waiting(
 }
 
 fn take_lock(path: &Path, wait: Duration) -> Result<std::fs::File, AppendError> {
+    take_lock_with(path, wait, hotl_platform::try_lock_exclusive)
+}
+
+fn take_lock_with(
+    path: &Path,
+    wait: Duration,
+    try_lock: impl Fn(&std::fs::File) -> std::io::Result<bool>,
+) -> Result<std::fs::File, AppendError> {
     let file = open_lock_file(path)?;
     let deadline = Instant::now() + wait;
     loop {
-        if hotl_platform::try_lock_exclusive(&file)? {
-            return Ok(file);
+        match try_lock(&file) {
+            Ok(false) => {}
+            Ok(true) | Err(_) => return Ok(file),
         }
         if Instant::now() >= deadline {
             return Err(AppendError::Busy);
@@ -246,6 +255,23 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_lock_still_takes_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = take_lock_with(
+            &dir.path().join(LOCK_FILE),
+            Duration::from_millis(50),
+            |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        );
+        assert!(taken.is_ok(), "{:?}", taken.err());
+        let held = take_lock_with(
+            &dir.path().join(LOCK_FILE),
+            Duration::from_millis(50),
+            |_| Ok(false),
+        );
+        assert!(matches!(held, Err(AppendError::Busy)), "{:?}", held.err());
+    }
 
     #[test]
     fn a_folder_sync_that_fails_after_the_rename_still_reports_the_note_saved() {

@@ -361,7 +361,8 @@ semver promise of their own.
   on a `MEMORY.md.lock` file beside the memory file, and after two seconds of
   waiting it is refused with `another hotl session is writing the memory file;
   try again in a moment`. The write goes through a temp file with its own name
-  and is flushed to disk before it replaces the memory file.
+  and is flushed to disk before it replaces the memory file. On a drive that
+  does not support file locks the note is written without waiting.
 - Opening, resuming or forking a session now stops with `could not write …
   to the session log: …` when hotl cannot record the session's name, title,
   working directory, permission mode, plan mode, model, effort level, goal,
