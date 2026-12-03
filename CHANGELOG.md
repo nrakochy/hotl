@@ -199,6 +199,20 @@ semver promise of their own.
   files to now fails instead of overwriting it in place. Outside those
   folders, `write` and `edit` still write in place but now flush the file to
   disk before they report success.
+- `web_fetch` no longer loads a whole page into memory before cutting it.
+  It reads at most 2 MB of a page, turns HTML into text, and then keeps the
+  first 100 KB of that text. Before this, it cut the raw HTML at 100 KB, so
+  a page with a large header of styles or scripts came back with no article
+  text at all. The note at the end now counts page text
+  (`[truncated: showing the first 100KB of 240KB of page text]`), and a
+  second note says when the 2 MB limit stopped the download. A server that
+  announces more than 20 MB is refused before anything is read, and a PDF,
+  image, archive or other page that is not text is refused with its type and
+  size instead of being shown as garbled text. When a page redirects to
+  another host, the result is labelled with the host it ended on and says
+  which host it was redirected from. Esc now stops `web_search` and a
+  `web_fetch` that is waiting on a network question, and a long URL in the
+  approval prompt counts the characters it left out, not bytes.
 - Long `bash` output now keeps its end. Output over 50 KB shows the first
   10 KB and the last 40 KB, cut at line breaks, with a line in between that
   says how many bytes were left out. Before this, only the first 50 KB was

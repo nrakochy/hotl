@@ -37,9 +37,10 @@ use crate::net::{self, HostVerdict};
 use crate::{Permission, Tool, ToolOutcome};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// Cap discipline matching `ReadTool`/`bash`: a page beyond this is
-/// truncated with a continuation note rather than dumped whole.
-const MAX_BODY_BYTES: usize = 100 * 1024;
+const MAX_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TEXT_BYTES: usize = 100 * 1024;
+const MAX_CONTENT_LENGTH: u64 = 20 * 1024 * 1024;
+const SNIFF_BYTES: usize = 8 * 1024;
 const MAX_URLS_PER_CALL: usize = 20;
 const USER_AGENT: &str = concat!("hotl-web-fetch/", env!("CARGO_PKG_VERSION"));
 /// Matches reqwest's own default redirect-chain cap (`redirect::Policy`'s
@@ -386,11 +387,12 @@ pub fn address_class(host: &str) -> AddressClass {
 }
 
 fn elide(url: &str) -> String {
-    if url.len() <= URL_SUMMARY_MAX {
+    let total = url.chars().count();
+    if total <= URL_SUMMARY_MAX {
         return url.to_string();
     }
     let head: String = url.chars().take(URL_SUMMARY_MAX).collect();
-    format!("{head}…(+{} chars)", url.len() - head.len())
+    format!("{head}…(+{} chars)", total - URL_SUMMARY_MAX)
 }
 
 pub struct WebFetchTool {
@@ -467,6 +469,9 @@ impl WebFetchTool {
         // is checked before any permit is acquired or task spawned, so a
         // denied host never consumes the request budget.
         for (idx, raw) in urls.iter().enumerate() {
+            if cancel.is_cancelled() {
+                continue;
+            }
             let Some((url, host)) = parse_fetchable(raw) else {
                 results[idx] = Some(Err(format!("`{raw}` is not a valid http(s) URL.")));
                 continue;
@@ -484,7 +489,12 @@ impl WebFetchTool {
             // through the *same* session table bash's proxy uses, so one `y`
             // covers both tools.
             if let HostVerdict::Denied(reason) = net::host_allowed(&host) {
-                if !net::decide_denied_host(&host).await {
+                let allowed = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => continue,
+                    allowed = net::decide_denied_host(&host) => allowed,
+                };
+                if !allowed {
                     results[idx] = Some(Err(format!("refused: {reason}")));
                     continue;
                 }
@@ -527,45 +537,141 @@ impl WebFetchTool {
     }
 }
 
-/// GET one URL, cap the body at `MAX_BODY_BYTES`, strip HTML if the
-/// content-type says so, and envelope the result. The strip pass runs inline:
-/// the body is already capped at 100 KB before it gets here, so there is no
-/// page large enough to justify a blocking-pool hop (the old 256 KB threshold
-/// was unreachable by construction — D-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    Html,
+    Text,
+    Unlabelled,
+}
+
+fn body_kind(content_type: Option<&str>) -> Option<BodyKind> {
+    let Some(ct) = content_type else {
+        return Some(BodyKind::Unlabelled);
+    };
+    let ct = ct.trim().to_ascii_lowercase();
+    if ct.contains("html") {
+        Some(BodyKind::Html)
+    } else if ct.starts_with("text/")
+        || ct.contains("xml")
+        || ct.contains("json")
+        || ct.contains("javascript")
+    {
+        Some(BodyKind::Text)
+    } else {
+        None
+    }
+}
+
+fn size_phrase(content_length: Option<u64>, read: Option<(usize, bool)>) -> String {
+    match (content_length, read) {
+        (Some(n), _) => format!("{n} bytes"),
+        (None, Some((n, false))) => format!("{n} bytes"),
+        (None, Some((n, true))) => format!("more than {n} bytes"),
+        (None, None) => "size not given".to_string(),
+    }
+}
+
+fn not_text(host: &str, what: &str, size: &str) -> String {
+    format!(
+        "{host} sent {what} ({size}), which is not text. Use `bash` with `curl -o` to save it \
+         if the user wants the file."
+    )
+}
+
 async fn fetch_one(
     client: &reqwest::Client,
     url: reqwest::Url,
-    host: &str,
+    asked_host: &str,
 ) -> Result<String, String> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .await
-        .map_err(|e| fetch_err(host, &e))?;
+        .map_err(|e| fetch_err(asked_host, &e))?;
+    let host = resp.url().host_str().unwrap_or(asked_host).to_string();
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("{host} responded {status}"));
     }
-    let is_html = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("html"));
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("error reading body from {host}: {e}"))?;
-    let truncated = bytes.len() > MAX_BODY_BYTES;
-    let cap = MAX_BODY_BYTES.min(bytes.len());
-    let text = String::from_utf8_lossy(&bytes[..cap]).into_owned();
-
-    let mut rendered = if is_html { html_to_text(&text) } else { text };
-    if truncated {
-        rendered.push_str(&format!(
-            "\n[truncated: page exceeds {MAX_BODY_BYTES} bytes; showing the first {MAX_BODY_BYTES}]"
+    let content_length = resp.content_length();
+    if let Some(n) = content_length.filter(|n| *n > MAX_CONTENT_LENGTH) {
+        return Err(format!(
+            "{host} would send {n} bytes; web_fetch reads pages, not downloads. Use `bash` with \
+             `curl -o` if the user wants the file."
         ));
     }
-    Ok(envelope(host, &rendered))
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let Some(kind) = body_kind(content_type.as_deref()) else {
+        return Err(not_text(
+            &host,
+            content_type.as_deref().unwrap_or_default(),
+            &size_phrase(content_length, None),
+        ));
+    };
+
+    let mut body: Vec<u8> = Vec::new();
+    let mut stopped = false;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("error reading body from {host}: {e}"))?
+    {
+        let room = MAX_DOWNLOAD_BYTES - body.len();
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            stopped = true;
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    drop(resp);
+
+    if kind == BodyKind::Unlabelled && body[..body.len().min(SNIFF_BYTES)].contains(&0) {
+        return Err(not_text(
+            &host,
+            "binary data",
+            &size_phrase(content_length, Some((body.len(), stopped))),
+        ));
+    }
+
+    let raw = String::from_utf8_lossy(&body).into_owned();
+    drop(body);
+    let mut text = if kind == BodyKind::Html {
+        tokio::task::spawn_blocking(move || html_to_text(&raw))
+            .await
+            .map_err(|e| format!("the page from {host} could not be turned into text: {e}"))?
+    } else {
+        raw
+    };
+    let mut notes = String::new();
+    if text.len() > MAX_TEXT_BYTES {
+        let total_kb = text.len().div_ceil(1024);
+        let mut cut = MAX_TEXT_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        notes.push_str(&format!(
+            "\n[truncated: showing the first {}KB of {total_kb}KB of page text]",
+            MAX_TEXT_BYTES / 1024
+        ));
+    }
+    if stopped {
+        notes.push_str(&format!(
+            "\n[the page is larger than {mb}MB; only its first {mb}MB was read]",
+            mb = MAX_DOWNLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    let mut rendered = String::with_capacity(text.len() + notes.len() + 64);
+    if host != asked_host {
+        rendered.push_str(&format!("[redirected from {asked_host}]\n"));
+    }
+    rendered.push_str(&text);
+    rendered.push_str(&notes);
+    Ok(envelope(&host, &rendered))
 }
 
 /// Assemble the per-URL sections in original request order (join order is
@@ -827,7 +933,15 @@ impl WebSearchTool {
         }
     }
 
-    async fn run_impl(&self, input: Value, _cancel: CancellationToken) -> ToolOutcome {
+    async fn run_impl(&self, input: Value, cancel: CancellationToken) -> ToolOutcome {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => ToolOutcome::err("web_search was cancelled by the user."),
+            out = self.search(input) => out,
+        }
+    }
+
+    async fn search(&self, input: Value) -> ToolOutcome {
         let client = match &self.client {
             Ok(c) => c.clone(),
             Err(e) => return client_build_failure("web_search", e),
@@ -1380,5 +1494,237 @@ mod tests {
 
     fn test_concurrency() -> SessionConcurrency {
         SessionConcurrency::new(ConcurrencyLimits::default())
+    }
+
+    async fn serve_once(response: Vec<u8>) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(&response).await;
+        });
+        port
+    }
+
+    fn page(content_type: Option<&str>, body: &[u8]) -> Vec<u8> {
+        let mut head = "HTTP/1.1 200 OK\r\n".to_string();
+        if let Some(ct) = content_type {
+            head.push_str(&format!("content-type: {ct}\r\n"));
+        }
+        head.push_str(&format!("content-length: {}\r\n\r\n", body.len()));
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    async fn fetch(port: u16) -> ToolOutcome {
+        let tool = WebFetchTool::new(test_concurrency());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.run(
+                json!({"urls": [format!("http://127.0.0.1:{port}/")]}),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("the fetch must finish")
+    }
+
+    #[tokio::test]
+    async fn fetch_stops_reading_at_the_download_cap() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(16 * 1024).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(8).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut written = 0usize;
+            while written < 50 * 1024 * 1024 {
+                if s.write_all(&chunk).await.is_err() {
+                    break;
+                }
+                written += chunk.len();
+            }
+            let _ = tx.send(written);
+        });
+        let out = fetch(port).await;
+        assert!(
+            !out.is_error,
+            "{}",
+            &out.content[..200.min(out.content.len())]
+        );
+        assert!(
+            out.content
+                .contains("[the page is larger than 2MB; only its first 2MB was read]"),
+            "the download note is missing: {}",
+            &out.content[out.content.len().saturating_sub(400)..]
+        );
+        let written = tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .expect("the server must see the connection close")
+            .unwrap();
+        assert!(written < 4 * 1024 * 1024, "server wrote {written} bytes");
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_a_huge_content_length_without_reading_the_body() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 52428800\r\n\r\n",
+                )
+                .await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let out = fetch(port).await;
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(
+                "127.0.0.1 would send 52428800 bytes; web_fetch reads pages, not downloads. \
+                 Use `bash` with `curl -o` if the user wants the file."
+            ),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_of_a_page_with_a_large_head_still_returns_the_article() {
+        let mut body = String::from("<html><head><style>");
+        body.push_str(&"x".repeat(300 * 1024));
+        body.push_str("</style></head><body><p>needle</p></body></html>");
+        let port = serve_once(page(Some("text/html"), body.as_bytes())).await;
+        let out = fetch(port).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("needle"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn the_truncation_note_counts_page_text() {
+        let mut body = "<div>".repeat(50_000);
+        body.push_str("<p>");
+        body.push_str(&"a".repeat(150 * 1024));
+        body.push_str("</p>");
+        let port = serve_once(page(Some("text/html"), body.as_bytes())).await;
+        let out = fetch(port).await;
+        assert!(!out.is_error);
+        assert!(
+            out.content
+                .contains("\n[truncated: showing the first 100KB of 150KB of page text]"),
+            "{}",
+            &out.content[out.content.len().saturating_sub(600)..]
+        );
+        assert!(!out.content.contains("only its first 2MB"));
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_a_pdf() {
+        let port = serve_once(page(Some("application/pdf"), &[b'%'; 1234])).await;
+        let out = fetch(port).await;
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(
+                "127.0.0.1 sent application/pdf (1234 bytes), which is not text. Use `bash` \
+                 with `curl -o` to save it if the user wants the file."
+            ),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_unlabelled_binary() {
+        let mut body = b"PK".to_vec();
+        body.extend_from_slice(&[0u8; 100]);
+        let port = serve_once(page(None, &body)).await;
+        let out = fetch(port).await;
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content
+                .contains("127.0.0.1 sent binary data (102 bytes), which is not text."),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn the_envelope_names_the_host_the_redirect_ended_on() {
+        let target = serve_once(page(Some("text/plain"), b"landed")).await;
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nlocation: http://localhost:{target}/\r\ncontent-length: 0\r\n\r\n"
+        );
+        let port = serve_once(redirect.into_bytes()).await;
+        let out = fetch(port).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("source=\"web:localhost\""),
+            "{}",
+            out.content
+        );
+        assert!(
+            out.content
+                .contains(">\n[redirected from 127.0.0.1]\nlanded"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_stops_on_cancel() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(s);
+        });
+        let tool = WebSearchTool::new(
+            SearchBackend {
+                url: format!("http://127.0.0.1:{port}/search"),
+                api_key: None,
+                result_cap: 8,
+            },
+            test_concurrency(),
+        );
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            trigger.cancel();
+        });
+        let out = tokio::time::timeout(
+            Duration::from_millis(1100),
+            tool.run(json!({"query": "rust"}), cancel),
+        )
+        .await
+        .expect("web_search must stop within 1s of cancel");
+        assert!(out.is_error);
+        assert_eq!(out.content, "web_search was cancelled by the user.");
+    }
+
+    #[test]
+    fn elide_counts_characters() {
+        let url = format!("https://x.example/{}", "é".repeat(300));
+        let shown = elide(&url);
+        assert!(shown.ends_with("…(+158 chars)"), "{shown}");
+        let short = format!("https://x.example/{}", "é".repeat(100));
+        assert_eq!(elide(&short), short);
     }
 }
