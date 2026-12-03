@@ -29,6 +29,10 @@ On Windows, from PowerShell:
 irm https://github.com/nrakochy/hotl/releases/latest/download/hotl-installer.ps1 | iex
 ```
 
+The PowerShell installer does not check the archive it downloads. To check it yourself, compare `Get-FileHash hotl-x86_64-pc-windows-msvc.tar.gz` with its line in the release's `sha256.sum`, or verify the build record as below.
+
+Every release archive carries a GitHub build record that says which workflow run built it. Download an archive from the release and check it with `gh attestation verify <file> -R nrakochy/hotl`.
+
 (Or, with a Rust toolchain ≥ 1.88: `cargo install hotl`. Building from a checkout — `cargo build --release -p hotl` — works too; then substitute your `target/release/hotl` path for `hotl` below.)
 
 (Or with Nix, flakes enabled: `nix profile install github:nrakochy/hotl` installs it, or `nix run github:nrakochy/hotl` runs it without installing — then substitute `nix run github:nrakochy/hotl --` for `hotl` below. Nix builds from source, so the first build compiles the whole dependency tree; the prebuilt installer above is the fast path.)

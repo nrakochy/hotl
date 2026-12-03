@@ -120,6 +120,15 @@ Two things to know first:
   [SECURITY.md](docs/SECURITY.md#native-windows) for what is and is not
   protected.
 
+The PowerShell installer does not check the archive it downloads. To check it
+yourself, compare `Get-FileHash hotl-x86_64-pc-windows-msvc.tar.gz` with its
+line in the release's `sha256.sum`, or verify the build record below.
+
+Every release archive carries a GitHub build record that says which workflow
+run built it. Download an archive from the release and check it with:
+
+    gh attestation verify <file> -R nrakochy/hotl
+
 Or with Rust ≥ 1.88 installed:
 
     cargo install hotl

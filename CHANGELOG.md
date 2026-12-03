@@ -880,6 +880,10 @@ semver promise of their own.
   and the JSON stream carries it as a new `unpriced_model` frame. The
   `usage.cost_usd` on `turn_done` (JSON stream and ACP) uses the same prices;
   `hotl stats` still uses the catalog only.
+- Each release archive now carries a GitHub build record. Check a
+  downloaded archive with `gh attestation verify <file> -R nrakochy/hotl`.
+  The PowerShell installer still does not check the archive it downloads;
+  the install docs say how to check it with `sha256.sum` or the build record.
 - A release now publishes to crates.io last. The crates.io upload waits until
   every build has passed and the GitHub Release exists, so a failed build no
   longer leaves a version on crates.io with no binaries. If the upload fails,
