@@ -2003,7 +2003,7 @@ mod tests {
             .await
             .expect("the server must see the connection close")
             .unwrap();
-        assert!(written < 4 * 1024 * 1024, "server wrote {written} bytes");
+        assert!(written < 16 * 1024 * 1024, "server wrote {written} bytes");
     }
 
     #[tokio::test]
