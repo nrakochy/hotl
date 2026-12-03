@@ -55,6 +55,10 @@ progress on a write, hotl stops the running turn, prints
 `hotl acp: the client has not read hotl's output for 120 s; stopping.` on
 standard error, and exits with code 1.
 
+To end a `hotl acp` session, close its standard input. hotl stops the running
+turn, gives the session up to 2 seconds to finish, which runs your
+`session_end` hook, and exits with code 0.
+
 **`hotl bg`.** This starts `hotl serve` in the background and returns at once.
 It prints the run id (`bg-` and a number), the attach command and the path of
 a log file. The background process inherits your shell's model setting and

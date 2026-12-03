@@ -411,6 +411,10 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- When its standard input closes, `hotl acp` now stops the running turn and
+  gives the session up to 2 seconds to finish before it exits with code 0,
+  so a `session_end` hook runs. Before this it exited at once and the hook
+  did not run.
 - A `session/prompt` is now always answered. If the session behind it has
   ended, the client gets error `-32603` with
   `session/prompt: the session is gone`, both for a prompt sent after the

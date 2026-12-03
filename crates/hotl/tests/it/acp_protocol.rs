@@ -7534,3 +7534,111 @@ async fn ephemeral_with_worktree_is_refused() {
         "{r}"
     );
 }
+
+fn hooked_factory(ended: Arc<std::sync::atomic::AtomicBool>) -> acp::SessionFactory {
+    Box::new(move |_spec| {
+        let log = SessionLog::create_ephemeral("m", None, Masker::empty(), 0).expect("log");
+        let session_id = log.session_id.clone();
+        let stream = ScriptedProvider::hang_after(vec![
+            Ok(hotl_provider::StreamEvent::Started { request_id: None }),
+            Ok(hotl_provider::StreamEvent::BlockStart {
+                index: 0,
+                kind: "text".into(),
+            }),
+            Ok(hotl_provider::StreamEvent::TextDelta {
+                index: 0,
+                text: "working".into(),
+            }),
+        ]);
+        let ended = Arc::clone(&ended);
+        let hooks = hotl_engine::hooks::InProcessHooks::new().on_session_end(move || {
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Ok(acp::SessionOpen {
+            history: Vec::new(),
+            memory_mode: None,
+            worktree: None,
+            lease: None,
+            color: None,
+            handle: spawn_session(SessionDeps {
+                concurrency: Default::default(),
+                provider: Arc::new(ScriptedProvider::new(vec![stream])),
+                registry: Arc::new(Registry::builtin()),
+                rules: Arc::new(Rules::default()),
+                sandbox_enforced: false,
+                clock: Arc::new(SystemClock),
+                log,
+                system: "sys".into(),
+                cwd: std::env::temp_dir(),
+                hooks: Some(Arc::new(hooks)),
+                initial_items: Vec::new(),
+                initial_todos: Vec::new(),
+                initial_decisions: Vec::new(),
+                plan_files: None,
+                initial_goal: None,
+                config: EngineConfig {
+                    max_turns: 6,
+                    ..Default::default()
+                },
+            }),
+            name: None,
+            mode: "ask".into(),
+            plan: false,
+            default_effort: None,
+            effort_schedule: None,
+            goal: None,
+            todos: Vec::new(),
+            effort: None,
+            previous_model: None,
+            session_id,
+            warnings: Vec::new(),
+            mcp_warnings: Vec::new(),
+            title: None,
+            model: None,
+        })
+    })
+}
+
+#[tokio::test]
+async fn closing_stdin_runs_the_session_end_hook() {
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (sread, swrite) = tokio::io::split(server);
+    let served = tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        hooked_factory(Arc::clone(&ended)),
+        server_info(),
+        None,
+        None,
+    ));
+    let (cread, mut cwrite) = tokio::io::split(client);
+    let mut lines = BufReader::new(cread).lines();
+    send(
+        &mut cwrite,
+        json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":new_params()}),
+    )
+    .await;
+    read_until_id(&mut lines, 1).await;
+    send(
+        &mut cwrite,
+        json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"go"}]}}),
+    )
+    .await;
+    loop {
+        let msg = next_raw(&mut lines).await;
+        if msg.to_string().contains("working") {
+            break;
+        }
+    }
+    cwrite.shutdown().await.expect("close the input");
+    let end = tokio::time::timeout(std::time::Duration::from_secs(10), served)
+        .await
+        .expect("serve ends soon after its input closes")
+        .unwrap();
+    assert_eq!(end, acp::ServeEnd::InputClosed);
+    assert!(
+        ended.load(std::sync::atomic::Ordering::SeqCst),
+        "the session end hook ran before serve returned"
+    );
+}

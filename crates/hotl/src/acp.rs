@@ -844,13 +844,11 @@ pub async fn serve(
             Incoming::End => break ServeEnd::InputClosed,
         }
     };
-    if end == ServeEnd::ClientNotReading {
-        if let Some(handle) = connection.handle() {
-            handle.interrupt();
-        }
-    }
+    connection.close(CLOSE_GRACE).await;
     end
 }
+
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 const INPUT_CLOSED: &str = "the other side closed its input";
 
@@ -1016,6 +1014,22 @@ impl Connection {
 
     pub(crate) fn writer(&self) -> &Writer {
         &self.writer
+    }
+
+    async fn close(&mut self, grace: std::time::Duration) {
+        let Some(mut state) = self.session.take() else {
+            return;
+        };
+        state.handle.interrupt();
+        state.release_drain();
+        let SessionState { handle, drain, .. } = state;
+        let ending = async move {
+            if let Ok(handle) = Arc::try_unwrap(handle) {
+                handle.finish(grace).await;
+            }
+            let _ = drain.await;
+        };
+        let _ = tokio::time::timeout(grace, ending).await;
     }
 
     pub(crate) fn handle(&self) -> Option<&SessionHandle> {
