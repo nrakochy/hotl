@@ -93,7 +93,7 @@ first error.
 | `name` | `^[a-z0-9][a-z0-9-]*$`. Also the file stem of a saved recipe. |
 | `description` | Shown in `/` completion and `hotl workflows list`. |
 | `concurrency` | Run width. Can **lower** the configured `[workflows] concurrency` (default 8), never raise it. |
-| `max_agents` | Agent-start ceiling for this run, capped by `[workflows] max_agents` (default 1000). Exceeding it is a run error, never a silent truncation. A phase that would go over it fails before any of its agents start: every agent of a parallel phase or of one `until_quiet` round, and the first stage of every `each` item. |
+| `max_agents` | Agent-start ceiling for this run, capped by `[workflows] max_agents` (default 1000). Exceeding it is a run error, never a silent truncation. A phase that would go over it fails before any of its agents start: every agent of a parallel phase or of one `until_quiet` round, and the first stage of every `each` item. A resumed run that still has stored answers to use checks the cap as each agent starts instead, since replayed calls do not count. |
 | `output` | A selector for the result, e.g. `Verify[*].votes`. Default: the last phase's output. |
 | `phases` | In order. Each phase's output is visible to later phases by its `title`. |
 

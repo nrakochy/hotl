@@ -335,7 +335,6 @@ semver promise of their own.
   asks with `kept after a merge conflict in session <id>`. A worktree with no
   lock now says `no owner recorded`. When isolation cannot be used, the
   sub-agent result says why.
-
 - A workflow that a `human_input` step sends back to an earlier phase no
   longer shows that phase's agents as running forever. Each visit's agents
   now get their own ids, ending `@2`, `@3` and so on. Cancelling a run that
