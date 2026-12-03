@@ -492,9 +492,25 @@ impl Registry {
 /// Entries are `$HOME`-relative and carry their trailing separator: the write
 /// classification matches them as substrings of a normalized path, so
 /// `.ssh/` must not also match `.sshrc`.
-pub(crate) const CREDENTIAL_DIRS: &[&str] = &[".ssh/", ".aws/", ".config/gcloud/", ".azure/"];
+pub(crate) const CREDENTIAL_DIRS: &[&str] = &[
+    ".ssh/",
+    ".aws/",
+    ".config/gcloud/",
+    ".azure/",
+    ".config/gh/",
+    ".config/op/",
+    ".gnupg/private-keys-v1.d/",
+];
 /// The `$HOME` dotfiles in the same class — matched on the basename.
 pub(crate) const CREDENTIAL_FILES: &[&str] = &[".npmrc", ".pypirc", ".netrc", ".dockercfg"];
+pub(crate) const CREDENTIAL_HOME_FILES: &[&str] = &[
+    ".git-credentials",
+    ".kube/config",
+    ".docker/config.json",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".terraform.d/credentials.tfrc.json",
+];
 
 /// Drop the `bash` tool when no POSIX shell resolves.
 ///
@@ -615,7 +631,12 @@ pub fn execute_later_reason(path: &str) -> Option<&'static str> {
         return Some("SSH config/keys: can grant login or redirect your connections");
     }
     // Cloud + package-registry credentials: write-to-steal or token planting.
-    if CREDENTIAL_DIRS.iter().any(|d| p.contains(d)) || CREDENTIAL_FILES.contains(&file) {
+    if CREDENTIAL_DIRS.iter().any(|d| p.contains(d))
+        || CREDENTIAL_FILES.contains(&file)
+        || CREDENTIAL_HOME_FILES
+            .iter()
+            .any(|f| p == *f || p.ends_with(&format!("/{f}")))
+    {
         return Some("credentials file: writing here can steal or plant auth tokens");
     }
     // git config aliases / hooksPath run as commands on the next git call.
@@ -727,7 +748,18 @@ mod tests {
         assert!(paths.contains(&std::path::PathBuf::from("/h/.ssh")));
         assert!(paths.contains(&std::path::PathBuf::from("/h/.config/gcloud")));
         assert!(paths.contains(&std::path::PathBuf::from("/h/.netrc")));
-        assert_eq!(paths.len(), CREDENTIAL_DIRS.len() + CREDENTIAL_FILES.len());
+        for file in CREDENTIAL_HOME_FILES {
+            let path = format!("home/{file}");
+            assert_eq!(
+                execute_later_reason(&path),
+                Some("credentials file: writing here can steal or plant auth tokens"),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            paths.len(),
+            CREDENTIAL_DIRS.len() + CREDENTIAL_FILES.len() + CREDENTIAL_HOME_FILES.len()
+        );
     }
 
     /// The rooted registry actually reroots. Every relative path a tool is

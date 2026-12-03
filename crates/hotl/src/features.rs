@@ -307,7 +307,7 @@ pub const FEATURES: &[Feature] = &[
         Beta,
         "HOTL_SCRUB_ENV_STRICT",
         "0.5.2",
-        "heuristic scrub of secret-looking env",
+        "`0` stops hiding secret-looking env for one run",
     ),
     env(
         "reset compaction",

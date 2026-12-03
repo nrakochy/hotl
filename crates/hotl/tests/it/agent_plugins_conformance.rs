@@ -100,11 +100,11 @@ fn envs_of(cfg: &ServerConfig) -> Vec<(String, String)> {
     let cmd = cfg.build_command().expect("stdio");
     cmd.as_std()
         .get_envs()
-        .map(|(k, v)| {
-            (
+        .filter_map(|(k, v)| {
+            Some((
                 k.to_string_lossy().into_owned(),
-                v.unwrap_or_default().to_string_lossy().into_owned(),
-            )
+                v?.to_string_lossy().into_owned(),
+            ))
         })
         .collect()
 }

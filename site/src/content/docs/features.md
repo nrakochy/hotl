@@ -46,7 +46,7 @@ next release.
 | `HOTL_SHELL` | stable | 0.12.0 | the POSIX shell `bash` runs |
 | `HOTL_PREAPPROVED` | stable | 0.2.0 | admin preapproved-rules file, used only where `/etc/hotl/preapproved.toml` is absent; ignored in a security-enforced build |
 | `HOTL_THINKING` | beta | 0.5.2 | extended thinking on/off (config key pending) |
-| `HOTL_SCRUB_ENV_STRICT` | beta | 0.5.2 | heuristic scrub of secret-looking env |
+| `HOTL_SCRUB_ENV_STRICT` | beta | 0.5.2 | `0` stops hiding secret-looking env for one run |
 | `HOTL_COMPACTION_RESET` | beta | 0.2.0 | fresh-slate folds |
 | `HOTL_HIDE_CONTEXT_PCT` | beta | 0.2.0 | keep fullness out of the turn context |
 | `HOTL_PROGRAM_STATUS` | beta | 0.29.0 | terminal progress/status sequences |

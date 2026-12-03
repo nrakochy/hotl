@@ -299,6 +299,7 @@ pub struct SandboxExtras {
     pub file_tools: FileToolsMode,
     /// Absolute, canonical paths sandboxed children may not read (plan 0022).
     pub read_deny: ReadDeny,
+    pub pass_env: Vec<String>,
 }
 
 /// The kernel read-carve, in three tiers.
@@ -363,6 +364,7 @@ pub fn credential_read_paths(home: &std::path::Path) -> Vec<PathBuf> {
         .iter()
         .map(|d| home.join(d.trim_end_matches('/')))
         .chain(crate::CREDENTIAL_FILES.iter().map(|f| home.join(f)))
+        .chain(crate::CREDENTIAL_HOME_FILES.iter().map(|f| home.join(f)))
         .collect()
 }
 
@@ -941,10 +943,7 @@ pub fn build_argv_with(
 /// Credentials the *harness* holds. A child process — a model-authored bash
 /// command, `rg`, a diagnostic, an owner hook — has no legitimate need for
 /// any of them, and an auto-approved `bash` can otherwise read them with
-/// `env`. Deliberately narrow: the Masker's KEY/TOKEN/SECRET heuristic
-/// (hotl-store/src/lib.rs) would also strip GITHUB_TOKEN /
-/// CARGO_REGISTRY_TOKEN / NPM_TOKEN and silently break `gh`, `cargo publish`
-/// and `npm publish`. `HOTL_SCRUB_ENV_STRICT=1` opts into that heuristic.
+/// `env`.
 const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -954,6 +953,8 @@ const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
     "HOTL_SCRUB_ENV",
     "HOTL_SCRUB_ENV_STRICT",
 ];
+
+const PASSED_BY_DEFAULT: &[&str] = &["SSH_AUTH_SOCK"];
 
 /// Same markers as `hotl_store::Masker` — duplicated rather than depended on
 /// (hotl-tools does not link hotl-store). R7 owns consolidating the sanitizer
@@ -968,10 +969,32 @@ const SECRET_NAME_MARKERS: [&str; 7] = [
     "AUTH",
 ];
 
+fn looks_secret(name: &str, value: &str) -> bool {
+    let upper = name.to_uppercase();
+    value.len() >= 8 && SECRET_NAME_MARKERS.iter().any(|m| upper.contains(m))
+}
+
+fn secret_looking_names(vars: &[(String, String)], pass_env: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = vars
+        .iter()
+        .filter(|(name, value)| {
+            looks_secret(name, value)
+                && !PROVIDER_CREDENTIAL_VARS.contains(&name.as_str())
+                && !PASSED_BY_DEFAULT.contains(&name.as_str())
+                && !pass_env.iter().any(|p| p == name)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn names_to_scrub(
+    vars: &[(String, String)],
     extra: Option<&str>,
     strict: bool,
-    vars: impl IntoIterator<Item = (String, String)>,
+    pass_env: &[String],
 ) -> Vec<String> {
     let mut names: Vec<String> = PROVIDER_CREDENTIAL_VARS
         .iter()
@@ -987,24 +1010,49 @@ fn names_to_scrub(
         );
     }
     if strict {
-        for (name, value) in vars {
-            let upper = name.to_uppercase();
-            if value.len() >= 8 && SECRET_NAME_MARKERS.iter().any(|m| upper.contains(m)) {
-                names.push(name);
-            }
-        }
+        names.extend(secret_looking_names(vars, pass_env));
     }
     names.sort();
     names.dedup();
     names
 }
 
+fn strict_scrub(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
+fn process_vars() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
+fn pass_env() -> &'static [String] {
+    EXTRAS.get().map(|e| e.pass_env.as_slice()).unwrap_or(&[])
+}
+
 pub fn scrubbed_env_names() -> Vec<String> {
     names_to_scrub(
+        &process_vars(),
         std::env::var("HOTL_SCRUB_ENV").ok().as_deref(),
-        std::env::var("HOTL_SCRUB_ENV_STRICT").is_ok_and(|v| v == "1"),
-        std::env::vars(),
+        strict_scrub(std::env::var("HOTL_SCRUB_ENV_STRICT").ok().as_deref()),
+        pass_env(),
     )
+}
+
+pub fn hidden_secret_names() -> Vec<String> {
+    if !strict_scrub(std::env::var("HOTL_SCRUB_ENV_STRICT").ok().as_deref()) {
+        return Vec::new();
+    }
+    secret_looking_names(&process_vars(), pass_env())
+}
+
+pub fn hidden_env_names() -> Vec<String> {
+    let present = process_vars();
+    scrubbed_env_names()
+        .into_iter()
+        .filter(|n| present.iter().any(|(k, _)| k == n))
+        .collect()
 }
 
 /// The one place a child's environment is shaped.
@@ -1912,11 +1960,6 @@ mod env_tests {
                     "{name} must be removed from the child env under {egress:?}"
                 );
             }
-            // A credential a child legitimately needs is left alone by default.
-            assert!(
-                !envs.iter().any(|(k, _)| k == "GITHUB_TOKEN"),
-                "the default scrub must not strip GITHUB_TOKEN (gh/git would break)"
-            );
         }
         // The same chokepoint covers the argv shape.
         let argv = build_argv("rg", &["--files".to_string()], &status, &EgressState::Open);
@@ -1926,26 +1969,112 @@ mod env_tests {
             .any(|(k, v)| k == "ANTHROPIC_API_KEY" && v.is_none()));
     }
 
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
     #[test]
     fn strict_mode_extends_the_scrub_and_explicit_names_add_to_it() {
-        assert!(names_to_scrub(Some("MY_THING,OTHER"), false, [])
+        let env = vars(&[("HOTL_TEST_SCRUB_TOKEN", "abcdefghij")]);
+        assert!(names_to_scrub(&env, Some("MY_THING,OTHER"), false, &[])
             .iter()
             .any(|n| n == "MY_THING"));
-        assert!(names_to_scrub(None, false, [])
+        assert!(names_to_scrub(&env, None, false, &[])
             .iter()
             .any(|n| n == "ANTHROPIC_API_KEY"));
-        let vars = || {
-            [(
-                "HOTL_TEST_SCRUB_TOKEN".to_string(),
-                "abcdefghij".to_string(),
-            )]
-        };
-        assert!(names_to_scrub(None, true, vars())
+        assert!(names_to_scrub(&env, None, true, &[])
             .iter()
             .any(|n| n == "HOTL_TEST_SCRUB_TOKEN"));
-        assert!(!names_to_scrub(None, false, vars())
+        assert!(!names_to_scrub(&env, None, false, &[])
             .iter()
             .any(|n| n == "HOTL_TEST_SCRUB_TOKEN"));
+    }
+
+    #[test]
+    fn secret_looking_variables_are_removed_by_default() {
+        assert!(strict_scrub(None));
+        assert!(strict_scrub(Some("1")));
+        assert!(!strict_scrub(Some("0")));
+        let env = vars(&[
+            ("GITHUB_TOKEN", "ghp_abcdefghijkl"),
+            ("AWS_SECRET_ACCESS_KEY", "abcdefghijklmnop"),
+            ("NPM_TOKEN", "npm_abcdefghijkl"),
+            ("SHORT_KEY", "abc"),
+            ("PATH", "/usr/bin:/bin"),
+            ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
+        ]);
+        let names = names_to_scrub(&env, None, strict_scrub(None), &[]);
+        for hidden in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN"] {
+            assert!(names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
+        }
+        for kept in ["SHORT_KEY", "PATH", "SSH_AUTH_SOCK"] {
+            assert!(!names.iter().any(|n| n == kept), "{kept}: {names:?}");
+        }
+        let old_default = names_to_scrub(&env, None, strict_scrub(Some("0")), &[]);
+        assert!(!old_default.iter().any(|n| n == "GITHUB_TOKEN"));
+        assert!(old_default.iter().any(|n| n == "ANTHROPIC_API_KEY"));
+        assert_eq!(
+            secret_looking_names(&env, &[]),
+            vec!["AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "NPM_TOKEN"]
+        );
+    }
+
+    #[test]
+    fn pass_env_keeps_a_named_variable() {
+        let env = vars(&[
+            ("GITHUB_TOKEN", "ghp_abcdefghijkl"),
+            ("NPM_TOKEN", "npm_abcdefghijkl"),
+        ]);
+        let pass = vec!["GITHUB_TOKEN".to_string()];
+        let names = names_to_scrub(&env, None, true, &pass);
+        assert!(!names.iter().any(|n| n == "GITHUB_TOKEN"), "{names:?}");
+        assert!(names.iter().any(|n| n == "NPM_TOKEN"), "{names:?}");
+        assert_eq!(secret_looking_names(&env, &pass), vec!["NPM_TOKEN"]);
+    }
+
+    #[test]
+    fn provider_keys_are_removed_even_when_named_in_pass_env() {
+        let env = vars(&[
+            ("ANTHROPIC_API_KEY", "sk-ant-abcdefghijkl"),
+            ("OPENAI_API_KEY", "sk-abcdefghijkl"),
+        ]);
+        let pass = vec![
+            "ANTHROPIC_API_KEY".to_string(),
+            "OPENAI_API_KEY".to_string(),
+        ];
+        for strict in [true, false] {
+            let names = names_to_scrub(&env, None, strict, &pass);
+            assert!(names.iter().any(|n| n == "ANTHROPIC_API_KEY"), "{names:?}");
+            assert!(names.iter().any(|n| n == "OPENAI_API_KEY"), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn the_credential_block_covers_gh_kube_docker_and_cargo_tokens() {
+        let home = std::path::Path::new("/h");
+        let paths = credential_read_paths(home);
+        for rel in [
+            ".config/gh",
+            ".config/op",
+            ".gnupg/private-keys-v1.d",
+            ".git-credentials",
+            ".kube/config",
+            ".docker/config.json",
+            ".cargo/credentials.toml",
+            ".cargo/credentials",
+            ".terraform.d/credentials.tfrc.json",
+            ".ssh",
+            ".netrc",
+        ] {
+            assert!(paths.contains(&home.join(rel)), "{rel} missing: {paths:?}");
+        }
+        assert!(!paths.contains(&home.join(".gnupg")));
+        assert!(!paths.contains(&home.join(".kube")));
+        assert!(!paths.contains(&home.join(".docker")));
+        assert!(!paths.contains(&home.join(".cargo")));
     }
 
     #[test]
@@ -2440,6 +2569,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn seatbelt_denies_reading_a_listed_credential_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = canon(dir.path().to_path_buf());
+        let kube = home.join(".kube");
+        std::fs::create_dir_all(kube.join("cache")).unwrap();
+        std::fs::write(kube.join("config"), b"canary").unwrap();
+        std::fs::write(kube.join("cache").join("x"), b"canary").unwrap();
+
+        let run = |script: String, noread: Vec<PathBuf>| async move {
+            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &noread);
+            cmd.arg("sh").arg("-c").arg(script);
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await
+                .expect("spawn")
+        };
+        let cat = |p: &std::path::Path| format!("cat {}", p.display());
+        let carve = credential_read_paths(&home);
+
+        let control = run(cat(&kube.join("config")), vec![]).await;
+        assert!(
+            control.status.success(),
+            "the file must read without a carve: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+        let denied = run(cat(&kube.join("config")), carve.clone()).await;
+        assert!(
+            !denied.status.success(),
+            "a listed credential file must not read"
+        );
+        assert!(!String::from_utf8_lossy(&denied.stdout).contains("canary"));
+        let sibling = run(cat(&kube.join("cache").join("x")), carve).await;
+        assert!(
+            sibling.status.success(),
+            "a file beside the listed one must still read: {}",
+            String::from_utf8_lossy(&sibling.stderr)
+        );
+    }
+
+    #[tokio::test]
     async fn seatbelt_allows_writes_under_a_configured_extra_dir() {
         // The extra must live *outside* the default floor or the test is
         // vacuous (a tempdir sits under TMPDIR, which is already writable) —
@@ -2780,6 +2950,55 @@ mod linux_tests {
             sibling.status.success(),
             "a path outside the carve must still read: {}",
             String::from_utf8_lossy(&sibling.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn landlock_denies_reading_a_listed_credential_file() {
+        let base = probe_dir().expect("a dir outside the floor");
+        let home = base.join(format!("hotl-ll-credfile-{}", std::process::id()));
+        let kube = home.join(".kube");
+        std::fs::create_dir_all(kube.join("cache")).unwrap();
+        std::fs::write(kube.join("config"), b"canary").unwrap();
+        std::fs::write(kube.join("cache").join("x"), b"canary").unwrap();
+
+        let run_carved = |script: String, noread: Vec<PathBuf>| async move {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(script);
+            apply_landlock_with(cmd, &EgressState::Open, &[], &noread)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await
+                .expect("spawn")
+        };
+        let cat = |p: &std::path::Path| format!("cat {}", p.display());
+        let carve = credential_read_paths(&home);
+
+        let control = run_carved(cat(&kube.join("config")), vec![]).await;
+        let denied = run_carved(cat(&kube.join("config")), carve.clone()).await;
+        let sibling = run_carved(cat(&kube.join("cache").join("x")), carve.clone()).await;
+        let listing = run_carved(format!("ls {} > /dev/null", kube.display()), carve).await;
+        std::fs::remove_dir_all(&home).ok();
+        assert!(
+            control.status.success(),
+            "the file must read without a carve: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+        assert!(
+            !denied.status.success(),
+            "a listed credential file must not read"
+        );
+        assert!(!String::from_utf8_lossy(&denied.stdout).contains("canary"));
+        assert!(
+            sibling.status.success(),
+            "a file beside the listed one must still read: {}",
+            String::from_utf8_lossy(&sibling.stderr)
+        );
+        assert!(
+            listing.status.success(),
+            "the folder holding the listed file must still list: {}",
+            String::from_utf8_lossy(&listing.stderr)
         );
     }
 

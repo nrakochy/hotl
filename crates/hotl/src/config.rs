@@ -1168,6 +1168,8 @@ pub struct SandboxCfg {
     /// error, because a read-deny for a path that does not exist is a no-op.
     #[serde(default)]
     pub readable: Vec<String>,
+    #[serde(default)]
+    pub pass_env: Vec<String>,
     /// `"workspace"` (default) | `"writable"` — how far the mutating file
     /// tools (`write`, `edit`) follow the `writable` roots.
     pub file_tools: Option<String>,
@@ -1309,6 +1311,12 @@ impl SandboxCfg {
                 writable,
                 file_tools,
                 read_deny,
+                pass_env: self
+                    .pass_env
+                    .iter()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect(),
             },
             warnings,
         )
@@ -2416,6 +2424,7 @@ path_prefix = "/Volumes/secrets"
                 link.join("inner").display().to_string(), // via a symlink
             ],
             readable: Vec::new(),
+            pass_env: Vec::new(),
             file_tools: None,
         };
         let (extras, warnings) = cfg.resolve_with_home(
@@ -2452,6 +2461,7 @@ path_prefix = "/Volumes/secrets"
                 good.display().to_string(),                   // the survivor
             ],
             readable: Vec::new(),
+            pass_env: Vec::new(),
             file_tools: None,
         };
         let (extras, warnings) = cfg.resolve_with_home(
@@ -2480,6 +2490,7 @@ path_prefix = "/Volumes/secrets"
         let cfg = SandboxCfg {
             writable: vec!["/etc".to_string()],
             readable: Vec::new(),
+            pass_env: Vec::new(),
             file_tools: None,
         };
         let (extras, warnings) = cfg.resolve_with_home(
@@ -2509,6 +2520,7 @@ path_prefix = "/Volumes/secrets"
                 "~".to_string(), // bare ~ is not expanded — stays relative
             ],
             readable: Vec::new(),
+            pass_env: Vec::new(),
             file_tools: None,
         };
         let (extras, warnings) = cfg.resolve_with_home(
@@ -2533,6 +2545,7 @@ path_prefix = "/Volumes/secrets"
             SandboxCfg {
                 writable,
                 readable: Vec::new(),
+                pass_env: Vec::new(),
                 file_tools: mode.map(String::from),
             }
             .resolve_with_home(
@@ -2683,6 +2696,21 @@ path_prefix = "/Volumes/secrets"
         }
         // Tier A survives every attempt to name it.
         assert_eq!(deny.always.len(), 2);
+    }
+
+    #[test]
+    fn sandbox_pass_env_parses_and_reaches_the_extras() {
+        let (_scratch, config_dir, data_dir) = sandbox_dirs();
+        let cfg: Config =
+            toml::from_str("[sandbox]\npass_env = [\"GITHUB_TOKEN\", \" \", \" NPM_TOKEN \"]\n")
+                .unwrap();
+        let (extras, _) = cfg.sandbox.resolve_with_home(
+            &config_dir,
+            &data_dir,
+            &hotl_tools::rules::Rules::default(),
+            None,
+        );
+        assert_eq!(extras.pass_env, vec!["GITHUB_TOKEN", "NPM_TOKEN"]);
     }
 
     #[test]

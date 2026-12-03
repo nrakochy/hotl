@@ -27,6 +27,7 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
         // The read-carve has its own integration binary (`sandbox_read_carve`);
         // an empty set here keeps this test about the write widening alone.
         read_deny: sandbox::ReadDeny::default(),
+        pass_env: Vec::new(),
     });
 
     let status = sandbox::probe();

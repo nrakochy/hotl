@@ -169,14 +169,14 @@ Three tiers are denied to every sandboxed child — the `bash` tool, `grep`'s ri
 | Tier | What | Liftable? |
 |---|---|---|
 | **A** | hotl's own config dir (`~/.config/hotl`) and data dir (`~/.local/share/hotl`) | **never** |
-| **B** | `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, and `.netrc` / `.npmrc` / `.pypirc` / `.dockercfg` in `$HOME` | yes, two ways |
+| **B** | `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.config/gh`, `~/.config/op`, `~/.gnupg/private-keys-v1.d`; `.netrc` / `.npmrc` / `.pypirc` / `.dockercfg` in `$HOME`; and the files `~/.git-credentials`, `~/.kube/config`, `~/.docker/config.json`, `~/.cargo/credentials.toml`, `~/.cargo/credentials`, `~/.terraform.d/credentials.tfrc.json` | yes, two ways |
 | **C** | directories your own `[[deny]]` rules name | **never** (the rule is a "never") |
 
 Tiers B and C point in opposite directions and neither replaces the other: `[sandbox].readable` *subtracts* from B, and your deny rules *add* C.
 
 Tier A is the important one and the reason there is no override: the session token under the data dir is what drives hotl's own control socket. A sandboxed `bash` runs as *you*, so file permissions do not stop it reading that token — and a command that reads it can approve its own future tool calls. The config dir holds your allow-rules, hooks, and `api_key_helper` for the same reason. The `read`, `write` and `edit` tools refuse those paths outright too, in every mode, with no prompt that unlocks them — which does mean the agent can't read your `config.toml` for you either. The one thing written under the data dir on the agent's behalf is the project memory file, and hotl itself writes it, only after your yes to `/remember` or to the `remember` tool's ask; no tool can.
 
-Tier B is the ordinary credential class. **This does not break agent-run `git push` if your keys are in `ssh-agent`** — the agent socket stays reachable, and `ssh` never opens a key file in that case. It *does* break when no agent is loaded, when your cloud session isn't cached, or for a private-registry `npm install`. Two ways out:
+Tier B is the ordinary credential class. **This does not break agent-run `git push` if your keys are in `ssh-agent`** — the agent socket stays reachable, and `ssh` never opens a key file in that case. It *does* break when no agent is loaded, when your cloud session isn't cached, for a private-registry `npm install`, and for commands that read their own login file: `gh`, `kubectl`, `docker push`, `cargo publish`, `terraform`. Only the private keys under `~/.gnupg` are blocked, so signing commits through `gpg-agent` keeps working. Two ways out:
 
 ```toml
 [sandbox]
@@ -276,11 +276,27 @@ The floor is real on both platforms, but they are not equivalent, and the differ
 - **The `.git` carve-out is macOS-only.** On macOS the floor denies writes to `.git/hooks/` and `.git/config` even though both sit inside your working directory, so a command hotl ran — including one from a sub-agent working in its own git worktree — can commit but cannot install a hook or set `core.pager`/`core.fsmonitor`/`core.hooksPath` to run something later. **On Linux neither is denied**: Landlock rights union across ancestors, so carving a path back out of the working-directory grant would mean not granting the working directory at all — which measurably breaks creating any new file at its top. Linux keeps only the permission-layer escalation (the write still prompts, or notices loudly under `bypass`); the kernel is not a second line there. Same statement, same reason, as the read carve above.
 - **macOS also denies Apple Events** from a confined command, because `osascript -e 'tell application "Terminal" to do script …'` runs its payload in a process that isn't a descendant of the sandbox — an escape that never touches disk. Plain AppleScript still runs; only the cross-application send is refused. `HOTL_MACOS_AUTOMATION=allow` restores Xcode/Simulator flows that drive tools this way, marked `automation:allow`.
 
-### Your provider key doesn't reach the commands you approve
+### Secret-looking variables don't reach the commands you approve
 
-Child processes used to inherit hotl's whole environment, so `ANTHROPIC_API_KEY` was one `env` away from any auto-approved `bash` call. Provider credentials are now stripped from every child — `bash`, `grep`'s ripgrep, post-edit diagnostics, and your shell hooks alike.
+Child processes used to inherit hotl's whole environment, so `ANTHROPIC_API_KEY` or `GITHUB_TOKEN` was one `env` away from any auto-approved `bash` call. Now two kinds of variable are removed from every child — `bash`, `grep`'s ripgrep, post-edit checks, your shell hooks and MCP servers alike:
 
-The scrub is deliberately narrow. The tempting rule — strip anything named like a secret — would also take `GITHUB_TOKEN`, `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`, breaking `gh`, `cargo publish` and `npm publish` in ways that look like unrelated bugs. Add names with `HOTL_SCRUB_ENV=A,B,C`, or take the broad rule knowingly with `HOTL_SCRUB_ENV_STRICT=1`.
+- **Provider keys** (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_ADMIN_KEY`, `OPENAI_API_KEY`, `HOTL_API_KEY_HELPER`). Always.
+- **Anything that looks secret**: a name containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`, with a value of at least 8 characters. `SSH_AUTH_SOCK` is kept, so `git push` over SSH works.
+
+At start-up hotl names what it hid, once, and never the values:
+
+```
+hotl: 3 secret-looking variables are hidden from shell commands (AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN, NPM_TOKEN). List a name under [sandbox] pass_env to pass it.
+```
+
+This breaks `gh`, `cargo publish` and `npm publish` until you pass their token by name:
+
+```toml
+[sandbox]
+pass_env = ["GITHUB_TOKEN", "CARGO_REGISTRY_TOKEN"]
+```
+
+A provider key listed there is still removed. `hotl doctor` lists the hidden names. Add more names with `HOTL_SCRUB_ENV=A,B,C`. `HOTL_SCRUB_ENV_STRICT=0` goes back to the old behaviour for one run (only provider keys and `HOTL_SCRUB_ENV` names are removed); `HOTL_SCRUB_ENV_STRICT=1` is the default.
 
 ### Secrets in the session log
 

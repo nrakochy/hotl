@@ -1426,6 +1426,26 @@ semver promise of their own.
   longer public, and `hotl_store::Masker::from_vars` builds a masker from a
   list of name and value pairs instead of the process environment.
 
+- Secret-looking variables no longer reach shell commands. A variable whose
+  name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`
+  or `AUTH`, with a value of 8 or more characters, is now removed from every
+  command, hook, check and MCP server hotl starts, so `GITHUB_TOKEN` and
+  `AWS_SECRET_ACCESS_KEY` are no longer one `env` away. This breaks `gh`,
+  `cargo publish` and `npm publish` until you list the name under
+  `[sandbox] pass_env = ["GITHUB_TOKEN"]`. Start-up names what was hidden,
+  never the values, and `hotl doctor` lists it. Provider keys are removed
+  even when listed. `SSH_AUTH_SOCK` is kept. `HOTL_SCRUB_ENV_STRICT=0` goes
+  back to the old behaviour for one run.
+
+- Shell commands can no longer read more credential files: `~/.config/gh`,
+  `~/.config/op`, `~/.gnupg/private-keys-v1.d`, `~/.git-credentials`,
+  `~/.kube/config`, `~/.docker/config.json`, `~/.cargo/credentials.toml`,
+  `~/.cargo/credentials` and `~/.terraform.d/credentials.tfrc.json`.
+  `kubectl`, `docker push` and `cargo publish` need the "allow with secret
+  reads" answer at the ask, or the path under `[sandbox] readable`. Signing
+  commits through `gpg-agent` keeps working. Writes to these files now ask
+  with the credentials warning.
+
 - Post-edit checks (`[diagnostics]`) and formatters (`[formatters]`) no
   longer run on a host with no kernel sandbox: native Windows, Linux without
   Landlock, or `HOTL_SANDBOX=off`. They run after every edit without asking,

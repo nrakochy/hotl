@@ -364,7 +364,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_UNIX_SOCKETS` | — | `open` lifts the macOS deny on the container/orchestrator daemon socket class (`docker.sock`, `podman.sock`, `containerd`, `crio`) for docker-in-the-loop workflows. Marks every ask `unix:open`. No effect on Linux, where the deny is not expressible. |
 | `HOTL_MACOS_AUTOMATION` | — | `allow` lifts the macOS Apple Events deny, for Xcode/Simulator/Instruments flows driven by AppleScript. Marks every ask `automation:allow`. |
 | `HOTL_SCRUB_ENV` | — | Comma-separated extra variable names to strip from every child process's environment, on top of the provider keys stripped by default. |
-| `HOTL_SCRUB_ENV_STRICT` | — | `1` also strips every variable whose name contains `KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`PASSWD`/`CREDENTIAL`/`AUTH` with a value of 8+ characters. Stricter, but it will break `gh`, `cargo publish` and `npm publish`, which need their tokens. |
+| `HOTL_SCRUB_ENV_STRICT` | `1` | By default every variable whose name contains `KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`PASSWD`/`CREDENTIAL`/`AUTH` with a value of 8+ characters is stripped too (list names to keep under `[sandbox] pass_env`). `0` strips only the provider keys and `HOTL_SCRUB_ENV` names, for this run. |
 | `HOTL_WEB_ALLOW_METADATA` | — | `1` permits `web_fetch` to reach cloud instance-metadata addresses (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`), which are otherwise refused on every redirect hop including the first. Nothing legitimate needs this. |
 | `HOTL_PROXY_AUTH` | — | `off` drops the `Proxy-Authorization` requirement on the local egress proxy, for a client that honors `HTTP_PROXY` but discards its credentials. Without it, any local process could spend your allowlist. |
 | `HOTL_CA_FILE` | `[network].ca_file` | A PEM file holding one or more root certificates hotl trusts for model provider connections, on top of its own list. For a company proxy that re-signs HTTPS. See [company root certificates](#company-root-certificates-network-ca_file). |
@@ -569,7 +569,7 @@ The startup probe that certifies the sandbox stays honest: its outside-the-floor
 
 #### `readable` — lifting the credential read-deny
 
-Sandboxed commands cannot read `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, or `.netrc` / `.npmrc` / `.pypirc` / `.dockercfg` — see [the read carve](../permissions-and-sandbox/#the-read-carve). `readable` lifts named paths back out of that denial, and is the only lever that reaches diagnostics, hooks, and `grep`, none of which have a prompt.
+Sandboxed commands cannot read `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.config/gh`, `~/.config/op`, `~/.gnupg/private-keys-v1.d`, `.netrc` / `.npmrc` / `.pypirc` / `.dockercfg`, `~/.git-credentials`, `~/.kube/config`, `~/.docker/config.json`, `~/.cargo/credentials.toml`, `~/.cargo/credentials`, or `~/.terraform.d/credentials.tfrc.json` — see [the read carve](../permissions-and-sandbox/#the-read-carve). `readable` lifts named paths back out of that denial, and is the only lever that reaches diagnostics, hooks, and `grep`, none of which have a prompt.
 
 ```toml
 [sandbox]
@@ -589,6 +589,17 @@ Validation mirrors `writable` — absolute paths, `~/` expands, symlinks resolve
 other's — `readable` cannot lift a deny rule (a deny is a "never"), and a deny
 rule cannot un-lift a `readable` entry it does not name. Both are honored, and
 `s` lifts only the credential tier.
+
+#### `pass_env` — passing a secret-looking variable to commands
+
+Every variable whose name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`, with a value of 8 or more characters, is removed from shell commands, hooks, checks and MCP servers. Start-up names the ones it removed (never the values), and `hotl doctor` lists them. To pass one, name it:
+
+```toml
+[sandbox]
+pass_env = ["GITHUB_TOKEN", "NPM_TOKEN"]
+```
+
+Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the rest) are removed even when listed. `HOTL_SCRUB_ENV_STRICT=0` turns the name test off for one run. Changing `pass_env` needs a session restart.
 
 `file_tools` is a separate, deliberate step. By default (`"workspace"`) the `write`/`edit` file tools stay confined to the working directory — `writable` only widens what *spawned processes* (bash, grep, diagnostics, hooks) may write. Set `file_tools = "writable"` to let `write`/`edit` operate under the `writable` roots too: those writes become ordinary asks (the same tier as an in-workspace write, so `mode = "bypass"` approves them), they go through the same symlink-refusing descent as workspace writes, and protected filenames ([protected paths](../permissions-and-sandbox/#protected-paths)) still escalate. An unknown value falls back to `"workspace"` with a warning.
 

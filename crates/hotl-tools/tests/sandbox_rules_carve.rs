@@ -75,6 +75,7 @@ async fn a_projected_deny_rule_denies_reads_to_a_sandboxed_command() {
             secrets: Vec::new(),
             rules: containment.paths(),
         },
+        pass_env: Vec::new(),
     });
 
     // The projection reached the process-global extras, in its own tier.

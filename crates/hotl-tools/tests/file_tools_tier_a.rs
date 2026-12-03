@@ -37,6 +37,7 @@ async fn the_file_tools_refuse_hotls_own_dirs_outright() {
             secrets: Vec::new(),
             rules: Vec::new(),
         },
+        pass_env: Vec::new(),
     });
 
     let read = ReadTool::default();

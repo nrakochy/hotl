@@ -1305,6 +1305,7 @@ async fn scaffold(
         warnings.push(format!("WARNING — {w}"));
     }
     hotl_tools::sandbox::init_extras(sandbox_extras);
+    warnings.extend(hidden_env_line(&hotl_tools::sandbox::hidden_secret_names()));
     let (admin_rules_path, _) = admin_rules_path_from_env();
     static CONTAINER_SANDBOX_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let first_decision = CONTAINER_SANDBOX_DECIDED.set(()).is_ok();
@@ -1696,6 +1697,22 @@ fn allowlist_port_warning(
         "WARNING — on Linux the network allowlist cannot stop a command from reaching another \
          host on the proxy's port. See docs/SECURITY.md, Network egress.",
     )
+}
+
+fn hidden_env_line(names: &[String]) -> Option<String> {
+    match names.len() {
+        0 => None,
+        1 => Some(format!(
+            "1 secret-looking variable is hidden from shell commands ({}). List a name under \
+             [sandbox] pass_env to pass it.",
+            names[0]
+        )),
+        n => Some(format!(
+            "{n} secret-looking variables are hidden from shell commands ({}). List a name \
+             under [sandbox] pass_env to pass it.",
+            names.join(", ")
+        )),
+    }
 }
 
 const POST_EDIT_SKIPPED: &str = "post-edit checks and formatters are off on this host (no kernel \
@@ -12025,6 +12042,26 @@ mod tests {
         let denial = headless_bash_denial(summary, &landlock, true).expect("refused");
         assert!(denial.contains("Do not retry bash"), "{denial}");
         assert!(headless_bash_denial("bash [sandboxed:landlock]: ls", &landlock, false).is_none());
+    }
+
+    #[test]
+    fn start_up_names_the_hidden_variables_and_never_their_values() {
+        assert_eq!(hidden_env_line(&[]), None);
+        assert_eq!(
+            hidden_env_line(&["AWS_SECRET_ACCESS_KEY".into(), "GITHUB_TOKEN".into(), "NPM_TOKEN".into()])
+                .as_deref(),
+            Some(
+                "3 secret-looking variables are hidden from shell commands (AWS_SECRET_ACCESS_KEY, \
+                 GITHUB_TOKEN, NPM_TOKEN). List a name under [sandbox] pass_env to pass it."
+            )
+        );
+        assert_eq!(
+            hidden_env_line(&["GITHUB_TOKEN".into()]).as_deref(),
+            Some(
+                "1 secret-looking variable is hidden from shell commands (GITHUB_TOKEN). List a \
+                 name under [sandbox] pass_env to pass it."
+            )
+        );
     }
 
     #[test]

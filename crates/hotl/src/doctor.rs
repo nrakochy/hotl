@@ -353,6 +353,18 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 /// what put it there and whether anything can lift it. A containment set nobody
 /// can trace back to a rule is one nobody will trust or maintain (plan 0025
 /// task 4). Continuation lines are indented to sit under the status tag.
+fn hidden_env_row(names: &[String]) -> Check {
+    if names.is_empty() {
+        ok("environment: no secret-looking variables to hide from shell commands".into())
+    } else {
+        ok(format!(
+            "environment: hidden from shell commands: {} (list a name under [sandbox] pass_env \
+             to pass it; provider keys are always hidden)",
+            names.join(", ")
+        ))
+    }
+}
+
 fn containment_section(
     deny: &hotl_tools::sandbox::ReadDeny,
     containment: &hotl_tools::rules::Containment,
@@ -433,6 +445,7 @@ fn sandbox_check(
         ok(containment_section(&extras.read_deny, &containment))
     });
     hotl_tools::sandbox::init_extras(extras);
+    checks.push(hidden_env_row(&hotl_tools::sandbox::hidden_env_names()));
     // Which shell runs bash commands, and how it was found — the "how" is what
     // tells a user what to install when it is missing.
     checks.push(match hotl_tools::shell::resolve_shell() {
@@ -1264,6 +1277,24 @@ mod tests {
         let allow = linux_egress_rows(&EgressPolicy::Allowlist(vec!["a.com".into()]), Ok(()));
         assert_eq!(allow.len(), 2);
         assert!(allow[1].line.contains("another host on the proxy's port"));
+    }
+
+    #[test]
+    fn the_environment_row_lists_hidden_names() {
+        let row = hidden_env_row(&["GITHUB_TOKEN".into(), "NPM_TOKEN".into()]);
+        assert!(
+            row.line
+                .starts_with("environment: hidden from shell commands: GITHUB_TOKEN, NPM_TOKEN"),
+            "{}",
+            row.line
+        );
+        assert!(row.line.contains("[sandbox] pass_env"), "{}", row.line);
+        let none = hidden_env_row(&[]);
+        assert!(
+            none.line.contains("no secret-looking variables"),
+            "{}",
+            none.line
+        );
     }
 
     #[test]
