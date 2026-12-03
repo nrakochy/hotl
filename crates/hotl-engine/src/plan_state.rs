@@ -131,16 +131,29 @@ pub fn mirror_markdown(path: &Path, artifact: &PlanArtifact) -> std::io::Result<
     std::fs::write(path, artifact.markdown())
 }
 
+fn temp_path(path: &Path) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    {
+    let tmp = temp_path(path);
+    let written = (|| {
         use std::io::Write;
         let mut f = hotl_platform::PRIVATE_FS.create_file_truncate(&tmp)?;
         f.write_all(bytes)?;
-        f.flush()?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)
+    written
 }
 
 /// Read a project's artifact back, if one parses.
@@ -186,7 +199,24 @@ mod tests {
             "{md}"
         );
         // No `.tmp` survives a completed write.
-        assert!(!dir.path().join("current.tmp").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn two_writers_do_not_share_a_temp_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json = dir.path().join("current.json");
+        let first = temp_path(&json);
+        let second = temp_path(&json);
+        assert_ne!(first, second);
+        assert_ne!(first, temp_path(&dir.path().join("current.md")));
+        assert_eq!(first.parent(), Some(dir.path()));
+        assert_eq!(second.parent(), Some(dir.path()));
     }
 
     #[test]

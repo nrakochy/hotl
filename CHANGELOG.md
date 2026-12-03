@@ -8,6 +8,11 @@ semver promise of their own.
 
 ### Fixed
 
+- Two sessions saving the plan file for the same project at once no longer
+  share one scratch file, and the JSON and Markdown copies no longer share
+  one either. Before this, both wrote to `current.tmp`, so one could rename
+  the other's half-written file into place. Each save now uses its own
+  scratch file and flushes it to disk before putting it in place.
 - Folding a session that wrote large files no longer falls back to the
   "history dropped" placeholder. Before this, the text sent to write the
   summary cut tool results short but kept every tool call's input whole, so
