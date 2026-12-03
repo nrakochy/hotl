@@ -22,6 +22,7 @@ pub struct HelperKey {
     ttl: Option<Duration>,
     timeout: Duration,
     cache: Mutex<Option<(String, Instant)>>,
+    running: tokio::sync::Mutex<()>,
 }
 
 impl HelperKey {
@@ -31,6 +32,7 @@ impl HelperKey {
             ttl,
             timeout: HELPER_TIMEOUT,
             cache: Mutex::new(None),
+            running: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -104,6 +106,10 @@ impl HelperKey {
 impl KeySource for HelperKey {
     fn get(&self) -> BoxFuture<'_, Result<Option<String>, KeyError>> {
         Box::pin(async move {
+            if let Some(key) = self.cached_fresh() {
+                return Ok(Some(key));
+            }
+            let _running = self.running.lock().await;
             if let Some(key) = self.cached_fresh() {
                 return Ok(Some(key));
             }
@@ -185,6 +191,23 @@ mod tests {
         let h = HelperKey::new("head -c 70000 /dev/zero | tr '\\0' 'a'".into(), None);
         let e = h.get().await.unwrap_err();
         assert!(e.0.contains("more than"), "{}", e.0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_requests_run_the_helper_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = format!("sleep 0.3; {}", counting_cmd(dir.path()));
+        let h = HelperKey::new(cmd, None);
+        let (a, b, c) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(h.get(), h.get(), h.get())
+        })
+        .await
+        .expect("three first requests finish within ten seconds");
+        assert_eq!(a.unwrap(), Some("key-1".into()));
+        assert_eq!(b.unwrap(), Some("key-1".into()));
+        assert_eq!(c.unwrap(), Some("key-1".into()));
+        let runs = std::fs::read_to_string(dir.path().join("count")).unwrap();
+        assert_eq!(runs.trim(), "1");
     }
 
     #[tokio::test]

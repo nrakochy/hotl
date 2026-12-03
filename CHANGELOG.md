@@ -836,6 +836,10 @@ semver promise of their own.
 - With the OpenAI Responses provider, a reasoning summary in several parts
   now shows a blank line between the parts. Before this, the end of one
   part ran straight into the start of the next.
+- `[provider] api_key_helper` now runs once when several requests need the
+  key at the same moment, such as a sub-agent starting with the main
+  session. Before this, each of them ran the helper, which could mean
+  several password prompts or several sign-ins at once.
 
 ### Changed
 
