@@ -4158,7 +4158,7 @@ fn fresh_context_capped(
                     "<system-reminder>You are {note}. Relative paths resolve inside the worktree; \
                      the main checkout is untouched.</system-reminder>"
                 ),
-                synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
+                synthetic: Some(hotl_types::SyntheticReason::Environment),
                 images: Vec::new(),
             },
         );
@@ -9529,6 +9529,76 @@ mod tests {
         assert!(text.contains("trust=\"untrusted\""), "{text}");
     }
 
+    pub(crate) fn with_four_turns(seed: &[hotl_types::Item]) -> Vec<hotl_types::Item> {
+        let mut items = seed.to_vec();
+        for n in 0..4 {
+            items.push(hotl_types::Item::User {
+                text: format!("ask {n}"),
+                synthetic: None,
+                images: Vec::new(),
+            });
+            items.push(hotl_types::Item::Assistant {
+                blocks: vec![serde_json::json!({"type": "text", "text": format!("answer {n}")})],
+                model: None,
+            });
+        }
+        items
+    }
+
+    #[test]
+    fn the_real_seed_is_never_offered_for_folding() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(cwd.path().join("AGENTS.md"), "never push\n").unwrap();
+        std::fs::create_dir_all(config_dir.path().join("memory")).unwrap();
+        std::fs::write(
+            config_dir.path().join("memory/MEMORY.md"),
+            "prefer small commits\n",
+        )
+        .unwrap();
+        let project = data.path().join("memory").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("MEMORY.md"), "the tests run in docker\n").unwrap();
+        let memory = hotl_engine::MemoryFiles {
+            project: "p".into(),
+            dir: project,
+            mode: hotl_engine::MemoryMode::default(),
+        };
+        let (seed, _) = fresh_context_capped(
+            config_dir.path(),
+            cwd.path(),
+            "m",
+            "2026-12-02",
+            false,
+            None,
+            hotl_context::INSTRUCTIONS_BUDGET_BYTES,
+            Some(&memory),
+            None,
+        );
+        let tags: Vec<_> = seed
+            .iter()
+            .map(|i| match i {
+                hotl_types::Item::User { synthetic, .. } => *synthetic,
+                _ => None,
+            })
+            .collect();
+        assert!(
+            tags.contains(&Some(hotl_types::SyntheticReason::ProjectInstructions)),
+            "{tags:?}"
+        );
+        assert_eq!(
+            tags.iter()
+                .filter(|t| **t == Some(hotl_types::SyntheticReason::Memory))
+                .count(),
+            2,
+            "{tags:?}"
+        );
+        let items = with_four_turns(&seed);
+        let plan = hotl_context::compaction::plan(&items, 10, usize::MAX).expect("plan");
+        assert_eq!(plan.prefix_end, seed.len());
+    }
+
     #[test]
     fn no_orientation_item_for_an_empty_non_git_dir() {
         let config_dir = tempfile::tempdir().unwrap();
@@ -11615,6 +11685,46 @@ mod worktree_session_tests {
         assert_eq!(notices, vec![note]);
         assert!(worktree_note(repo.path(), wt.path(), "x", Some("x"))
             .ends_with("(recreated from branch x)"));
+    }
+
+    #[test]
+    fn the_real_seed_with_a_worktree_note_is_never_offered_for_folding() {
+        let Some(repo) = repo() else { return };
+        let wt = SessionWorktree::open(repo.path(), "fix-auth").unwrap();
+        std::fs::write(wt.path().join("AGENTS.md"), "never push\n").unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config_dir.path().join("memory")).unwrap();
+        std::fs::write(
+            config_dir.path().join("memory/MEMORY.md"),
+            "prefer small commits\n",
+        )
+        .unwrap();
+        let note = worktree_note(repo.path(), wt.path(), "fix-auth", None);
+        let (seed, _) = fresh_context_capped(
+            config_dir.path(),
+            wt.path(),
+            "m",
+            "2026-12-02",
+            false,
+            None,
+            hotl_context::INSTRUCTIONS_BUDGET_BYTES,
+            None,
+            Some(&note),
+        );
+        assert!(seed.iter().any(|i| matches!(
+            i,
+            hotl_types::Item::User { text, .. } if text.contains(&note)
+        )));
+        assert!(seed.iter().any(|i| matches!(
+            i,
+            hotl_types::Item::User {
+                synthetic: Some(hotl_types::SyntheticReason::ProjectInstructions),
+                ..
+            }
+        )));
+        let items = super::tests::with_four_turns(&seed);
+        let plan = hotl_context::compaction::plan(&items, 10, usize::MAX).expect("plan");
+        assert_eq!(plan.prefix_end, seed.len());
     }
 }
 

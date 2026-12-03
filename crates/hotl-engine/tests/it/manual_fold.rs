@@ -419,3 +419,45 @@ async fn an_idle_folds_digest_spend_rides_the_next_turn_done() {
     assert!(usage.input_tokens >= 310, "{usage:?}");
     assert!(usage.output_tokens >= 45, "{usage:?}");
 }
+
+fn seed() -> Vec<Item> {
+    let tagged = |text: &str, why| Item::User {
+        text: text.into(),
+        synthetic: Some(why),
+        images: Vec::new(),
+    };
+    vec![
+        tagged(
+            "<env platform=\"linux\" model=\"test-model\"/>",
+            hotl_types::SyntheticReason::Environment,
+        ),
+        tagged(
+            "<untrusted source=\"git\">branch: main (clean)</untrusted>",
+            hotl_types::SyntheticReason::Environment,
+        ),
+        tagged(
+            "<untrusted source=\"memory/MEMORY.md\">prefer small commits</untrusted>",
+            hotl_types::SyntheticReason::Memory,
+        ),
+        tagged(
+            "<untrusted source=\"AGENTS.md\">never push</untrusted>",
+            hotl_types::SyntheticReason::ProjectInstructions,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn instructions_survive_two_folds() {
+    let mut s = session(1_600, [seed(), seeded()].concat(), 2);
+    for ask in ["next", "again"] {
+        assert_eq!(s.handle.fold(None).await, Some(FoldAdmission::Started));
+        events_until(&mut s, |e| matches!(e, EngineEvent::Compacted { .. })).await;
+        s.handle.prompt(ask.into()).await;
+        events_until(&mut s, |e| matches!(e, EngineEvent::TurnDone { .. })).await;
+    }
+    assert_eq!(compaction_entries(&s.log_path), vec![None, None]);
+    let req = s.main.requests().pop().expect("the last request");
+    let head: Vec<Item> = req.items[..4].iter().map(|i| (**i).clone()).collect();
+    assert_eq!(head, seed());
+    assert!(digest_text(&req.items).is_some());
+}

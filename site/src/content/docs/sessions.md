@@ -287,6 +287,8 @@ every compaction summary the `FILES:` section is computed by hotl from the
 folded tool calls — each path a `read`, `edit` or `write` touched and succeeded
 on, last operation first — and held to that list; the model copies it rather
 than recalling it.
+The environment line, memory and the project instruction file are never
+summarized away: every fold keeps them word for word at the start.
 
 ## Seeing lineage
 

@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- Folding a long session no longer summarizes away the project instruction
+  file and memory. Before this, the first fold folded them into the summary
+  with the rest of the history, so the model lost their exact words and the
+  cached start of every request had to be paid for again. Now the
+  environment line, the worktree line, memory and the project instruction
+  file stay word for word at the start through every fold.
 - A tool call that the model's reply cut off part way through, most often at
   the output-token limit, is no longer run. Before this, hotl closed the
   unfinished input and ran it, so a `write` could save half a file and a shell

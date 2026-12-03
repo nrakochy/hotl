@@ -97,8 +97,6 @@ fn is_clean_boundary<I: std::borrow::Borrow<Item>>(items: &[I], i: usize) -> boo
     ) || matches!(items[i].borrow(), Item::Assistant { .. })
 }
 
-/// Leading System / ProjectInstructions / Memory items never fold — they are
-/// the byte-stable prefix (L6) and the cheapest tokens in the window.
 fn preserved_prefix_len<I: std::borrow::Borrow<Item>>(items: &[I]) -> usize {
     items
         .iter()
@@ -108,7 +106,9 @@ fn preserved_prefix_len<I: std::borrow::Borrow<Item>>(items: &[I]) -> usize {
                 Item::System { .. }
                     | Item::User {
                         synthetic: Some(
-                            SyntheticReason::ProjectInstructions | SyntheticReason::Memory
+                            SyntheticReason::Environment
+                                | SyntheticReason::Memory
+                                | SyntheticReason::ProjectInstructions
                         ),
                         ..
                     }
@@ -784,6 +784,45 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_seed_that_starts_with_environment_is_kept_whole() {
+        let env = crate::environment(std::path::Path::new("/w"), "m", "2026-12-02");
+        let orientation =
+            crate::workspace_orientation(Some("main"), &[], &[], &["src/".into()]).expect("item");
+        let memory = Item::User {
+            text: "<memory>prefer small commits</memory>".into(),
+            synthetic: Some(SyntheticReason::Memory),
+            images: Vec::new(),
+        };
+        let instructions = Item::User {
+            text: "<project-instructions>never push</project-instructions>".into(),
+            synthetic: Some(SyntheticReason::ProjectInstructions),
+            images: Vec::new(),
+        };
+        let items: Vec<std::sync::Arc<Item>> = vec![
+            env,
+            orientation,
+            memory,
+            instructions,
+            user("one"),
+            assistant("did one"),
+            user("two"),
+            assistant("did two"),
+        ]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+        let p = plan(&items, 10, usize::MAX).expect("plan");
+        assert_eq!(p.prefix_end, 4);
+        let applied = apply(&items, &p, &[digest_item("GOAL: test")], &[]);
+        for (kept, seed) in applied.iter().zip(&items).take(4) {
+            assert_eq!(
+                serde_json::to_string(&**kept).unwrap(),
+                serde_json::to_string(&**seed).unwrap()
+            );
+        }
     }
 
     #[test]
