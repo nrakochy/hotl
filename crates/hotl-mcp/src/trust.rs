@@ -1084,6 +1084,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_same_size_same_mtime_overwrite_is_caught_by_change_time() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("server");

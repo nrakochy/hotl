@@ -16,6 +16,7 @@ pub fn select_pane_argv(dir: Dir) -> Vec<String> {
 /// (tmux exits non-zero but prints nothing), so that returns `Ok(None)`. A real
 /// failure — e.g. no tmux server — writes to stderr; we surface that message as
 /// `Ok(Some(msg))` so the caller can report it instead of silently swallowing.
+#[allow(clippy::disallowed_methods)]
 pub fn select_pane(dir: Dir) -> io::Result<Option<String>> {
     let out = Command::new("tmux").args(select_pane_argv(dir)).output()?;
     if out.status.success() {

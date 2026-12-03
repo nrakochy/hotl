@@ -92,6 +92,7 @@ fn spill_to_programs(text: &str) {
 /// Spawn `argv`, feed `text` to its stdin, and reap it off the run loop. Silent
 /// on every failure: a missing program, a closed pipe, a nonzero exit are all
 /// just this route not landing, which the other sinks are there to cover.
+#[allow(clippy::disallowed_methods)]
 fn spawn_write(argv: &[&str], text: &str) {
     let Ok(mut child) = Command::new(argv[0])
         .args(&argv[1..])

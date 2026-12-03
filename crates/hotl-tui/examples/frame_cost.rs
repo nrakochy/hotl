@@ -51,6 +51,7 @@ fn micros(d: Duration) -> f64 {
     d.as_secs_f64() * 1_000_000.0
 }
 
+#[allow(clippy::disallowed_methods)]
 fn resident_mb() -> String {
     let pid = std::process::id().to_string();
     std::process::Command::new("ps")

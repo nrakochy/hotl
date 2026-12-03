@@ -2645,6 +2645,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn an_egress_decision_writes_no_stderr() {
         const OWN_PROCESS: &str = "HOTL_TEST_ENGINE_OWN_PROCESS";
         if std::env::var_os(OWN_PROCESS).is_none() {

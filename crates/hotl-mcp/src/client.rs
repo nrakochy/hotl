@@ -686,6 +686,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[allow(clippy::disallowed_methods)]
     fn running(pid: u32) -> bool {
         let out = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])

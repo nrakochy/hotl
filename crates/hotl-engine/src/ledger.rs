@@ -405,6 +405,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn first_stamp_wins() {
         let mut ledger = LoopLedger::new();
         ledger.start_sample();
@@ -422,6 +423,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn restamp_overwrites_with_the_latest_value() {
         // `BatchProposed`/`WatermarkDurable` (turn.rs) can legitimately be
         // proposed twice in one sample — the model's own assistant+usage

@@ -1586,6 +1586,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_git_call_past_its_limit_is_killed_and_reported() {
         hotl_types::debug_log::capture();
         let tmp = tempfile::tempdir().unwrap();
@@ -2536,6 +2537,7 @@ mod owner_tests {
             .and_then(|(_, _, locked)| locked)
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn dead_pid() -> u32 {
         let mut child = Command::new("git")
             .arg("--version")

@@ -188,6 +188,7 @@ fn remove(config_dir: &Path, name: &str) -> Result<String, String> {
 
 /// Run git with output passing through; actionable error when git itself
 /// is missing from PATH.
+#[allow(clippy::disallowed_methods)]
 fn git(args: &[&str]) -> Result<(), String> {
     let status = std::process::Command::new("git")
         .args(args)
@@ -390,6 +391,7 @@ mod tests {
         assert_eq!(skills_main(&args), 2);
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn git_available() -> bool {
         std::process::Command::new("git")
             .arg("--version")
@@ -398,6 +400,7 @@ mod tests {
             .unwrap_or(false)
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn git_in(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .current_dir(dir)

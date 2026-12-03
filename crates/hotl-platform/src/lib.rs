@@ -51,6 +51,7 @@ pub mod privatefs;
 pub mod process;
 pub mod sealed;
 #[cfg(any(test, feature = "testing"))]
+#[allow(clippy::disallowed_methods)]
 pub mod testing;
 
 pub use console::{ActiveConsoleControl, ConsoleControl, HandlerContract};

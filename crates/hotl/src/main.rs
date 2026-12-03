@@ -855,6 +855,7 @@ mod tests {
     /// The plugin is zsh source: `zsh -n` must accept it. Skips with a note
     /// where zsh is absent (CI has it on macOS and Linux).
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn zsh_plugin_parses_under_zsh_n() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("plugin.zsh");
@@ -923,6 +924,7 @@ mod tests {
     /// `zsh -n` / `bash -n` parse the scripts; fish only when it is installed.
     #[test]
     #[cfg(unix)]
+    #[allow(clippy::disallowed_methods)]
     fn shell_completions_parse() {
         let dir = tempfile::tempdir().unwrap();
         let check = |shell: &str, body: &str, required: bool| {
@@ -1209,6 +1211,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn exit_is_not_held_hostage_by_a_stranded_blocking_task() {
         // A bash descendant that escapes its process group keeps the merged
         // output pipe open, so `drain_capped_blocking` parks a blocking-pool

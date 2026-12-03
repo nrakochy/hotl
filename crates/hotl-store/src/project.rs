@@ -82,6 +82,7 @@ fn origin_key(url: &str) -> String {
 
 /// `git remote get-url origin`, trimmed. `None` on any failure — not a repo,
 /// no origin, git missing, or the cap expiring.
+#[allow(clippy::disallowed_methods)]
 fn origin_url(cwd: &Path) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut cmd = std::process::Command::new("git");
@@ -119,6 +120,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
 
+    #[allow(clippy::disallowed_methods)]
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(args)

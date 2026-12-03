@@ -1655,6 +1655,7 @@ mod tests {
 
     use hotl_platform::testing::git::scratch_repo;
 
+    #[allow(clippy::disallowed_methods)]
     fn worktree_count(dir: &std::path::Path) -> usize {
         let out = std::process::Command::new("git")
             .arg("-C")

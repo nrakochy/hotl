@@ -707,6 +707,7 @@ fn read_probe_canary(stamp: &str) -> Option<PathBuf> {
 /// depend on a reactor. `as_std_mut` keeps any `pre_exec` closure the Landlock
 /// path installed. Returns Ok(exit code); a signal death reports -1, which is
 /// outside the probe's own code range and so reads as unverifiable.
+#[allow(clippy::disallowed_methods)]
 fn run_bounded(mut cmd: tokio::process::Command) -> std::io::Result<i32> {
     let std_cmd = cmd.as_std_mut();
     std_cmd
@@ -1934,6 +1935,7 @@ mod tests {
     /// objects, refs and the worktree's own index, all inside the cwd grant;
     /// `.git/hooks` and `.git/config` are carved back out of it.
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn worktree_child_can_commit_but_not_touch_hooks_or_config() {
         let Some((dir, wt)) = worktree_repo() else {
             return; // no git on PATH
@@ -1994,6 +1996,7 @@ mod tests {
 
     /// A tempdir repo with one commit plus a linked worktree under `.git/`,
     /// exactly where `hotl_store::worktree` puts one. `None` without git.
+    #[allow(clippy::disallowed_methods)]
     fn worktree_repo() -> Option<(tempfile::TempDir, PathBuf)> {
         let dir = hotl_platform::testing::git::scratch_repo()?;
         let wt = dir.path().join(".git/hotl-worktrees/w1");
@@ -2013,6 +2016,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn seatbelt_denies_protected_subpaths_under_cwd() {
         // Vuln 4: a sandboxed bash cannot write the execute-later dirs even by
         // an obscured path the static check missed, while ordinary in-cwd
@@ -2070,6 +2074,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn detach_session_starts_a_new_session_leader() {
         // Vuln 2: a detached tool child leads its own session (sid == pid) and
         // no longer shares hotl's session, so it has no route to hotl's

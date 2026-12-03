@@ -1037,6 +1037,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn an_mcp_call_stays_live_while_the_program_is_hashed() {
         let dir = tempfile::tempdir().unwrap();
         let tool = tiny_tool(dir.path()).with_fingerprinter(Arc::new(|cfg| {

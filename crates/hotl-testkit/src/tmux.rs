@@ -40,6 +40,7 @@ pub struct TmuxSession {
     cols: u16,
 }
 
+#[allow(clippy::disallowed_methods)]
 fn tmux(args: &[String]) -> std::io::Result<std::process::Output> {
     Command::new("tmux").args(args).output()
 }
@@ -64,6 +65,7 @@ impl TmuxSession {
 
     /// Start a detached session whose first window runs `cmd`. Polls
     /// `has-session` for up to 2 s; a refusal is the error, with tmux's stderr.
+    #[allow(clippy::disallowed_methods)]
     pub fn start(opts: &Launch) -> std::io::Result<Self> {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let socket = format!("hotl-smoke-{}-{n}", std::process::id());
@@ -187,6 +189,7 @@ impl TmuxSession {
     /// Poll `capture` every 100 ms until `pred` holds or `within` passes;
     /// on timeout, panic with `what` and the last frame so the failure shows
     /// the screen.
+    #[allow(clippy::disallowed_methods)]
     pub fn wait_for(
         &self,
         what: &str,

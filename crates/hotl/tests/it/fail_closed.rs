@@ -28,6 +28,7 @@ impl Home {
         self.run_with(args, &[])
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hotl"));
         cmd.args(args)

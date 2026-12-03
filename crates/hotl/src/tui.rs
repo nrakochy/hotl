@@ -1861,6 +1861,7 @@ async fn edit_outside<R: tokio::io::AsyncRead + Unpin>(
 /// indistinguishable — both collapsed to `None`, so on a box with no POSIX
 /// shell the key did nothing at all, silently, forever. A user cannot tell a
 /// no-op from a missing shell, so the failure has to say so.
+#[allow(clippy::disallowed_methods)]
 fn run_external_editor(text: &str) -> Result<Option<String>, String> {
     // The resolved shell, not the literal name `sh`.
     let shell = hotl_tools::shell::resolve_shell()
@@ -2694,6 +2695,7 @@ mod tests {
     struct SlowClipboard;
 
     impl ClipboardSource for SlowClipboard {
+        #[allow(clippy::disallowed_methods)]
         fn image_png(&mut self) -> Option<Vec<u8>> {
             std::thread::sleep(Duration::from_secs(1));
             None
@@ -3159,6 +3161,7 @@ mod tests {
 
     #[test]
     fn sending_a_prompt_with_a_file_ref_stays_live() {
+        #[allow(clippy::disallowed_methods)]
         fn slow_disk(text: &str) -> String {
             std::thread::sleep(std::time::Duration::from_secs(1));
             crate::setup::expand_file_refs(text)
@@ -3919,6 +3922,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn the_engine_keeps_streaming_while_the_editor_is_open() {
         let (engine, near) = tokio::io::duplex(64);
         let mut reader = FrameReader::new(near);
@@ -3966,6 +3970,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn the_key_reader_is_stopped_before_the_editor_starts() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let polls = std::sync::Arc::new(AtomicUsize::new(0));
@@ -4032,6 +4037,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn no_frame_is_drawn_while_the_editor_owns_the_screen() {
         let (engine, near) = tokio::io::duplex(64);
         let mut reader = FrameReader::new(near);

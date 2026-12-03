@@ -93,6 +93,7 @@ pub fn agent_for(
 use std::io;
 use std::process::Command;
 
+#[allow(clippy::disallowed_methods)]
 pub fn read_proc_table() -> io::Result<ProcTable> {
     let out = Command::new("ps")
         .args(["-axo", "pid,ppid,state,command"])

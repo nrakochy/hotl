@@ -694,6 +694,7 @@ mod tests {
 
     #[test]
     fn a_silent_disk_leaves_every_ref_as_a_note() {
+        #[allow(clippy::disallowed_methods)]
         fn silent(text: &str) -> String {
             std::thread::sleep(std::time::Duration::from_secs(2));
             text.to_owned()

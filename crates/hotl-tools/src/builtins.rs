@@ -3465,6 +3465,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn an_approved_outside_read_refuses_a_fifo_without_blocking() {
         let (o, root, _home) = fsguard::tests::fixture();
         let fifo = o.path().join("pipe");
@@ -4256,6 +4257,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_disk_job_that_does_not_answer_stays_live_and_gives_up_at_its_limit() {
         let mut out = None;
         let gap = stays_live(async {
@@ -4287,6 +4289,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_read_can_be_cancelled_while_the_disk_is_silent() {
         let cancel = CancellationToken::new();
         let mut out = None;
@@ -4352,6 +4355,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn edit_stays_live_while_the_write_is_slow() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("f.txt"), "aaa\nbbb\n").unwrap();

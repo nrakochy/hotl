@@ -128,6 +128,7 @@ fn log(f: &Fixture) -> String {
 
 /// A process is gone when it is missing or a zombie (an orphan's reaper may
 /// not have run yet; it no longer runs either way).
+#[allow(clippy::disallowed_methods)]
 fn alive(pid: &str) -> bool {
     let proc_stat = PathBuf::from(format!("/proc/{pid}/stat"));
     if Path::new("/proc/self/stat").exists() {

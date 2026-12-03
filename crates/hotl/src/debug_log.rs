@@ -161,6 +161,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_held_runtime_thread_is_logged_as_a_stall() {
         use hotl_types::debug_log::{capture, captured, Kind};
         assert!(capture());

@@ -14,6 +14,7 @@ pub fn runs_in_its_own_process_with(
     own_process_output_with(module, test, configure).is_none()
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn own_process_output_with(
     module: &str,
     test: &str,

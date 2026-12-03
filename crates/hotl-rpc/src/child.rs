@@ -180,6 +180,7 @@ fn kill(reaper: Option<&ActiveReaper>, child: Option<&mut Child>) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use std::path::Path;

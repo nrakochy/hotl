@@ -174,6 +174,7 @@ fn take_lock(path: &Path, wait: Duration) -> Result<std::fs::File, AppendError> 
     take_lock_with(path, wait, hotl_platform::try_lock_exclusive)
 }
 
+#[allow(clippy::disallowed_methods)]
 fn take_lock_with(
     path: &Path,
     wait: Duration,

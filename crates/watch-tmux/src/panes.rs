@@ -62,6 +62,7 @@ pub fn jump_argv(pane: &Pane) -> Vec<String> {
     ]
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn list_panes() -> io::Result<Vec<Pane>> {
     let out = Command::new("tmux")
         .args(["list-panes", "-a", "-F", PANE_FORMAT])
@@ -74,6 +75,7 @@ pub fn list_panes() -> io::Result<Vec<Pane>> {
     Ok(parse_panes(&String::from_utf8_lossy(&out.stdout)))
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn run_jump(pane: &Pane) -> io::Result<()> {
     let status = Command::new("tmux").args(jump_argv(pane)).status()?;
     if status.success() {
@@ -185,6 +187,7 @@ pub fn kill_server_argv(socket: &str) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn run_foreground(pane_id: &str) -> io::Result<()> {
     let status = Command::new("tmux")
         .args(foreground_argv(pane_id))
@@ -196,6 +199,7 @@ pub fn run_foreground(pane_id: &str) -> io::Result<()> {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn tmux_available() -> bool {
     Command::new("tmux")
         .arg("-V")
@@ -204,6 +208,7 @@ pub fn tmux_available() -> bool {
         .unwrap_or(false)
 }
 
+#[allow(clippy::disallowed_methods)]
 pub fn capture_pane(pane_id: &str, max_lines: usize) -> io::Result<String> {
     let out = Command::new("tmux")
         .args(["capture-pane", "-p", "-t", pane_id])

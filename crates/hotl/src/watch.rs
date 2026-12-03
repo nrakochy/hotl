@@ -292,6 +292,7 @@ fn execute(cmd: Cmd, listener: &Listener, scanner: &mut Scanner) -> Option<Msg> 
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn ping() {
     let _ = io::stdout().write_all(b"\x07");
     let _ = io::stdout().flush();
@@ -322,6 +323,7 @@ mod tests {
     }
 
     impl Surface for SlowSurface {
+        #[allow(clippy::disallowed_methods)]
         fn observe(&self) -> Result<Vec<AgentObservation>, SurfaceError> {
             self.scans.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_secs(1));
@@ -350,6 +352,7 @@ mod tests {
         )
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn no_key(timeout: Duration) -> io::Result<Option<(KeyCode, KeyModifiers)>> {
         std::thread::sleep(timeout);
         Ok(None)

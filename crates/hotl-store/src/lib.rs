@@ -1403,6 +1403,7 @@ fn create_owner_lock(file: &File) -> Option<File> {
     take_owner_lock(file, 20, std::time::Duration::from_millis(5))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn take_owner_lock(file: &File, tries: u32, gap: std::time::Duration) -> Option<File> {
     let handle = file.try_clone().ok()?;
     for attempt in 0..tries {
@@ -1499,6 +1500,7 @@ fn writer_loop(mut file: File, mut offset: u64, rx: mpsc::Receiver<WriterCmd>, c
 /// `a_writer_death_before_the_group_sync_acks_nothing_in_the_batch`.
 ///
 /// Returns `false` when the writer must stop (the SIGKILL-equivalent fault).
+#[allow(clippy::disallowed_methods)]
 fn commit_batch(
     file: &mut File,
     offset: &mut u64,
@@ -1719,6 +1721,7 @@ pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_new_log_takes_its_lock_once_a_brief_look_lets_go() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");

@@ -2403,6 +2403,7 @@ fn plan_line(n: &hotl_types::Todo) -> String {
 ///
 /// Amended 2026-09-09: this was the shadow-git diff until 0054 deleted the
 /// snapshot subsystem; `git status --porcelain` is the check now.
+#[allow(clippy::disallowed_methods)]
 fn plan_exit_code(workspace: &std::path::Path) -> i32 {
     let out = std::process::Command::new("git")
         .args(["--no-optional-locks", "status", "--porcelain"])
@@ -4809,7 +4810,11 @@ impl Surface {
                         return match self.plan_workspace.take() {
                             // A clean exit that changed files is not a clean
                             // exit: plan mode promised it would not.
-                            Some(ws) if code == 0 => plan_exit_code(&ws),
+                            Some(ws) if code == 0 => {
+                                tokio::task::spawn_blocking(move || plan_exit_code(&ws))
+                                    .await
+                                    .unwrap_or(1)
+                            }
                             _ => code,
                         };
                     }
@@ -5568,6 +5573,7 @@ const ORIENTATION_CAP: std::time::Duration = std::time::Duration::from_millis(15
 /// output exceeds the pipe buffer. On timeout the child is disowned, not
 /// killed: it exits on its own and the reader thread with it (bounded,
 /// benign).
+#[allow(clippy::disallowed_methods)]
 fn run_capped(
     program: &str,
     args: &[&str],
@@ -7726,6 +7732,7 @@ mod tests {
     /// them — the one the plan's manual end-to-end was there to catch, minus
     /// the model.
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn spawn_child_isolates_into_a_worktree_seeded_from_the_live_tree() {
         let Some(repo) = hotl_platform::testing::git::scratch_repo() else {
             return;
@@ -9883,6 +9890,7 @@ mod tests {
     /// 0056 T3: plan mode promises it changes no files, and a headless run
     /// that broke that promise must not exit 0.
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_headless_plan_run_exits_3_when_it_changed_files() {
         if std::process::Command::new("git")
             .arg("--version")
@@ -10007,6 +10015,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn workspace_orientation_rides_second_in_a_git_repo() {
         if std::process::Command::new("git")
             .arg("--version")
@@ -11271,6 +11280,7 @@ mod tests {
     /// `run_until_idle`'s order: the goal verdict adjusts a clean `0`, then
     /// a plan-dirty tree still outranks a clean goal.
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn plan_dirty_still_outranks_a_clean_goal() {
         let dir = tempfile::tempdir().unwrap();
         // Not a git repository: the check cannot run and reports clean.
@@ -12158,6 +12168,7 @@ mod worktree_session_tests {
         assert!(p.is_none() && m.is_none(), "a dial that is off stays off");
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn git(dir: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
         std::process::Command::new("git")
             .arg("-C")
@@ -12391,6 +12402,7 @@ mod worktree_session_tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_second_open_of_a_live_worktree_session_is_refused() {
         let Some(repo) = repo() else { return };
         let store = tempfile::tempdir().unwrap();
@@ -12525,6 +12537,7 @@ pub(crate) fn runs_in_its_own_process(module: &str, test: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn own_process_output(module: &str, test: &str) -> Option<std::process::Output> {
     hotl_testkit::own_process_output_with(module, test, |command| {
         command
@@ -12988,6 +13001,7 @@ mod timing_tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_headless_run_reports_every_startup_mark() {
         if !runs_in_its_own_process(module_path!(), "a_headless_run_reports_every_startup_mark") {
             return;

@@ -11,4 +11,8 @@
 disallowed-methods = [
   { path = "std::fs::canonicalize", reason = "use dunce::canonicalize" },
   { path = "std::path::Path::canonicalize", reason = "use dunce::canonicalize" },
+  { path = "std::process::Command::output", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
+  { path = "std::process::Command::status", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
+  { path = "std::process::Child::wait", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
+  { path = "std::thread::sleep", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
 ]

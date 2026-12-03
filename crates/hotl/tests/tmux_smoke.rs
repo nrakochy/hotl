@@ -106,6 +106,7 @@ fn masks() -> Masks {
 
 /// `None` = skipped (the reason is printed). Holds the serial lock for the
 /// scenario's life through the returned guard's `_serial`.
+#[allow(clippy::disallowed_methods)]
 async fn launch(
     cfg: SmokeConfig,
     script: Script,
@@ -290,6 +291,7 @@ impl Smoke {
         )
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn relaunch(&mut self) {
         let _ = std::process::Command::new("tmux")
             .args(["-L", self.tmux.socket(), "kill-server"])
@@ -309,6 +311,7 @@ impl Smoke {
         );
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn sigkill_pane(&self) {
         let out = std::process::Command::new("tmux")
             .args([
@@ -329,6 +332,7 @@ impl Smoke {
         self.wait_exit();
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn wait_exit(&self) {
         let deadline = std::time::Instant::now() + s(10);
         while TmuxSession::server_alive(self.tmux.socket()) {
@@ -450,6 +454,7 @@ async fn escape_cancels_a_running_bang_command() {
 // --- Task 6: strip liveness (tracker 184, 87) ---------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
 async fn the_strip_reads_preparing_while_a_long_tool_input_streams_and_never_quiet() {
     let big = "x".repeat(12 * 1024);
     let Some((smoke, _serial)) = launch(
@@ -515,6 +520,7 @@ fn parse_kb(strip: &str) -> Option<f64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
 async fn a_running_card_wanders_and_settles_to_the_hand_off_glyph() {
     let Some((smoke, _serial)) = launch(
         SmokeConfig::default(),
@@ -570,6 +576,7 @@ async fn a_running_card_wanders_and_settles_to_the_hand_off_glyph() {
 }
 
 /// Answer any ask that shows up while waiting for `needle` on any row.
+#[allow(clippy::disallowed_methods)]
 fn wait_allowing(smoke: &Smoke, what: &str, needle: &str, within: Duration) -> Vec<String> {
     let deadline = std::time::Instant::now() + within;
     loop {
@@ -715,6 +722,7 @@ async fn composer_chords_edit_the_line() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
 async fn ctrl_g_round_trips_the_composer_through_editor() {
     let dir = tempfile::tempdir().unwrap();
     let editor = dir.path().join("editor.sh");
@@ -943,6 +951,7 @@ async fn wheel_up_from_the_bottom_shows_earlier_rows_and_a_full_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
 async fn dragging_across_a_wrapped_line_copies_it_whole() {
     let answer = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango";
     let Some((smoke, _serial)) = launch(
@@ -1114,6 +1123,7 @@ async fn a_resumed_session_shows_the_earlier_prompt_and_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
 async fn slash_color_completes_and_colors_the_pane_title() {
     let Some((smoke, _serial)) = launch(SmokeConfig::default(), Script::default()).await else {
         return;

@@ -76,6 +76,7 @@ fn existing_binary(dir: &Path) -> std::path::PathBuf {
 // still exercise the install on Windows.
 #[cfg(unix)]
 #[tokio::test]
+#[allow(clippy::disallowed_methods)]
 async fn downloads_verifies_and_replaces_the_binary() {
     let archive = targz(&fake_binary("0.8.0"));
     let artifact = update::Artifact {

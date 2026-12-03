@@ -419,6 +419,7 @@ fn a_remote_url_and_header_requirements() {
 /// paths, and discovery (through the real binary) creates the dedicated
 /// `PLUGIN_DATA` directory, writable.
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn a_plugin_root_and_data_are_provided() {
     let dir = tempfile::tempdir().unwrap();
     let root = plugin_root(&dir.path().join("plug"), "acme");
