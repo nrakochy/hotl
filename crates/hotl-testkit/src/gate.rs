@@ -1,12 +1,9 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, StreamEvent};
 use tokio::sync::watch;
-
-const GATE_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Gate {
@@ -30,7 +27,7 @@ impl Gate {
 
     pub async fn entered(&self) {
         let mut rx = self.entered.subscribe();
-        tokio::time::timeout(GATE_LIMIT, rx.wait_for(|v| *v))
+        tokio::time::timeout(crate::session::WAIT_LIMIT, rx.wait_for(|v| *v))
             .await
             .expect("the stream never reached the gate")
             .expect("the gate's sender lives as long as the gate");
@@ -39,7 +36,7 @@ impl Gate {
     async fn hold(&self) {
         self.entered.send_replace(true);
         let mut rx = self.released.subscribe();
-        tokio::time::timeout(GATE_LIMIT, rx.wait_for(|v| *v))
+        tokio::time::timeout(crate::session::WAIT_LIMIT, rx.wait_for(|v| *v))
             .await
             .expect("the test never released the gate")
             .expect("the gate's sender lives as long as the gate");
@@ -130,7 +127,7 @@ mod tests {
         gate.entered().await;
         assert!(!reader.is_finished(), "the stream must wait at the gate");
         gate.release();
-        let seen = tokio::time::timeout(GATE_LIMIT, reader)
+        let seen = tokio::time::timeout(crate::session::WAIT_LIMIT, reader)
             .await
             .expect("the stream ends once released")
             .expect("the reader task finishes");

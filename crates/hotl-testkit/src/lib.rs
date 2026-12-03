@@ -12,16 +12,12 @@ use hotl_engine::{
     spawn_session, AskReply, EngineConfig, EngineEvent, LedgerSummary, Outcome, SessionDeps,
     SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
 use hotl_tools::{rules::Rules, Registry};
 use hotl_types::{Entry, Item};
 
 pub use hotl_provider::ScriptedProvider as Scripted;
-
-/// The system prompt every harness runs under unless a scenario varies it.
-const DEFAULT_TEST_SYSTEM: &str = "test-system";
 
 pub struct Harness {
     pub handle: SessionHandle,
@@ -378,7 +374,7 @@ impl Harness {
             rules,
             sync_noop,
             wrap,
-            DEFAULT_TEST_SYSTEM,
+            session::DEFAULT_SYSTEM,
         )
     }
 
@@ -398,7 +394,6 @@ impl Harness {
         // temp log live", shared with `hotl -p --ephemeral`.
         let mut log = SessionLog::create_ephemeral(&config.model, None, Masker::empty(), 0)
             .expect("session log");
-        let dir = log.dir().to_path_buf();
         if sync_noop {
             log.set_sync_noop(true);
         }
@@ -421,22 +416,13 @@ impl Harness {
             None => provider.clone(),
         };
         let deps = SessionDeps {
-            concurrency: Default::default(),
-            provider: engine_provider,
             registry: Arc::new(registry),
             rules: Arc::new(rules),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
             system: system.into(),
-            cwd: dir,
             hooks,
             initial_items,
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
             config,
+            ..session::session_deps(engine_provider, log)
         };
         let handle = spawn_session(deps);
         Self {
@@ -489,20 +475,17 @@ impl Harness {
     }
 
     pub async fn commands_handled(&self) {
-        tokio::time::timeout(std::time::Duration::from_secs(60), self.handle.jobs())
+        tokio::time::timeout(session::WAIT_LIMIT, self.handle.jobs())
             .await
             .expect("the session stopped answering commands");
     }
 
     pub async fn wait_for_outcome(&mut self) -> Outcome {
         loop {
-            let event = tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                self.handle.events.recv(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("event timeout; seen so far: {:#?}", self.seen))
-            .expect("event channel closed");
+            let event = tokio::time::timeout(session::WAIT_LIMIT, self.handle.events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("event timeout; seen so far: {:#?}", self.seen))
+                .expect("event channel closed");
             self.seen.push(format!("{event:?}"));
             match event {
                 EngineEvent::Ask { reply, .. } => {
@@ -534,15 +517,7 @@ impl Harness {
 
     /// The persisted entry kinds, in order — the coarse golden signature.
     pub fn kinds(&self) -> Vec<String> {
-        self.entries()
-            .iter()
-            .map(|e| {
-                serde_json::to_value(&e.payload)
-                    .ok()
-                    .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(String::from)))
-                    .unwrap_or_else(|| "?".into())
-            })
-            .collect()
+        session::kinds(&self.log_path)
     }
 
     /// The full normalized transcript: ids/parents/timestamps zeroed so runs
@@ -570,22 +545,12 @@ impl Harness {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        std::fs::read_to_string(&self.log_path)
-            .expect("read log")
-            .lines()
-            .map(|l| serde_json::from_str(l).expect("parse entry"))
-            .collect()
+        session::entries(&self.log_path)
     }
 
     /// Conversation items as persisted, in order.
     pub fn items(&self) -> Vec<Item> {
-        self.entries()
-            .into_iter()
-            .filter_map(|e| match e.payload {
-                hotl_types::EntryPayload::Item { item } => Some(item),
-                _ => None,
-            })
-            .collect()
+        session::items(&self.log_path)
     }
 
     /// (tool name, input) for every persisted assistant tool_use, in log order
@@ -680,7 +645,12 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
 pub mod fake_anthropic;
 pub mod gate;
 pub mod retrieval;
+pub mod session;
 pub mod tmux;
+
+pub use session::{
+    entries, event_name, items, kinds, next_event, run_to_done, session_deps, WAIT_LIMIT,
+};
 
 pub mod wire {
     use std::sync::Arc;
