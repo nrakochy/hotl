@@ -25,7 +25,7 @@ const BASH_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const BASH_MIN_TIMEOUT_MS: u64 = 100;
 const BASH_MAX_TIMEOUT_MS: u64 = 600_000;
 pub(crate) const BASH_MAX_OUTPUT: usize = 50 * 1024;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) const BASH_OUTPUT_SLACK: usize = 1024;
 
 /// Errors double as results: `Err(ToolOutcome)` is the errors-as-prompts
