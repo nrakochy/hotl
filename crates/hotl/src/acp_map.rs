@@ -1228,7 +1228,10 @@ pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
         .map(|(i, _)| i)
         .collect();
     let left_out = prompts.len().saturating_sub(turns);
-    let start = if left_out == 0 { 0 } else { prompts[left_out] };
+    let start = match left_out {
+        0 => 0,
+        n => prompts.get(n).copied().unwrap_or(items.len()),
+    };
     let mut out = Vec::new();
     if left_out > 0 {
         out.push(replay_value(crate::acp::ReplayUpdate::ReplayGap {
@@ -1809,6 +1812,11 @@ mod tests {
         assert!(all.iter().all(|f| f["type"] != "replay_gap"));
         assert_eq!(all[0]["text"], "p0");
         assert_eq!(all.len(), 10);
+        let more = replay_frames(&items, 50);
+        assert_eq!(more, all);
+        let none = replay_frames(&items, 0);
+        assert_eq!(none, vec![json!({"type": "replay_gap", "turns": 5})]);
+        assert!(replay_frames(&[], 0).is_empty());
     }
 
     #[test]
