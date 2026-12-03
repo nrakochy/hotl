@@ -4,28 +4,21 @@
 //! → `content_block_delta`* → `content_block_stop` → `message_delta` →
 //! `message_stop`. Blocks are assembled verbatim from the wire (including
 //! thinking signatures) so the next request can echo them byte-faithfully.
-//!
-//! M0 retry policy: 2 retries on 429/5xx/transport *before first event*,
-//! honoring `retry-after` (a stream that dies mid-flight is surfaced, not
-//! retried — replaying half a stream is M1 recovery work).
 
 mod cache_plan;
 mod sse;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
-use futures_util::StreamExt;
-use hotl_provider::key::{AuthAction, AuthRetry, KeySource};
+use hotl_provider::key::KeySource;
 use hotl_provider::{
     ArmGuard, CachePolicy, CacheTtl, Effort, EffortLadder, Provider, ProviderError,
     SamplingRequest, StreamEvent, ToolDef, ALL_EFFORTS,
 };
-use hotl_provider_http::{
-    classify_response, classify_send, http_client, spawn_arm, Attempt, ClientOptions,
-};
+use hotl_provider_http::{Dialect, HttpTransport, KeyUse};
 use hotl_types::{Item, StopReason, TokenUsage};
 use serde_json::{json, Value};
 
@@ -49,26 +42,89 @@ pub fn messages_url(base: &str) -> String {
 }
 
 pub struct AnthropicProvider {
-    client: reqwest::Client,
-    key_source: Arc<dyn KeySource>,
+    transport: HttpTransport,
+    dialect: Arc<MessagesDialect>,
+}
+
+#[derive(Clone)]
+struct MessagesDialect {
     api_url: String,
     no_credential: bool,
-    headers_timeout: std::time::Duration,
-    stream_idle_timeout: std::time::Duration,
-    /// The endpoint refused `output_config.format` once (0073 D11): every
-    /// later request from this provider leaves it off. Process-wide by way
-    /// of the provider being process-wide — a gateway in front of an older
-    /// model costs one wasted attempt, never a failed run.
-    format_rejected: Arc<std::sync::atomic::AtomicBool>,
-    /// §S3.2 idempotency: `0` when idle, else the generation token of the
-    /// in-flight warm request — so a re-arm while already armed is a no-op
-    /// instead of a duplicate handshake. A generation (not a plain bool) so
-    /// a guard whose own task already finished can never clobber a *later*
-    /// arm's state if it is dropped late: its cancel closure only clears
-    /// the flag if it still holds *its own* token (see `spawn_arm`). Shared
-    /// (not per-`ArmGuard`) because idempotency is a property of the
-    /// provider's pool, not of any one caller's guard.
-    armed: Arc<AtomicU64>,
+    format_rejected: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy)]
+struct MessagesCaps {
+    format: bool,
+}
+
+impl Dialect for MessagesDialect {
+    type Assembler = sse::Assembler;
+    type Caps = MessagesCaps;
+
+    fn url(&self) -> &str {
+        &self.api_url
+    }
+
+    fn key_use(&self) -> KeyUse {
+        if self.no_credential {
+            return KeyUse::Never;
+        }
+        KeyUse::Required {
+            missing: "no Anthropic key: set ANTHROPIC_API_KEY, configure [provider] api_key_helper, \
+                      or point [provider] base_url at an endpoint that authenticates for you and set \
+                      auth = \"subscription\"",
+        }
+    }
+
+    fn key_hint(&self) -> &'static str {
+        "ANTHROPIC_API_KEY or [provider] api_key_helper"
+    }
+
+    fn authorize(&self, rb: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+        let key = match key {
+            Some(key) if !self.no_credential => key,
+            _ => SUBSCRIPTION_PLACEHOLDER,
+        };
+        rb.header("x-api-key", key)
+            .header("anthropic-version", API_VERSION)
+    }
+
+    fn caps(&self, req: &SamplingRequest) -> MessagesCaps {
+        MessagesCaps {
+            format: req.output_format.is_some()
+                && hotl_provider::catalog::supports_structured_output(&req.model)
+                && !self.format_rejected.load(Ordering::Relaxed),
+        }
+    }
+
+    fn render(&self, req: &SamplingRequest, caps: &MessagesCaps) -> Bytes {
+        Bytes::from(
+            serde_json::to_vec(&WireBody::with_format(req, caps.format))
+                .expect("a request body always serializes"),
+        )
+    }
+
+    fn on_reject(
+        &self,
+        err: &ProviderError,
+        _req: &SamplingRequest,
+        caps: &mut MessagesCaps,
+    ) -> Option<String> {
+        if !caps.format || !rejects_output_format(err) {
+            return None;
+        }
+        caps.format = false;
+        self.format_rejected.store(true, Ordering::Relaxed);
+        Some(
+            "endpoint rejects output_config.format — retrying without; the validation loop still applies"
+                .into(),
+        )
+    }
+
+    fn assembler(&self, _request_id: Option<&str>) -> sse::Assembler {
+        sse::Assembler::default()
+    }
 }
 
 /// Anthropic's five rungs, gated on the catalog's `caps.effort`.
@@ -91,37 +147,28 @@ impl EffortLadder for AnthropicLadder {
 impl AnthropicProvider {
     pub fn new(key_source: Arc<dyn KeySource>) -> Self {
         Self {
-            client: http_client(&ClientOptions::default()),
-            key_source,
-            api_url: messages_url(DEFAULT_BASE_URL),
-            no_credential: false,
-            headers_timeout: hotl_provider::timeouts::HEADERS,
-            stream_idle_timeout: hotl_provider::timeouts::STREAM_IDLE,
-            armed: Arc::new(AtomicU64::new(0)),
-            format_rejected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            transport: HttpTransport::new(key_source),
+            dialect: Arc::new(MessagesDialect {
+                api_url: messages_url(DEFAULT_BASE_URL),
+                no_credential: false,
+                format_rejected: Arc::new(AtomicBool::new(false)),
+            }),
         }
     }
 
-    /// Override the defaults (a slow local endpoint, or a test that wants a
-    /// short bound). `connect` rebuilds the client.
     pub fn with_timeouts(
         mut self,
         connect: std::time::Duration,
         headers: std::time::Duration,
         stream_idle: std::time::Duration,
     ) -> Self {
-        self.client = http_client(&ClientOptions {
-            connect,
-            ..ClientOptions::default()
-        });
-        self.headers_timeout = headers;
-        self.stream_idle_timeout = stream_idle;
+        self.transport = self.transport.with_timeouts(connect, headers, stream_idle);
         self
     }
 
     /// Point at an Anthropic-shaped endpoint that is not Anthropic.
     pub fn with_base_url(mut self, base: &str) -> Self {
-        self.api_url = messages_url(base);
+        Arc::make_mut(&mut self.dialect).api_url = messages_url(base);
         self
     }
 
@@ -135,7 +182,7 @@ impl AnthropicProvider {
     /// one. Suppression lives here as well as in provider selection so no
     /// wiring mistake upstream can leak the key.
     pub fn subscription(mut self) -> Self {
-        self.no_credential = true;
+        Arc::make_mut(&mut self.dialect).no_credential = true;
         self
     }
 }
@@ -874,202 +921,16 @@ fn count_markers(v: &Value) -> usize {
     }
 }
 
-async fn send_attempt(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: &str,
-    body: &Bytes,
-    attempt: u32,
-) -> Attempt {
-    let sent = client
-        .post(url)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", API_VERSION)
-        .header("content-type", "application/json")
-        // Pre-serialized once per request (`WireBody`); a retry re-sends the
-        // same bytes instead of re-serializing the whole session.
-        .body(body.clone())
-        .send()
-        .await;
-    match sent {
-        Ok(resp) => classify_response(resp, attempt).await,
-        Err(e) => {
-            let reason = e.to_string();
-            classify_send(ProviderError::Transport(reason.clone()), attempt, reason)
-        }
-    }
-}
-
-/// Handles one `Attempt::Fail(Auth)` outcome: refresh-and-retry once per
-/// request (via `auth_retry`), or surface. `Ok(reason)` means the key was
-/// refreshed — yield a `Retrying` event with `reason` and loop again.
-/// `Err` means surface the auth error and stop.
-async fn handle_auth_fail(
-    source: &Arc<dyn KeySource>,
-    auth_retry: &mut AuthRetry,
-    msg: String,
-) -> Result<String, ProviderError> {
-    match auth_retry.on_auth_error(source.refreshable()) {
-        AuthAction::RefreshAndRetry => match source.refresh().await {
-            Ok(()) => Ok("auth failed — re-running api_key_helper".into()),
-            Err(ke) => Err(ProviderError::Auth(format!(
-                "{msg} (key refresh also failed: {ke})"
-            ))),
-        },
-        AuthAction::Surface => Err(ProviderError::Auth(msg)),
-    }
-}
-
 impl Provider for AnthropicProvider {
     fn arm(&self) -> ArmGuard {
-        spawn_arm(
-            self.client.clone(),
-            self.api_url.clone(),
-            self.armed.clone(),
-        )
+        self.transport.arm(self.dialect.url())
     }
 
     fn stream(
         &self,
         req: SamplingRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
-        let client = self.client.clone();
-        // One borrowed pass, straight to bytes — serialization is still
-        // charged here, before the first await point, so the ledger's
-        // `RequestBuilt` stamp keeps meaning what it says.
-        // The structured-output probe (0073 D11): the format rides until the
-        // endpoint refuses it once, then never again from this provider.
-        let format_rejected = self.format_rejected.clone();
-        let mut with_format = req.output_format.is_some()
-            && hotl_provider::catalog::supports_structured_output(&req.model)
-            && !format_rejected.load(Ordering::Relaxed);
-        let mut body = Bytes::from(
-            serde_json::to_vec(&WireBody::with_format(&req, with_format))
-                .expect("a request body always serializes"),
-        );
-        let source = self.key_source.clone();
-        let api_url = self.api_url.clone();
-        let no_credential = self.no_credential;
-        let headers_timeout = self.headers_timeout;
-        let stream_idle_timeout = self.stream_idle_timeout;
-
-        Box::pin(async_stream::stream! {
-            // INVARIANT (T2-16): `attempt` counts network/HTTP attempts only.
-            // An auth refresh is a separate, once-per-request budget owned by
-            // `AuthRetry`, so a 401 → refresh → 429 sequence still has its
-            // full retry allowance. Enforced by
-            // `the_auth_refresh_does_not_consume_a_retry_slot`.
-            let mut attempts_used: u32 = 0;
-            let mut auth_retry = AuthRetry::default();
-            let response = loop {
-                let attempt = attempts_used + 1;
-                // Subscription mode short-circuits before `source.get()` — the
-                // key source is never consulted, so an environment key cannot
-                // reach a bridge even if one is configured.
-                let key = if no_credential {
-                    SUBSCRIPTION_PLACEHOLDER.to_string()
-                } else {
-                    match source.get().await {
-                        Ok(Some(k)) => k,
-                        Ok(None) => {
-                            yield Err(ProviderError::Auth(
-                                "no Anthropic key: set ANTHROPIC_API_KEY, configure [provider] api_key_helper, \
-                                 or point [provider] base_url at an endpoint that authenticates for you and set \
-                                 auth = \"subscription\"".into(),
-                            ));
-                            return;
-                        }
-                        Err(e) => {
-                            yield Err(ProviderError::Auth(e.0));
-                            return;
-                        }
-                    }
-                };
-                let sent = tokio::time::timeout(
-                    headers_timeout,
-                    send_attempt(&client, &api_url, &key, &body, attempt),
-                )
-                .await;
-                let outcome = match sent {
-                    Ok(a) => a,
-                    // A timed-out attempt is retryable, not terminal.
-                    Err(_) => classify_send(
-                        ProviderError::Transport(format!(
-                            "no response headers within {}s",
-                            headers_timeout.as_secs()
-                        )),
-                        attempt,
-                        "response header timeout".into(),
-                    ),
-                };
-                match outcome {
-                    Attempt::Ok(resp) => break resp,
-                    Attempt::Retry { reason, wait, status, request_id } => {
-                        attempts_used = attempt;
-                        // The delay reported is the one about to be slept, so
-                        // a countdown on screen is the truth.
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason,
-                            delay_ms: wait.as_millis() as u64,
-                            status,
-                            request_id,
-                        });
-                        tokio::time::sleep(wait).await;
-                    }
-                    Attempt::Fail(ProviderError::Auth(msg)) => {
-                        // attempts_used deliberately unchanged.
-                        match handle_auth_fail(&source, &mut auth_retry, msg).await {
-                            Ok(reason) => yield Ok(StreamEvent::Retrying { attempt, max: hotl_provider::retry::MAX_ATTEMPTS, reason, delay_ms: 0, status: None, request_id: None }),
-                            Err(e) => {
-                                yield Err(e);
-                                return;
-                            }
-                        }
-                    }
-                    // 0046 D4's shape: one wasted attempt per process, no
-                    // retry slot consumed, the same sample re-sent without the
-                    // field; the client-side validation loop still applies.
-                    Attempt::Fail(e) if with_format && rejects_output_format(&e) => {
-                        with_format = false;
-                        format_rejected.store(true, Ordering::Relaxed);
-                        body = Bytes::from(
-                            serde_json::to_vec(&WireBody::with_format(&req, false))
-                                .expect("a request body always serializes"),
-                        );
-                        let status = match &e {
-                            ProviderError::Http { status, .. } => Some(*status),
-                            _ => None,
-                        };
-                        yield Ok(StreamEvent::Retrying {
-                            attempt,
-                            max: hotl_provider::retry::MAX_ATTEMPTS,
-                            reason: "endpoint rejects output_config.format — retrying without; the validation loop still applies".into(),
-                            delay_ms: 0,
-                            status,
-                            request_id: None,
-                        });
-                    }
-                    Attempt::Fail(e) => {
-                        yield Err(e);
-                        return;
-                    }
-                }
-            };
-            yield Ok(StreamEvent::Started {
-                request_id: hotl_provider::request_id_of(|h| response.headers().get(h).and_then(|v| v.to_str().ok()).map(String::from)),
-            });
-            let inner = hotl_provider::drive_sse(
-                response.bytes_stream(),
-                sse::Assembler::default(),
-                stream_idle_timeout,
-            );
-            futures_util::pin_mut!(inner);
-            while let Some(ev) = inner.next().await {
-                yield ev;
-            }
-        })
+        self.transport.stream(self.dialect.clone(), req)
     }
 }
 
@@ -1114,6 +975,7 @@ pub(crate) fn merge_usage(into: &mut TokenUsage, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
     use hotl_provider::{CachePolicy, CacheTtl};
     use hotl_types::{SyntheticReason, ToolResultItem};
 
@@ -1567,7 +1429,7 @@ mod tests {
             assert!(b[0].contains("\"json_schema\""), "{}", b[0]);
             assert!(!b[1].contains("output_config"), "{}", b[1]);
         }
-        assert!(p.format_rejected.load(Ordering::Relaxed));
+        assert!(p.dialect.format_rejected.load(Ordering::Relaxed));
 
         // Latched: the next request sends no format and no probe.
         let events: Vec<_> = p.stream(req).collect::<Vec<_>>().await;

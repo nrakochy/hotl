@@ -836,6 +836,9 @@ semver promise of their own.
   again without it (`max_completion_tokens`, the prompt-cache fields, or
   returned reasoning text), the retry notice now shows the HTTP status and
   request id of the refused request, as the Anthropic dialect already did.
+- With `auth = "subscription"`, a 401 or 403 from the endpoint is now shown
+  as it is. Before this, hotl ran `api_key_helper` once and sent the request
+  again, though in this mode the key it makes is never sent.
 
 ## [0.36.0] - 2026-12-02
 
