@@ -595,6 +595,16 @@ semver promise of their own.
   `hotl workflows show <name> --mermaid`. When `config.toml` is a link to a
   file that does not exist, hotl refuses to write it instead of replacing
   the link with a new file.
+- Minified reads and edits are now off by default. Turn them on with
+  `[minify] enable = true`; until then `read` and `edit` do not offer the
+  `minified` argument at all. A minified read is now one header line and the
+  view, with no "tokens saved" line: that figure was a byte count divided by
+  three and overstated the saving two to three times. The read description no
+  longer claims a percentage. The configuration page now gives savings
+  measured with three named tokenizers (none of them one a current Claude
+  model uses) and lists three known problems that let a minified edit change
+  a file unasked: spaces added inside strings, Python indentation, and hidden
+  comments deleted when `keep_comments = false`.
 - The reminder about repeated edits to one file now counts failed edits only,
   and fires at three. It no longer fires on a run of successful edits, which
   is ordinary work in a long headless turn.

@@ -115,7 +115,6 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | `multi-line replacements can corrupt python indentation through the minified view` | A `new_string` containing a newline, in a language where indentation *is* syntax. | Use a plain edit (omit `minified`) for that change. Deliberate refusal, not a limitation to work around. |
 | `this edit would leave \`X\` no longer parsing; nothing was written` | The projected splice would break the file. Caught before the write. | Re-check `old_string`/`new_string` against a fresh minified read. The file is untouched. |
 | `this build has no minify support` | A `--no-default-features` build (no C toolchain). The `minified` argument isn't in the tool schema for such builds, so a model shouldn't reach this. | Re-issue without `minified`, or use a default build. |
-| Savings look smaller than expected | Comment-light or small files save 10–18%; `keep_comments = true` (the default) is the conservative mode; JSX-heavy `.tsx` saves only on its non-JSX portion. | Set `[minify] keep_comments = false` for 44–59%, accepting that the model reads code without the *why*. The per-read trailer always reports the real figure. |
 
 ## MCP servers
 
