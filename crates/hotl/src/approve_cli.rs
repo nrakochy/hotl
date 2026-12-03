@@ -9,13 +9,16 @@
 
 use hotl_platform::Ipc as _;
 use hotl_tui::client::{AcpClient, ServerMsg};
-use serde_json::json;
+use serde_json::Value;
 
 pub const USAGE: &str = "usage:\n  \
-     hotl approve <session>                       list what it is waiting on\n  \
-     hotl approve <session> --ask <id> allow|deny  answer a permission ask\n  \
-     hotl approve <session> --question <id> <option>\n                                               \
+     hotl approve <session>                          list what it is waiting on\n  \
+     hotl approve <session> --ask <id> allow|deny     answer a permission ask\n  \
+     hotl approve <session> --egress <id> allow|deny  answer a network ask\n  \
+     hotl approve <session> --question <id> <option>\n                                                  \
      answer an ask_user question";
+
+const READY_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub async fn approve_main(args: &[String]) -> i32 {
     let Some(id) = args.first() else {
@@ -50,19 +53,21 @@ pub async fn approve_main(args: &[String]) -> i32 {
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
     Ask { id: u64, allow: bool },
+    Egress { id: u64, allow: bool },
     Question { id: u64, option: String },
 }
 
 impl Answer {
     fn id(&self) -> u64 {
         match self {
-            Answer::Ask { id, .. } | Answer::Question { id, .. } => *id,
+            Answer::Ask { id, .. } | Answer::Egress { id, .. } | Answer::Question { id, .. } => *id,
         }
     }
 
     fn answers(&self, parked: &ServerMsg) -> bool {
         match (self, parked) {
             (Answer::Ask { id, .. }, ServerMsg::PermissionRequest { req_id, .. })
+            | (Answer::Egress { id, .. }, ServerMsg::EgressRequest { req_id, .. })
             | (Answer::Question { id, .. }, ServerMsg::QuestionRequest { req_id, .. }) => {
                 id == req_id
             }
@@ -78,12 +83,12 @@ fn parse(args: &[String]) -> Result<Option<Answer>, String> {
     }
     match args.first().map(String::as_str) {
         None => Ok(None),
-        Some("--ask") => {
-            let id = num(args.get(1), "--ask")?;
+        Some(flag @ ("--ask" | "--egress")) => {
+            let id = num(args.get(1), flag)?;
             let verdict = args
                 .get(2)
                 .map(String::as_str)
-                .ok_or("`--ask <id>` needs `allow` or `deny`")?;
+                .ok_or_else(|| format!("`{flag} <id>` needs `allow` or `deny`"))?;
             let allow = match verdict {
                 "allow" => true,
                 "deny" => false,
@@ -91,7 +96,11 @@ fn parse(args: &[String]) -> Result<Option<Answer>, String> {
                     return Err(format!("`{other}` is not `allow` or `deny`"));
                 }
             };
-            Ok(Some(Answer::Ask { id, allow }))
+            if flag == "--ask" {
+                Ok(Some(Answer::Ask { id, allow }))
+            } else {
+                Ok(Some(Answer::Egress { id, allow }))
+            }
         }
         Some("--question") => {
             let id = num(args.get(1), "--question")?;
@@ -113,6 +122,41 @@ fn num(raw: Option<&String>, flag: &str) -> Result<u64, String> {
         .map_err(|_| format!("`{flag}` takes a number — the id from the listing"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Unready {
+    Closed,
+    Refused(String),
+    TimedOut,
+}
+
+async fn until_ready<R: tokio::io::AsyncRead + Unpin>(
+    lines: &mut hotl_rpc::LineReader<R>,
+    limit: std::time::Duration,
+) -> Result<Vec<ServerMsg>, Unready> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut parked = Vec::new();
+    loop {
+        let msg = match tokio::time::timeout_at(deadline, crate::attach::next_message(lines)).await {
+            Err(_) => return Err(Unready::TimedOut),
+            Ok(Some(Some(msg))) => msg,
+            Ok(Some(None)) => continue,
+            Ok(None) => return Err(Unready::Closed),
+        };
+        if msg.get("method").and_then(Value::as_str) == Some(crate::acp_ext::SIDE_READY) {
+            return Ok(parked);
+        }
+        match hotl_tui::client::decode(&msg) {
+            Some(
+                msg @ (ServerMsg::PermissionRequest { .. }
+                | ServerMsg::QuestionRequest { .. }
+                | ServerMsg::EgressRequest { .. }),
+            ) => parked.push(msg),
+            Some(ServerMsg::Response { result: Err(e), .. }) => return Err(Unready::Refused(e)),
+            _ => {}
+        }
+    }
+}
+
 async fn connect(id: &str, answer: Option<Answer>) -> i32 {
     let stream = match hotl_platform::IPC.connect(id).await {
         Ok(s) => s,
@@ -131,42 +175,30 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
     };
     let mut client = AcpClient::new(write);
     let mut lines = crate::attach::line_reader(read);
-    match crate::attach::open(&mut client, &mut lines, id, token.trim()).await {
-        crate::attach::Opened::Attached => {}
-        crate::attach::Opened::Refused(e) => {
-            eprintln!("hotl approve: `{id}` refused the connection: {e}");
-            return 1;
-        }
-        crate::attach::Opened::Closed => {
+    let params = crate::attach::initialize_params(token.trim(), "hotl-approve", true);
+    if client.request("initialize", params).is_err() {
+        eprintln!("hotl approve: could not authenticate to `{id}`");
+        return 1;
+    }
+    let parked = match until_ready(&mut lines, READY_LIMIT).await {
+        Ok(parked) => parked,
+        Err(Unready::Closed) => {
             eprintln!("hotl approve: could not authenticate to `{id}`");
             return 1;
         }
-    }
-
-    // Attaching re-issues everything parked, which is both the listing and
-    // the proof the id we are about to answer still exists.
-    let mut parked: Vec<ServerMsg> = Vec::new();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
-    loop {
-        let next = tokio::time::timeout_at(deadline, crate::attach::next_message(&mut lines)).await;
-        match next {
-            Ok(Some(msg)) => {
-                let Some(msg) = msg else {
-                    continue;
-                };
-                if let Some(
-                    msg @ (ServerMsg::PermissionRequest { .. }
-                    | ServerMsg::QuestionRequest { .. }
-                    | ServerMsg::EgressRequest { .. }),
-                ) = hotl_tui::client::decode(&msg)
-                {
-                    client.note_server_msg(&msg);
-                    parked.push(msg);
-                }
-            }
-            // Closed, or nothing more to read: the re-issue is done.
-            _ => break,
+        Err(Unready::Refused(e)) => {
+            eprintln!("hotl approve: `{id}` refused the connection: {e}");
+            return 1;
         }
+        Err(Unready::TimedOut) => {
+            eprintln!(
+                "hotl approve: {id} did not answer in 3 s — is it an older hotl? attach to it instead"
+            );
+            return 1;
+        }
+    };
+    for p in &parked {
+        client.note_server_msg(p);
     }
 
     let Some(answer) = answer else {
@@ -178,10 +210,6 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
                 println!("  {}", describe(p));
             }
         }
-        // Detaching rather than dropping: the session must not think a human
-        // is still here.
-        let _ = client.request("session/close", json!({}));
-        let _ = client.flushed().await;
         return 0;
     };
 
@@ -191,21 +219,22 @@ async fn connect(id: &str, answer: Option<Answer>) -> i32 {
             "hotl approve: {id} has nothing parked with id {want} of that kind. Run `hotl approve \
              {id}` to see what it is waiting on."
         );
-        let _ = client.request("session/close", json!({}));
-        let _ = client.flushed().await;
         return 1;
     }
     let sent = match answer {
         Answer::Ask { id, allow } => client.reply_permission(id, allow, false, None),
+        Answer::Egress { id, allow } => client.reply_egress(id, allow),
         Answer::Question { id, option } => client.reply_question(id, vec![option], None),
     };
     if sent.is_err() || client.flushed().await.is_err() {
         eprintln!("hotl approve: could not send the answer to `{id}`");
         return 1;
     }
+    let _ = tokio::time::timeout(READY_LIMIT, async {
+        while crate::attach::next_message(&mut lines).await.is_some() {}
+    })
+    .await;
     println!("answered {id} #{want}");
-    let _ = client.request("session/close", json!({}));
-    let _ = client.flushed().await;
     0
 }
 
@@ -228,7 +257,7 @@ fn describe(msg: &ServerMsg) -> String {
             )
         }
         ServerMsg::EgressRequest { req_id, host } => {
-            format!("#{req_id} egress — {host} (attach to answer)")
+            format!("#{req_id} egress — {host} (--egress {req_id} allow|deny)")
         }
         ServerMsg::Update(_) | ServerMsg::Response { .. } => String::new(),
     }
@@ -237,7 +266,72 @@ fn describe(msg: &ServerMsg) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use serde_json::json;
+
+    #[test]
+    fn approve_parses_an_egress_answer() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse(&s(&["--egress", "4", "allow"])).unwrap(),
+            Some(Answer::Egress { id: 4, allow: true })
+        );
+        assert_eq!(
+            parse(&s(&["--egress", "4", "deny"])).unwrap(),
+            Some(Answer::Egress {
+                id: 4,
+                allow: false
+            })
+        );
+        assert!(parse(&s(&["--egress", "4"]))
+            .unwrap_err()
+            .contains("`--egress <id>` needs `allow` or `deny`"));
+        let egress = ServerMsg::EgressRequest {
+            req_id: 4,
+            host: "example.com".into(),
+        };
+        assert!(Answer::Egress { id: 4, allow: true }.answers(&egress));
+        assert!(!Answer::Ask { id: 4, allow: true }.answers(&egress));
+    }
+
+    async fn read_from(text: &str, limit_ms: u64) -> Result<Vec<ServerMsg>, Unready> {
+        let (mut server, client) = tokio::io::duplex(4096);
+        tokio::io::AsyncWriteExt::write_all(&mut server, text.as_bytes())
+            .await
+            .unwrap();
+        let mut lines = crate::attach::line_reader(client);
+        let got = until_ready(&mut lines, std::time::Duration::from_millis(limit_ms)).await;
+        drop(server);
+        got
+    }
+
+    #[tokio::test]
+    async fn approve_reads_the_parked_items_until_ready() {
+        let text = [
+            json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+                "params": {"sessionId": "s", "toolCall": {"toolCallId": "e", "_meta": {"hotl.dev/egress": {"host": "example.com"}}}, "options": []}}),
+            json!({"jsonrpc": "2.0", "method": "_hotl/side/ready", "params": {"parked": 1}}),
+        ]
+        .iter()
+        .map(|m| format!("{m}\n"))
+        .collect::<String>();
+        let parked = read_from(&text, 2000).await.unwrap();
+        assert!(
+            matches!(
+                parked.as_slice(),
+                [ServerMsg::EgressRequest { req_id: 9, .. }]
+            ),
+            "{parked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_server_that_never_sends_ready_times_out() {
+        let reply = format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}})
+        );
+        assert_eq!(read_from(&reply, 100).await.unwrap_err(), Unready::TimedOut);
+    }
 
     #[test]
     fn parse_reads_the_answer_and_refuses_anything_else() {
@@ -313,10 +407,7 @@ mod tests {
             "params": {"sessionId": "s", "toolCall": {"toolCallId": "e", "_meta": {"hotl.dev/egress": {"host": "example.com"}}}, "options": []}}),
         );
         let line = describe(&e);
-        assert!(
-            line.contains("example.com") && line.contains("attach"),
-            "{line}"
-        );
+        assert_eq!(line, "#9 egress — example.com (--egress 9 allow|deny)");
     }
 
     #[test]

@@ -259,6 +259,16 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl approve` no longer disconnects the person attached to the session.
+  It connects on the side, lists or answers one item, and leaves; the
+  attached person sees `<ask|question> #<id> was answered from another
+  terminal`, and a late answer from them is ignored. It now waits for the
+  session to say it has sent everything instead of a fixed 1.5 s, and a
+  session too old to do that is reported after 3 s with exit 1. Network
+  asks can be answered too: `hotl approve <id> --egress <n> allow|deny`.
+  Sockets take a new `initialize` key for this,
+  `clientCapabilities._meta["hotl.dev/side"]`, and the extensions schema
+  lists it.
 - `hotl serve`, which runs every `hotl bg` session, now stops cleanly on
   SIGTERM (`kill <pid>`) or SIGHUP: it removes its socket, token file and
   status file and exits 0. Before, it died at once and left all three

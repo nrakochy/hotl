@@ -18,6 +18,10 @@ pub const META_FRAMES: &str = "hotl.dev/frames";
 
 pub const META_SOCKET_TOKEN: &str = "hotl.dev/socketToken";
 
+pub const META_SIDE: &str = "hotl.dev/side";
+
+pub const SIDE_READY: &str = "_hotl/side/ready";
+
 pub fn ext(method: &str) -> String {
     format!("{EXT_PREFIX}{method}")
 }
@@ -329,6 +333,7 @@ pub fn schema() -> Value {
         (META_EXT): [at("initialize params: clientCapabilities._meta", json!({"const": 1}))],
         (META_FRAMES): [at("initialize params: clientCapabilities._meta (with hotl.dev/extensions)", json!({"const": "only", "description": "Send each event that has a frame as a _hotl/session/update holding the frame alone, not as a standard session/update"}))],
         (META_SOCKET_TOKEN): [at("initialize params: _meta (hotl serve socket only)", json!({"type": "string"}))],
+        (META_SIDE): [at("initialize params: clientCapabilities._meta (hotl serve socket only)", json!({"const": true, "description": "Answer one parked item without taking over the session: hotl sends the parked items, then _hotl/side/ready with params.parked, reads at most one reply within 2 s, and closes the connection"}))],
         (crate::acp::META_INIT): [at("initialize result: agentCapabilities._meta", sub::<HotlInit>(g))],
         (crate::acp::META_METHODS): [at("initialize result: agentCapabilities._meta", json!({"type": "array", "items": {"type": "string"}}))],
         (crate::acp::META_OPEN): [

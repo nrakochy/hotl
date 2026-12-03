@@ -306,6 +306,7 @@ fn every_hotl_meta_payload_validates_against_the_published_schema() {
         json!({"outcome": {"outcome": "selected", "optionId": "deny"}, "_meta": {acp_map::META_REPLY: {"message": "no"}}}),
         json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_SOCKET_TOKEN: "t"}}),
         json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_FRAMES: "only"}}),
+        json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_SIDE: true}}),
         json!({"_meta": {acp::META_OPEN: {"name": "n", "worktree": "w"}}}),
         json!({"_meta": {acp::META_OPEN: {"ephemeral": true}}}),
         json!({"_meta": {acp_map::META_RETRY: acp_types::RetryMeta {

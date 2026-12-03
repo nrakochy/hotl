@@ -188,6 +188,16 @@ refused on the socket, because the session already exists. `session/close`,
 or closing the connection, leaves the session running. `_hotl/session/stop`
 ends it.
 
+Opening the socket this way takes over the session: a program already
+attached is disconnected. To answer one held item without that, which is
+what `hotl approve` does, also put `"hotl.dev/side": true` in
+`clientCapabilities._meta` of the `initialize` and send nothing else. hotl
+then sends every held item, as above, followed by
+`{"jsonrpc":"2.0","method":"_hotl/side/ready","params":{"parked":<n>}}`. It
+reads at most one reply, to one of those items, within 2 seconds, and closes
+the connection. The attached program stays attached and gets a notice
+naming the item that was answered.
+
 ## Ask for a JSON answer
 
 Put a JSON Schema (a standard description of what a JSON value must look

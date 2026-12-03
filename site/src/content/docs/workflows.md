@@ -139,10 +139,11 @@ terminal:
 hotl approve <session>                      # what is it waiting on?
 hotl approve <session> --question 5 ship    # answer by id
 hotl approve <session> --ask 2 allow        # a permission ask, same way
+hotl approve <session> --egress 3 deny      # a network ask, same way
 ```
 
-`hotl approve` connects, answers, and detaches — it does not take over the
-session the way `hotl attach` does.
+`hotl approve` connects, answers, and leaves. It does not take over the
+session the way `hotl attach` does: a person attached to it stays attached.
 
 In a background session (`hotl bg`, `hotl serve`), a parked question is
 subject to `[behavior] ask_expiry_secs` (one hour by default), like a

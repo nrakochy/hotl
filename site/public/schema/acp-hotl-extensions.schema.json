@@ -3182,6 +3182,15 @@
         }
       }
     ],
+    "hotl.dev/side": [
+      {
+        "on": "initialize params: clientCapabilities._meta (hotl serve socket only)",
+        "schema": {
+          "const": true,
+          "description": "Answer one parked item without taking over the session: hotl sends the parked items, then _hotl/side/ready with params.parked, reads at most one reply within 2 s, and closes the connection"
+        }
+      }
+    ],
     "hotl.dev/socketToken": [
       {
         "on": "initialize params: _meta (hotl serve socket only)",

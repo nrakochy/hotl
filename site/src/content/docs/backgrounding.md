@@ -116,10 +116,21 @@ The socket speaks ACP v1, the same JSON-RPC lines `hotl acp` speaks on stdio, so
 
 ## Answering asks without staying attached
 
-A backgrounded session parks asks and questions while nobody is attached, so you can `hotl bg` a task, walk away, and answer when you next attach. A parked item waits up to `[behavior] ask_expiry_secs` (one hour by default; `0` waits forever). After that, an ask is denied and a question is left unanswered, the way a headless `-p` run treats them, and an attached client sees `<n> parked item(s) expired after <s> s with no human: asks were denied, questions were left unanswered`. (The console's ask modal waits until you answer.)
+A backgrounded session parks asks and questions while nobody is attached, so you can `hotl bg` a task, walk away, and answer when you next attach. You can also answer from any terminal without attaching:
+
+```
+hotl approve bg-k3x9q2                       # list what it is waiting on
+hotl approve bg-k3x9q2 --ask 2 allow         # a permission ask: allow or deny
+hotl approve bg-k3x9q2 --egress 3 deny       # a network ask: allow or deny
+hotl approve bg-k3x9q2 --question 5 ship     # a question: the option to pick
+```
+
+The listing shows one line per waiting item, with the flag that answers it, for example `#3 egress — example.com (--egress 3 allow|deny)`. `hotl approve` does not take over the session: whoever is attached stays attached, and when you answer an item they were also shown, they see `ask #2 was answered from another terminal` (or `question #5 …`). If they answer it after that, their answer is ignored. A session started by a hotl too old to answer `hotl approve` this way is reported as `hotl approve: <id> did not answer in 3 s — is it an older hotl? attach to it instead`, with exit code 1.
+
+ A parked item waits up to `[behavior] ask_expiry_secs` (one hour by default; `0` waits forever). After that, an ask is denied and a question is left unanswered, the way a headless `-p` run treats them, and an attached client sees `<n> parked item(s) expired after <s> s with no human: asks were denied, questions were left unanswered`. (The console's ask modal waits until you answer.)
 
 ## Limits
 
-- **One attacher at a time.** A second `hotl attach` takes over: the first client is disconnected and the session carries on with the new one.
+- **One attacher at a time.** A second `hotl attach` takes over: the first client is disconnected and the session carries on with the new one. `hotl approve` does not count: it never disconnects the attached client.
 - **Not restart-durable.** A backgrounded session lives in a running process — it does **not** survive a machine reboot or the process being killed. Its full history is in the session log, so `hotl resume <id>` reconstructs the conversation into a fresh session, but a mid-turn ask that was parked in memory is lost across a reboot. (Log-backed asks that survive a restart are planned.)
 - **Fire-and-forget without attaching** is also possible for pre-authorized tasks: `hotl -p "…" &` with allow-rules covering what it needs (headless denies anything not pre-approved).

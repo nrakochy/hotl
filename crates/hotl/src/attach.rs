@@ -75,14 +75,18 @@ pub(crate) fn live_json() -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn initialize_params(token: &str, client: &str) -> Value {
+pub(crate) fn initialize_params(token: &str, client: &str, side: bool) -> Value {
+    let mut caps_meta = json!({crate::acp_ext::META_EXT: 1});
+    if side {
+        caps_meta[crate::acp_ext::META_SIDE] = json!(true);
+    }
     json!({
         "protocolVersion": 1,
         "clientInfo": {"name": client, "version": env!("CARGO_PKG_VERSION")},
         "clientCapabilities": {
             "session": {"notices": {}},
             "elicitation": {"form": {}},
-            "_meta": {"hotl.dev/extensions": 1},
+            "_meta": caps_meta,
         },
         "_meta": {crate::session_server::META_SOCKET_TOKEN: token},
     })
@@ -95,7 +99,10 @@ pub(crate) enum Opened {
 }
 
 pub(crate) async fn open(client: &mut Client, lines: &mut Lines, id: &str, token: &str) -> Opened {
-    let Ok(init) = client.request("initialize", initialize_params(token, "hotl-attach")) else {
+    let Ok(init) = client.request(
+        "initialize",
+        initialize_params(token, "hotl-attach", false),
+    ) else {
         return Opened::Closed;
     };
     match response(lines, init).await {

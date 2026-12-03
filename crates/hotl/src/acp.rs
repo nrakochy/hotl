@@ -1141,6 +1141,55 @@ impl Connection {
         parked.into_iter().map(|(_, request)| request).collect()
     }
 
+    pub(crate) fn side_requests(&self, caps: &ClientCaps) -> Vec<Vec<u8>> {
+        let mut parked: Vec<(u64, Vec<u8>)> = Vec::new();
+        self.parked.each_mut(|id, slot| {
+            if slot.answered() {
+                return;
+            }
+            parked.extend(slot.sent().what.build(id, caps).map(|r| (id, r)));
+        });
+        parked.sort_by_key(|(id, _)| *id);
+        parked.into_iter().map(|(_, request)| request).collect()
+    }
+
+    fn adopt_side_caps(&self, id: u64, caps: &ClientCaps) -> Option<&'static str> {
+        let mut kind = None;
+        self.parked.each_mut(|slot_id, slot| {
+            if slot_id != id {
+                return;
+            }
+            kind = Some(match slot {
+                Parked::Ask(ask) => {
+                    ask.ext = caps.ext;
+                    "ask"
+                }
+                Parked::Question(question) => {
+                    if let Request::Question { question: q, .. } = &question.sent.what {
+                        question.form = form_of(q, caps);
+                    }
+                    "question"
+                }
+                Parked::Egress(_) => "ask",
+            });
+        });
+        kind
+    }
+
+    pub(crate) async fn answer_from_side(
+        &mut self,
+        msg: &Value,
+        caps: &ClientCaps,
+    ) -> Option<(&'static str, u64)> {
+        if msg.get("method").is_some() {
+            return None;
+        }
+        let id = msg.get("id").and_then(Value::as_u64)?;
+        let kind = self.adopt_side_caps(id, caps)?;
+        self.on_message(msg).await;
+        Some((kind, id))
+    }
+
     pub(crate) fn set_client_caps(&mut self, caps: ClientCaps) {
         self.client_caps = caps;
     }

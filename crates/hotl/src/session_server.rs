@@ -536,6 +536,7 @@ async fn accept_loop(
     let token: Arc<str> = token.into();
     let handshakes = Arc::new(tokio::sync::Semaphore::new(HANDSHAKES_MAX));
     let (shaken_tx, mut shaken) = tokio::sync::mpsc::channel(HANDSHAKES_MAX);
+    let (side_tx, mut side_answers) = tokio::sync::mpsc::channel(HANDSHAKES_MAX);
     let mut shutdown = crate::signals::Shutdown::new().ok();
     let mut sweep = tokio::time::interval(sweep_period(ask_expiry));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -588,10 +589,25 @@ async fn accept_loop(
                 // Authenticate before touching the incumbent (Vuln 1): an
                 // unauthenticated connect can neither drive the session nor
                 // evict the attached human.
+                if is_side(&init) {
+                    let caps = crate::acp::caps_of_initialize(&init);
+                    let requests = connection.side_requests(&caps);
+                    tokio::spawn(serve_side(new_reader, write, requests, caps, side_tx.clone()));
+                    continue;
+                }
                 let caps = crate::acp::caps_of_initialize(&init);
                 switch_client(&mut connection, &slot, Some(Some(write)), caps).await;
                 reader = Some(new_reader);
                 connection.on_message(&init).await;
+            }
+            Some((msg, caps)) = side_answers.recv() => {
+                if let Some((kind, id)) = connection.answer_from_side(&msg, &caps).await {
+                    if reader.is_some() {
+                        connection
+                            .notice(format!("{kind} #{id} was answered from another terminal"))
+                            .await;
+                    }
+                }
             }
             line = next_line(&mut reader), if reader.is_some() => {
                 let action = match crate::acp::incoming(line) {
@@ -622,6 +638,50 @@ async fn accept_loop(
         }
     }
     connection
+}
+
+const SIDE_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn is_side(init: &Value) -> bool {
+    init.pointer("/params/clientCapabilities/_meta")
+        .and_then(|m| m.get(crate::acp_ext::META_SIDE))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+async fn serve_side(
+    mut lines: Lines,
+    mut write: WriteHalf,
+    requests: Vec<Vec<u8>>,
+    caps: crate::acp::ClientCaps,
+    answers: tokio::sync::mpsc::Sender<(Value, crate::acp::ClientCaps)>,
+) {
+    use tokio::io::AsyncWriteExt as _;
+    let ready = json!({
+        "jsonrpc": "2.0",
+        "method": crate::acp_ext::SIDE_READY,
+        "params": {"parked": requests.len()},
+    });
+    let mut out = Vec::new();
+    for request in &requests {
+        out.extend_from_slice(request);
+    }
+    out.extend_from_slice(ready.to_string().as_bytes());
+    out.push(b'\n');
+    let sent = tokio::time::timeout(SIDE_REPLY_LIMIT, async {
+        write.write_all(&out).await?;
+        write.flush().await
+    })
+    .await;
+    if matches!(sent, Ok(Ok(()))) {
+        let reply = tokio::time::timeout(SIDE_REPLY_LIMIT, lines.next()).await;
+        if let Ok(Ok(hotl_rpc::Line::Message(line))) = reply {
+            if let Ok(msg) = serde_json::from_slice::<Value>(&line) {
+                let _ = answers.send((msg, caps)).await;
+            }
+        }
+    }
+    let _ = tokio::time::timeout(SIDE_REPLY_LIMIT, write.shutdown()).await;
 }
 
 async fn shutdown_asked(shutdown: &mut Option<crate::signals::Shutdown>) {
@@ -2002,23 +2062,14 @@ mod tests {
         drop(ext_only);
         settle().await;
 
-        let (read, write) = tokio::io::split(hotl_platform::IPC.connect(&id).await.unwrap());
-        let mut client = hotl_tui::client::AcpClient::new(write);
-        let mut lines = crate::attach::line_reader(read);
-        assert!(matches!(
-            crate::attach::open(&mut client, &mut lines, &id, "tok").await,
-            crate::attach::Opened::Attached
-        ));
-        let msg: Value = crate::attach::next_message(&mut lines)
-            .await
-            .unwrap()
-            .unwrap();
+        let (_side_client, items, ready) = side(&id).await;
+        assert_eq!(ready["params"]["parked"], 1, "{ready}");
         assert!(
             matches!(
-                hotl_tui::client::decode(&msg),
+                hotl_tui::client::decode(&items[0]),
                 Some(hotl_tui::client::ServerMsg::QuestionRequest { .. })
             ),
-            "{msg}"
+            "{items:?}"
         );
     }
 
@@ -2036,6 +2087,147 @@ mod tests {
                 crate::attach::Opened::Refused(e) => panic!("{token}: {e}"),
             }
         }
+    }
+
+    fn side_caps() -> Value {
+        json!({
+            "session": {"notices": {}},
+            "elicitation": {"form": {}},
+            "_meta": {"hotl.dev/extensions": 1, "hotl.dev/side": true},
+        })
+    }
+
+    async fn side(id: &str) -> (Client, Vec<Value>, Value) {
+        let mut client = Client::connect(id).await;
+        client.initialize(Some("tok"), side_caps()).await;
+        let mut items = Vec::new();
+        loop {
+            let msg = client.next().await.expect("the side connection hung up");
+            if msg["method"] == crate::acp_ext::SIDE_READY {
+                return (client, items, msg);
+            }
+            items.push(msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_side_connection_does_not_replace_the_attached_client() {
+        let (handle, events) = injected();
+        let (id, _task) = start(handle, std::time::Duration::ZERO);
+        let mut first = Client::attach(&id, hotl_caps()).await;
+        let (mut side_client, items, _) = side(&id).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert!(side_client.hung_up().await, "the side connection is closed");
+        let _ask = inject_ask(&events).await;
+        let asked = first.request_of("session/request_permission").await;
+        assert_eq!(asked["params"]["toolCall"]["toolCallId"], "c1", "{asked}");
+    }
+
+    #[tokio::test]
+    async fn a_side_connection_lists_parked_items_then_ready() {
+        let (handle, events) = injected();
+        let (id, _task) = start(handle, std::time::Duration::ZERO);
+        let _ask = inject_ask(&events).await;
+        let _question = inject_question(&events).await;
+        let _egress = inject_egress(&events).await;
+        settle().await;
+        let (mut side_client, items, ready) = side(&id).await;
+        let methods: Vec<&str> = items
+            .iter()
+            .map(|m| m["method"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "session/request_permission",
+                "elicitation/create",
+                "session/request_permission"
+            ],
+            "{items:?}"
+        );
+        assert_eq!(
+            items[2]["params"]["toolCall"]["_meta"]["hotl.dev/egress"]["host"],
+            "example.com"
+        );
+        assert_eq!(ready["params"]["parked"], 3, "{ready}");
+        assert!(side_client.hung_up().await, "closed after the reply limit");
+
+        let mut attached = Client::attach(&id, hotl_caps()).await;
+        let got = drained(&mut attached).await;
+        let requests = got.iter().filter(|m| m.get("id").is_some()).count();
+        assert_eq!(requests, 3, "still parked for the next client: {got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_side_answer_resolves_the_ask_and_notifies_the_attached_client() {
+        let (handle, events) = injected();
+        let (id, _task) = start(handle, std::time::Duration::ZERO);
+        let mut first = Client::attach(&id, hotl_caps()).await;
+        let answer = inject_ask(&events).await;
+        let asked = first.request_of("session/request_permission").await;
+        let (mut side_client, items, _) = side(&id).await;
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["id"], asked["id"]);
+        side_client.allow(&asked["id"]).await;
+        assert!(side_client.hung_up().await);
+        assert_eq!(answer.await.unwrap(), hotl_engine::AskReply::Allow);
+        let want = format!(
+            "ask #{} was answered from another terminal",
+            asked["id"].as_u64().unwrap()
+        );
+        let notice = first.until(|m| m.to_string().contains(&want)).await;
+        assert_eq!(notice["method"], "session/update", "{notice}");
+    }
+
+    #[tokio::test]
+    async fn a_side_answer_to_a_question_is_read_the_way_the_side_was_sent_it() {
+        let (handle, events) = injected();
+        let (id, _task) = start(handle, std::time::Duration::ZERO);
+        let mut ext_only = Client::attach(
+            &id,
+            json!({"session": {"notices": {}}, "_meta": {"hotl.dev/extensions": 1}}),
+        )
+        .await;
+        let answer = inject_question(&events).await;
+        let first = ext_only.request_of("_hotl/session/request_question").await;
+        let (mut side_client, items, _) = side(&id).await;
+        assert_eq!(items[0]["method"], "elicitation/create", "{items:?}");
+        side_client
+            .send(json!({"jsonrpc": "2.0", "id": items[0]["id"], "result": {"action": "accept", "content": {"answer": "yes"}}}))
+            .await;
+        assert_eq!(
+            answer.await.unwrap(),
+            hotl_types::QuestionAnswer::Selected(vec!["yes".into()])
+        );
+        let want = format!(
+            "question #{} was answered from another terminal",
+            first["id"].as_u64().unwrap()
+        );
+        ext_only.until(|m| m.to_string().contains(&want)).await;
+    }
+
+    #[tokio::test]
+    async fn the_attached_clients_late_reply_to_an_answered_ask_is_ignored() {
+        let (handle, events) = injected();
+        let (id, _task) = start(handle, std::time::Duration::ZERO);
+        let mut first = Client::attach(&id, hotl_caps()).await;
+        let answer = inject_ask(&events).await;
+        let asked = first.request_of("session/request_permission").await;
+        let (mut side_client, _, _) = side(&id).await;
+        side_client
+            .send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"outcome": {"outcome": "selected", "optionId": "deny"}}}))
+            .await;
+        assert!(side_client.hung_up().await);
+        assert!(matches!(
+            answer.await.unwrap(),
+            hotl_engine::AskReply::Deny { .. }
+        ));
+        first.allow(&asked["id"]).await;
+        let next = inject_ask(&events).await;
+        let again = first.request_of("session/request_permission").await;
+        assert_ne!(again["id"], asked["id"]);
+        first.allow(&again["id"]).await;
+        assert_eq!(next.await.unwrap(), hotl_engine::AskReply::Allow);
     }
 
     fn status_text(id: &str) -> Option<String> {
