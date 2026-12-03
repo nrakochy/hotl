@@ -41,10 +41,11 @@ impl SseAssembler for Assembler {
             .map_err(|e| ProviderError::Parse(format!("bad SSE json: {e}")))?;
         match v.get("type").and_then(Value::as_str).unwrap_or("") {
             "message_start" => {
-                if let Some(u) = v.pointer("/message/usage") {
-                    crate::merge_usage(&mut self.usage, u);
-                }
-                Ok(vec![])
+                let Some(u) = v.pointer("/message/usage") else {
+                    return Ok(vec![]);
+                };
+                crate::merge_usage(&mut self.usage, u);
+                Ok(vec![StreamEvent::UsageSoFar { usage: self.usage }])
             }
             "content_block_start" => Ok(vec![self.on_block_start(&v)?]),
             "content_block_delta" => self.on_block_delta(&v),
@@ -535,6 +536,30 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, StreamEvent::TextDelta { .. })));
+    }
+
+    #[test]
+    fn message_start_reports_usage_so_far() {
+        let mut a = Assembler::default();
+        let events = a
+            .handle(
+                r#"{"type":"message_start","message":{"usage":{
+                    "input_tokens":20,"cache_read_input_tokens":300,
+                    "cache_creation_input_tokens":150,"output_tokens":1
+                }}}"#,
+            )
+            .unwrap();
+        let [StreamEvent::UsageSoFar { usage }] = events.as_slice() else {
+            panic!("expected one UsageSoFar, got {events:?}")
+        };
+        assert_eq!(usage.input_tokens, 20);
+        assert_eq!(usage.cache_read_input_tokens, 300);
+        assert_eq!(usage.cache_creation_input_tokens, 150);
+        assert_eq!(usage.output_tokens, 1);
+        let none = a
+            .handle(r#"{"type":"message_start","message":{"id":"m"}}"#)
+            .unwrap();
+        assert!(none.is_empty(), "no usage, nothing to report: {none:?}");
     }
 
     #[test]

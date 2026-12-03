@@ -171,6 +171,9 @@ pub enum StreamEvent {
     ToolInputCutOff {
         id: String,
     },
+    UsageSoFar {
+        usage: TokenUsage,
+    },
     Retrying {
         attempt: u32,
         /// The attempt ceiling this ladder is counting toward, so a surface
