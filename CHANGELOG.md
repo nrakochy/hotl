@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- A remote MCP server's reply is now measured while it arrives. A reply
+  that grows past 8 MiB is stopped there with the usual "too large" error,
+  and only the first 4 KiB of an error reply is read. Before this hotl read
+  the whole reply first, so a server that never stopped sending held the
+  call and kept filling memory.
 - The console no longer stops handling keys while it sends a large prompt
   to a session that is still writing to it. What it sends is queued and the
   console keeps reading. Before this, a prompt with an image sent while a

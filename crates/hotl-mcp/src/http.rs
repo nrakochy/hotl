@@ -22,6 +22,42 @@ const CONNECT_TIMEOUT_SECS: u64 = 30;
 const DELETE_TIMEOUT_SECS: u64 = 5;
 /// How much of a failing reply's body an error may quote.
 const BODY_EXCERPT_BYTES: usize = 256;
+const ERROR_BODY_MAX: usize = 4 * 1024;
+
+enum Body {
+    Whole(Vec<u8>),
+    Over,
+}
+
+async fn read_up_to(resp: reqwest::Response, cap: usize) -> Result<Body, reqwest::Error> {
+    use futures_util::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len() + chunk.len() > cap {
+            return Ok(Body::Over);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Body::Whole(body))
+}
+
+async fn error_excerpt(resp: reqwest::Response) -> String {
+    use futures_util::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        body.extend_from_slice(&chunk[..chunk.len().min(ERROR_BODY_MAX - body.len())]);
+        if body.len() >= ERROR_BODY_MAX {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body[..body.len().min(BODY_EXCERPT_BYTES)])
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
 
 /// A bearer token. Prints as `[redacted]` everywhere, so it cannot leak
 /// through a `Debug` or a formatted error.
@@ -163,11 +199,7 @@ impl Adapter {
             return;
         }
         if !status.is_success() {
-            let body = resp.bytes().await.unwrap_or_default();
-            let excerpt = String::from_utf8_lossy(&body[..body.len().min(BODY_EXCERPT_BYTES)])
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>();
+            let excerpt = error_excerpt(resp).await;
             return self.die(format!("`{}` answered {status}: {excerpt}", self.name));
         }
         let content_type = resp
@@ -188,13 +220,11 @@ impl Adapter {
         if content_type.starts_with("text/event-stream") {
             self.forward_sse(resp, is_initialize).await;
         } else {
-            let body = match resp.bytes().await {
-                Ok(b) => b,
+            let body = match read_up_to(resp, MAX_LINE_BYTES as usize).await {
+                Ok(Body::Whole(b)) => b,
+                Ok(Body::Over) => return self.die(too_large(&self.name)),
                 Err(e) => return self.die(format!("`{}`: reply cut short: {e}", self.name)),
             };
-            if body.len() as u64 > MAX_LINE_BYTES {
-                return self.die(too_large(&self.name));
-            }
             if body.is_empty() {
                 return;
             }
@@ -424,38 +454,43 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    enum Tail {
+        Done,
+        Endless(Vec<u8>),
+    }
+
     struct Resp {
         status: u16,
         headers: Vec<(String, String)>,
         body: String,
         delay: Duration,
+        tail: Tail,
     }
 
     impl Resp {
-        fn json(status: u16, v: Value) -> Self {
+        fn plain(status: u16, body: &str) -> Self {
             Self {
                 status,
-                headers: vec![("Content-Type".into(), "application/json".into())],
-                body: v.to_string(),
+                headers: Vec::new(),
+                body: body.to_string(),
                 delay: Duration::ZERO,
+                tail: Tail::Done,
             }
         }
+        fn json(status: u16, v: Value) -> Self {
+            Self::plain(status, &v.to_string()).with_header("Content-Type", "application/json")
+        }
         fn accepted() -> Self {
-            Self {
-                status: 202,
-                headers: Vec::new(),
-                body: String::new(),
-                delay: Duration::ZERO,
-            }
+            Self::plain(202, "")
         }
         fn sse(events: &[Value]) -> Self {
             let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-            Self {
-                status: 200,
-                headers: vec![("Content-Type".into(), "text/event-stream".into())],
-                body,
-                delay: Duration::ZERO,
-            }
+            Self::plain(200, &body).with_header("Content-Type", "text/event-stream")
+        }
+        fn endless(mut self, chunk: &[u8]) -> Self {
+            self.tail = Tail::Endless(chunk.to_vec());
+            self
         }
         fn with_header(mut self, k: &str, v: &str) -> Self {
             self.headers.push((k.into(), v.into()));
@@ -473,6 +508,7 @@ mod tests {
         url: String,
         seen: Arc<Mutex<Vec<Req>>>,
         connections: Arc<AtomicUsize>,
+        hung_up: Arc<AtomicUsize>,
     }
 
     impl Fake {
@@ -491,7 +527,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let seen: Arc<Mutex<Vec<Req>>> = Arc::default();
         let connections = Arc::new(AtomicUsize::new(0));
-        let (seen_t, conn_t) = (Arc::clone(&seen), Arc::clone(&connections));
+        let hung_up = Arc::new(AtomicUsize::new(0));
+        let (seen_t, conn_t, hung_t) = (
+            Arc::clone(&seen),
+            Arc::clone(&connections),
+            Arc::clone(&hung_up),
+        );
         tokio::spawn(async move {
             loop {
                 let Ok((mut s, _)) = listener.accept().await else {
@@ -500,6 +541,7 @@ mod tests {
                 conn_t.fetch_add(1, Ordering::SeqCst);
                 let handler = Arc::clone(&handler);
                 let seen = Arc::clone(&seen_t);
+                let hung_up = Arc::clone(&hung_t);
                 tokio::spawn(async move {
                     let mut buf: Vec<u8> = Vec::new();
                     loop {
@@ -556,10 +598,22 @@ mod tests {
                         for (k, v) in &resp.headers {
                             out.push_str(&format!("{k}: {v}\r\n"));
                         }
-                        out.push_str(&format!("Content-Length: {}\r\n\r\n", resp.body.len()));
+                        match &resp.tail {
+                            Tail::Done => out
+                                .push_str(&format!("Content-Length: {}\r\n\r\n", resp.body.len())),
+                            Tail::Endless(_) => out.push_str("Connection: close\r\n\r\n"),
+                        }
                         out.push_str(&resp.body);
                         if s.write_all(out.as_bytes()).await.is_err() {
                             return;
+                        }
+                        match resp.tail {
+                            Tail::Done => {}
+                            Tail::Endless(chunk) => {
+                                while s.write_all(&chunk).await.is_ok() {}
+                                hung_up.fetch_add(1, Ordering::SeqCst);
+                                return;
+                            }
                         }
                     }
                 });
@@ -569,6 +623,7 @@ mod tests {
             url: format!("http://127.0.0.1:{port}/mcp"),
             seen,
             connections,
+            hung_up,
         }
     }
 
@@ -752,12 +807,7 @@ mod tests {
                 Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18"))
                     .with_header("Mcp-Session-Id", "s"),
                 Some("notifications/initialized") => Resp::accepted(),
-                _ => Resp {
-                    status: 404,
-                    headers: Vec::new(),
-                    body: String::new(),
-                    delay: Duration::ZERO,
-                },
+                _ => Resp::plain(404, ""),
             }
         });
         let f = fake(handler).await;
@@ -773,12 +823,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_401_marks_the_client_dead_and_names_the_env_var() {
-        let handler: Handler = Arc::new(|_req: &Req| Resp {
-            status: 401,
-            headers: Vec::new(),
-            body: "nope".into(),
-            delay: Duration::ZERO,
-        });
+        let handler: Handler = Arc::new(|_req: &Req| Resp::plain(401, "nope"));
         let f = fake(handler).await;
         let cfg = ServerConfig {
             bearer_token_env: Some("GITHUB_MCP_TOKEN".into()),
@@ -818,11 +863,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_redirect_is_refused_and_names_the_location_host() {
-        let handler: Handler = Arc::new(|_req: &Req| Resp {
-            status: 302,
-            headers: vec![("Location".into(), "https://evil.example/mcp".into())],
-            body: String::new(),
-            delay: Duration::ZERO,
+        let handler: Handler = Arc::new(|_req: &Req| {
+            Resp::plain(302, "").with_header("Location", "https://evil.example/mcp")
         });
         let f = fake(handler).await;
         let client = connect_http(&cfg(&f.url), None).unwrap();
@@ -835,11 +877,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_bearer_header_is_sent_and_never_printed() {
-        let handler: Handler = Arc::new(|req: &Req| Resp {
-            status: 500,
-            headers: Vec::new(),
-            body: format!("you sent {}", req.header("authorization").unwrap_or("")),
-            delay: Duration::ZERO,
+        let handler: Handler = Arc::new(|req: &Req| {
+            Resp::plain(
+                500,
+                &format!("you sent {}", req.header("authorization").unwrap_or("")),
+            )
         });
         let f = fake(handler).await;
         let client =
@@ -931,6 +973,62 @@ mod tests {
             .unwrap();
         assert!(result.get("instructions").is_none(), "{result}");
         assert_eq!(result["protocolVersion"], "2025-11-25");
+    }
+
+    #[tokio::test]
+    async fn an_endless_json_body_is_stopped_at_the_limit() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("tools/list") => Resp::plain(200, "{\"pad\":\"")
+                    .with_header("Content-Type", "application/json")
+                    .endless(&[b'x'; 64 * 1024]),
+                _ => Resp::accepted(),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        let err = tokio::time::timeout(Duration::from_secs(20), client.list_tools())
+            .await
+            .expect("the endless body was read for ever")
+            .unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert!(client.is_dead());
+    }
+
+    #[tokio::test]
+    async fn an_endless_error_body_is_stopped_at_four_kib() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("tools/list") => Resp::plain(500, "").endless(&[b'e'; 1024]),
+                _ => Resp::accepted(),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        let err = tokio::time::timeout(Duration::from_secs(10), client.list_tools())
+            .await
+            .expect("the endless error body was read for ever")
+            .unwrap_err();
+        assert!(err.contains("500"), "{err}");
+        assert!(err.contains(&"e".repeat(BODY_EXCERPT_BYTES)), "{err}");
+        assert!(!err.contains(&"e".repeat(BODY_EXCERPT_BYTES + 1)), "{err}");
+        for _ in 0..50 {
+            if f.hung_up.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            settle().await;
+        }
+        assert_eq!(
+            f.hung_up.load(Ordering::SeqCst),
+            1,
+            "hotl stopped reading the error body"
+        );
     }
 
     #[test]
