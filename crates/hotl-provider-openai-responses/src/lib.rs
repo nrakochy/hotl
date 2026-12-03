@@ -915,12 +915,11 @@ impl ResponsesAssembler {
             v.get("output_index").and_then(Value::as_u64),
             "output_index",
         )?;
-        let slot = self.slot_mut(index)?;
+        let Some(slot) = self.slots.get_mut(index).and_then(Option::as_mut) else {
+            return Ok(vec![]);
+        };
         let SlotKind::Reasoning { parts, .. } = &mut slot.kind else {
-            return Err(ProviderError::Parse(format!(
-                "reasoning summary part for output_index {index} targets a \
-                 non-reasoning item"
-            )));
+            return Ok(vec![]);
         };
         *parts += 1;
         if *parts == 1 {
@@ -1882,6 +1881,23 @@ mod tests {
         assert!(
             blocks[0].get("status").is_none(),
             "status is lifecycle state, not part of the replayable item"
+        );
+    }
+
+    #[test]
+    fn a_stray_summary_part_is_ignored_not_fatal() {
+        let (streamed, _) = run(&[
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m_1"}}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.completed","response":{}}"#,
+        ]);
+        assert!(
+            !streamed
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ThinkingDelta { .. })),
+            "{streamed:?}"
         );
     }
 
