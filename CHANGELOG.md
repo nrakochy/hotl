@@ -833,6 +833,9 @@ semver promise of their own.
   piece, ended the reply with `SSE line exceeded 1048576 bytes without a newline`
   even though the event limit allowed it. `hotl_provider::SSE_MAX_BUFFER`
   now equals `SSE_MAX_EVENT`.
+- With the OpenAI Responses provider, a reasoning summary in several parts
+  now shows a blank line between the parts. Before this, the end of one
+  part ran straight into the start of the next.
 
 ### Changed
 

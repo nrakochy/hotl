@@ -540,6 +540,7 @@ enum SlotKind {
     /// summary deltas stream through as `ThinkingDelta` without accumulating.
     Reasoning {
         item: Option<Value>,
+        parts: usize,
     },
     /// An item type this assembler does not know: opens no block, streams
     /// nothing, contributes no final block (forward compat).
@@ -587,7 +588,7 @@ fn seal_slot(slot: &mut Slot, item: &Value) {
                 *name = str_at(item, "name");
             }
         }
-        SlotKind::Reasoning { item: captured } => {
+        SlotKind::Reasoning { item: captured, .. } => {
             // Verbatim, minus `status`: response-lifecycle state, not part
             // of the replayable item (replaying it is a 400 on some
             // gateways and noise on the rest).
@@ -641,6 +642,7 @@ impl SseAssembler for ResponsesAssembler {
             "response.refusal.delta" => self.on_text_delta(&v, true),
             "response.function_call_arguments.delta" => self.on_args_delta(&v),
             "response.reasoning_summary_text.delta" => self.on_summary_delta(&v),
+            "response.reasoning_summary_part.added" => self.on_summary_part(&v),
             "response.output_item.done" => self.on_item_done(&v),
             "response.completed" => self.on_terminal(&v, None),
             "response.incomplete" => {
@@ -679,7 +681,7 @@ impl SseAssembler for ResponsesAssembler {
                 })
             }
             // response.created / response.in_progress / content_part.* /
-            // *_text.done / *_arguments.done / reasoning_summary_part.* and
+            // *_text.done / *_arguments.done and
             // anything newer: ignored (forward compat).
             _ => Ok(vec![]),
         }
@@ -739,7 +741,7 @@ impl SseAssembler for ResponsesAssembler {
                         json!({"type": "tool_use", "id": call_id, "name": name, "input": input}),
                     );
                 }
-                SlotKind::Reasoning { item } => {
+                SlotKind::Reasoning { item, .. } => {
                     // A reasoning slot still empty after the sweep would
                     // poison the next request's replay — fail loudly now.
                     let item = item.clone().ok_or_else(|| {
@@ -808,7 +810,13 @@ impl ResponsesAssembler {
             ),
             // "thinking" is the kind the Anthropic dialect already emits;
             // the TUI folds any thinking deltas into one collapsible item.
-            "reasoning" => (SlotKind::Reasoning { item: None }, Some("thinking")),
+            "reasoning" => (
+                SlotKind::Reasoning {
+                    item: None,
+                    parts: 0,
+                },
+                Some("thinking"),
+            ),
             _ => (SlotKind::Ignored, None),
         };
         if self.slots.len() <= index {
@@ -902,6 +910,28 @@ impl ResponsesAssembler {
         Ok(vec![StreamEvent::ThinkingDelta {
             index: slot.block,
             text: delta,
+        }])
+    }
+
+    fn on_summary_part(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
+        let slot = self.slot_mut(index)?;
+        let SlotKind::Reasoning { parts, .. } = &mut slot.kind else {
+            return Err(ProviderError::Parse(format!(
+                "reasoning summary part for output_index {index} targets a \
+                 non-reasoning item"
+            )));
+        };
+        *parts += 1;
+        if *parts == 1 {
+            return Ok(vec![]);
+        }
+        Ok(vec![StreamEvent::ThinkingDelta {
+            index: slot.block,
+            text: "\n\n".into(),
         }])
     }
 
@@ -1856,6 +1886,40 @@ mod tests {
             blocks[0].get("status").is_none(),
             "status is lifecycle state, not part of the replayable item"
         );
+    }
+
+    #[test]
+    fn summary_parts_are_separated_by_a_blank_line() {
+        let events = [
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"First idea."}"#,
+            r#"{"type":"response.reasoning_summary_part.done","output_index":0,"part":{"type":"summary_text","text":"First idea."}}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"Second idea."}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"Third idea."}"#,
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}"#,
+            r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"reasoning","id":"rs_2"}}"#,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":1,"part":{"type":"summary_text","text":""}}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"Alone."}"#,
+            r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","id":"rs_2","summary":[]}}"#,
+            r#"{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ];
+        let (streamed, _) = run(&events);
+        let thinking = |block: usize| -> String {
+            streamed
+                .iter()
+                .filter_map(|e| match e {
+                    StreamEvent::ThinkingDelta { index, text } if *index == block => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(thinking(0), "First idea.\n\nSecond idea.\n\nThird idea.");
+        assert_eq!(thinking(1), "Alone.");
     }
 
     /// `output_item.done`'s complete `arguments` string is authoritative: it
