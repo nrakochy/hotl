@@ -85,7 +85,10 @@ mod tests {
     #[tokio::test]
     async fn the_stderr_drain_survives_invalid_bytes_and_reads_to_the_end() {
         let tail = drained(b"bad \xff\xfe bytes\n\x1b[31mred\x1b[0m\n\n   \nlast line").await;
-        assert_eq!(tail.text(), "bad \u{fffd}\u{fffd} bytes\nred\nlast line");
+        assert_eq!(
+            tail.text(),
+            "bad \u{fffd}\u{fffd} bytes\n\u{241b}red\u{241b}\nlast line"
+        );
     }
 
     #[tokio::test]
