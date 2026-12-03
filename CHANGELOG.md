@@ -354,8 +354,9 @@ semver promise of their own.
   flip a vote or lose everything earlier rounds found. A call with no stored
   answer left runs for real, replayed calls no longer count against
   `max_agents`, and a journal whose last line was cut inside an accented letter
-  or emoji keeps every line before it. Journals written by earlier versions
-  still replay.
+  or emoji keeps every line before it, and the first answer recorded after
+  that cut line is no longer lost on the next resume. Journals written by
+  earlier versions still replay.
 - Two sessions that `/remember` a note at the same moment no longer lose one
   of the notes or fail with a missing-file error. Each write now waits its turn
   on a `MEMORY.md.lock` file beside the memory file, and after two seconds of

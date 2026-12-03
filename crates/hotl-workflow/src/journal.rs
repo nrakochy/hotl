@@ -140,14 +140,28 @@ impl Journal {
         if writer.is_none() {
             *writer = std::fs::OpenOptions::new()
                 .create(true)
+                .read(true)
                 .append(true)
                 .open(&self.path)
-                .ok();
+                .ok()
+                .map(end_with_newline);
         }
         if let Some(f) = writer.as_mut() {
             let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
+}
+
+fn end_with_newline(mut file: File) -> File {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut last = [0u8; 1];
+    let torn = file.seek(SeekFrom::End(-1)).is_ok()
+        && file.read_exact(&mut last).is_ok()
+        && last[0] != b'\n';
+    if torn {
+        let _ = file.write_all(b"\n");
+    }
+    file
 }
 
 #[cfg(test)]
@@ -206,6 +220,21 @@ mod tests {
         assert_eq!(reloaded.take("k1"), Some(json!("answered")));
         assert_eq!(reloaded.take("k2"), None, "a failure is not an answer");
         assert_eq!(reloaded.take("k3"), None, "a torn line is skipped");
+    }
+
+    #[test]
+    fn the_first_answer_after_a_torn_tail_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(JOURNAL_FILE),
+            "{\"key\":\"a\",\"status\":\"done\",\"reply\":1}\n{\"key\":\"b\",\"sta",
+        )
+        .unwrap();
+        let j = Journal::load(dir.path());
+        j.record("c", "done", &json!(3));
+        let reloaded = Journal::load(dir.path());
+        assert_eq!(reloaded.take("a"), Some(json!(1)));
+        assert_eq!(reloaded.take("c"), Some(json!(3)));
     }
 
     #[test]
