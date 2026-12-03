@@ -1070,10 +1070,6 @@ pub enum GoalVerdictKind {
 /// (that would just move T3-16's per-entry cost back onto the actor rather
 /// than delete it). `None` for entries that never enter the projection
 /// (`Usage`, `PendingAsk`/`AskResolved`).
-///
-/// Fields are private: `payload` and `item` are two independently-built
-/// views of the same logical entry, and nothing about the types alone
-/// guarantees they agree.
 pub struct PreparedEntry {
     payload: hotl_store::PreparedPayload,
     item: Option<Arc<Item>>,

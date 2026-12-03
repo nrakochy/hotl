@@ -1,13 +1,5 @@
 //! Lane 2 — the Claude-compatible shell-hook adapter (M5, tier-1 gap #7).
 //!
-//! Wire protocol (stdin → the hook), unchanged for the original two events:
-//!   {"event":"pre_tool","hookEventName":"PreToolUse","tool":"bash","input":{...}}
-//!   {"event":"post_tool","hookEventName":"PostToolUse","tool":"read","result":"<capped>"}
-//! and the new events:
-//!   {"event":"user_prompt","hookEventName":"UserPromptSubmit","prompt":"..."}
-//!   {"event":"notification","hookEventName":"Notification","kind":"blocked"|"idle"|"done","detail":"..."}
-//!   {"event":"stop","hookEventName":"Stop","outcome":"..."}
-//!   {"event":"session_end","hookEventName":"SessionEnd"}
 //! `hookEventName` carries Claude's own camelCase event-name values (Claude
 //! ecosystem compat) alongside hotl's original lowercase `event` key
 //! (back-compat for already-shipped `pre_tool`/`post_tool` hooks that read

@@ -3098,7 +3098,7 @@ impl Turn {
     /// decision 6). The clearing rung, unlike a fold, has no use for the
     /// digest — reclaiming results drops the estimate back below
     /// [`SPECULATE_TRIGGER`], so the fold it was computed for is not going to
-    /// happen. Deliberately does NOT wait.
+    /// happen.
     fn abandon_speculation(&mut self) -> TokenUsage {
         let Some(task) = self.speculation.take() else {
             return TokenUsage::default();

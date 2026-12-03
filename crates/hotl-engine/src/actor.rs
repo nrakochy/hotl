@@ -4072,9 +4072,7 @@ async fn post_compact(shared: &SharedDeps, digest: &str) {
 /// The inline fold's summarize under a wall-clock bound. `None` on either a
 /// failed summarize or an exceeded bound — both degrade to the floor digest,
 /// which is why one return type covers them. Split out from [`compact`] so the
-/// bound is testable without a session behind it. A summarize the bound cut
-/// off reports no spend: the future was dropped, so nothing came back to
-/// count.
+/// bound is testable without a session behind it.
 async fn summarize_bounded(
     fut: impl std::future::Future<Output = (Option<String>, TokenUsage)>,
     bound: std::time::Duration,
