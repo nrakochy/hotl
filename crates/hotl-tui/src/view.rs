@@ -65,12 +65,12 @@ const THINKING_COLLAPSED_LINES: usize = 3;
 ///
 /// The input band is inset by the gutter, so the box sits on the grid: its
 /// left edge at the spine column, its text at the transcript's text column.
-fn regions(state: &State, area: Rect) -> [Rect; 6] {
+fn regions(state: &State, area: Rect, input_rows: usize) -> [Rect; 6] {
     let [transcript, strip, gap, mut input, selector, hint] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(1),
         Constraint::Length(u16::from(area.height >= 30)),
-        Constraint::Length(input_height(state, area)),
+        Constraint::Length(input_height(input_rows, area)),
         Constraint::Length(selector_height(state)),
         Constraint::Length(1),
     ])
@@ -106,7 +106,8 @@ pub fn selection_text(
     buf: &ratatui::buffer::Buffer,
     sel: &crate::select::Selection,
 ) -> String {
-    let transcript = regions(state, buf.area)[0];
+    let input_rows = composer(state, buf.area).0.len();
+    let transcript = regions(state, buf.area, input_rows)[0];
     let mut rows = cache.pane_rows.clone();
     rows.resize(
         transcript.height as usize,
@@ -362,7 +363,8 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
 
 pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut Frame) {
     let area = frame.area();
-    let [transcript, strip, _gap, input, selector, hint] = regions(state, area);
+    let (input_rows, input_cursor) = composer(state, area);
+    let [transcript, strip, _gap, input, selector, hint] = regions(state, area, input_rows.len());
     // 0039: a selected spawn swaps the whole region above the strip for its
     // child stream (the Claude Code client pattern — full swap, no modal).
     // A dangling id falls back to the main transcript.
@@ -371,7 +373,7 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
         None => render_transcript(state, p, cache, frame, transcript),
     }
     render_strip(state, p, frame, strip);
-    render_input(state, p, frame, input);
+    render_input(state, p, frame, input, input_rows, input_cursor);
     render_selector(state, p, frame, selector);
     render_hint(state, p, frame, hint);
     render_completion(state, p, frame, transcript);
@@ -2757,24 +2759,36 @@ fn elide_at_separator(text: &str, room: usize) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static INPUT_WRAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every screen row the buffer occupies, plus where the cursor sits among
 /// them. Each logical line contributes one row per wrap, so a typed-over-the-
 /// edge line continues below instead of running off it, and the cursor rides
 /// along instead of pinning to the right margin.
 fn input_rows(text: &str, cursor: (usize, usize), width: usize) -> (Vec<String>, (usize, usize)) {
+    #[cfg(test)]
+    INPUT_WRAPS.with(|n| n.set(n.get() + 1));
     let mut out: Vec<String> = Vec::new();
     let mut at = (0, 0);
     for (r, line) in text.split('\n').enumerate() {
         let rows = wrap::rows(line, width);
         let last = rows.len() - 1;
-        for (i, &(a, b)) in rows.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
+            let (a, b) = row.chars;
             // Ranges are contiguous, so exactly one row claims the cursor —
             // the final row also claims the column just past its end.
             if r == cursor.0 && cursor.1 >= a && (cursor.1 < b || i == last) {
-                at = (out.len(), wrap::columns(line, a, cursor.1));
+                let end = wrap::slice(line, row.bytes)
+                    .char_indices()
+                    .nth(cursor.1 - a)
+                    .map_or(row.bytes.1, |(at, _)| row.bytes.0 + at);
+                at = (out.len(), wrap::columns(line, (row.bytes.0, end)));
             }
             out.push(
-                wrap::slice(line, a, b).replace('\t', &" ".repeat(hotl_theme::text::TAB_STOP)),
+                wrap::slice(line, row.bytes).replace('\t', &" ".repeat(hotl_theme::text::TAB_STOP)),
             );
         }
         // A cursor one past a brim-full row belongs at the start of the next
@@ -2789,17 +2803,27 @@ fn input_rows(text: &str, cursor: (usize, usize), width: usize) -> (Vec<String>,
 
 /// The box grows with the wrapped buffer instead of clipping it — bounded so
 /// the transcript keeps its 3-row minimum. `area` is the whole frame.
-fn input_height(state: &State, area: Rect) -> u16 {
+fn input_height(rows: usize, area: Rect) -> u16 {
+    let body = rows.clamp(1, draft_cap(area)) as u16;
+    (body + 2).min(area.height.saturating_sub(5)).max(3)
+}
+
+fn composer(state: &State, area: Rect) -> (Vec<String>, (usize, usize)) {
     // Gutter, two border cells, one cell of padding.
     let width = (area.width as usize)
         .saturating_sub(state.density.gutter() + 3)
         .max(1);
-    let (rows, _) = input_rows(&state.editor.text(), state.editor.cursor(), width);
-    let body = rows.len().clamp(1, draft_cap(area)) as u16;
-    (body + 2).min(area.height.saturating_sub(5)).max(3)
+    input_rows(&state.editor.text(), state.editor.cursor(), width)
 }
 
-fn render_input(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
+fn render_input(
+    state: &State,
+    p: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+    rows: Vec<String>,
+    (row, col): (usize, usize),
+) {
     let border = state
         .session_color
         .as_deref()
@@ -2834,9 +2858,7 @@ fn render_input(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
         frame.set_cursor_position((inner.x + col, inner.y));
         return;
     }
-    let width = inner.width as usize;
     let height = inner.height as usize;
-    let (rows, (row, col)) = input_rows(&state.editor.text(), state.editor.cursor(), width);
     // A buffer taller than the box scrolls to keep the cursor's row in view.
     let top = row.saturating_sub(height - 1);
     let lines: Vec<Line> = rows
@@ -3579,7 +3601,7 @@ mod tests {
         if overlay {
             return;
         }
-        let region = regions(state, buffer.area)[0];
+        let region = regions(state, buffer.area, composer(state, buffer.area).0.len())[0];
         let blank = |y: u16| {
             (region.x..region.right())
                 .all(|x| buffer.cell((x, y)).unwrap().symbol().trim().is_empty())
@@ -3902,7 +3924,7 @@ mod tests {
         }];
         let mut cache = TranscriptCache::default();
         let buffer = render_at(&s, &mut cache, 40, 24);
-        let pane = regions(&s, buffer.area)[0];
+        let pane = regions(&s, buffer.area, composer(&s, buffer.area).0.len())[0];
         let sel = crate::select::Selection {
             anchor: (pane.x, pane.y),
             head: (pane.right() - 1, pane.bottom() - 1),
@@ -6522,6 +6544,15 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn the_composer_wraps_its_text_once_per_frame() {
+        let mut s = State::new(true, "m".into());
+        s.editor.set_text(&"abcdefghij ".repeat(40));
+        INPUT_WRAPS.with(|n| n.set(0));
+        render_at(&s, &mut TranscriptCache::default(), 80, 24);
+        assert_eq!(INPUT_WRAPS.with(|n| n.get()), 1);
     }
 
     #[test]

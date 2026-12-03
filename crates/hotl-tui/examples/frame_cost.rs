@@ -226,7 +226,7 @@ fn one_wrap(kb: usize) {
 fn composer() {
     let (w, h) = (80, 24);
     let mut state = State::new(false, "frame-cost".into());
-    update(&mut state, Msg::Paste("word ".repeat(200 * 1024 / 5)));
+    state.editor.set_text(&"word ".repeat(200 * 1024 / 5));
     let mut term = terminal(w, h);
     let mut cache = TranscriptCache::default();
     let cold = draw(&mut term, &state, &mut cache);

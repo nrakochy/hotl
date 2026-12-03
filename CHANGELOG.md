@@ -85,6 +85,12 @@ semver promise of their own.
   slow link or a paste the terminal sends as keys, are all applied before the
   next frame, up to 257 at a time. The console used to draw once per key, so
   5,000 keys drew 5,000 frames; now they draw 20.
+- A very long line with no line breaks, in an answer, a tool card or the
+  input box, no longer slows the console down. Wrapping a 200 KB line took
+  about 30-40 ms and grew with the square of the line's length; it now
+  takes under 1 ms. The input box also wraps its text once per frame
+  instead of twice, so a frame with 200 KB in the input box went from about
+  25 ms to about 1 ms.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

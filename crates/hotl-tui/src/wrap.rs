@@ -4,11 +4,29 @@
 //! many rows a line became — and both the transcript's follow-scroll and the
 //! input's cursor need exactly that number. Wrapping here keeps those in
 //! lock-step with what actually lands on screen. Widths are display columns
-//! (the same measure the backend uses), so a wide glyph can't overrun the edge;
-//! ranges are char indices, never bytes, matching `vim`'s column arithmetic.
+//! (the same measure the backend uses), so a wide glyph can't overrun the edge.
 
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
+
+#[cfg(test)]
+thread_local! {
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn visit(n: usize) {
+    VISITED.with(|v| v.set(v.get() + n));
+}
+
+#[cfg(not(test))]
+fn visit(_: usize) {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub chars: (usize, usize),
+    pub bytes: (usize, usize),
+}
 
 /// Char ranges covering `text`, each at most `width` display columns wide.
 /// Breaks after the last space that fits; a word longer than the row is cut.
@@ -20,9 +38,12 @@ use unicode_width::UnicodeWidthChar;
 /// most its own chars (a space break resumes from the break's byte offset).
 /// Differential-tested against the old implementation
 /// (`rows_matches_the_reference_implementation`).
-pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
+pub fn rows(text: &str, width: usize) -> Vec<Row> {
     if text.is_empty() || width == 0 {
-        return vec![(0, text.chars().count())];
+        return vec![Row {
+            chars: (0, text.chars().count()),
+            bytes: (0, text.len()),
+        }];
     }
     let mut out = Vec::new();
     let mut row_char = 0usize; // char index where the current row starts
@@ -35,6 +56,7 @@ pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
         // (char, byte) of the first char that does NOT fit, if any.
         let mut overflow = None;
         for (b, c) in text[row_byte..].char_indices() {
+            visit(1);
             let w = cell_width(c);
             if used + w > width {
                 overflow = Some((i, row_byte + b));
@@ -48,7 +70,10 @@ pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
         }
         let Some((fits_char, fits_byte)) = overflow else {
             // Everything left fits: the trailing row.
-            out.push((row_char, i));
+            out.push(Row {
+                chars: (row_char, i),
+                bytes: (row_byte, text.len()),
+            });
             return out;
         };
         // Break after the last space that fits, else cut at the overflow;
@@ -61,7 +86,10 @@ pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
             }
             None => (fits_char, fits_byte),
         };
-        out.push((row_char, brk_char));
+        out.push(Row {
+            chars: (row_char, brk_char),
+            bytes: (row_byte, brk_byte),
+        });
         (row_char, row_byte) = (brk_char, brk_byte);
         // A break that consumed the final char ends the text with no empty
         // trailing row — the reference's `while start < len` exit.
@@ -71,14 +99,8 @@ pub fn rows(text: &str, width: usize) -> Vec<(usize, usize)> {
     }
 }
 
-/// Display columns spanned by `text`'s chars in `[a, b)` — the input's cursor
-/// column, measured the way the terminal will.
-pub fn columns(text: &str, a: usize, b: usize) -> usize {
-    text.chars()
-        .skip(a)
-        .take(b.saturating_sub(a))
-        .map(cell_width)
-        .sum()
+pub fn columns(text: &str, bytes: (usize, usize)) -> usize {
+    slice(text, bytes).chars().map(cell_width).sum()
 }
 
 pub fn cell_width(c: char) -> usize {
@@ -89,9 +111,8 @@ pub fn cell_width(c: char) -> usize {
     }
 }
 
-/// The chars of `text` in `[a, b)`.
-pub fn slice(text: &str, a: usize, b: usize) -> String {
-    text.chars().skip(a).take(b.saturating_sub(a)).collect()
+pub fn slice(text: &str, bytes: (usize, usize)) -> &str {
+    &text[bytes.0..bytes.1]
 }
 
 /// Split one styled line into as many rows as it needs, preserving each span's
@@ -114,45 +135,44 @@ pub fn joined<'a>(line: &Line<'a>, width: usize) -> Vec<(Line<'a>, Join)> {
     if rows.len() <= 1 {
         return vec![(line.clone(), Join::Newline)];
     }
-    let mut ends_in_space = Vec::with_capacity(rows.len());
-    let mut chars = text.chars();
-    let mut at = 0;
-    for &(_, b) in &rows {
-        let last = chars.by_ref().take(b - at).last();
-        at = b;
-        ends_in_space.push(last == Some(' '));
-    }
-    rows.iter()
-        .enumerate()
-        .map(|(i, &(a, b))| {
-            let mut spans = Vec::new();
-            let mut at = 0;
-            for span in &line.spans {
-                let len = span.content.chars().count();
-                let (lo, hi) = (a.max(at), b.min(at + len));
-                if lo < hi {
-                    spans.push(Span::styled(
-                        slice(&span.content, lo - at, hi - at),
-                        span.style,
-                    ));
-                }
-                at += len;
+    let mut out = Vec::with_capacity(rows.len());
+    let mut spans = line.spans.iter().peekable();
+    let mut span_start = 0usize;
+    for (i, row) in rows.iter().enumerate() {
+        let (lo, hi) = row.bytes;
+        let mut pieces = Vec::new();
+        while let Some(span) = spans.peek() {
+            visit(1);
+            let span_end = span_start + span.content.len();
+            let (from, to) = (lo.max(span_start), hi.min(span_end));
+            if from < to {
+                visit(to - from);
+                pieces.push(Span::styled(
+                    span.content[from - span_start..to - span_start].to_string(),
+                    span.style,
+                ));
             }
-            let join = match i {
-                0 => Join::Newline,
-                _ if ends_in_space[i - 1] => Join::Space,
-                _ => Join::None,
-            };
-            (
-                Line {
-                    spans,
-                    style: line.style,
-                    alignment: line.alignment,
-                },
-                join,
-            )
-        })
-        .collect()
+            if span_end > hi {
+                break;
+            }
+            span_start = span_end;
+            spans.next();
+        }
+        let join = match i {
+            0 => Join::Newline,
+            _ if text[..lo].ends_with(' ') => Join::Space,
+            _ => Join::None,
+        };
+        out.push((
+            Line {
+                spans: pieces,
+                style: line.style,
+                alignment: line.alignment,
+            },
+            join,
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -199,6 +219,58 @@ mod tests {
     }
 
     #[test]
+    fn byte_ranges_match_character_ranges_for_mixed_width_text() {
+        let corpus = [
+            "",
+            "mixed 日本語 and ascii wrapping テスト here",
+            "e\u{301}e\u{301}e\u{301} combining marks e\u{301} everywhere",
+            "🦀🦀🦀 emoji 🎉 row 🚀🚀 with spaces",
+            "🦀日本a b日本🦀ascii mixed hard",
+            "tab\there and\tthere ü ö ß",
+        ];
+        for text in corpus {
+            let byte_of = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+            for width in 0..=40 {
+                for row in rows(text, width) {
+                    assert_eq!(
+                        row.bytes,
+                        (byte_of(row.chars.0), byte_of(row.chars.1)),
+                        "text={text:?} width={width}"
+                    );
+                    let by_chars: String = text
+                        .chars()
+                        .skip(row.chars.0)
+                        .take(row.chars.1 - row.chars.0)
+                        .collect();
+                    assert_eq!(slice(text, row.bytes), by_chars);
+                    assert_eq!(
+                        columns(text, row.bytes),
+                        by_chars.chars().map(cell_width).sum::<usize>()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapping_a_long_line_visits_each_character_a_bounded_number_of_times() {
+        let text = "word ".repeat(40_000);
+        let styled = Line::from(vec![
+            Span::styled(text[..100_000].to_string(), Style::new().fg(Color::Red)),
+            Span::styled(text[100_000..].to_string(), Style::new().fg(Color::Blue)),
+        ]);
+        VISITED.with(|v| v.set(0));
+        let out = line(&styled, 80);
+        let visited = VISITED.with(|v| v.get());
+        assert_eq!(out.len(), 2_500);
+        assert!(
+            visited <= 4 * text.len(),
+            "visited {visited} for {} bytes",
+            text.len()
+        );
+    }
+
+    #[test]
     fn rows_matches_the_reference_implementation() {
         let corpus = [
             "",
@@ -217,28 +289,36 @@ mod tests {
         for text in corpus {
             for width in 1..=120 {
                 assert_eq!(
-                    rows(text, width),
+                    char_rows(text, width),
                     rows_reference(text, width),
                     "text={text:?} width={width}"
                 );
             }
-            assert_eq!(rows(text, 0), rows_reference(text, 0), "width=0 {text:?}");
+            assert_eq!(
+                char_rows(text, 0),
+                rows_reference(text, 0),
+                "width=0 {text:?}"
+            );
         }
+    }
+
+    fn char_rows(text: &str, width: usize) -> Vec<(usize, usize)> {
+        rows(text, width).iter().map(|r| r.chars).collect()
     }
 
     fn texts(text: &str, width: usize) -> Vec<String> {
         rows(text, width)
             .iter()
-            .map(|&(a, b)| slice(text, a, b))
+            .map(|r| slice(text, r.bytes).to_string())
             .collect()
     }
 
     #[test]
     fn short_text_is_one_row_and_ranges_cover_every_char() {
-        assert_eq!(rows("hello", 10), vec![(0, 5)]);
-        assert_eq!(rows("", 10), vec![(0, 0)]);
+        assert_eq!(char_rows("hello", 10), vec![(0, 5)]);
+        assert_eq!(char_rows("", 10), vec![(0, 0)]);
         assert_eq!(
-            rows("exactly!!", 9),
+            char_rows("exactly!!", 9),
             vec![(0, 9)],
             "an exact fit never wraps"
         );
@@ -258,7 +338,7 @@ mod tests {
     fn ranges_are_contiguous_and_total() {
         let text = "the quick brown fox jumps over the lazy dog";
         for width in 1..12 {
-            let r = rows(text, width);
+            let r = char_rows(text, width);
             assert_eq!(r[0].0, 0, "width {width}");
             assert_eq!(r.last().unwrap().1, text.chars().count(), "width {width}");
             for pair in r.windows(2) {
@@ -271,7 +351,7 @@ mod tests {
     fn wide_glyphs_are_measured_in_columns_not_chars() {
         // Each of these is two columns wide, so only two fit in a 5-col row.
         assert_eq!(texts("日本語", 5), vec!["日本", "語"]);
-        assert_eq!(columns("日本", 0, 2), 4);
+        assert_eq!(columns("日本", (0, 6)), 4);
     }
 
     #[test]
