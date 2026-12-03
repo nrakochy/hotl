@@ -340,6 +340,9 @@ async fn answer_the_server(mut inbound: mpsc::Receiver<Inbound>, client: Weak<Cl
             return;
         };
         match message {
+            Inbound::Request { id, method, .. } if method == "ping" => {
+                let _ = client.peer.respond(&id, &json!({}));
+            }
             Inbound::Request { id, .. } => {
                 let _ = client
                     .peer
@@ -560,5 +563,24 @@ mod tests {
             .expect("the answer arrives while stderr is still being read")
             .expect("ok");
         assert_eq!(got, json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn a_ping_from_the_server_is_answered_with_an_empty_result() {
+        let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+        let (r, w) = tokio::io::split(client_end);
+        let _client = Client::from_streams(r, w);
+        let (mut sread, mut swrite) = tokio::io::split(server_end);
+        swrite
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let mut buf = Vec::new();
+        let line = tokio::time::timeout(Duration::from_secs(5), next_line(&mut sread, &mut buf))
+            .await
+            .expect("the ping is answered")
+            .expect("a reply line");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply, json!({"jsonrpc":"2.0","id":"p1","result":{}}));
     }
 }
