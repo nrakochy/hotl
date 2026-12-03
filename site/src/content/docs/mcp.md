@@ -150,6 +150,10 @@ Two things this command deliberately cannot do:
 - **It never writes `config.toml`.** A CLI that edited config would be a path `bash -c 'hotl mcp add …'` could take, and hotl's bash analysis reads redirects, `tee`, and `dd` — not a program that writes config as a side effect.
 - **It cannot grant trust.** Trust is recorded only by a human answering the screen above; a CLI grant would be an "always allow" by another name. `untrust` is the one mutation, because revocation only ever *reduces* privilege.
 
+## How hotl stops a server
+
+When hotl is done with a server it started, it closes the server's input and gives it 2 seconds to exit on its own. If it is still running, hotl asks it to stop (`SIGTERM`) and gives it 2 more seconds, then stops it and everything it started. Each server runs in its own process group, apart from hotl's terminal, so it cannot read from or write to that terminal, and a Ctrl-C typed at hotl reaches it only as its input closing. On Windows there is no "ask it to stop" step: after the first 2 seconds the server and everything it started are stopped at once.
+
 ## What hotl does to server output
 
 Everything a server returns is **sanitized** before the model sees it: terminal escape codes stripped, size capped at 50 KB, and wrapped in an untrusted-content envelope labeled with the server and tool. A poisoned tool description or result can't smuggle instructions to the model or forge its way out of the envelope. Servers run **outside** the bash sandbox (they're programs you installed, not model-directed commands) — which is exactly why the first-use approval shows you the binary and its hash.

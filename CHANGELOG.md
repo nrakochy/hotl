@@ -411,6 +411,12 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- An MCP server that hotl started is now stopped the way the MCP spec asks:
+  hotl closes its input, waits 2 seconds, asks it to stop, waits 2 more
+  seconds, then stops it and every program it started. Before this, hotl
+  stopped only the server itself, at once, and anything the server had
+  started kept running. Each server now runs in its own process group, apart
+  from hotl's terminal.
 - hotl now checks the MCP version a server answers with when it connects.
   It accepts 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05; any other
   version stops the connect with "`<name>` speaks MCP <version>; hotl speaks

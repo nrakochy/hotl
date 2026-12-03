@@ -16,6 +16,7 @@ const WRITE_TIMEOUT_SECS: u64 = 20;
 const WRITE_TIMEOUT_SECS: u64 = 2;
 pub(crate) const MAX_LINE_BYTES: u64 = hotl_rpc::CLIENT_LINE_MAX as u64;
 const STDERR_GRACE: Duration = Duration::from_millis(100);
+pub const STOP_GRACE: Duration = Duration::from_secs(2);
 const CANCELLED: &str = "the user cancelled this call";
 const DISCONNECTED: &str = "server disconnected";
 pub const MAX_TOOL_PAGES: usize = 50;
@@ -34,7 +35,7 @@ pub struct Client {
     has_tools: AtomicBool,
     lost_session: AtomicBool,
     stderr: hotl_rpc::StderrTail,
-    _child: Option<tokio::process::Child>,
+    _child: Option<hotl_rpc::ChildStdio>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,23 +90,9 @@ impl Client {
         Self::connect_command(cmd)
     }
 
-    pub fn connect_command(mut cmd: tokio::process::Command) -> Result<Arc<Self>, String> {
-        let command = cmd.as_std().get_program().to_string_lossy().into_owned();
-        let mut child = cmd
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("could not start `{command}`: {e}"))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
-        let stderr = child.stderr.take();
-        let client = Self::start(stdout, stdin, Some(child));
-        if let Some(stderr) = stderr {
-            tokio::spawn(hotl_rpc::drain_stderr(stderr, client.stderr.clone()));
-        }
-        Ok(client)
+    pub fn connect_command(cmd: tokio::process::Command) -> Result<Arc<Self>, String> {
+        let (child, pipes) = hotl_rpc::ChildStdio::spawn(cmd, STOP_GRACE)?;
+        Ok(Self::start(pipes.stdout, pipes.stdin, Some(child)))
     }
 
     pub fn from_streams(
@@ -118,7 +105,7 @@ impl Client {
     fn start(
         read: impl AsyncRead + Send + Unpin + 'static,
         write: impl AsyncWrite + Send + Unpin + 'static,
-        child: Option<tokio::process::Child>,
+        child: Option<hotl_rpc::ChildStdio>,
     ) -> Arc<Self> {
         let (peer, inbound) = Peer::start(
             read,
@@ -139,7 +126,9 @@ impl Client {
             tools_stale: AtomicBool::new(false),
             has_tools: AtomicBool::new(true),
             lost_session: AtomicBool::new(false),
-            stderr: hotl_rpc::StderrTail::new(),
+            stderr: child
+                .as_ref()
+                .map_or_else(hotl_rpc::StderrTail::new, hotl_rpc::ChildStdio::stderr),
             _child: child,
         });
         tokio::spawn(answer_the_server(inbound, Arc::downgrade(&client)));
@@ -661,6 +650,54 @@ mod tests {
             .expect("the answer arrives while stderr is still being read")
             .expect("ok");
         assert_eq!(got, json!({"ok": true}));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_the_last_client_stops_the_server_and_what_it_started_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let script = format!(
+            "sleep 600 & echo $! > \"{0}.tmp\"; echo $$ >> \"{0}.tmp\"; mv \"{0}.tmp\" \"{0}\"; trap '' TERM; while :; do sleep 1; done",
+            pids.display()
+        );
+        let client = Client::connect("/bin/sh", &["-c".into(), script]).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !pids.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let started: Vec<u32> = std::fs::read_to_string(&pids)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
+        assert_eq!(started.len(), 2);
+        drop(client);
+        let deadline = std::time::Instant::now() + STOP_GRACE * 2 + Duration::from_secs(10);
+        for pid in started {
+            while running(pid) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "process {pid} outlived the client"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn running(pid: u32) -> bool {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 
     #[tokio::test]
