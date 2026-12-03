@@ -2692,7 +2692,7 @@ mod tests {
         ));
         assert!(outcome.is_error, "{}", outcome.content);
         let after = seen.lock().unwrap().len();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(rt);
         assert_eq!(
             seen.lock().unwrap().len(),
             after,
@@ -2804,12 +2804,10 @@ mod tests {
                     .await;
                 // Leave nothing running behind the test.
                 ctx.jobs.kill_all();
-                for _ in 0..100 {
-                    if ctx.jobs.running_attached() == 0 {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
+                hotl_platform::testing::wait::until("the attached jobs to end", || {
+                    ctx.jobs.running_attached() == 0
+                })
+                .await;
                 out
             })
     }
@@ -3001,13 +2999,10 @@ mod tests {
                 "kill -- -pgid under the floor: {}",
                 stop.content
             );
-            for _ in 0..100 {
-                if ctx.jobs.running() == 0 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            assert_eq!(ctx.jobs.running(), 0, "the shell's kill reached the job");
+            hotl_platform::testing::wait::until("the shell's kill to reach the job", || {
+                ctx.jobs.running() == 0
+            })
+            .await;
         });
     }
 
@@ -5335,7 +5330,12 @@ mod tests {
         // never name somebody else's process.
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("still-alive");
-        let cmd = format!("(sleep 1; touch {}) & sleep 5", marker.to_str().unwrap());
+        let pid_file = dir.path().join("pid");
+        let cmd = format!(
+            "(sleep 1; touch '{m}') & echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 5",
+            m = marker.display(),
+            p = pid_file.display()
+        );
         let t = run(
             &BashTool::default(),
             json!({"command": cmd, "timeout_ms": 300}),
@@ -5345,8 +5345,16 @@ mod tests {
             "{}",
             t.content
         );
-        // Outlive the background sleep: if the group kill had missed it, the
-        // marker would appear after the tool call already returned.
+        #[cfg(unix)]
+        {
+            let pgid = hotl_platform::testing::wait::value_blocking("the command to start", || {
+                hotl_platform::testing::wait::pid_in(&pid_file)
+            });
+            hotl_platform::testing::wait::until_blocking("the process group to end", || {
+                hotl_platform::testing::wait::group_is_gone(pgid)
+            });
+        }
+        #[cfg(windows)]
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(
             !marker.exists(),
@@ -5369,41 +5377,25 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let gone = rt.block_on(async {
+        rt.block_on(async {
             let cancel = CancellationToken::new();
             let tool = BashTool::default();
             let call = tool.run(json!({"command": cmd, "timeout_ms": 20000}), cancel.clone());
             let started = async {
-                let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                loop {
-                    let pid = std::fs::read_to_string(&pid_file)
-                        .ok()
-                        .and_then(|s| s.trim().parse::<i32>().ok());
-                    if let Some(pid) = pid {
-                        cancel.cancel();
-                        return pid;
-                    }
-                    assert!(
-                        std::time::Instant::now() < limit,
-                        "the command never started"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
+                let pid = hotl_platform::testing::wait::value("the command to start", || {
+                    hotl_platform::testing::wait::pid_in(&pid_file)
+                })
+                .await;
+                cancel.cancel();
+                pid
             };
             let (_, pgid) = tokio::join!(call, started);
-            let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            loop {
-                if unsafe { libc::kill(-pgid, 0) } != 0 {
-                    return true;
-                }
-                if std::time::Instant::now() >= limit {
-                    return false;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
+            hotl_platform::testing::wait::until("the process group to end", || {
+                hotl_platform::testing::wait::group_is_gone(pgid)
+            })
+            .await;
         });
         rt.shutdown_background();
-        assert!(gone, "the process group outlived the cancel by 10s");
         assert!(
             !marker.exists(),
             "a background child of the cancelled command ran on"

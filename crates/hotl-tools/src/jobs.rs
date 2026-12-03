@@ -534,18 +534,14 @@ mod tests {
     }
 
     async fn wait_done(seen: &Seen, id: &str) -> JobEvent {
-        for _ in 0..200 {
-            if let Some(e) = seen
-                .lock()
+        hotl_platform::testing::wait::value(&format!("job {id} to finish"), || {
+            seen.lock()
                 .unwrap()
                 .iter()
                 .find(|e| matches!(e, JobEvent::Done { id: d, .. } if d == id))
-            {
-                return e.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("job {id} never finished: {:?}", seen.lock().unwrap());
+                .cloned()
+        })
+        .await
     }
 
     fn alive(pid: u32) -> bool {
@@ -737,11 +733,16 @@ mod tests {
     async fn stop_kills_the_whole_tree() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
-        let r = ctx
-            .start(spec(dir.path(), "sleep 60 & sleep 60"))
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = dir.path().join("started");
+        let command = format!(
+            "sleep 60 & touch '{s}.tmp' && mv '{s}.tmp' '{s}'; sleep 60",
+            s = started.display()
+        );
+        let r = ctx.start(spec(dir.path(), &command)).await.unwrap();
+        hotl_platform::testing::wait::until("the job's background child to start", || {
+            started.exists()
+        })
+        .await;
         assert!(alive(r.pid));
         assert!(ctx.jobs.stop(&r.id));
         let done = wait_done(&seen, &r.id).await;
@@ -754,14 +755,10 @@ mod tests {
             std::fs::read_to_string(r.dir.join("rc")).unwrap(),
             "killed:SIGKILL"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // The group is gone: a signal to -pgid finds nobody.
-        // SAFETY: kill(-pgid, 0) only probes.
-        assert_ne!(
-            unsafe { libc::kill(-(r.pid as i32), 0) },
-            0,
-            "the group survived"
-        );
+        hotl_platform::testing::wait::until("the job's process group to end", || {
+            hotl_platform::testing::wait::group_is_gone(r.pid as i32)
+        })
+        .await;
         assert!(!ctx.jobs.stop(&r.id), "stopping a finished job is false");
         assert!(!ctx.jobs.stop("nope"));
     }
@@ -783,7 +780,10 @@ mod tests {
         assert_eq!(ctx.jobs.running_attached(), 1);
         ctx.jobs.kill_all();
         wait_done(&seen, &attached.id).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        hotl_platform::testing::wait::until("the attached job's process group to end", || {
+            hotl_platform::testing::wait::group_is_gone(attached.pid as i32)
+        })
+        .await;
         assert!(alive(detached.pid), "a detached job outlives kill_all");
         assert_eq!(ctx.jobs.running(), 1);
         // The human can still stop it by name.

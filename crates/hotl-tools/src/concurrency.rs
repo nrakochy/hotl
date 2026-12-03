@@ -338,7 +338,7 @@ mod tests {
                 let _permit = sc.request().await;
                 let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                 max_seen.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::task::yield_now().await;
                 in_flight.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -355,6 +355,13 @@ mod tests {
     /// 0058 T7: queueing is the point, but an unbounded queue turns a
     /// runaway fan-out into a silent hang. Past `agents × 4` waiting, the
     /// next arrival is refused with both numbers.
+    async fn four_queued(sc: &SessionConcurrency) {
+        hotl_platform::testing::wait::until("four children queued behind the runner", || {
+            sc.agents_admitted.load(Ordering::SeqCst) == 5
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn the_agent_queue_refuses_past_four_times_the_width() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
@@ -369,8 +376,7 @@ mod tests {
             let sc = sc.clone();
             waiting.spawn(async move { sc.agent_queued().await.map(drop) });
         }
-        // Let all four register as queued before the fifth arrives.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        four_queued(&sc).await;
         let refused = sc.agent_queued().await;
         assert_eq!(
             refused.err(),
@@ -398,7 +404,7 @@ mod tests {
             let sc = sc.clone();
             waiting.spawn(async move { sc.agent_queued().await.map(drop) });
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        four_queued(&sc).await;
         drop(running);
         let arrival = sc.agent_queued();
         tokio::pin!(arrival);
@@ -433,7 +439,7 @@ mod tests {
             let sc = sc.clone();
             waiting.spawn(async move { sc.agent_queued().await.map(drop) });
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        four_queued(&sc).await;
         assert_eq!(
             sc.agent_queued().await.err(),
             Some(AgentQueueFull { queued: 5, cap: 4 })

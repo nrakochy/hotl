@@ -167,6 +167,14 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    async fn cancel_once_started(pid_file: std::path::PathBuf, token: CancellationToken) {
+        hotl_platform::testing::wait::value("the command to start", || {
+            hotl_platform::testing::wait::pid_in(&pid_file)
+        })
+        .await;
+        token.cancel();
+    }
+
     fn block<F: std::future::Future>(f: F) -> F::Output {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -253,20 +261,16 @@ mod tests {
 
     #[test]
     fn a_cancel_keeps_what_the_command_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let command = format!(
+            "echo before; echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 5",
+            p = pid_file.display()
+        );
         let r = block(async {
             let token = CancellationToken::new();
-            let c = token.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                c.cancel();
-            });
-            run(
-                "echo before; sleep 5",
-                Path::new("."),
-                USER_SHELL_TIMEOUT,
-                token,
-            )
-            .await
+            tokio::spawn(cancel_once_started(pid_file.clone(), token.clone()));
+            run(&command, Path::new("."), USER_SHELL_TIMEOUT, token).await
         });
         assert_eq!(r.end, ShellEnd::Cancelled);
         assert!(r.output.contains("before"), "{:?}", r.output);
@@ -274,15 +278,17 @@ mod tests {
 
     #[test]
     fn cancel_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let command = format!(
+            "echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 5",
+            p = pid_file.display()
+        );
         let (r, elapsed) = block(async {
             let t = Instant::now();
             let token = CancellationToken::new();
-            let c = token.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                c.cancel();
-            });
-            let r = run("sleep 5", Path::new("."), USER_SHELL_TIMEOUT, token).await;
+            tokio::spawn(cancel_once_started(pid_file.clone(), token.clone()));
+            let r = run(&command, Path::new("."), USER_SHELL_TIMEOUT, token).await;
             (r, t.elapsed())
         });
         assert_eq!(r.end, ShellEnd::Cancelled);

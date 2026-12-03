@@ -2040,14 +2040,13 @@ mod tests {
         let mut child = cmd.as_std_mut().spawn().expect("spawn sleep");
         let pid = child.id() as i32;
         // pre_exec runs in the child after fork; poll until setsid has landed.
-        let mut child_sid = -1;
-        for _ in 0..100 {
-            child_sid = unsafe { libc::getsid(pid) };
-            if child_sid == pid {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let child_sid = hotl_platform::testing::wait::value_blocking(
+            "the child to become a session leader",
+            || {
+                let sid = unsafe { libc::getsid(pid) };
+                (sid == pid).then_some(sid)
+            },
+        );
         let our_sid = unsafe { libc::getsid(0) };
         let _ = child.kill();
         let _ = child.wait();
