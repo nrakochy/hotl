@@ -557,9 +557,19 @@ semver promise of their own.
   replaced the comment along with the code, without a word. Now such an edit
   is refused with nothing written, and the message quotes the start of the
   comment. An edit beside a hidden comment still lands.
+- A minified read of a file over 1 MB (1,048,576 bytes) now serves the plain
+  paged view at once, with a note giving the file's size and the limit, and a
+  minified edit of such a file is refused, asking for a plain edit. Before
+  this, the whole file was read and parsed first, which could hold the session
+  up for about a second on a 5 MB file.
 - JavaScript and TypeScript names that start with or hold a `$` (`$0`,
   `$el`) no longer make a minified read fall back to the plain view. The view
   keeps the space in `return $0`, which it used to drop.
+- A minified edit no longer says "the file's formatting was preserved". It
+  now says `new_string` was written as given, which is what happens: no
+  formatter runs, so new code lands in whatever style the model typed. The
+  `edit` description says the same.
+
 ### Changed
 
 - For programs that use hotl's library crates: `Hooks::post_tool` takes a

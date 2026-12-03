@@ -603,11 +603,13 @@ differ, the plain view is served instead.
 
 **Whole file only.** `offset`/`limit` are refused with an error naming the plain
 read: they are line numbers in the file, and the view has no lines to count. A
-view over the 200KB cap falls back to the plain paged read.
+file over 1 MB (1,048,576 bytes) is not read or parsed for a view: the plain
+paged read is served with a note giving its size, and a minified edit of it is
+refused. A view over the 200KB cap also falls back to the plain paged read.
 
 **Every failure serves the plain view with a note saying why** — no grammar for
 the extension, a file that does not parse, a view that failed its own check,
-`enable = false`. The note is also how you notice a grammar has gone stale.
+a file over the size limit, `enable = false`. The note is also how you notice a grammar has gone stale.
 
 **Editing through the view.** Text copied from a minified read will not match a
 plain `edit`, because the whitespace differs. Pass `minified: true` to `edit` as
@@ -617,12 +619,12 @@ the view made up is not copied into the file: when `old_string` and
 `new_string` both start (or both end) with the same made-up spacing, such as a
 Python line's one-space indent or the space after `let`, that spacing is left
 out of what is written, and the file keeps its own. Matching is exact and must
-be unique in the view. Four refusals to expect: a `new_string` with a line
-break in a Python file, a `new_string` that would change a Python line's
+be unique in the view. Five refusals to expect: a file over the 1 MB limit, a
+`new_string` with a line break in a Python file, a `new_string` that would change a Python line's
 indentation, an edit whose match spans a comment the view hid (with
 `keep_comments = false`), and any edit that would leave the file no longer
-parsing, checked before anything is written. New code lands in whatever style
-the model typed; no formatter runs.
+parsing, checked before anything is written. Write `new_string` in normal
+formatting: it is written to the file exactly as given, and no formatter runs.
 
 **Build footprint.** The tree-sitter grammars compile C. They sit behind a
 default-on `minify` cargo feature, so `cargo install hotl --no-default-features`

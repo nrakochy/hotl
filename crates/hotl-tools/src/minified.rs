@@ -90,6 +90,8 @@ mod enabled {
         true
     }
 
+    pub(crate) const MINIFY_MAX_SOURCE_BYTES: usize = 1024 * 1024;
+
     /// A minified read serves the whole file or none of it.
     ///
     /// Whole-file-only is a correctness decision, not a simplification (D-B4):
@@ -111,6 +113,9 @@ mod enabled {
             ));
         }
         let mut file = builtins::open_for_read(root, path)?;
+        if let Some(reason) = over_the_size_limit(&file) {
+            return plain_with_note(root, path, input, &reason, cfg, cancel).await;
+        }
         let mut source = String::new();
         file.read_to_string(&mut source).map_err(|e| {
             ToolOutcome::err(format!(
@@ -124,6 +129,16 @@ mod enabled {
             // an imperfect minifier costs savings, never access.
             Err(reason) => plain_with_note(root, path, input, &reason, cfg, cancel).await,
         }
+    }
+
+    fn over_the_size_limit(file: &std::fs::File) -> Option<String> {
+        let size = file.metadata().ok()?.len();
+        (size > MINIFY_MAX_SOURCE_BYTES as u64).then(|| {
+            format!(
+                "the file is {size} bytes, over the {MINIFY_MAX_SOURCE_BYTES} byte limit for a \
+                 minified read"
+            )
+        })
     }
 
     fn minified_view(path: &str, source: &str, cfg: &MinifyConfig) -> Result<String, String> {
@@ -224,7 +239,16 @@ mod enabled {
             )));
         }
         let target = builtins::write_target(root, extras, path);
-        let content = target.read_text(root, path)?;
+        let mut file = target.open(root, path)?;
+        if let Some(reason) = over_the_size_limit(&file) {
+            return Err(ToolOutcome::err(format!(
+                "minified edits are not available for `{path}` ({reason}). Use a plain edit \
+                 (omit `minified`)."
+            )));
+        }
+        let mut content = String::new();
+        file.read_to_string(&mut content)
+            .map_err(|e| builtins::not_read(path, e))?;
         let m = minify(lang, &content, cfg.keep_comments).map_err(|e| {
             ToolOutcome::err(format!(
                 "`{path}` cannot be served as a minified view ({e}), so a minified edit has \
@@ -288,8 +312,7 @@ mod enabled {
         // verifying an edit made through the minified view costs no re-read.
         Ok(Edited {
             head: ToolOutcome::ok(format!(
-                "Edited {path} (minified match projected to source bytes; the file's formatting \
-                 was preserved)."
+                "Edited {path} (matched in the minified view; `new_string` was written as given)."
             )),
             result_lines: builtins::result_snippet(
                 &updated,
@@ -837,7 +860,7 @@ mod enabled {
 
         const K_PY: &str = "def f(a):\n    if a:\n        x = 1\n    y = 2\n    return y\n";
 
-        async fn edit_one(root: &Path, rel: &str, old: &str, new: &str) -> ToolResult {
+        async fn edit_one(root: &Path, rel: &str, old: &str, new: &str) -> EditResult {
             edit_minified_in(
                 root,
                 &[],
@@ -898,6 +921,7 @@ mod enabled {
             MinifyConfig {
                 enable: true,
                 keep_comments: false,
+                ..MinifyConfig::default()
             }
         }
 
@@ -1050,6 +1074,86 @@ mod enabled {
             .unwrap();
             assert!(out.content.contains("over the"), "{}", &out.content[..200]);
             assert!(out.content.contains("     1\tfn f0"), "paged plain view");
+        }
+
+        fn just_over_the_size_limit() -> String {
+            let head = "fn broken( {\n";
+            format!(
+                "{head}{}",
+                "\n".repeat(MINIFY_MAX_SOURCE_BYTES + 1 - head.len())
+            )
+        }
+
+        #[tokio::test]
+        async fn a_source_over_the_size_limit_is_served_plain_without_being_parsed() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let body = just_over_the_size_limit();
+            write(&root, "src/big.rs", &body);
+            let out = read_minified_in(
+                &root,
+                &json!({"path": "src/big.rs", "minified": true}),
+                &on(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert!(out.content.contains("     1\tfn broken( {"), "plain view");
+            let note = format!(
+                "[minified unavailable for `src/big.rs`: the file is {} bytes, over the {} byte \
+                 limit for a minified read; served the plain view]",
+                body.len(),
+                MINIFY_MAX_SOURCE_BYTES
+            );
+            assert!(
+                out.content.contains(&note),
+                "{}",
+                &out.content[out.content.len() - 300..]
+            );
+            assert!(!out.content.contains("does not parse"));
+        }
+
+        #[tokio::test]
+        async fn a_minified_edit_over_the_size_limit_is_refused() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let body = just_over_the_size_limit();
+            write(&root, "src/big.rs", &body);
+            let err = edit_one(&root, "src/big.rs", "fn broken(", "fn mended(")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.content,
+                format!(
+                    "minified edits are not available for `src/big.rs` (the file is {} bytes, \
+                     over the {} byte limit for a minified read). Use a plain edit (omit \
+                     `minified`).",
+                    body.len(),
+                    MINIFY_MAX_SOURCE_BYTES
+                )
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/big.rs")).unwrap(),
+                body
+            );
+        }
+
+        #[tokio::test]
+        async fn the_minified_edit_result_does_not_claim_formatting_was_preserved() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/m.rs", "fn f() -> u32 {\n    1\n}\n");
+            let out = edit_one(&root, "src/m.rs", "1", "2").await.unwrap();
+            assert!(
+                out.head.content.starts_with(
+                    "Edited src/m.rs (matched in the minified view; `new_string` was written as \
+                     given)."
+                ),
+                "{}",
+                out.head.content
+            );
+            assert!(
+                !out.head.content.contains("formatting"),
+                "{}",
+                out.head.content
+            );
         }
     }
 }

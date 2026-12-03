@@ -204,35 +204,33 @@ impl WriteTarget {
         }
     }
 
+    pub(crate) fn open(
+        &self,
+        root: &std::path::Path,
+        path: &str,
+    ) -> Result<std::fs::File, ToolOutcome> {
+        let beneath = |root: &std::path::Path, rel: &std::path::Path| {
+            fsguard::open_beneath(root, rel).map_err(|e| ToolOutcome::err(e.prompt("edit", path)))
+        };
+        match self {
+            WriteTarget::Workspace(rel) => beneath(root, rel),
+            WriteTarget::Extra(eroot, rel) => beneath(eroot, rel),
+            WriteTarget::OutsideApproved => {
+                std::fs::File::open(path).map_err(|e| not_read(path, e))
+            }
+        }
+    }
+
     pub(crate) fn read_text(
         &self,
         root: &std::path::Path,
         path: &str,
     ) -> Result<String, ToolOutcome> {
-        let not_read = |e: std::io::Error| {
-            if e.kind() == std::io::ErrorKind::InvalidData {
-                return ToolOutcome::err(format!(
-                    "`{path}` is not valid UTF-8 text, so `edit` cannot change it (`read` shows it \
-                     with replacement characters, which never match). Change it with `bash` instead."
-                ));
-            }
-            ToolOutcome::err(format!(
-                "Could not read `{path}`: {e}. Read the file first to confirm the path."
-            ))
-        };
-        let guarded_read = |root: &std::path::Path, rel: &std::path::Path| {
-            use std::io::Read;
-            let mut f = fsguard::open_beneath(root, rel)
-                .map_err(|e| ToolOutcome::err(e.prompt("edit", path)))?;
-            let mut s = String::new();
-            f.read_to_string(&mut s).map_err(not_read)?;
-            Ok(s)
-        };
-        match self {
-            WriteTarget::Workspace(rel) => guarded_read(root, rel),
-            WriteTarget::Extra(eroot, rel) => guarded_read(eroot, rel),
-            WriteTarget::OutsideApproved => std::fs::read_to_string(path).map_err(not_read),
-        }
+        use std::io::Read;
+        let mut f = self.open(root, path)?;
+        let mut s = String::new();
+        f.read_to_string(&mut s).map_err(|e| not_read(path, e))?;
+        Ok(s)
     }
 
     pub(crate) fn replace(
@@ -264,6 +262,18 @@ impl WriteTarget {
         fsguard::replace_beneath(base, rel, bytes, mkparents)
             .map_err(|e| ToolOutcome::err(e.prompt(tool, path)))
     }
+}
+
+pub(crate) fn not_read(path: &str, e: std::io::Error) -> ToolOutcome {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        return ToolOutcome::err(format!(
+            "`{path}` is not valid UTF-8 text, so `edit` cannot change it (`read` shows it \
+             with replacement characters, which never match). Change it with `bash` instead."
+        ));
+    }
+    ToolOutcome::err(format!(
+        "Could not read `{path}`: {e}. Read the file first to confirm the path."
+    ))
 }
 
 fn write_in_place(path: &str, bytes: &[u8], mkparents: bool) -> Result<(), ToolOutcome> {
@@ -1084,7 +1094,7 @@ impl Tool for EditTool {
         if crate::minified::available() && self.minify.enable {
             schema["properties"]["minified"] = json!({
                 "type": "boolean",
-                "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file, which keeps all its formatting. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one."
+                "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file, which keeps all its formatting. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one. Write `new_string` in normal formatting; it is written to the file exactly as given."
             });
         }
         schema
@@ -2544,6 +2554,7 @@ mod tests {
         let on = crate::MinifyConfig {
             enable: true,
             keep_comments: true,
+            ..crate::MinifyConfig::default()
         };
         let read = ReadTool {
             minify: on.clone(),
