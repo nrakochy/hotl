@@ -66,7 +66,8 @@ semver promise of their own.
 - A crash inside one of hotl's background tasks no longer leaves the console
   drawing on a broken screen. The console takes the screen back and shows
   `an internal task failed: <what went wrong> — this session may not
-  respond; quit and resume it`.
+  respond; quit and resume it`. `hotl watch` now prints its crash message on
+  the normal screen, where you can read it after it exits.
 - Quitting the console puts back the window title it had before hotl
   started. It used to keep hotl's last title, such as `hotl — waiting on
   you`, until something else set one.

@@ -38,10 +38,9 @@ pub fn watch_main() -> io::Result<()> {
 
     // `catch_unwind` below covers panics; signals skip every destructor, so
     // they get their own restore.
+    crate::term::restore_on_panic();
     crate::term::trap_signals();
     let mut guard = TerminalGuard::enter(false)?;
-    // Catch a panic in the run loop so the guard's Drop restores the terminal
-    // first, then re-raise so the panic message renders on the real screen.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(
             &mut guard.terminal,
