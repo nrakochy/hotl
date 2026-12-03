@@ -799,14 +799,15 @@ pub mod wire {
     /// stripped, explicit markers forced on (the gate lives in the provider,
     /// not the renderer).
     pub fn responses_durable_body(req: &SamplingRequest) -> serde_json::Value {
-        hotl_provider_openai_responses::body_for(
+        serde_json::from_str(&hotl_provider_openai_responses::wire_body(
             &SamplingRequest {
                 ephemeral_tail: Arc::new(Vec::new()),
                 turn_context: None,
                 ..req.clone()
             },
             true,
-        )
+        ))
+        .expect("a rendered body is JSON")
     }
 
     /// Every `prompt_cache_breakpoint` in a Responses body, counted

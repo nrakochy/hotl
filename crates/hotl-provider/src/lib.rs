@@ -1767,6 +1767,7 @@ pub mod catalog;
 pub mod effort;
 pub mod key;
 pub mod openai_cache;
+pub mod openai_wire;
 
 pub use effort::{Effort, EffortLadder, EffortSchedule, Phase, ALL_EFFORTS};
 

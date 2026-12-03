@@ -133,7 +133,8 @@ async fn every_sample_extends_the_previous_prefix_and_marks_nothing_ephemeral() 
             .as_array()
             .unwrap()
             .len();
-        let full = hotl_provider_openai_responses::body_for(req, true);
+        let full: serde_json::Value =
+            serde_json::from_str(&hotl_provider_openai_responses::wire_body(req, true)).unwrap();
         let input = full["input"].as_array().unwrap();
         assert!(
             input.len() > durable_len,

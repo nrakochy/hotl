@@ -26,30 +26,308 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use hotl_provider::key::KeySource;
+use hotl_provider::openai_wire::{
+    explicit_wanted, tool_result_text, DataUrl, ExplicitMode, MarkedText, PlainMessage,
+};
 use hotl_provider::{
     ArmGuard, Effort, EffortLadder, Provider, ProviderError, SamplingRequest, SseAssembler,
     StreamEvent, ToolDef, ALL_EFFORTS,
 };
 use hotl_provider_http::{Dialect, HttpTransport, KeyUse};
-use hotl_types::{Item, StopReason, TokenUsage};
+use hotl_types::{Item, StopReason, TokenUsage, ToolResultItem, UserImage};
+use serde::ser::{SerializeMap, SerializeSeq, Serializer};
+use serde::Serialize;
 use serde_json::{json, Value};
+
+#[cfg(test)]
+use hotl_provider::openai_wire::TOOL_ERROR_PREFIX;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// Marks a failed tool result in the Responses dialect.
-///
-/// Anthropic carries this structurally (`"is_error": true`); this wire has no
-/// equivalent field on a `function_call_output` item, so the signal is
-/// in-band or it is lost. Without it the model cannot tell a failure from a
-/// success and the errors-are-prompts loop silently stops working (T3-13).
-/// Twin of the constant in `hotl-provider-openai`. Do not remove as cosmetic.
-const TOOL_ERROR_PREFIX: &str = "[tool_error] ";
+pub fn wire_body(req: &SamplingRequest, explicit: bool) -> String {
+    serde_json::to_string(&ResponsesBody::new(req, explicit))
+        .expect("a request body always serializes")
+}
 
-/// The Responses serializer. Public so the provider (`stream()`), the
-/// body-render tests and the testkit share one entry point. Built once per
-/// capability, like the chat dialect's `legacy` flip: `explicit` is the
-/// caller's decision (model gate, policy, probe latch); the renderer obeys.
-pub fn body_for(req: &SamplingRequest, explicit: bool) -> Value {
+struct ResponsesBody<'a> {
+    req: &'a SamplingRequest,
+    explicit: bool,
+    send_images: bool,
+}
+
+impl<'a> ResponsesBody<'a> {
+    fn new(req: &'a SamplingRequest, explicit: bool) -> Self {
+        Self {
+            req,
+            explicit,
+            send_images: hotl_provider::catalog::supports_images(&req.model),
+        }
+    }
+}
+
+impl Serialize for ResponsesBody<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let req = self.req;
+        let mut map = s.serialize_map(None)?;
+        map.serialize_entry("include", &["reasoning.encrypted_content"])?;
+        map.serialize_entry("input", &Input(self))?;
+        if !req.system.is_empty() {
+            map.serialize_entry("instructions", req.system.as_ref())?;
+        }
+        map.serialize_entry("max_output_tokens", &req.max_tokens)?;
+        map.serialize_entry("model", &req.model)?;
+        if let Some(key) = &req.cache_key {
+            map.serialize_entry("prompt_cache_key", key.as_ref())?;
+        }
+        if self.explicit {
+            map.serialize_entry("prompt_cache_options", &ExplicitMode)?;
+        }
+        if let Some(reasoning) = Reasoning::for_request(req) {
+            map.serialize_entry("reasoning", &reasoning)?;
+        }
+        map.serialize_entry("store", &false)?;
+        map.serialize_entry("stream", &true)?;
+        if !req.tools.is_empty() {
+            map.serialize_entry("tools", &Tools(&req.tools))?;
+        }
+        map.end()
+    }
+}
+
+struct Reasoning {
+    effort: &'static str,
+    summary: bool,
+}
+
+impl Reasoning {
+    fn for_request(req: &SamplingRequest) -> Option<Self> {
+        let effort = req.effort?;
+        if !req.thinking {
+            return Some(Self {
+                effort: "none",
+                summary: false,
+            });
+        }
+        ResponsesLadder
+            .resolve(&req.model, effort)
+            .map(|level| Self {
+                effort: level.as_str(),
+                summary: true,
+            })
+    }
+}
+
+impl Serialize for Reasoning {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        map.serialize_entry("effort", self.effort)?;
+        if self.summary {
+            map.serialize_entry("summary", "auto")?;
+        }
+        map.end()
+    }
+}
+
+struct Tools<'a>(&'a [ToolDef]);
+
+impl Serialize for Tools<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        struct Tool<'a>(&'a ToolDef);
+        impl Serialize for Tool<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let mut map = s.serialize_map(Some(4))?;
+                map.serialize_entry("description", &self.0.description)?;
+                map.serialize_entry("name", &self.0.name)?;
+                map.serialize_entry("parameters", &self.0.input_schema)?;
+                map.serialize_entry("type", "function")?;
+                map.end()
+            }
+        }
+        s.collect_seq(self.0.iter().map(Tool))
+    }
+}
+
+struct Input<'a>(&'a ResponsesBody<'a>);
+
+impl Serialize for Input<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let body = self.0;
+        let mut seq = s.serialize_seq(None)?;
+        for item in body.req.items.iter() {
+            input_item(&mut seq, item, body.send_images, body.explicit)?;
+        }
+        for item in body.req.ephemeral_tail.iter() {
+            input_item(&mut seq, item, body.send_images, false)?;
+        }
+        if let Some(tc) = &body.req.turn_context {
+            seq.serialize_element(&PlainMessage {
+                role: "user",
+                content: tc,
+            })?;
+        }
+        seq.end()
+    }
+}
+
+fn input_item<S: SerializeSeq>(
+    seq: &mut S,
+    item: &Item,
+    send_images: bool,
+    mark: bool,
+) -> Result<(), S::Error> {
+    match item {
+        Item::System { .. } | Item::Unknown => {}
+        Item::User { text, images, .. } => seq.serialize_element(&UserInput {
+            text,
+            images,
+            with_images: send_images && !images.is_empty(),
+            mark,
+        })?,
+        Item::Assistant { blocks, .. } => {
+            for b in blocks {
+                match b.get("type").and_then(Value::as_str) {
+                    Some("reasoning") => seq.serialize_element(b)?,
+                    Some("text") => seq.serialize_element(&AssistantMessage(
+                        b.get("text").and_then(Value::as_str).unwrap_or(""),
+                    ))?,
+                    Some("tool_use") => seq.serialize_element(&FunctionCall(b))?,
+                    _ => {}
+                }
+            }
+        }
+        Item::ToolResults { results } => {
+            let last = results.len().saturating_sub(1);
+            for (i, result) in results.iter().enumerate() {
+                seq.serialize_element(&FunctionCallOutput {
+                    result,
+                    mark: mark && i == last,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct UserInput<'a> {
+    text: &'a str,
+    images: &'a [UserImage],
+    with_images: bool,
+    mark: bool,
+}
+
+impl Serialize for UserInput<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(2))?;
+        if !self.with_images && !self.mark {
+            let rendered =
+                hotl_provider::transform::text_with_omitted_images(self.text, self.images.len());
+            map.serialize_entry("content", rendered.as_ref())?;
+        } else {
+            map.serialize_entry("content", &UserParts(self))?;
+        }
+        map.serialize_entry("role", "user")?;
+        map.end()
+    }
+}
+
+struct UserParts<'a>(&'a UserInput<'a>);
+
+impl Serialize for UserParts<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let user = self.0;
+        let mut seq = s.serialize_seq(None)?;
+        let text = if user.with_images {
+            for img in user.images {
+                seq.serialize_element(&InputImage(img))?;
+            }
+            std::borrow::Cow::Borrowed(user.text)
+        } else {
+            hotl_provider::transform::text_with_omitted_images(user.text, user.images.len())
+        };
+        seq.serialize_element(&MarkedText {
+            kind: "input_text",
+            text: &text,
+            mark: user.mark,
+        })?;
+        seq.end()
+    }
+}
+
+struct InputImage<'a>(&'a UserImage);
+
+impl Serialize for InputImage<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(2))?;
+        map.serialize_entry("image_url", &DataUrl(self.0))?;
+        map.serialize_entry("type", "input_image")?;
+        map.end()
+    }
+}
+
+struct AssistantMessage<'a>(&'a str);
+
+impl Serialize for AssistantMessage<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(3))?;
+        map.serialize_entry(
+            "content",
+            &[MarkedText {
+                kind: "output_text",
+                text: self.0,
+                mark: false,
+            }],
+        )?;
+        map.serialize_entry("role", "assistant")?;
+        map.serialize_entry("type", "message")?;
+        map.end()
+    }
+}
+
+struct FunctionCall<'a>(&'a Value);
+
+impl Serialize for FunctionCall<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let b = self.0;
+        let arguments = serde_json::to_string(b.get("input").unwrap_or(&Value::Null))
+            .unwrap_or_else(|_| "{}".into());
+        let mut map = s.serialize_map(Some(4))?;
+        map.serialize_entry("arguments", &arguments)?;
+        map.serialize_entry("call_id", b.get("id").and_then(Value::as_str).unwrap_or(""))?;
+        map.serialize_entry("name", b.get("name").and_then(Value::as_str).unwrap_or(""))?;
+        map.serialize_entry("type", "function_call")?;
+        map.end()
+    }
+}
+
+struct FunctionCallOutput<'a> {
+    result: &'a ToolResultItem,
+    mark: bool,
+}
+
+impl Serialize for FunctionCallOutput<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let output = tool_result_text(self.result);
+        let mut map = s.serialize_map(Some(3))?;
+        map.serialize_entry("call_id", &self.result.tool_use_id)?;
+        if self.mark {
+            map.serialize_entry(
+                "output",
+                &[MarkedText {
+                    kind: "input_text",
+                    text: &output,
+                    mark: true,
+                }],
+            )?;
+        } else {
+            map.serialize_entry("output", output.as_ref())?;
+        }
+        map.serialize_entry("type", "function_call_output")?;
+        map.end()
+    }
+}
+
+#[cfg(test)]
+fn body_for(req: &SamplingRequest, explicit: bool) -> Value {
     // Derived once per request from static catalog data. The OpenAI family
     // is uncatalogued, so this fails open (images always sent) — a
     // non-vision server answers with its own 400, surfaced honestly.
@@ -133,6 +411,7 @@ impl EffortLadder for ResponsesLadder {
 /// Flattened, unlike the chat dialect's nested `function` wrapper — the
 /// Responses tool shape carries name/description/parameters at the top
 /// level. No `strict`: hotl's schemas are not strict-mode clean.
+#[cfg(test)]
 fn tool_json(t: &ToolDef) -> Value {
     json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema})
 }
@@ -140,6 +419,7 @@ fn tool_json(t: &ToolDef) -> Value {
 /// `mark`: put a GPT-5.6 explicit breakpoint on this item's last content
 /// block. Only the durable loop ever passes `true`, so a marker on ephemeral
 /// content is unrepresentable here, as on Anthropic.
+#[cfg(test)]
 fn convert_item(item: &Item, out: &mut Vec<Value>, send_images: bool, mark: bool) {
     match item {
         // System rides `instructions`, never `input`.
@@ -750,11 +1030,11 @@ struct ResponsesCaps {
 
 impl ResponsesDialect {
     fn wants_explicit(&self, req: &SamplingRequest) -> bool {
-        req.cache.marks_breakpoints()
-            && !self.breakpoints_rejected.load(Ordering::Relaxed)
-            && self
-                .cache_breakpoints
-                .unwrap_or_else(|| hotl_provider::openai_cache::breakpoints_supported(&req.model))
+        explicit_wanted(
+            req,
+            self.cache_breakpoints,
+            self.breakpoints_rejected.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -788,7 +1068,7 @@ impl Dialect for ResponsesDialect {
     }
 
     fn render(&self, req: &SamplingRequest, caps: &ResponsesCaps) -> Bytes {
-        to_bytes(&body_for(req, caps.explicit))
+        Bytes::from(wire_body(req, caps.explicit))
     }
 
     fn on_reject(
@@ -849,10 +1129,6 @@ impl OpenAiResponsesProvider {
         self.transport = self.transport.with_timeouts(connect, headers, stream_idle);
         self
     }
-}
-
-fn to_bytes(body: &Value) -> Bytes {
-    Bytes::from(serde_json::to_vec(body).expect("a request body always serializes"))
 }
 
 impl Provider for OpenAiResponsesProvider {
@@ -2050,7 +2326,7 @@ mod tests {
                 Arc::new(hotl_provider::key::StaticKey(None)),
             );
             let explicit = provider.wants_explicit(req);
-            serde_json::to_string(&body_for(req, explicit)).unwrap()
+            wire_body(req, explicit)
         }
 
         fn user(text: &str, images: usize) -> Item {
@@ -2224,6 +2500,113 @@ mod tests {
                  UPDATE_WIRE_GOLDEN=1 cargo nextest run -p {} request_bytes_match_the_pinned_files",
                 env!("CARGO_PKG_NAME")
             );
+        }
+
+        fn odd_corners() -> Vec<SamplingRequest> {
+            let mut out = Vec::new();
+            let mut mixed = request(vec![
+                Item::System {
+                    text: "ignored".into(),
+                },
+                Item::Unknown,
+                user("start", 0),
+                assistant(vec![
+                    json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAA==", "summary": [{"type": "summary_text", "text": "thought"}]}),
+                    json!({"type": "thinking", "thinking": "secret", "signature": "sig=="}),
+                    json!({"type": "redacted_thinking", "data": "d"}),
+                    json!({"type": "reasoning_text", "text": "plain", "field": "reasoning"}),
+                    json!({"type": "tool_use", "id": "c1", "name": "read", "input": {"path": "a\"b.rs", "n": [1, 2.5, null]}}),
+                    json!({"type": "tool_use"}),
+                    json!({"type": "text"}),
+                    json!({"type": "text", "text": ""}),
+                    json!({"type": "mystery", "text": "skip"}),
+                    json!({"no_type": true}),
+                ]),
+                Item::ToolResults {
+                    results: vec![
+                        ToolResultItem {
+                            tool_use_id: "c1".into(),
+                            content: "[tool_error] already marked".into(),
+                            is_error: true,
+                        },
+                        ToolResultItem {
+                            tool_use_id: "c2".into(),
+                            content: "".into(),
+                            is_error: true,
+                        },
+                    ],
+                },
+                Item::ToolResults {
+                    results: Vec::new(),
+                },
+                user("unicode \u{1F600} \t tab", 2),
+            ]);
+            mixed.cache = CachePolicy::Static {
+                prefix_ttl: CacheTtl::OneHour,
+            };
+            mixed.cache_key = Some("01J0SESSION".into());
+            mixed.ephemeral_tail = hotl_provider::arc_items(vec![
+                user("tail with an image", 1),
+                results(&[("t9", true), ("t10", false)]),
+            ]);
+            mixed.turn_context = Some("<turn-context \"q\"/>".into());
+            out.push(mixed.clone());
+            let mut bare = mixed.clone();
+            bare.system = "".into();
+            bare.tools = Vec::new().into();
+            bare.cache_key = None;
+            bare.turn_context = None;
+            out.push(bare);
+            for &effort in ALL_EFFORTS {
+                for thinking in [false, true] {
+                    let mut r = request(tool_turn(false));
+                    r.effort = Some(effort);
+                    r.thinking = thinking;
+                    out.push(r);
+                }
+            }
+            let mut thinking_only = request(tool_turn(true));
+            thinking_only.thinking = true;
+            out.push(thinking_only);
+            out
+        }
+
+        #[test]
+        fn rendered_bytes_match_the_value_tree_reference() {
+            let corpus = pinned_requests()
+                .into_iter()
+                .map(|(_, req)| req)
+                .chain(odd_corners());
+            let mut checked = 0;
+            for req in corpus {
+                for explicit in [false, true] {
+                    let want = serde_json::to_string(&body_for(&req, explicit)).unwrap();
+                    assert_eq!(wire_body(&req, explicit), want);
+                    for send_images in [false, true] {
+                        let body = ResponsesBody {
+                            req: &req,
+                            explicit,
+                            send_images,
+                        };
+                        let mut reference = Vec::new();
+                        for item in req.items.iter() {
+                            convert_item(item, &mut reference, send_images, explicit);
+                        }
+                        for item in req.ephemeral_tail.iter() {
+                            convert_item(item, &mut reference, send_images, false);
+                        }
+                        if let Some(tc) = &req.turn_context {
+                            reference.push(json!({"role": "user", "content": tc}));
+                        }
+                        assert_eq!(
+                            serde_json::to_string(&Input(&body)).unwrap(),
+                            serde_json::to_string(&reference).unwrap()
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+            assert!(checked > 40, "the corpus covers {checked} renders");
         }
 
         fn message_list_prefix<'a>(body: &'a str, key: &str) -> &'a str {

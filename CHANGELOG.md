@@ -938,6 +938,15 @@ semver promise of their own.
 - With `auth = "subscription"`, a 401 or 403 from the endpoint is now shown
   as it is. Before this, hotl ran `api_key_helper` once and sent the request
   again, though in this mode the key it makes is never sent.
+- Both OpenAI dialects now write the request straight to bytes instead of
+  building a JSON tree first. The bytes sent are the same as before.
+  `hotl_provider_openai_responses::body_for`, which returned a
+  `serde_json::Value`, is replaced by `wire_body(req, explicit)`, which
+  returns the request as a `String`, the same name and shape the Anthropic
+  crate uses; parse it if you need a tree. New module
+  `hotl_provider::openai_wire` holds the pieces both OpenAI dialects share:
+  the `[tool_error] ` prefix, the image data URL, the cache marker and the
+  check for whether to send cache markers.
 
 ## [0.36.0] - 2026-12-02
 
