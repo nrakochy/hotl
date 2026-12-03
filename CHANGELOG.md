@@ -39,8 +39,12 @@ semver promise of their own.
   nearest one the terminal has. With no colour, anything that had a
   background is drawn in reverse video, and a drag selection over it turns
   the reverse video off so the selection still shows. A `TERM` with `256color` and no
-  `COLORTERM=truecolor` now gets 256 colours where it used to get 24-bit;
-  set `HOTL_COLOR=truecolor` to keep the old look. `hotl doctor` names the
+  `COLORTERM=truecolor` now gets 256 colours where it used to get 24-bit,
+  and a `TERM` with neither `256color` nor `direct` and no `COLORTERM` now
+  gets the 16 named colours. That includes terminals that show 24-bit
+  colour but whose `COLORTERM` is lost over SSH or `sudo`, such as kitty
+  (`xterm-kitty`), Alacritty, foot and Ghostty (`xterm-ghostty`). Set
+  `HOTL_COLOR=truecolor` to keep the old look. `hotl doctor` names the
   level and the rule that picked it. `TERM=dumb`, or no `TERM` outside
   Windows, now stops the console and `hotl watch` with exit code 2 and a
   pointer to `hotl -p`.

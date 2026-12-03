@@ -51,6 +51,11 @@ one finished card per tool call and your `!` commands. Tool output and
 thinking are not shown again. When the session has more turns than that, the
 first line says how many are not shown and names `hotl export <id>`, which
 prints the whole session. Turns already folded into a summary cannot be shown.
+A prompt comes back as it was sent to the model, not as you typed it: a
+pasted-text token or an `@file` reference shows the full text it stood for,
+so a prompt that carried a long paste comes back just as long. A card for an
+MCP tool, `spawn`, `skill`, `todo_write` or `workflow` shows only the tool's
+name.
 
 The picker's label is the session's name, else a generated title marked
 `(auto)`: after an unnamed console session's first completed turn, a
