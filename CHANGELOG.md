@@ -279,6 +279,9 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- A sub-agent that was stopped mid-turn and then resumed returns the answer
+  of its new turn. Before, `resume` could return the stopped turn's
+  "cancelled" result at once and leave the new answer unread.
 - `hotl export` masks each secret before it escapes the text, so a secret
   holding `&`, `<`, `>` or a quote is masked in the HTML page and inside a
   tool call's JSON too. Each Markdown code fence is one backtick longer than

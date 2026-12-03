@@ -911,4 +911,47 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn a_resumed_child_reports_its_own_turn_not_the_cancelled_one() {
+        let f = slow(
+            vec![
+                reports("completed", "second answer"),
+                ScriptedProvider::text_reply("stopping"),
+            ],
+            400,
+        );
+        let cancel = CancellationToken::new();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopper.cancel();
+        });
+        let first = tokio::time::timeout(
+            Duration::from_secs(10),
+            in_session(
+                &f.reg,
+                f.spawn
+                    .run(json!({"agent_type": "explore", "task": "survey"}), cancel),
+            ),
+        )
+        .await
+        .expect("the cancelled spawn returns");
+        assert!(first.is_error, "{}", first.content);
+        let id = f.reg.list()[0].id.clone();
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            in_session(
+                &f.reg,
+                f.resume().run(
+                    json!({"child": id, "text": "now the follow-up"}),
+                    CancellationToken::new(),
+                ),
+            ),
+        )
+        .await
+        .expect("the resume returns");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("second answer"), "{}", out.content);
+    }
 }

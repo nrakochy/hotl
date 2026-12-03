@@ -1832,10 +1832,12 @@ pub(crate) async fn drain_child(
             biased;
             _ = cancel.cancelled() => {
                 child.interrupt();
+                settle_interrupted_turn(child, &mut usage, &mut tool_calls).await;
                 return Drained { outcome: Outcome::Cancelled, usage, tool_calls, idle: false };
             }
             _ = tokio::time::sleep_until(far), if deadline.is_some() => {
                 child.interrupt();
+                settle_interrupted_turn(child, &mut usage, &mut tool_calls).await;
                 // A child that already reported has an answer on disk; one
                 // that never spoke has nothing, and says so.
                 return Drained {
@@ -1920,6 +1922,36 @@ pub(crate) async fn drain_child(
         // shorter grace window and stays there.
         deadline = window(reported).map(|d| tokio::time::Instant::now() + d);
     }
+}
+
+const INTERRUPTED_TURN_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn settle_interrupted_turn(
+    child: &mut dyn ChildSession,
+    usage: &mut hotl_types::TokenUsage,
+    tool_calls: &mut u64,
+) {
+    let _ = tokio::time::timeout(INTERRUPTED_TURN_SETTLE, async {
+        while let Some(event) = child.events().recv().await {
+            match event {
+                EngineEvent::Delegation {
+                    usage: u,
+                    tool_calls: n,
+                    ..
+                } => {
+                    *usage += u;
+                    *tool_calls += n;
+                }
+                EngineEvent::ToolStart { .. } => *tool_calls += 1,
+                EngineEvent::TurnDone { usage: u, .. } => {
+                    *usage += u;
+                    return;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
 }
 
 /// How a finished isolated child's work reached (or did not reach) the
