@@ -3259,6 +3259,9 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
         state.interrupt_sent = true;
         return vec![Cmd::Cancel];
     }
+    if state.phase == Phase::Idle {
+        return vec![Cmd::Cancel];
+    }
     state.detached_turns += 1;
     state.phase = Phase::Idle;
     state.retry = None;
@@ -10209,6 +10212,28 @@ mod tests {
         assert!(!s.compacting);
         assert_eq!(last_notice(&s), "compaction stopped");
         assert!(!s.interrupt_sent, "the next Esc is a fresh one");
+    }
+
+    #[test]
+    fn two_escs_during_an_idle_fold_never_hide_the_next_turn() {
+        let mut s = State::new(false, "m".into());
+        s.compacting = true;
+        assert_eq!(press(&mut s, KeyCode::Esc), vec![Cmd::Cancel]);
+        assert_eq!(press(&mut s, KeyCode::Esc), vec![Cmd::Cancel]);
+        assert_eq!(s.detached_turns, 0);
+        assert!(s.compacting, "the fold is still running");
+        upd(&mut s, json!({"type":"compacted","degraded":false}));
+        type_str(&mut s, "hi");
+        press(&mut s, KeyCode::Enter);
+        assert!(matches!(s.phase, Phase::Sampling { .. }));
+        upd(&mut s, json!({"type":"text_delta","text":"visible"}));
+        assert!(
+            matches!(s.phase, Phase::Streaming { .. }),
+            "the turn's output is shown: {:?}",
+            s.phase
+        );
+        on_result(&mut s, "done", None, &json!({}));
+        assert_eq!(s.phase, Phase::Idle);
     }
 
     #[test]
