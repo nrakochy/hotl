@@ -211,24 +211,28 @@ fn read_catalog(path: &Path) -> Option<BTreeMap<String, Scanned>> {
 }
 
 fn write_catalog(path: &Path, catalog: &CatalogFile) {
+    if let Ok(json) = serde_json::to_vec(catalog) {
+        write_owner_only(path, &json);
+    }
+}
+
+pub(crate) fn write_owner_only(path: &Path, json: &[u8]) {
     let Some(dir) = path.parent() else {
         return;
     };
-    let Ok(json) = serde_json::to_vec(catalog) else {
-        return;
-    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let tmp = dir.join(format!(
-        ".{CATALOG_FILE}.{}.{stamp}.tmp",
-        std::process::id()
-    ));
+    let tmp = dir.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
     let written = (|| {
         let mut f =
             hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)?;
-        f.write_all(&json)?;
+        f.write_all(json)?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)?;

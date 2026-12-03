@@ -18,6 +18,7 @@
 //! warns on a newer `format_version` instead of refusing the log, enforced by
 //! `replay_warns_when_the_log_is_from_a_newer_format`.
 
+mod audit;
 pub mod catalog;
 pub mod project;
 pub mod retention;
@@ -25,7 +26,7 @@ pub mod worktree;
 
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-seams"))]
 use std::sync::atomic::{AtomicBool, AtomicU8};
@@ -604,47 +605,6 @@ fn json_body(value: &str) -> String {
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(&encoded)
         .to_string()
-}
-
-/// Secrets-at-rest audit (M2): scan existing session
-/// logs for *current* secret values — entries written before a value became
-/// a secret (or before masking existed) can't be rewritten in an append-only
-/// store, so the honest remedy is a loud warning and rotation.
-pub fn audit_secrets(dir: &Path, masker: &Masker) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut hits = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "jsonl") {
-            continue;
-        }
-        if log_contains_secret(&path, masker) {
-            hits.push(path);
-        }
-    }
-    hits.sort();
-    hits
-}
-
-/// Scan one log line-by-line (never slurping the file); a secret containing
-/// newlines can straddle lines, so that rare case falls back to a full read.
-fn log_contains_secret(path: &Path, masker: &Masker) -> bool {
-    if masker.has_multiline_secret() {
-        return std::fs::read_to_string(path).is_ok_and(|c| masker.contains_secret(&c));
-    }
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
-    for line in BufReader::new(file).lines() {
-        match line {
-            Ok(line) if masker.contains_secret(&line) => return true,
-            Ok(_) => {}
-            Err(_) => return false, // unreadable — same as the slurping path
-        }
-    }
-    false
 }
 
 /// How durable an append must be before the writer acks it
@@ -1636,6 +1596,7 @@ fn seal_and_truncate(file: &mut File, good_offset: u64, seal_now: &impl Fn(Strin
 }
 
 mod replay;
+pub use audit::audit_secrets;
 pub use catalog::{list_sessions, summaries, SessionSummary};
 pub use replay::{ancestor_ids, replay, replay_chain, session_parent, Replayed, LINEAGE_DEPTH_CAP};
 

@@ -544,6 +544,12 @@ semver promise of their own.
   what it has read in `sessions/catalog.json`, readable only by you, and reads
   only what a log gained since. The first listing after an upgrade reads every
   log once. Deleting the file is safe.
+- The check at start-up and in `hotl doctor` for secrets saved in older
+  session logs no longer reads every log each time. hotl keeps what it has
+  checked in `sessions/audit.json`, readable only by you, and reads only what
+  a log gained since, unless your secrets changed. The file holds no secret,
+  only a salted fingerprint of them. Saved tool output in `<id>.blobs/` is now
+  checked too, and reported under its session's log.
 - The `hotl` binary no longer contains the session log's test switches (fault
   injection, skipped syncs, held acks). They are in `hotl-store` only behind
   its `test-seams` feature, which nothing but tests turns on.

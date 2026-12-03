@@ -34,6 +34,7 @@ tokio = { workspace = true }
 dunce = { workspace = true }
 # `SessionLog::create_ephemeral` owns a temp dir that goes away on drop.
 tempfile = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 
