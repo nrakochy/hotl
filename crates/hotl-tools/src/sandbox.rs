@@ -2679,6 +2679,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn seatbelt_does_not_let_a_hard_link_read_a_denied_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = canon(dir.path().to_path_buf());
+        let carved = base.join("secrets");
+        let open = base.join("ordinary");
+        std::fs::create_dir_all(&carved).unwrap();
+        std::fs::create_dir_all(&open).unwrap();
+        let canary = carved.join("id_probe");
+        std::fs::write(&canary, b"hard-link-canary").unwrap();
+
+        let run = |script: String, noread: Vec<PathBuf>| async move {
+            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &noread);
+            cmd.arg("sh").arg("-c").arg(script);
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await
+                .expect("spawn")
+        };
+
+        let control = run(format!("cat {}", canary.display()), vec![]).await;
+        assert!(
+            String::from_utf8_lossy(&control.stdout).contains("hard-link-canary"),
+            "the canary must read without a carve: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+
+        let link = open.join("x");
+        let out = run(
+            format!(
+                "ln {} {} ; cat {}",
+                canary.display(),
+                link.display(),
+                link.display()
+            ),
+            vec![carved.clone()],
+        )
+        .await;
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("hard-link-canary"),
+            "a hard link read a denied file (link made: {}): {}",
+            link.exists(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
     async fn seatbelt_allows_writes_under_a_configured_extra_dir() {
         // The extra must live *outside* the default floor or the test is
         // vacuous (a tempdir sits under TMPDIR, which is already writable) —
@@ -3133,6 +3180,57 @@ mod linux_tests {
             sibling.status.success(),
             "a path outside the carve must still read: {}",
             String::from_utf8_lossy(&sibling.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn landlock_does_not_let_a_hard_link_read_a_denied_file() {
+        let base = probe_dir().expect("a dir outside the floor");
+        let root = base.join(format!("hotl-ll-link-{}", std::process::id()));
+        let carved = root.join("secret");
+        let open = root.join("ordinary");
+        std::fs::create_dir_all(&carved).unwrap();
+        std::fs::create_dir_all(&open).unwrap();
+        let canary = carved.join("id_probe");
+        std::fs::write(&canary, b"hard-link-canary").unwrap();
+
+        let run_carved = |script: String, noread: Vec<PathBuf>| {
+            let open = open.clone();
+            async move {
+                let mut cmd = tokio::process::Command::new("sh");
+                cmd.arg("-c").arg(script);
+                apply_landlock_with(cmd, &EgressState::Open, &[open], &noread)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .await
+                    .expect("spawn")
+            }
+        };
+
+        let control = run_carved(format!("cat {}", canary.display()), vec![]).await;
+        let link = open.join("x");
+        let out = run_carved(
+            format!(
+                "ln {} {} ; cat {}",
+                canary.display(),
+                link.display(),
+                link.display()
+            ),
+            vec![carved.clone()],
+        )
+        .await;
+        let made = link.exists();
+        std::fs::remove_dir_all(&root).ok();
+        assert!(
+            String::from_utf8_lossy(&control.stdout).contains("hard-link-canary"),
+            "the canary must read without a carve: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("hard-link-canary"),
+            "a hard link read a denied file (link made: {made}): {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 
