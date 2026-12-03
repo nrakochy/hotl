@@ -432,7 +432,8 @@ semver promise of their own.
 - The `[retention]` prune and the check for secrets in older session logs
   now run for every way of opening a session — the console, `hotl acp`,
   `hotl serve`, `hotl bg` — not only for `-p`. They run in the background,
-  once per process: the prune at most once a day, and the secrets check reads
+  once per process: the prune at most once a day (a prune that could not
+  delete something is tried again at the next start), and the secrets check reads
   only logs that changed since its last check, reading everything again weekly
   or when the names of your secret variables change. Its warning now shows at
   the next start, on every surface, until a check finds nothing. The log of a

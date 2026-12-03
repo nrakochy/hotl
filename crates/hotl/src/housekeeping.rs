@@ -97,8 +97,10 @@ fn run(dirs: &Dirs, inputs: &Inputs, now: u64, is_live: &dyn Fn(&str) -> bool) -
     let mut state = read_state(&dirs.data);
     let mut outcome = Outcome::default();
     if !inputs.retention.is_noop() && now.saturating_sub(state.pruned_at_ms) >= PRUNE_EVERY_MS {
-        let _ = hotl_store::retention::gc(&dirs.data, &inputs.retention, false);
-        state.pruned_at_ms = now;
+        let report = hotl_store::retention::gc(&dirs.data, &inputs.retention, false);
+        if report.failed.is_empty() {
+            state.pruned_at_ms = now;
+        }
         outcome.pruned = true;
     }
     sweep_dead_runs(&dirs.run, now, is_live);
@@ -375,6 +377,34 @@ mod tests {
 
         assert!(run(&d, &i, T0 + 25 * HOUR_MS, &nobody_live).pruned);
         assert!(!second.exists(), "a day later the prune runs again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prune_is_tried_again_at_the_next_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let policy = RetentionPolicy {
+            max_age: None,
+            max_sessions: Some(0),
+        };
+        let first = closed_session(&d.sessions);
+        let i = inputs(Masker::empty(), &[], policy);
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        std::fs::set_permissions(&d.sessions, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let sealed = Restore(d.sessions.clone());
+        run(&d, &i, T0, &nobody_live);
+        drop(sealed);
+        assert!(first.exists(), "the sealed folder kept the log");
+
+        assert!(run(&d, &i, T0 + HOUR_MS, &nobody_live).pruned);
+        assert!(!first.exists(), "the next start prunes again");
     }
 
     #[test]
