@@ -393,6 +393,13 @@ pub const FEATURES: &[Feature] = &[
         "0.29.0",
         "zsh plugin: rows your prompt takes",
     ),
+    env(
+        "read line numbers",
+        Experimental,
+        "HOTL_READ_LINE_NUMBERS",
+        "0.37.0",
+        "line-number column on `read`: `padded` (default), `compact` or `off`",
+    ),
     Feature {
         name: "OpenAI base URL (legacy)",
         stage: Deprecated,

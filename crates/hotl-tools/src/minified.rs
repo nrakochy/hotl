@@ -17,6 +17,8 @@ pub struct MinifyConfig {
     /// default. This inverts vix's choice deliberately (D-B6).
     #[serde(default = "yes")]
     pub keep_comments: bool,
+    #[serde(skip)]
+    pub line_numbers: crate::LineNumbers,
 }
 
 fn yes() -> bool {
@@ -121,7 +123,7 @@ mod enabled {
             Ok(body) => Ok(ToolOutcome::ok(body)),
             // Every failure degrades to the plain view rather than to nothing:
             // an imperfect minifier costs savings, never access.
-            Err(reason) => plain_with_note(root, path, input, &reason, cancel).await,
+            Err(reason) => plain_with_note(root, path, input, &reason, cfg, cancel).await,
         }
     }
 
@@ -175,9 +177,10 @@ mod enabled {
         path: &str,
         input: &Value,
         reason: &str,
+        cfg: &MinifyConfig,
         cancel: &CancellationToken,
     ) -> ToolResult {
-        let mut out = builtins::read_in(root, input, cancel).await?;
+        let mut out = builtins::read_in(root, input, cfg.line_numbers, cancel).await?;
         out.content.push_str(&format!(
             "\n[minified unavailable for `{path}`: {reason}; served the plain view]"
         ));
@@ -275,7 +278,12 @@ mod enabled {
                 "Edited {path} (minified match projected to source bytes; the file's formatting \
                  was preserved)."
             )),
-            result_lines: builtins::result_snippet(&updated, src_start, src_start + new.len()),
+            result_lines: builtins::result_snippet(
+                &updated,
+                src_start,
+                src_start + new.len(),
+                cfg.line_numbers,
+            ),
         })
     }
 
@@ -406,6 +414,7 @@ mod enabled {
             let cfg = MinifyConfig {
                 enable: false,
                 keep_comments: true,
+                ..MinifyConfig::default()
             };
             let out = read_minified_in(
                 &root,
@@ -446,6 +455,7 @@ mod enabled {
                 &MinifyConfig {
                     enable: true,
                     keep_comments: false,
+                    ..MinifyConfig::default()
                 },
                 &CancellationToken::new(),
             )
@@ -610,6 +620,7 @@ mod enabled {
             let cfg = MinifyConfig {
                 enable: true,
                 keep_comments: false,
+                ..MinifyConfig::default()
             };
             edit_minified_in(
                 &root,

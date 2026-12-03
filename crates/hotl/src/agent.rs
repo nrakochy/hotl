@@ -1674,6 +1674,7 @@ async fn scaffold(
     // Loaded before the child builder, not after: a child now runs the
     // parent's hooks (0058 T3), so the builder has to be handed them.
     let hooks = load_hooks(&cfg, concurrency.clone())?;
+    let line_numbers = line_numbers_format(secrets.get("HOTL_READ_LINE_NUMBERS").as_deref())?;
     let sessions_dir = sessions_dir();
     let spawn_builder = child_builder(
         provider.clone(),
@@ -1683,7 +1684,10 @@ async fn scaffold(
         config.clone(),
         cwd.clone(),
         cfg.hooks_toml(),
-        minify_config(&cfg).0,
+        hotl_tools::MinifyConfig {
+            line_numbers,
+            ..minify_config(&cfg).0
+        },
         system.clone(),
         model.clone(),
         sandbox_enforced,
@@ -1721,6 +1725,7 @@ async fn scaffold(
         &cwd,
         Some(catalog_budget),
         concurrency.clone(),
+        line_numbers,
     );
     warnings.extend(discovery_warnings);
     // The `paths:` rules ride the session config (0068 D3); `child_config`
@@ -3120,6 +3125,19 @@ fn minify_config(cfg: &crate::config::Config) -> (hotl_tools::MinifyConfig, Opti
     }
 }
 
+fn line_numbers_format(raw: Option<&str>) -> Result<hotl_tools::LineNumbers, String> {
+    match raw {
+        None => Ok(hotl_tools::LineNumbers::default()),
+        Some("padded") => Ok(hotl_tools::LineNumbers::Padded),
+        Some("compact") => Ok(hotl_tools::LineNumbers::Compact),
+        Some("off") => Ok(hotl_tools::LineNumbers::Off),
+        Some(other) => Err(format!(
+            "HOTL_READ_LINE_NUMBERS=`{other}` is not one of `padded`, `compact` or `off`, so \
+             hotl did not start."
+        )),
+    }
+}
+
 #[allow(clippy::type_complexity)]
 /// The skill roster's byte budget (0068 D6): `[skills] catalog_tokens`, else
 /// 2 % of the window clamped to 400..=10,000 tokens, converted with the
@@ -3155,6 +3173,7 @@ fn build_registry(
     cwd: &std::path::Path,
     catalog_budget_bytes: Option<usize>,
     concurrency: hotl_tools::concurrency::SessionConcurrency,
+    line_numbers: hotl_tools::LineNumbers,
 ) -> BuiltRegistry {
     let mut discovery_warnings: Vec<String> = Vec::new();
     // Everything is config.toml: [diagnostics] and [[mcp]] sections.
@@ -3167,7 +3186,8 @@ fn build_registry(
         .as_deref()
         .map(hotl_tools::formatters::Formatters::from_toml)
         .unwrap_or_default();
-    let (minify, minify_warning) = minify_config(cfg);
+    let (mut minify, minify_warning) = minify_config(cfg);
+    minify.line_numbers = line_numbers;
     discovery_warnings.extend(minify_warning);
     let mut registry = Registry::builtin_with(formatters, diagnostics, minify);
     // Agent Plugins (0032): loaded once, feeding both the MCP roster and
@@ -6817,6 +6837,32 @@ mod fork_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_unknown_line_number_format_is_refused_at_start() {
+        assert_eq!(
+            line_numbers_format(None),
+            Ok(hotl_tools::LineNumbers::Padded)
+        );
+        assert_eq!(
+            line_numbers_format(Some("padded")),
+            Ok(hotl_tools::LineNumbers::Padded)
+        );
+        assert_eq!(
+            line_numbers_format(Some("compact")),
+            Ok(hotl_tools::LineNumbers::Compact)
+        );
+        assert_eq!(
+            line_numbers_format(Some("off")),
+            Ok(hotl_tools::LineNumbers::Off)
+        );
+        let err = line_numbers_format(Some("tabs")).unwrap_err();
+        assert_eq!(
+            err,
+            "HOTL_READ_LINE_NUMBERS=`tabs` is not one of `padded`, `compact` or `off`, so hotl \
+             did not start."
+        );
+    }
+
     /// 0033 Task 8a: the deadline is real — a wedged command degrades to an
     /// empty input instead of holding session start hostage.
     #[cfg(unix)]
@@ -7010,7 +7056,14 @@ mod tests {
         cfg.skills.project = Some(false);
         let BuiltRegistry {
             skills: catalog, ..
-        } = build_registry(&cfg, dir.path(), dir.path(), None, test_concurrency());
+        } = build_registry(
+            &cfg,
+            dir.path(),
+            dir.path(),
+            None,
+            test_concurrency(),
+            Default::default(),
+        );
         assert_eq!(
             catalog,
             vec![("deploy".to_string(), "Deploy checklist".to_string())],
@@ -7021,7 +7074,14 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let BuiltRegistry {
             skills: catalog, ..
-        } = build_registry(&cfg, empty.path(), empty.path(), None, test_concurrency());
+        } = build_registry(
+            &cfg,
+            empty.path(),
+            empty.path(),
+            None,
+            test_concurrency(),
+            Default::default(),
+        );
         assert!(catalog.is_empty(), "{catalog:?}");
     }
 
@@ -7987,16 +8047,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = crate::config::Config::default();
         cfg.skills.claude = Some(false);
-        let BuiltRegistry { registry, .. } =
-            build_registry(&cfg, dir.path(), dir.path(), None, test_concurrency());
+        let BuiltRegistry { registry, .. } = build_registry(
+            &cfg,
+            dir.path(),
+            dir.path(),
+            None,
+            test_concurrency(),
+            Default::default(),
+        );
         assert!(registry.get("web_fetch").is_some());
         assert!(registry.get("web_search").is_none());
 
         let cfg = config_from_toml(
             "[web]\n[web.search]\nurl = \"https://s.example/api\"\napi_key_env = \"SEARCH_KEY\"\n",
         );
-        let BuiltRegistry { registry, .. } =
-            build_registry(&cfg, dir.path(), dir.path(), None, test_concurrency());
+        let BuiltRegistry { registry, .. } = build_registry(
+            &cfg,
+            dir.path(),
+            dir.path(),
+            None,
+            test_concurrency(),
+            Default::default(),
+        );
         assert!(registry.get("web_fetch").is_some());
         assert!(registry.get("web_search").is_some());
     }

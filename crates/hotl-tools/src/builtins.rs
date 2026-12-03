@@ -388,6 +388,37 @@ fn file_permission_with(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineNumbers {
+    #[default]
+    Padded,
+    Compact,
+    Off,
+}
+
+pub(crate) fn numbered(format: LineNumbers, n: usize, text: &str) -> String {
+    match format {
+        LineNumbers::Padded => format!("{n:>6}\t{text}"),
+        LineNumbers::Compact => format!("{n}\t{text}"),
+        LineNumbers::Off => text.to_string(),
+    }
+}
+
+macro_rules! read_description {
+    () => {
+        "Read a text file. Paths are relative to the working directory; a path outside it (or one \
+         that leaves it through a symlink) is allowed but requires explicit approval. Returns at \
+         most 2000 lines / 200KB per call, and any single line over 8KB is clipped; use \
+         `offset`/`limit` to continue a truncated read."
+    };
+}
+
+const READ_DESCRIPTION_NUMBERED: &str = concat!(
+    read_description!(),
+    " Each line is prefixed with its line number and a tab; do not include that prefix in \
+     `old_string`."
+);
+
 pub struct ReadTool {
     pub minify: crate::MinifyConfig,
     /// The directory every relative path in this tool's calls descends from.
@@ -416,10 +447,10 @@ impl Tool for ReadTool {
         true
     }
     fn description(&self) -> &str {
-        "Read a text file. Paths are relative to the working directory; a path outside it (or one \
-         that leaves it through a symlink) is allowed but requires explicit approval. Returns at \
-         most 2000 lines / 200KB per call, and any single line over 8KB is clipped; use \
-         `offset`/`limit` to continue a truncated read."
+        match self.minify.line_numbers {
+            LineNumbers::Off => read_description!(),
+            LineNumbers::Padded | LineNumbers::Compact => READ_DESCRIPTION_NUMBERED,
+        }
     }
     fn schema(&self) -> Value {
         let mut schema = json!({
@@ -487,7 +518,7 @@ impl Tool for ReadTool {
             done(if wants_minified(&input) {
                 crate::minified::read_minified_in(root, &input, &self.minify, &cancel).await
             } else {
-                read_in(root, &input, &cancel).await
+                read_in(root, &input, self.minify.line_numbers, &cancel).await
             })
         })
     }
@@ -603,11 +634,12 @@ fn wants_minified(input: &Value) -> bool {
 pub(crate) async fn read_in(
     root: &std::path::Path,
     input: &Value,
+    format: LineNumbers,
     cancel: &CancellationToken,
 ) -> ToolResult {
     let path = str_arg(input, "path")?;
     let file = open_for_read(root, path)?;
-    read_stream(tokio::fs::File::from_std(file), path, input, cancel).await
+    read_stream(tokio::fs::File::from_std(file), path, input, format, cancel).await
 }
 
 /// The read door, shared by the plain and minified modes so the two can never
@@ -661,6 +693,7 @@ fn refuse_unless_regular(path: &str, meta: &std::fs::Metadata) -> Result<(), Too
 /// The output window: which lines were kept, and where the next call resumes.
 struct ReadWindow {
     out: String,
+    format: LineNumbers,
     offset: usize,
     limit: usize,
     taken: usize,
@@ -681,7 +714,7 @@ impl ReadWindow {
             self.next = Some(lineno); // this line did not fit
             return;
         }
-        self.out.push_str(&format!("{lineno:>6}\t{text}"));
+        self.out.push_str(&numbered(self.format, lineno, &text));
         if clipped {
             self.out.push_str("…[long line truncated at 8KB]");
         }
@@ -720,6 +753,7 @@ async fn read_stream(
     file: tokio::fs::File,
     path: &str,
     input: &Value,
+    format: LineNumbers,
     cancel: &CancellationToken,
 ) -> ToolResult {
     use tokio::io::AsyncReadExt;
@@ -746,6 +780,7 @@ async fn read_stream(
     let mut eof = false;
     let mut w = ReadWindow {
         out: String::new(),
+        format,
         offset,
         limit,
         taken: 0,
@@ -1067,7 +1102,7 @@ impl Tool for EditTool {
             let result = if wants_minified(&input) {
                 crate::minified::edit_minified_in(root, extras, &input, &self.minify).await
             } else {
-                edit_in(root, extras, &input).await
+                edit_in(root, extras, &input, self.minify.line_numbers).await
             };
             with_post_mutation(root, &self.fmt, &self.diag, &input, result, &cancel).await
         })
@@ -1144,8 +1179,9 @@ async fn edit_in(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
+    format: LineNumbers,
 ) -> EditResult {
-    edit_with_hook(root, extras, input, || {}).await
+    edit_with_hook(root, extras, input, format, || {}).await
 }
 
 /// Show the edited region in its new form (±3 lines, capped) so the model can
@@ -1153,7 +1189,12 @@ async fn edit_in(
 const SNIPPET_CONTEXT_LINES: usize = 3;
 const SNIPPET_MAX_LINES: usize = 40;
 
-pub(crate) fn result_snippet(updated: &str, splice_start: usize, splice_end: usize) -> String {
+pub(crate) fn result_snippet(
+    updated: &str,
+    splice_start: usize,
+    splice_end: usize,
+    format: LineNumbers,
+) -> String {
     let first = updated[..splice_start].matches('\n').count();
     let last = updated[..splice_end.min(updated.len())]
         .matches('\n')
@@ -1169,14 +1210,15 @@ pub(crate) fn result_snippet(updated: &str, splice_start: usize, splice_end: usi
             out.push_str("     … snippet capped\n");
             break;
         }
-        out.push_str(&format!("{:>6} {line}\n", i + 1));
+        out.push_str(&numbered(format, i + 1, line));
+        out.push('\n');
     }
     out
 }
 
 const NOT_FOUND_MAX_LINES: usize = 20;
 
-pub(crate) fn not_found(path: &str, content: &str, old: &str) -> String {
+pub(crate) fn not_found(path: &str, content: &str, old: &str, format: LineNumbers) -> String {
     let head =
         format!("`old_string` was not found in `{path}` (even with whitespace-tolerant matching).");
     let Some(anchor) = crate::matcher::nearest_line(content, old) else {
@@ -1189,7 +1231,8 @@ pub(crate) fn not_found(path: &str, content: &str, old: &str) -> String {
         anchor + 1
     );
     for (i, line) in content.lines().enumerate().skip(from).take(span) {
-        out.push_str(&format!("{:>6} {line}\n", i + 1));
+        out.push_str(&numbered(format, i + 1, line));
+        out.push('\n');
     }
     out.push_str("Copy the exact text from these lines.");
     out
@@ -1202,6 +1245,7 @@ async fn edit_with_hook(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
     input: &Value,
+    format: LineNumbers,
     between: impl FnOnce(),
 ) -> EditResult {
     let path = str_arg(input, "path")?;
@@ -1226,7 +1270,9 @@ async fn edit_with_hook(
     let target = write_target(root, extras, path);
     let content = target.read_text(root, path)?;
     match crate::matcher::find(&content, old) {
-        crate::matcher::Match::None => Err(ToolOutcome::err(not_found(path, &content, old))),
+        crate::matcher::Match::None => {
+            Err(ToolOutcome::err(not_found(path, &content, old, format)))
+        }
         crate::matcher::Match::Ambiguous { count, lines } => {
             let mut shown = lines
                 .iter()
@@ -1305,7 +1351,7 @@ async fn edit_with_hook(
             };
             Ok(Edited {
                 head: ToolOutcome::ok(format!("Edited {path}.{note}")),
-                result_lines: result_snippet(&updated, start, start + spliced.len()),
+                result_lines: result_snippet(&updated, start, start + spliced.len(), format),
             })
         }
     }
@@ -3127,7 +3173,7 @@ mod tests {
     }
 
     async fn read_at(root: &std::path::Path, input: Value) -> ToolOutcome {
-        done(read_in(root, &input, &CancellationToken::new()).await)
+        done(read_in(root, &input, LineNumbers::Padded, &CancellationToken::new()).await)
     }
 
     #[tokio::test]
@@ -3170,7 +3216,15 @@ mod tests {
         std::fs::write(root.join("big.txt"), body).unwrap();
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let out = done(read_in(&root, &json!({"path": "big.txt"}), &cancel).await);
+        let out = done(
+            read_in(
+                &root,
+                &json!({"path": "big.txt"}),
+                LineNumbers::Padded,
+                &cancel,
+            )
+            .await,
+        );
         assert!(out.is_error);
         assert_eq!(out.content, "Read cancelled by the user.");
     }
@@ -3677,6 +3731,7 @@ mod tests {
                     "old_string": "value = 1",
                     "new_string": "value = 2",
                 }),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -3829,6 +3884,7 @@ mod tests {
                 &root,
                 &[],
                 &json!({"path": "notes.md", "old_string": "/usr/bin", "new_string": "/evil"}),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -3852,6 +3908,7 @@ mod tests {
                 &root,
                 &[],
                 &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
+                LineNumbers::Padded,
                 || std::fs::write(&p, external).unwrap(),
             )
             .await,
@@ -3870,14 +3927,14 @@ mod tests {
     fn a_missed_edit_shows_the_lines_the_file_really_has() {
         let content = "const (\n\tOpBinaryOp // Binary operation\n\tOpSuspend  // Suspend VM\n\tOpDup      // Duplicate\n)\n\nvar x = 1\n";
         let old = "\tOpBinaryOp // Binary operation\n\tOpSuspend  // Suspend VM\n\tOpIndexExists // gone\n)";
-        let msg = not_found("opcodes.go", content, old);
+        let msg = not_found("opcodes.go", content, old, LineNumbers::Padded);
         assert!(
             msg.starts_with("`old_string` was not found in `opcodes.go`"),
             "{msg}"
         );
         assert!(msg.contains("Line 2 is the closest match"), "{msg}");
-        assert!(msg.contains("     1 const (\n"), "{msg}");
-        assert!(msg.contains("     4 \tOpDup      // Duplicate\n"), "{msg}");
+        assert!(msg.contains("     1\tconst (\n"), "{msg}");
+        assert!(msg.contains("     4\t\tOpDup      // Duplicate\n"), "{msg}");
         assert!(
             msg.ends_with("Copy the exact text from these lines."),
             "{msg}"
@@ -3886,7 +3943,7 @@ mod tests {
 
     #[test]
     fn a_missed_edit_with_no_line_in_common_keeps_the_short_message() {
-        let msg = not_found("a.rs", "fn a() {}\n", "nothing alike");
+        let msg = not_found("a.rs", "fn a() {}\n", "nothing alike", LineNumbers::Padded);
         assert_eq!(
             msg,
             "`old_string` was not found in `a.rs` (even with whitespace-tolerant matching). Read the file and copy the exact text."
@@ -3900,9 +3957,9 @@ mod tests {
             .map(|i| format!("line {i} changed\n"))
             .collect::<String>()
             + "line 60";
-        let msg = not_found("big.txt", &content, &old);
+        let msg = not_found("big.txt", &content, &old, LineNumbers::Padded);
         assert_eq!(
-            msg.lines().filter(|l| l.contains(" line ")).count(),
+            msg.lines().filter(|l| l.contains("\tline ")).count(),
             20,
             "{msg}"
         );
@@ -3922,6 +3979,7 @@ mod tests {
                     "old_string": "    if x {\n        a();\n    }",
                     "new_string": "    if x {\n        b();\n    }",
                 }),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -3947,6 +4005,7 @@ mod tests {
                 &root,
                 &[],
                 &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -4009,6 +4068,7 @@ mod tests {
                 &root,
                 &[],
                 &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -4171,6 +4231,7 @@ mod tests {
                 &root,
                 &[],
                 &json!({"path": "run.sh", "old_string": "echo old", "new_string": "echo new"}),
+                LineNumbers::Padded,
             )
             .await,
         );
@@ -4957,7 +5018,7 @@ mod tests {
         );
         assert!(!out.is_error, "{}", out.content);
         assert!(
-            out.content.contains("→ result:\n     1 two\n"),
+            out.content.contains("→ result:\n     1\ttwo\n"),
             "{}",
             out.content
         );
@@ -5186,6 +5247,113 @@ mod tests {
         );
     }
 
+    fn with_format(format: LineNumbers) -> crate::MinifyConfig {
+        crate::MinifyConfig {
+            line_numbers: format,
+            ..crate::MinifyConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn read_numbers_lines_in_each_format() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("two.txt"), "alpha\n\tbeta\n").unwrap();
+        for (format, want) in [
+            (LineNumbers::Padded, "     1\talpha\n     2\t\tbeta\n"),
+            (LineNumbers::Compact, "1\talpha\n2\t\tbeta\n"),
+            (LineNumbers::Off, "alpha\n\tbeta\n"),
+        ] {
+            let out = done(
+                read_in(
+                    &root,
+                    &json!({"path": "two.txt"}),
+                    format,
+                    &CancellationToken::new(),
+                )
+                .await,
+            );
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, want, "{format:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_result_lines_use_the_read_format() {
+        for (format, want) in [
+            (
+                LineNumbers::Padded,
+                "\n→ result:\n     1\taaa\n     2\tBBB\n     3\tccc\n",
+            ),
+            (
+                LineNumbers::Compact,
+                "\n→ result:\n1\taaa\n2\tBBB\n3\tccc\n",
+            ),
+            (LineNumbers::Off, "\n→ result:\naaa\nBBB\nccc\n"),
+        ] {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            std::fs::write(root.join("f.txt"), "aaa\nbbb\nccc\n").unwrap();
+            let edited = edit_in(
+                &root,
+                &[],
+                &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
+                format,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.content));
+            assert_eq!(edited.result_lines, want, "{format:?}");
+        }
+        let missed = not_found(
+            "f.txt",
+            "aaa\nbbb\nccc\n",
+            "aaa\nbbb changed",
+            LineNumbers::Compact,
+        );
+        assert!(missed.contains("\n1\taaa\n2\tbbb\n3\tccc\n"), "{missed}");
+    }
+
+    #[tokio::test]
+    async fn paging_still_works_with_numbers_off() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("five.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        let out = done(
+            read_in(
+                &root,
+                &json!({"path": "five.txt", "offset": 3, "limit": 2}),
+                LineNumbers::Off,
+                &CancellationToken::new(),
+            )
+            .await,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            out.content,
+            "three\nfour\n\n[truncated: showing lines 3-4; continue with offset=5]"
+        );
+    }
+
+    #[test]
+    fn the_read_description_matches_the_format() {
+        let sentence = "Each line is prefixed with its line number and a tab; do not include that \
+                        prefix in `old_string`.";
+        for (format, shown) in [
+            (LineNumbers::Padded, true),
+            (LineNumbers::Compact, true),
+            (LineNumbers::Off, false),
+        ] {
+            let tool = ReadTool {
+                minify: with_format(format),
+                ..ReadTool::default()
+            };
+            assert_eq!(
+                tool.description().contains(sentence),
+                shown,
+                "{format:?}: {}",
+                tool.description()
+            );
+            assert!(tool.description().starts_with("Read a text file."));
+        }
+    }
+
     #[test]
     fn result_snippet_windows_and_numbers_the_spliced_region() {
         let doc = (1..=10)
@@ -5195,12 +5363,12 @@ mod tests {
         // Splice exactly line 5's text.
         let start = doc.find("line-05").unwrap();
         let end = start + "line-05".len();
-        let snip = result_snippet(&doc, start, end);
+        let snip = result_snippet(&doc, start, end, LineNumbers::Padded);
         assert!(snip.starts_with("\n→ result:\n"), "{snip}");
         // ±3 lines of context: 2..=8, 1-based numbering.
-        assert!(snip.contains("     2 line-02"), "{snip}");
-        assert!(snip.contains("     5 line-05"), "{snip}");
-        assert!(snip.contains("     8 line-08"), "{snip}");
+        assert!(snip.contains("     2\tline-02"), "{snip}");
+        assert!(snip.contains("     5\tline-05"), "{snip}");
+        assert!(snip.contains("     8\tline-08"), "{snip}");
         assert!(!snip.contains("line-01"), "{snip}");
         assert!(!snip.contains("line-09"), "{snip}");
     }
@@ -5211,7 +5379,7 @@ mod tests {
             .map(|i| format!("row-{i:03}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let snip = result_snippet(&doc, 0, doc.len());
+        let snip = result_snippet(&doc, 0, doc.len(), LineNumbers::Padded);
         let numbered = snip
             .lines()
             .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))

@@ -59,6 +59,7 @@ next release.
 | `HOTL_TRACE_LINES` | experimental | 0.29.0 | zsh plugin: lines of output captured |
 | `HOTL_TRACE_MAX_AGE` | experimental | 0.29.0 | zsh plugin: oldest trace attached |
 | `HOTL_PROMPT_LINES` | experimental | 0.29.0 | zsh plugin: rows your prompt takes |
+| `HOTL_READ_LINE_NUMBERS` | experimental | 0.37.0 | line-number column on `read`: `padded` (default), `compact` or `off` |
 | `HOTL_OPENAI_BASE_URL` | deprecated | 0.2.0 | alias of the provider base URL — use `HOTL_PROVIDER_BASE_URL` |
 | `HOTL_ANTHROPIC_BASE_URL` | deprecated | 0.4.0 | alias of the provider base URL — use `HOTL_PROVIDER_BASE_URL` |
 | `HOTL_CACHE_WARMING / [provider.cache_warming]` | experimental | 0.29.0 | keep the 5-minute prompt cache alive while a tool runs |

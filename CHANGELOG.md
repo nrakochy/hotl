@@ -465,6 +465,16 @@ semver promise of their own.
 - When `edit` cannot find `old_string`, the error now shows the numbered lines
   of the file around the closest matching line, so the model can copy the
   real text without another read.
+- The numbered lines `edit` shows back, after an edit and when `old_string`
+  is not found, now use the same form as `read`: the number, a tab, then the
+  text. Before, a space came after the number, so the model saw two
+  spellings. `read`'s description now says that each line starts with its
+  number and a tab, and that the prefix is not part of `old_string`.
+- New experimental `HOTL_READ_LINE_NUMBERS` sets the line-number column on
+  `read` and `edit`: `padded` (the default, unchanged), `compact` (no
+  padding) or `off` (no number; a cut-off read still names the lines shown
+  and where to continue). Any other value stops hotl before it starts. It
+  exists to measure what the column costs in tokens.
 
 ## [0.36.0] - 2026-12-02
 
