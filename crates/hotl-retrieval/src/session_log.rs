@@ -519,7 +519,11 @@ mod tests {
         let mut log = Log::new("s", None);
         let mut n = 0usize;
         while std::fs::metadata(log.path()).expect("log").len() < 220_000 {
-            let word = if n.is_multiple_of(3) { "pelican" } else { "heron" };
+            let word = if n.is_multiple_of(3) {
+                "pelican"
+            } else {
+                "heron"
+            };
             let fill = "z".repeat((n * 7919) % 9_000);
             log.user(&format!("line {n} {word} {fill}"));
             n += 1;
