@@ -2434,7 +2434,7 @@ impl Turn {
         self.emit(EngineEvent::ToolStart {
             id: tu.id.clone(),
             name: tu.name.clone(),
-            summary,
+            summary: summary.clone(),
             input: input.clone(),
         })
         .await;
@@ -2515,6 +2515,16 @@ impl Turn {
                 },
                 else {}
             );
+        }
+        if let Some(why) = outcome.facts.flag.clone() {
+            self.emit(EngineEvent::ToolFlagged {
+                id: tu.id.clone(),
+                name: tu.name.clone(),
+                summary,
+                why,
+                denied: false,
+            })
+            .await;
         }
         let (lines, bytes) = result_counts(&outcome.content);
         self.emit(EngineEvent::ToolDone {

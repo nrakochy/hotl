@@ -354,3 +354,76 @@ async fn ask_mode_is_unchanged_for_all_three() {
         assert!(!r.flagged_allow && !r.flagged_deny, "{tool} {input}");
     }
 }
+
+struct ChangesGitConfig;
+
+impl hotl_tools::Tool for ChangesGitConfig {
+    fn name(&self) -> &'static str {
+        "bash"
+    }
+    fn description(&self) -> &str {
+        "run a command"
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]})
+    }
+    fn permission(&self, _input: &Value) -> hotl_tools::Permission {
+        hotl_tools::Permission::None
+    }
+    fn run<'a>(
+        &'a self,
+        _input: Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, hotl_tools::ToolOutcome> {
+        Box::pin(async move {
+            hotl_tools::ToolOutcome::ok("ran").with_facts(hotl_tools::OutcomeFacts {
+                flag: Some("this command changed .git/config".into()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_tool_result_that_carries_a_flag_is_shown_as_a_flag_and_still_runs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "bash", json!({"command": "git config core.x y"})),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let mut registry = hotl_tools::Registry::builtin().filtered(|_| false);
+    registry.register(Box::new(ChangesGitConfig));
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.sandbox_enforced = true;
+    deps.cwd = dir.path().to_path_buf();
+    deps.config = config;
+    let handle = spawn_session(deps);
+    let mut s = Session { handle, dir };
+    s.handle.prompt("go".into()).await;
+    let mut flags = Vec::new();
+    let mut done_ok = None;
+    loop {
+        match next_event(&mut s.handle.events).await {
+            EngineEvent::ToolFlagged {
+                id, why, denied, ..
+            } => flags.push((id, why, denied)),
+            EngineEvent::ToolDone { ok, .. } => done_ok = Some(ok),
+            EngineEvent::Ask { .. } => panic!("a flag after the run must not ask"),
+            EngineEvent::TurnDone { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        flags,
+        vec![(
+            "t1".to_string(),
+            "this command changed .git/config".to_string(),
+            false
+        )]
+    );
+    assert_eq!(done_ok, Some(true));
+}

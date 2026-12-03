@@ -1037,6 +1037,15 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- A shell command that changes `.git/config`, `.git/config.worktree` or a
+  file in `.git/hooks` is now pointed out. Before this, on Linux and
+  anywhere the sandbox does not deny those files, such a change went by
+  without a word. Now the result ends with `[notice] this command changed
+  <file>. hotl's own git calls ignore repo hooks and config-run programs;
+  git commands you run yourself will use them.` and the call gets the same
+  ⚑ notice a protected write gets. The command is not stopped. Background
+  jobs are not checked.
+
 - The `read` tool can no longer reach hotl's own folders through a hard
   link. Before this, a second name for the session token made anywhere,
   inside the working folder or outside it, was read, because the check

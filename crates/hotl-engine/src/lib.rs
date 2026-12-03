@@ -670,12 +670,6 @@ pub enum EngineEvent {
         name: String,
         rule: String,
     },
-    /// Bypass-mode floor event (0036): the call was allowed (`denied: false`)
-    /// or refused (`denied: true`) without a human, and the surface must show
-    /// it prominently — this is the notification that replaces the ask.
-    /// Coalesced per turn (0037): one notice per distinct
-    /// (tool, class, path, denied) decision — the floor still evaluates and
-    /// resolves every call.
     ToolFlagged {
         id: String,
         name: String,

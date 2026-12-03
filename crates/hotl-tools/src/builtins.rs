@@ -2501,6 +2501,89 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     if job_flags(input).0 {
         return start_job(root, input, command).await;
     }
+    let before = git_control_files(root);
+    let result = bash_foreground(root, input, command, cancel).await;
+    let changed = changed_git_control_files(&before, &git_control_files(root));
+    if changed.is_empty() {
+        return result;
+    }
+    match result {
+        Ok(outcome) => Ok(with_git_change_notice(outcome, &changed)),
+        Err(outcome) => Err(with_git_change_notice(outcome, &changed)),
+    }
+}
+
+type GitControlFiles = std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>;
+
+fn git_folders(root: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let dot_git = root.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    let own = if meta.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let pointer = text.strip_prefix("gitdir:")?.trim();
+        root.join(pointer)
+    };
+    let common = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(text) => own.join(text.trim()),
+        Err(_) => own.clone(),
+    };
+    Some((own, common))
+}
+
+fn git_control_files(root: &Path) -> GitControlFiles {
+    let mut files = GitControlFiles::new();
+    let Some((own, common)) = git_folders(root) else {
+        return files;
+    };
+    let mut note = |label: String, path: &Path| {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            files.insert(label, (meta.len(), meta.modified().ok()));
+        }
+    };
+    note(".git/config".into(), &common.join("config"));
+    note(".git/config.worktree".into(), &own.join("config.worktree"));
+    if let Ok(entries) = std::fs::read_dir(common.join("hooks")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            note(format!(".git/hooks/{name}"), &entry.path());
+        }
+    }
+    files
+}
+
+fn changed_git_control_files(before: &GitControlFiles, after: &GitControlFiles) -> Vec<String> {
+    let mut changed: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|label| before.get(*label) != after.get(*label))
+        .cloned()
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
+}
+
+fn with_git_change_notice(mut outcome: ToolOutcome, changed: &[String]) -> ToolOutcome {
+    let why = format!("this command changed {}", changed.join(", "));
+    if !outcome.content.is_empty() && !outcome.content.ends_with('\n') {
+        outcome.content.push('\n');
+    }
+    outcome.content.push_str(&format!(
+        "[notice] {why}. hotl's own git calls ignore repo hooks and config-run programs; git \
+         commands you run yourself will use them."
+    ));
+    outcome.facts.flag = Some(why);
+    outcome
+}
+
+async fn bash_foreground(
+    root: &Path,
+    input: &Value,
+    command: &str,
+    cancel: CancellationToken,
+) -> ToolResult {
     let timeout_ms = input
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -6596,5 +6679,97 @@ mod tests {
         assert!(sandbox_denial_hint(tilde, &ENFORCED, root, &[]).is_some());
         let quoted = "touch: cannot touch '/home/you/.cache/x': Permission denied";
         assert!(sandbox_denial_hint(quoted, &ENFORCED, root, &[]).is_some());
+    }
+
+    fn bash_rooted_at(root: &Path) -> BashTool {
+        BashTool {
+            root: Arc::from(root),
+        }
+    }
+
+    fn plain_git_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+        std::fs::write(dir.path().join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        dir
+    }
+
+    const GIT_NOTICE_TAIL: &str = "hotl's own git calls ignore repo hooks and config-run programs; git commands you run yourself will use them.";
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bash_call_that_edits_git_config_is_flagged() {
+        let dir = plain_git_folder();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "printf '[core]\\n\\tfsmonitor = ./x\\n' >> .git/config"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.ends_with(&format!(
+                "[notice] this command changed .git/config. {GIT_NOTICE_TAIL}"
+            )),
+            "{}",
+            out.content
+        );
+        assert_eq!(
+            out.facts.flag.as_deref(),
+            Some("this command changed .git/config")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bash_call_that_adds_a_hook_is_flagged() {
+        let dir = plain_git_folder();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "printf 'echo hi' > .git/hooks/pre-commit; exit 2"}),
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.ends_with(&format!(
+                "[notice] this command changed .git/hooks/pre-commit. {GIT_NOTICE_TAIL}"
+            )),
+            "{}",
+            out.content
+        );
+        assert_eq!(
+            out.facts.flag.as_deref(),
+            Some("this command changed .git/hooks/pre-commit")
+        );
+        assert_eq!(out.facts.exit, Some(2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_ordinary_git_commit_is_not_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; \
+                export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; \
+                git add a.txt && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+                commit -q -m one && git log --oneline"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("one"), "{}", out.content);
+        assert!(!out.content.contains("[notice]"), "{}", out.content);
+        assert_eq!(out.facts.flag, None);
     }
 }

@@ -130,6 +130,7 @@ pub struct OutcomeFacts {
     /// Boxed: a `ToolOutcome` rides every `Result<_, ToolOutcome>` in here.
     pub delegation: Option<Box<DelegationFacts>>,
     pub before: Option<Before>,
+    pub flag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
