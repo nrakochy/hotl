@@ -565,7 +565,8 @@ semver promise of their own.
   a 403 is told apart from it (`the provider refused this request (HTTP 403): …`),
   and rate limits, overloads, server errors and refused requests each have
   their own opening words. A failure that used up all five tries ends with
-  `— gave up after 5 tries; wait a minute and send again, or switch model with /model`.
+  `— gave up after 5 tries; wait a minute and send again, or switch model with /model`,
+  or with `; gave up after 5 tries` when the error already says what to check.
   The old `authentication failed:`, `HTTP <n>:`, `transport error:` and
   `stream parse error:` openings are gone, and so is the
   `stream interrupted:` opening on the notice for a reply that is sampled

@@ -685,6 +685,9 @@ pub mod retry {
                 retry_after,
                 request_id: None,
             },
+            ProviderError::Transport(message) if message.contains(" — ") => {
+                ProviderError::Transport(format!("{message}; gave up after {tries} tries"))
+            }
             ProviderError::Transport(message) => {
                 ProviderError::Transport(format!("{message}{tail}"))
             }
@@ -1171,6 +1174,13 @@ pub mod retry {
             assert_eq!(
                 gave_up(unreachable, 5).to_string(),
                 "could not reach h:1: refused — gave up after 5 tries; wait a minute and send again, or switch model with /model"
+            );
+            let advised = ProviderError::Transport(
+                "could not reach h:1: refused — check your network, VPN or proxy, or [provider] base_url".into(),
+            );
+            assert_eq!(
+                gave_up(advised, 5).to_string(),
+                "could not reach h:1: refused — check your network, VPN or proxy, or [provider] base_url; gave up after 5 tries"
             );
         }
 
