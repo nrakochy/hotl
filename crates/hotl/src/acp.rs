@@ -1274,6 +1274,24 @@ impl SessionState {
     }
 }
 
+async fn open_off_thread(
+    factory: &mut SessionFactory,
+    spec: SessionSpec,
+) -> Result<SessionOpen, String> {
+    let mut taken: SessionFactory = std::mem::replace(
+        factory,
+        Box::new(|_| Err("sessions cannot be opened after an earlier open failed".into())),
+    );
+    let (taken, open) = tokio::task::spawn_blocking(move || {
+        let open = taken(spec);
+        (taken, open)
+    })
+    .await
+    .map_err(|e| format!("the session could not be opened: {e}"))?;
+    *factory = taken;
+    open
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_request(
     msg: &Value,
@@ -1391,7 +1409,7 @@ async fn handle_request(
                     }
                 }
             }
-            let mut open = match factory(spec) {
+            let mut open = match open_off_thread(factory, spec).await {
                 Ok(open) => open,
                 Err(e) => return reply_err(writer, id, codes::INTERNAL, &e).await,
             };
@@ -2329,7 +2347,7 @@ async fn handle_request(
                 replay: false,
                 mcp: mcp.clone(),
             };
-            match factory(spec) {
+            match open_off_thread(factory, spec).await {
                 Ok(open) => {
                     let mode = open.mode.clone();
                     let plan = open.plan;

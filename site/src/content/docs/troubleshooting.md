@@ -40,7 +40,7 @@ hotl: start-up timing (ms since process start)
   counts: config loads 1, subprocesses 5, fsyncs 4
 ```
 
-The number in brackets is the time since the line above, so the biggest one is the slow step. `key_helper` is your `api_key_helper` command, `sandbox_probe` is the sandbox check, `registry` is reading skills, plugins and MCP settings, `project_id` and `seed_built` run `git` in your folder, and `first_byte` is the first reply from the model. The last line counts how often `config.toml` was read, how many programs hotl started before the first request, and how many times it waited for the session log to reach the disk.
+The number in brackets is the time since the line above, so the biggest one is the slow step. `key_helper` is when your `api_key_helper` command finished: it runs while hotl reads your rules, skills, plugins and MCP settings, so a slow helper shows up after `registry`. `sandbox_probe` is the sandbox check, `registry` is reading skills, plugins and MCP settings, `project_id` and `seed_built` wait for the `git` reads in your folder, which start as soon as hotl knows the folder and are stopped after 1.5 seconds, and `first_byte` is the first reply from the model. The last line counts how often `config.toml` was read, how many programs hotl started before the first request, and how many times it waited for the session log to reach the disk.
 
 `hotl -p` prints the whole list. The console prints it after you quit and the screen is back, and covers start-up up to the session opening. With the variable unset, nothing is printed.
 

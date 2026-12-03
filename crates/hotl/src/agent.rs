@@ -667,6 +667,7 @@ async fn structured_main(
             return 1;
         }
     }
+    let git = scaffold.session_git_off_thread(true, None).await;
     let (mut items, notices) = initial_items_capped(
         &scaffold.config_dir,
         &scaffold.cwd,
@@ -674,6 +675,7 @@ async fn structured_main(
         &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
         scaffold.config.instructions_max_bytes,
         scaffold.config.memory_files.as_ref(),
+        git,
     );
     print_warnings(&notices);
     items.push(crate::structured::contract_item(&schema));
@@ -907,6 +909,7 @@ async fn build_acp_shared(
         // typing-time trigger (first composer keystroke) has no ACP signal
         // to hang off today — see the task report for that deferral.
         scaffold.provider.arm().detach();
+        let early_git = scaffold.take_early_git();
         scaffold.use_sessions_dir(sessions_dir());
         let ephemeral = matches!(
             spec,
@@ -1185,6 +1188,7 @@ async fn build_acp_shared(
                 scaffold.config.memory_files.clone(),
             ),
         };
+        let git = session_git(early_git, resumed.is_none(), root.as_deref(), &scaffold.cwd);
         let (initial, mut notices) = session_context_with(
             &scaffold,
             &resumed,
@@ -1193,6 +1197,7 @@ async fn build_acp_shared(
             opened.as_ref().map(|o| o.note.as_str()),
             plan_files.as_ref(),
             memory_files.as_ref(),
+            git,
         );
         crate::timing::mark("seed_built");
         if let Some(o) = &opened {
@@ -1515,12 +1520,14 @@ async fn serve_open(
         None => None,
     };
     let root = opened.as_ref().map(|o| o.lease.path().to_path_buf());
+    let git = scaffold.session_git_off_thread(true, root.as_deref()).await;
     let (initial_items, notices) = session_context(
         &scaffold,
         &None,
         scaffold.rules.plan(),
         root.as_deref(),
         opened.as_ref().map(|o| o.note.as_str()),
+        git,
     );
     print_warnings(&notices);
     record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()).map_err(|e| (1, e))?;
@@ -1693,11 +1700,39 @@ struct Scaffold {
     /// corrupt the display. Startup callers print these verbatim; the reload
     /// path ships them to the client as transcript notices.
     warnings: Vec<String>,
+    early_git: std::sync::Mutex<Option<GitReads>>,
 }
 
-/// Builds the process-wide scaffold, validating `key_source` first: a broken
-/// helper fails here, with its own message, before any session log or
-/// registry exists — not mid-turn.
+struct KeyHelperRun {
+    source: Arc<dyn hotl_provider::key::KeySource>,
+    run: tokio::task::JoinHandle<Result<Option<String>, hotl_provider::key::KeyError>>,
+}
+
+impl KeyHelperRun {
+    async fn start(source: Arc<dyn hotl_provider::key::KeySource>) -> Self {
+        let run = tokio::spawn({
+            let source = source.clone();
+            async move { source.get().await }
+        });
+        tokio::task::yield_now().await;
+        Self { source, run }
+    }
+
+    async fn finish(self) -> Result<Option<String>, String> {
+        let got = self.run.await.map_err(|e| e.to_string())?;
+        let key = got.map_err(|e| e.to_string())?;
+        if self.source.refreshable() {
+            crate::timing::add(crate::timing::Count::Subprocesses, 1);
+        }
+        crate::timing::mark("key_helper");
+        Ok(key.filter(|_| self.source.refreshable()))
+    }
+
+    async fn error_first(self, other: String) -> String {
+        self.finish().await.err().unwrap_or(other)
+    }
+}
+
 async fn scaffold(
     provider: Arc<dyn hotl_provider::Provider>,
     model: String,
@@ -1707,14 +1742,13 @@ async fn scaffold(
     provider_warnings: Vec<String>,
 ) -> Result<Scaffold, String> {
     let (mut config, config_warnings) = engine_config(&model, secrets, cfg)?;
-    let initial_helper_key = match key_source.get().await {
-        Ok(k) => k.filter(|_| key_source.refreshable()),
-        Err(e) => return Err(e.to_string()),
-    };
-    if key_source.refreshable() {
-        crate::timing::add(crate::timing::Count::Subprocesses, 1);
-    }
-    crate::timing::mark("key_helper");
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let project_read = tokio::task::spawn_blocking({
+        let cwd = cwd.clone();
+        move || project_id_for(&cwd)
+    });
+    let early_git = GitReads::start(&cwd);
+    let helper = KeyHelperRun::start(key_source.clone()).await;
     let mut warnings = provider_warnings;
     warnings.extend(cfg.warnings().iter().cloned());
     warnings.extend(crate::debug_log::take_start_warning());
@@ -1734,7 +1768,10 @@ async fn scaffold(
         ));
     }
     let system = system_prompt(&config_dir, cfg);
-    let (rules, rule_warnings) = load_rules_reporting(cfg)?;
+    let (rules, rule_warnings) = match load_rules_reporting(cfg) {
+        Ok(loaded) => loaded,
+        Err(e) => return Err(helper.error_first(e).await),
+    };
     crate::timing::mark("rules");
     warnings.extend(rule_warnings);
     let (sandbox_extras, sandbox_warnings) = cfg.sandbox.resolve(&config_dir, &data_dir(), &rules);
@@ -1766,7 +1803,7 @@ async fn scaffold(
                 warnings.extend(container_sandbox_warnings(|p| p.exists(), &cgroup));
             }
             ContainerSandboxRequest::Ignored(why) => warnings.push(format!("WARNING — {why}")),
-            ContainerSandboxRequest::Refused(why) => return Err(why),
+            ContainerSandboxRequest::Refused(why) => return Err(helper.error_first(why).await),
         }
     } else {
         warnings.extend(container_sandbox_after_start(
@@ -1790,7 +1827,6 @@ async fn scaffold(
     // UNSANDBOXED carve-out).
     let sandbox_enforced = matches!(sandbox_status, sandbox::SandboxStatus::Enforced(_))
         && hotl_tools::net::auto_allow_permitted(&sandbox_status);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     warnings.extend(
         config_warnings
             .into_iter()
@@ -1798,7 +1834,10 @@ async fn scaffold(
     );
     // The depth knob (0072 D9) refuses at startup; the cap on children rides
     // the engine config so every child's registry carries it too.
-    let max_depth = cfg.agents.max_depth()?;
+    let max_depth = match cfg.agents.max_depth() {
+        Ok(depth) => depth,
+        Err(e) => return Err(helper.error_first(e).await),
+    };
     config.max_children = cfg.agents.max_children();
     // The one process-wide SessionConcurrency (Layer-B budget): built once
     // here and cloned (shared Arc semaphores, not a fresh pool) into the
@@ -1828,41 +1867,19 @@ async fn scaffold(
     );
     // Loaded before the child builder, not after: a child now runs the
     // parent's hooks (0058 T3), so the builder has to be handed them.
-    let hooks = load_hooks(cfg, concurrency.clone())?;
-    let line_numbers = line_numbers_format(secrets.get("HOTL_READ_LINE_NUMBERS").as_deref())?;
+    let hooks = match load_hooks(cfg, concurrency.clone()) {
+        Ok(hooks) => hooks,
+        Err(e) => return Err(helper.error_first(e).await),
+    };
+    let line_numbers = match line_numbers_format(secrets.get("HOTL_READ_LINE_NUMBERS").as_deref()) {
+        Ok(format) => format,
+        Err(e) => return Err(helper.error_first(e).await),
+    };
     let sessions_dir = sessions_dir();
     let (agents_isolation, isolation_warnings) = cfg.agents.isolation();
     warnings.extend(isolation_warnings);
     warnings.extend(hotl_tools::agents::list(&config_dir, cfg.agents.claude.unwrap_or(true)).1);
-    let spawn_builder = child_builder(
-        provider.clone(),
-        hooks.clone(),
-        rules.clone(),
-        clock.clone(),
-        config.clone(),
-        cwd.clone(),
-        cfg.hooks_toml(),
-        hotl_tools::MinifyConfig {
-            line_numbers,
-            ..minify_config(cfg).0
-        },
-        system.clone(),
-        model.clone(),
-        sandbox_enforced,
-        initial_helper_key.clone(),
-        agents_isolation,
-        sessions_dir.clone(),
-        concurrency.clone(),
-        cfg.agents.review_model.clone(),
-        max_depth,
-        NestedSpawn {
-            prefix_stagger: cfg.agents.prefix_stagger(),
-            child_deadlines: cfg.agents.child_deadlines(),
-            config_dir: config_dir.clone(),
-            include_claude: cfg.agents.claude.unwrap_or(true),
-            data_dir: data_dir(),
-        },
-    );
+    let child_engine_config = config.clone();
     // `spawn`'s own registration (agent.rs::spawn_session_with_todos) needs a
     // *clone* of this same instance (shared Arc semaphores) — cloned before
     // `build_registry` consumes the original for the web tools, so the
@@ -1901,9 +1918,42 @@ async fn scaffold(
         max_agents: wf_max_agents,
     };
     let workflow_gate = Arc::new(tokio::sync::Semaphore::new(wf_concurrency));
-    let project = project_id_for(&cwd);
+    let project = match project_read.await {
+        Ok(project) => project,
+        Err(e) => return Err(helper.error_first(e.to_string()).await),
+    };
     crate::timing::add(crate::timing::Count::Subprocesses, 1);
     crate::timing::mark("project_id");
+    let initial_helper_key = helper.finish().await?;
+    let spawn_builder = child_builder(
+        provider.clone(),
+        hooks.clone(),
+        rules.clone(),
+        clock.clone(),
+        child_engine_config,
+        cwd.clone(),
+        cfg.hooks_toml(),
+        hotl_tools::MinifyConfig {
+            line_numbers,
+            ..minify_config(cfg).0
+        },
+        system.clone(),
+        model.clone(),
+        sandbox_enforced,
+        initial_helper_key.clone(),
+        agents_isolation,
+        sessions_dir.clone(),
+        concurrency.clone(),
+        cfg.agents.review_model.clone(),
+        max_depth,
+        NestedSpawn {
+            prefix_stagger: cfg.agents.prefix_stagger(),
+            child_deadlines: cfg.agents.child_deadlines(),
+            config_dir: config_dir.clone(),
+            include_claude: cfg.agents.claude.unwrap_or(true),
+            data_dir: data_dir(),
+        },
+    );
     let plan_files = plan_files_at(&project, cfg.plan.repo_dir.as_deref(), &cwd);
     // The memory dial (0069): on the session config, read once here.
     let (memory_files, memory_warning) = memory_files_for(cfg, project);
@@ -1940,6 +1990,7 @@ async fn scaffold(
         workflow_limits,
         retrieval,
         warnings,
+        early_git: std::sync::Mutex::new(Some(early_git)),
     })
 }
 
@@ -2118,6 +2169,27 @@ fn print_warnings(warnings: &[String]) {
 }
 
 impl Scaffold {
+    fn take_early_git(&self) -> Option<GitReads> {
+        self.early_git
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    async fn session_git_off_thread(
+        &self,
+        fresh: bool,
+        root: Option<&std::path::Path>,
+    ) -> Option<GitLines> {
+        let early = self.take_early_git();
+        let root = root.map(std::path::Path::to_path_buf);
+        let cwd = self.cwd.clone();
+        tokio::task::spawn_blocking(move || session_git(early, fresh, root.as_deref(), &cwd))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// Point every session this process writes — children and `recall`'s
     /// lineage walk included — at `dir` instead of the real store. Both
     /// capture sites move together so an ephemeral run cannot half-leak.
@@ -2875,12 +2947,16 @@ async fn run_session(
                                                                // instructions are already items 0..k of it, so re-injecting them would
                                                                // both duplicate the content and rewrite the very prefix the fork exists
                                                                // to reuse (D-A6).
+    let git = scaffold
+        .session_git_off_thread(lineage.is_none(), root.as_deref())
+        .await;
     let (initial_items, notices) = session_context(
         &scaffold,
         &lineage,
         scaffold.rules.plan(),
         root.as_deref(),
         worktree_note.as_deref(),
+        git,
     );
     crate::timing::mark("seed_built");
     print_warnings(&notices);
@@ -4241,6 +4317,7 @@ fn session_context(
     plan: bool,
     root: Option<&std::path::Path>,
     worktree_note: Option<&str>,
+    git: Option<GitLines>,
 ) -> (Vec<hotl_types::Item>, Vec<String>) {
     session_context_with(
         scaffold,
@@ -4250,9 +4327,11 @@ fn session_context(
         worktree_note,
         scaffold.plan_files.as_ref(),
         scaffold.config.memory_files.as_ref(),
+        git,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_context_with(
     scaffold: &Scaffold,
     resumed: &Option<Resumed>,
@@ -4261,6 +4340,7 @@ fn session_context_with(
     worktree_note: Option<&str>,
     plan_files: Option<&hotl_engine::PlanFiles>,
     memory_files: Option<&hotl_engine::MemoryFiles>,
+    git: Option<GitLines>,
 ) -> (Vec<hotl_types::Item>, Vec<String>) {
     match resumed {
         Some(r) => (r.items.clone(), Vec::new()),
@@ -4274,8 +4354,25 @@ fn session_context_with(
             scaffold.config.instructions_max_bytes,
             memory_files,
             worktree_note,
+            git,
         ),
     }
+}
+
+fn session_git(
+    early: Option<GitReads>,
+    fresh: bool,
+    root: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+) -> Option<GitLines> {
+    if !fresh {
+        return None;
+    }
+    let reads = match (root, early) {
+        (None, Some(early)) => early,
+        (root, _) => GitReads::start(root.unwrap_or(cwd)),
+    };
+    Some(reads.finish())
 }
 
 /// A session's worktree, open and locked, with the one line both the human
@@ -4438,6 +4535,7 @@ fn fresh_context(
         hotl_context::INSTRUCTIONS_BUDGET_BYTES,
         None,
         None,
+        None,
     )
     .0
 }
@@ -4454,9 +4552,10 @@ fn fresh_context_capped(
     instructions_max: usize,
     memory: Option<&hotl_engine::MemoryFiles>,
     worktree_note: Option<&str>,
+    git: Option<GitLines>,
 ) -> (Vec<hotl_types::Item>, Vec<String>) {
     let (mut items, mut notices) =
-        initial_items_capped(config_dir, cwd, model, date, instructions_max, memory);
+        initial_items_capped(config_dir, cwd, model, date, instructions_max, memory, git);
     // The worktree line (0065): right after the orientation item (which ran
     // in the worktree, so the branch is already there), and on the human's
     // transcript as a notice.
@@ -5575,6 +5674,7 @@ fn initial_items(
         date,
         hotl_context::INSTRUCTIONS_BUDGET_BYTES,
         None,
+        None,
     )
     .0
 }
@@ -5588,10 +5688,12 @@ fn initial_items_capped(
     date: &str,
     instructions_max: usize,
     memory: Option<&hotl_engine::MemoryFiles>,
+    git: Option<GitLines>,
 ) -> (Vec<hotl_types::Item>, Vec<String>) {
     let mut items = vec![hotl_context::environment(cwd, model, date)];
     let mut notices = Vec::new();
-    if let Some(orientation) = workspace_orientation_item(cwd) {
+    let git = git.unwrap_or_else(|| GitReads::start(cwd).finish());
+    if let Some(orientation) = workspace_orientation_item(cwd, git) {
         items.push(orientation);
     }
     // Two memory files, two caps (0069 decision 11): the per-user one as
@@ -5624,38 +5726,75 @@ fn initial_items_capped(
 /// `workspace_orientation` already renders partial inputs.
 const ORIENTATION_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// `program args` in `cwd`; stdout lines on success, empty on any failure or
-/// after `timeout`. Output is read on a thread — NOT `try_wait` polling on a
-/// piped child, which would deadlock against an unread pipe once the child's
-/// output exceeds the pipe buffer. On timeout the child is disowned, not
-/// killed: it exits on its own and the reader thread with it (bounded,
-/// benign).
-#[allow(clippy::disallowed_methods)]
+fn start_capped(
+    program: &str,
+    args: &[&str],
+    cwd: &std::path::Path,
+) -> Option<hotl_store::capped::Capped> {
+    crate::timing::add(crate::timing::Count::Subprocesses, 1);
+    hotl_store::capped::Capped::start(program, args, cwd)
+}
+
+fn capped_lines(
+    run: Option<hotl_store::capped::Capped>,
+    deadline: std::time::Instant,
+) -> Vec<String> {
+    run.and_then(|r| r.finish(deadline))
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
 fn run_capped(
     program: &str,
     args: &[&str],
     cwd: &std::path::Path,
     timeout: std::time::Duration,
 ) -> Vec<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        // Orientation is about `cwd`; an inherited GIT_DIR would describe
-        // some other repo entirely (and has corrupted one before).
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE");
-    crate::timing::add(crate::timing::Count::Subprocesses, 1);
-    std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => Vec::new(),
+    capped_lines(
+        start_capped(program, args, cwd),
+        std::time::Instant::now() + timeout,
+    )
+}
+
+struct GitReads {
+    deadline: std::time::Instant,
+    branch: Option<hotl_store::capped::Capped>,
+    status: Option<hotl_store::capped::Capped>,
+    commits: Option<hotl_store::capped::Capped>,
+}
+
+#[derive(Debug, Default)]
+struct GitLines {
+    branch: Option<String>,
+    status: Vec<String>,
+    commits: Vec<String>,
+}
+
+impl GitReads {
+    fn start(cwd: &std::path::Path) -> Self {
+        let deadline = std::time::Instant::now() + ORIENTATION_CAP;
+        let git = |args: &[&str]| start_capped("git", args, cwd);
+        Self {
+            deadline,
+            branch: git(&["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"]),
+            status: git(&["--no-optional-locks", "status", "--porcelain"]),
+            commits: git(&["--no-optional-locks", "log", "-5", "--format=%s"]),
+        }
+    }
+
+    fn finish(self) -> GitLines {
+        GitLines {
+            branch: capped_lines(self.branch, self.deadline).into_iter().next(),
+            status: capped_lines(self.status, self.deadline),
+            commits: capped_lines(self.commits, self.deadline),
+        }
     }
 }
 
@@ -5664,14 +5803,7 @@ fn run_capped(
 /// empty input. The three git reads run concurrently against one shared
 /// [`ORIENTATION_CAP`] deadline (0033 Task 8a), so the wall cost is
 /// `min(slowest command, cap)` instead of the serial sum.
-fn workspace_orientation_item(cwd: &std::path::Path) -> Option<hotl_types::Item> {
-    let capped = |args: &'static [&'static str]| {
-        let cwd = cwd.to_path_buf();
-        std::thread::spawn(move || run_capped("git", args, &cwd, ORIENTATION_CAP))
-    };
-    let branch_t = capped(&["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"]);
-    let status_t = capped(&["--no-optional-locks", "status", "--porcelain"]);
-    let commits_t = capped(&["--no-optional-locks", "log", "-5", "--format=%s"]);
+fn workspace_orientation_item(cwd: &std::path::Path, git: GitLines) -> Option<hotl_types::Item> {
     let mut top: Vec<String> = std::fs::read_dir(cwd)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -5686,10 +5818,7 @@ fn workspace_orientation_item(cwd: &std::path::Path) -> Option<hotl_types::Item>
         })
         .unwrap_or_default();
     top.sort();
-    let branch = branch_t.join().unwrap_or_default().into_iter().next();
-    let status = status_t.join().unwrap_or_default();
-    let commits = commits_t.join().unwrap_or_default();
-    hotl_context::workspace_orientation(branch.as_deref(), &status, &commits, &top)
+    hotl_context::workspace_orientation(git.branch.as_deref(), &git.status, &git.commits, &top)
 }
 
 /// Session default when the user sets nothing (0030; revises 0029 decision 1).
@@ -7349,6 +7478,35 @@ mod tests {
             std::time::Duration::from_secs(5),
         );
         assert_eq!(out, ["a", "b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_git_read_past_the_cap_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+        let t = std::time::Instant::now();
+        let out = run_capped(
+            "sh",
+            &["-c", &script],
+            dir.path(),
+            std::time::Duration::from_millis(300),
+        );
+        assert!(out.is_empty());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(
+            !alive,
+            "the read past the cap still runs as pid {}",
+            pid.trim()
+        );
     }
 
     /// The headless SIGINT ladder (mirror of the TUI's Ctrl-C): the first
@@ -9901,6 +10059,7 @@ mod tests {
             "2026-12-03",
             hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             None,
+            None,
         );
         assert!(
             !items.iter().any(|i| matches!(
@@ -10164,6 +10323,7 @@ mod tests {
             None,
             hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             Some(&memory),
+            None,
             None,
         );
         let tags: Vec<_> = seed
@@ -10512,6 +10672,143 @@ mod tests {
         assert_eq!(replies[0]["result"]["authMethods"][0]["id"], "hotl-key");
         assert_eq!(replies[1]["error"]["code"], -32000, "{}", replies[1]);
         assert_eq!(replies[2]["error"]["code"], -32000, "{}", replies[2]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_key_helper_overlaps_the_registry_build() {
+        if !runs_in_its_own_process(
+            module_path!(),
+            "a_slow_key_helper_overlaps_the_registry_build",
+        ) {
+            return;
+        }
+        crate::timing::switch_on();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cfg = config_from_toml("");
+        let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        let (provider, model, _, warnings) = select_provider(&cfg, &secrets).unwrap();
+        let helper: Arc<dyn hotl_provider::key::KeySource> = Arc::new(
+            crate::keysource::HelperKey::new("sleep 0.3; echo helper-key".into(), None),
+        );
+        let built = runtime.block_on(scaffold(provider, model, &secrets, &cfg, helper, warnings));
+        let built = built.expect("the scaffold builds");
+        assert_eq!(built.initial_helper_key.as_deref(), Some("helper-key"));
+        let text = crate::timing::text().expect("the switch is on");
+        let at = |mark: &str| -> f64 {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("  {mark}  ")))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("no {mark} mark:\n{text}"))
+        };
+        assert!(at("registry") < at("key_helper"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_key_helper_still_gives_its_own_error() {
+        let cfg = config_from_toml("");
+        let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        let (provider, model, _, warnings) = select_provider(&cfg, &secrets).unwrap();
+        let helper: Arc<dyn hotl_provider::key::KeySource> = Arc::new(
+            crate::keysource::HelperKey::new("echo vault-down >&2; exit 3".into(), None),
+        );
+        let err = scaffold(provider, model, &secrets, &cfg, helper, warnings)
+            .await
+            .err()
+            .expect("a failed helper fails the scaffold");
+        assert!(err.contains("api_key_helper"), "{err}");
+        assert!(err.contains("vault-down"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn session_open_stays_live_while_git_status_is_slow() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let repo = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let hook = tempfile::tempdir().unwrap();
+        let hook_path = hook.path().join("slow-fsmonitor");
+        std::fs::write(&hook_path, "#!/bin/sh\nsleep 1\n").unwrap();
+        std::process::Command::new("chmod")
+            .args(["+x"])
+            .arg(&hook_path)
+            .status()
+            .unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        assert!(git(&[
+            "config",
+            "core.fsmonitor",
+            hook_path.to_str().unwrap()
+        ]));
+        let secrets = MapSecrets::from([
+            ("ANTHROPIC_API_KEY", "sk-ant-x"),
+            ("HOTL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+        ]);
+        let started = std::time::Instant::now();
+        let reply = std::sync::Mutex::new(None);
+        let gap = hotl_testkit::stays_live(async {
+            let (factory, info, _) = build_acp_with(config_from_toml(""), &secrets)
+                .await
+                .expect("acp starts");
+            let (client, serve_end) = tokio::io::duplex(64 * 1024);
+            let (sread, swrite) = tokio::io::split(serve_end);
+            tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
+            let (cread, mut cwrite) = tokio::io::split(client);
+            let mut lines = tokio::io::BufReader::new(cread).lines();
+            let open_started = std::time::Instant::now();
+            let call = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": {"cwd": root, "mcpServers": []}
+            });
+            cwrite
+                .write_all(format!("{call}\n").as_bytes())
+                .await
+                .unwrap();
+            let line = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let line = lines.next_line().await.unwrap().expect("server closed");
+                    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if v["id"] == serde_json::json!(1) {
+                        return v;
+                    }
+                }
+            })
+            .await
+            .expect("the session opens");
+            *reply.lock().unwrap() = Some((line, open_started.elapsed()));
+        });
+        let (reply, open_took) = reply.into_inner().unwrap().expect("a reply");
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert!(
+            open_took >= std::time::Duration::from_millis(900),
+            "git status was not slow: {open_took:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(gap < std::time::Duration::from_millis(300), "{gap:?}");
     }
 
     #[tokio::test]
@@ -12524,6 +12821,7 @@ mod worktree_session_tests {
             hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             None,
             Some(&note),
+            None,
         );
         let texts: Vec<&str> = items
             .iter()
@@ -12570,6 +12868,7 @@ mod worktree_session_tests {
             hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             None,
             Some(&note),
+            None,
         );
         assert!(seed.iter().any(|i| matches!(
             i,
