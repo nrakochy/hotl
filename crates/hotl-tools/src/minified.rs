@@ -114,7 +114,7 @@ mod enabled {
         }
         let lang = match gate(path, cfg) {
             Ok(lang) => lang,
-            Err(reason) => return plain_with_note(root, path, input, &reason).await,
+            Err(reason) => return plain_with_note(root, path, input, &reason, cfg, cancel).await,
         };
         let mut file = builtins::open_for_read(root, path)?;
         if let Some(reason) = over_the_size_limit(&file) {
@@ -127,7 +127,7 @@ mod enabled {
             ))
         })?;
         let Some(source) = source else {
-            return plain_with_note(root, path, input, &ran_past_the_limit()).await;
+            return plain_with_note(root, path, input, &ran_past_the_limit(), cfg, cancel).await;
         };
         match minified_view(path, lang, &source, cfg) {
             Ok(body) => Ok(ToolOutcome::ok(body)),
@@ -1321,6 +1321,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/big.rs", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -1334,6 +1335,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/big.md", "minified": true}),
                 &on(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
