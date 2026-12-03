@@ -134,15 +134,18 @@ fn check(target: &Target, prior: Option<Checked>, masker: &Masker) -> Option<Che
         Some(p) if p.covers < target.len && !masker.has_multiline_secret() => p.covers,
         _ => 0,
     };
-    scan(&target.path, from, masker)
+    scan(&target.path, from, masker, target.path != target.log)
 }
 
-fn scan(path: &Path, from: u64, masker: &Masker) -> Option<Checked> {
+fn scan(path: &Path, from: u64, masker: &Masker, whole: bool) -> Option<Checked> {
     let mut file = File::open(path).ok()?;
     if masker.has_multiline_secret() {
         let mut text = String::new();
         file.read_to_string(&mut text).ok()?;
-        let covers = text.rfind('\n').map_or(0, |i| i as u64 + 1);
+        let covers = match whole {
+            true => text.len() as u64,
+            false => text.rfind('\n').map_or(0, |i| i as u64 + 1),
+        };
         return Some(Checked {
             covers,
             found: masker.contains_secret(&text),
@@ -165,6 +168,9 @@ fn scan(path: &Path, from: u64, masker: &Masker) -> Option<Checked> {
             });
         }
         if line.last() != Some(&b'\n') {
+            if whole {
+                covers += n as u64;
+            }
             break;
         }
         covers += n as u64;
@@ -297,6 +303,26 @@ mod tests {
         let m = masker(&["leaked-value-9"]);
         assert_eq!(audit_secrets(dir.path(), &m), vec![log.clone()]);
         assert_eq!(audit_secrets(dir.path(), &m), vec![log]);
+    }
+
+    #[test]
+    fn a_blob_without_a_last_newline_is_checked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        append(
+            &dir.path().join("s1.jsonl"),
+            "{\"text\":\"nothing here\"}\n",
+        );
+        let blobs = dir.path().join("s1.blobs");
+        std::fs::create_dir(&blobs).unwrap();
+        let blob = blobs.join("tool-1.txt");
+        append(&blob, "line one\nline two with no end");
+        let m = masker(&["leaked-value-9"]);
+        assert!(audit_secrets(dir.path(), &m).is_empty());
+        let stored = read_audit(&dir.path().join(AUDIT_FILE)).unwrap();
+        assert_eq!(
+            stored.files["s1.blobs/tool-1.txt"].covers,
+            std::fs::metadata(&blob).unwrap().len()
+        );
     }
 
     #[test]

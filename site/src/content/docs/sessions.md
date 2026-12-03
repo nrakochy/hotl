@@ -14,6 +14,13 @@ reads it so it only has to look at what a log gained since the last listing.
 It is only a shortcut: deleting it loses nothing, and the next listing reads
 every log once to write it again.
 
+`audit.json` sits there too, readable only by you. The check for secrets saved
+in older logs, at start-up and in `hotl doctor`, keeps in it how far it has
+read each log and each saved tool output in `<id>.blobs/`, so it reads only
+what is new, unless your secrets changed. It holds no secret, only a salted
+fingerprint of them, and deleting it is safe: the next check reads everything
+once.
+
 Two things you can do with an earlier session:
 
 - **Resume** it — continue the same conversation. The new session inherits the
