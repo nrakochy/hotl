@@ -81,6 +81,10 @@ struct OpenParams {
         description = "session/new only: a throwaway session whose log is never stored; cannot be combined with worktree"
     )]
     ephemeral: Option<bool>,
+    #[schemars(
+        description = "session/resume only: send the last this-many turns as replay frames on _hotl/session/update before the reply"
+    )]
+    replay_turns: Option<u64>,
 }
 
 #[derive(JsonSchema)]

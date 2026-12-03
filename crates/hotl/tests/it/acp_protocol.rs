@@ -290,6 +290,134 @@ async fn a_fork_never_auto_continues_but_a_resume_still_does() {
     );
 }
 
+fn stored_history() -> Vec<hotl_types::Item> {
+    let prompt = |text: &str| hotl_types::Item::User {
+        text: text.into(),
+        synthetic: None,
+        images: Vec::new(),
+    };
+    let answer = |text: &str| hotl_types::Item::Assistant {
+        blocks: vec![json!({"type": "text", "text": text})],
+        model: None,
+    };
+    vec![
+        prompt("old question"),
+        answer("old answer"),
+        prompt("last question"),
+        answer("last answer"),
+    ]
+}
+
+fn replay_history_factory() -> acp::SessionFactory {
+    Box::new(move |spec| {
+        let replay = matches!(spec, acp::SessionSpec::Load { replay: true, .. });
+        let mut open = scripted_factory()(spec)?;
+        if replay {
+            open.history = stored_history();
+        }
+        Ok(open)
+    })
+}
+
+async fn open_and_collect(init: Value, method: &str, meta: Value) -> (Vec<Value>, Value) {
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (sread, swrite) = tokio::io::split(server);
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        replay_history_factory(),
+        server_info(),
+        None,
+    ));
+    let (cread, mut cwrite) = tokio::io::split(client);
+    let mut lines = BufReader::new(cread).lines();
+    send(
+        &mut cwrite,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init}),
+    )
+    .await;
+    read_until_id(&mut lines, 1).await;
+    send(
+        &mut cwrite,
+        json!({"jsonrpc":"2.0","id":2,"method":method,
+               "params":{"sessionId":"S1","cwd":std::env::temp_dir(),"_meta":meta}}),
+    )
+    .await;
+    let mut seen = Vec::new();
+    loop {
+        let m = next_raw(&mut lines).await;
+        if m["id"] == json!(2) {
+            return (seen, m);
+        }
+        seen.push(m);
+    }
+}
+
+fn replayed(seen: &[Value]) -> Vec<Value> {
+    seen.iter()
+        .filter(|m| m["method"] == "_hotl/session/update")
+        .map(|m| m["params"]["update"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn resume_without_the_key_sends_no_replay() {
+    let (seen, reply) = open_and_collect(
+        init_params(),
+        "session/resume",
+        json!({"hotl.dev/open": {"name": null}}),
+    )
+    .await;
+    assert!(reply["result"].is_object(), "{reply}");
+    assert_eq!(replayed(&seen), Vec::<Value>::new());
+    assert!(seen.is_empty(), "{seen:?}");
+
+    let (seen, reply) = open_and_collect(
+        init_params(),
+        "session/load",
+        json!({"hotl.dev/open": {"replayTurns": 1}}),
+    )
+    .await;
+    assert!(reply["result"].is_object(), "{reply}");
+    assert!(replayed(&seen).is_empty(), "{seen:?}");
+    let chunks: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["params"]["update"]["sessionUpdate"] == "user_message_chunk")
+        .collect();
+    assert_eq!(chunks.len(), 2, "session/load still replays everything");
+}
+
+#[tokio::test]
+async fn resume_with_the_key_sends_frames_before_the_reply() {
+    let (seen, reply) = open_and_collect(
+        init_params(),
+        "session/resume",
+        json!({"hotl.dev/open": {"replayTurns": 1}}),
+    )
+    .await;
+    assert!(reply["result"].is_object(), "{reply}");
+    assert_eq!(
+        replayed(&seen),
+        vec![
+            json!({"type": "replay_gap", "turns": 1}),
+            json!({"type": "user_replay", "text": "last question", "steer": false}),
+            json!({"type": "assistant_replay", "text": "last answer"}),
+        ]
+    );
+
+    let (seen, reply) = open_and_collect(
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        "session/resume",
+        json!({"hotl.dev/open": {"replayTurns": 1}}),
+    )
+    .await;
+    assert!(reply["result"].is_object(), "{reply}");
+    assert!(
+        seen.is_empty(),
+        "a client without extensions gets no replay: {seen:?}"
+    );
+}
+
 /// The two keep coordinates are alternatives, not a pair, and neither means
 /// anything without `fork: true`.
 #[tokio::test]

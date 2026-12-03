@@ -1851,6 +1851,15 @@
             "null"
           ]
         },
+        "replayTurns": {
+          "description": "session/resume only: send the last this-many turns as replay frames on _hotl/session/update before the reply",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktree": {
           "description": "session/new only: run the session in a new git worktree",
           "type": [
@@ -2278,7 +2287,7 @@
     "ReplayUpdate": {
       "oneOf": [
         {
-          "description": "A stored ! command note, replayed by session/load as a finished shell card",
+          "description": "A stored ! command note, replayed as a finished shell card by session/load and by a session/resume that asked for replayTurns",
           "properties": {
             "command": {
               "type": "string"
@@ -2309,6 +2318,104 @@
             "type",
             "command",
             "output"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sent first by a session/resume that asked for replayTurns when earlier turns were left out",
+          "properties": {
+            "turns": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "replay_gap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turns"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A stored prompt, replayed by a session/resume that asked for replayTurns",
+          "properties": {
+            "steer": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "user_replay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "steer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A stored answer, replayed by a session/resume that asked for replayTurns",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "assistant_replay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A stored tool call, replayed by a session/resume that asked for replayTurns; it carries the counts of the result, never the result",
+          "properties": {
+            "bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "lines": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_replay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "summary",
+            "ok",
+            "lines",
+            "bytes"
           ],
           "type": "object"
         }

@@ -86,3 +86,19 @@ Keys for programs that drive hotl (see [Driving hotl from another program](../em
 `hotl.dev/open` on `session/new` also takes `ephemeral: true`, which opens a
 throwaway session whose log is never stored. It is refused on `session/load`,
 `session/resume` and `_hotl/session/fork`, and together with `worktree`.
+
+`hotl.dev/open` on `session/resume` also takes `replayTurns: N`. A client that
+opted in then gets the last N turns of the session as `_hotl/session/update`
+frames before the reply, in order:
+
+| Frame | Fields | What it is |
+|---|---|---|
+| `replay_gap` | `turns` | Sent first, only when earlier turns were left out: how many |
+| `user_replay` | `text`, `steer` | A prompt you typed; `steer: true` for one sent while a turn ran |
+| `assistant_replay` | `text` | An answer |
+| `tool_replay` | `id`, `name`, `summary`, `ok`, `lines`, `bytes` | A tool call. `summary` is the text the live `tool_start` frame carries; `lines` and `bytes` count the result. The result itself and any file text are not sent |
+| `shell_replay` | `command`, `output`, `exit_code`, `end` | A `!` command and what it printed |
+
+Thinking text is not replayed. Without the key, `session/resume` sends no
+history, and `session/load` replays the whole session as standard updates
+whether or not the key is there.

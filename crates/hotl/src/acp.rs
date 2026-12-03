@@ -1356,6 +1356,7 @@ async fn handle_request(
                 client_id,
                 cwd,
                 mcp,
+                replay_turns,
             } = match parse_open(method, msg) {
                 Ok(o) => o,
                 Err(e) => return reply_err(writer, id, codes::INVALID_PARAMS, &e).await,
@@ -1435,6 +1436,11 @@ async fn handle_request(
             extras.context_tokens = context_tokens;
             if kind == OpenKind::Load {
                 replay(writer, &sid, &history, client_caps.ext).await;
+            }
+            if let Some(turns) = replay_turns.filter(|_| client_caps.ext) {
+                for frame in crate::acp_map::replay_frames(&history, turns) {
+                    notify_ext(writer, &sid, frame).await;
+                }
             }
             let meta = client_caps.ext.then(|| {
                 let mut m = serde_json::Map::new();
@@ -2623,6 +2629,7 @@ struct Opening {
     client_id: Option<String>,
     cwd: std::path::PathBuf,
     mcp: Vec<hotl_mcp::config::ServerConfig>,
+    replay_turns: Option<usize>,
 }
 
 #[derive(Default)]
@@ -2631,6 +2638,7 @@ struct OpenMeta {
     worktree: Option<WorktreeArg>,
     no_worktree: bool,
     ephemeral: bool,
+    replay_turns: Option<usize>,
 }
 
 fn session_name_param(v: Option<&Value>, field: &str) -> Result<Option<String>, String> {
@@ -2662,6 +2670,10 @@ fn open_meta(meta: Option<&crate::acp_types::Meta>) -> Result<OpenMeta, String> 
             .get("ephemeral")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        replay_turns: open
+            .get("replayTurns")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
     })
 }
 
@@ -2725,6 +2737,7 @@ fn parse_new(method: &str, msg: &Value) -> Result<Opening, String> {
         client_id: None,
         cwd,
         mcp,
+        replay_turns: None,
     })
 }
 
@@ -2746,6 +2759,7 @@ fn parse_load(method: &str, msg: &Value) -> Result<Opening, String> {
     };
     let cwd = session_root(&cwd)?;
     let meta = open_meta(meta.as_ref())?;
+    let replay_turns = meta.replay_turns.filter(|_| kind == OpenKind::Resume);
     if meta.ephemeral {
         return Err(EPHEMERAL_ON_NEW_ONLY.into());
     }
@@ -2762,13 +2776,14 @@ fn parse_load(method: &str, msg: &Value) -> Result<Opening, String> {
             name: meta.name,
             no_worktree: meta.no_worktree,
             cwd: cwd.clone(),
-            replay: kind == OpenKind::Load,
+            replay: kind == OpenKind::Load || replay_turns.is_some(),
             mcp: mcp.clone(),
         },
         kind,
         client_id: Some(session_id),
         cwd,
         mcp,
+        replay_turns,
     })
 }
 
@@ -2804,6 +2819,7 @@ fn parse_fork(method: &str, msg: &Value) -> Result<Opening, String> {
         client_id: None,
         cwd,
         mcp,
+        replay_turns: None,
     })
 }
 
@@ -5235,7 +5251,7 @@ pub enum AcpOnlyUpdate {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReplayUpdate {
     #[schemars(
-        description = "A stored ! command note, replayed by session/load as a finished shell card"
+        description = "A stored ! command note, replayed as a finished shell card by session/load and by a session/resume that asked for replayTurns"
     )]
     ShellReplay {
         command: String,
@@ -5244,6 +5260,29 @@ pub enum ReplayUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(description = "One of exited, signaled, failed, timed_out, cancelled")]
         end: Option<String>,
+    },
+    #[schemars(
+        description = "Sent first by a session/resume that asked for replayTurns when earlier turns were left out"
+    )]
+    ReplayGap { turns: usize },
+    #[schemars(
+        description = "A stored prompt, replayed by a session/resume that asked for replayTurns"
+    )]
+    UserReplay { text: String, steer: bool },
+    #[schemars(
+        description = "A stored answer, replayed by a session/resume that asked for replayTurns"
+    )]
+    AssistantReplay { text: String },
+    #[schemars(
+        description = "A stored tool call, replayed by a session/resume that asked for replayTurns; it carries the counts of the result, never the result"
+    )]
+    ToolReplay {
+        id: String,
+        name: String,
+        summary: String,
+        ok: bool,
+        lines: u64,
+        bytes: u64,
     },
 }
 

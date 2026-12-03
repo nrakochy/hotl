@@ -1119,6 +1119,141 @@ fn replay_item(item: &Item, ext: bool, open: &mut Vec<OpenTool>, out: &mut Vec<O
     }
 }
 
+pub fn replay_summary(name: &str, input: &Value) -> String {
+    let registry = hotl_tools::Registry::builtin();
+    let summary = registry
+        .get(name)
+        .and_then(|tool| match tool.permission(input) {
+            hotl_tools::Permission::None => tool.display_summary(input),
+            hotl_tools::Permission::Ask { summary }
+            | hotl_tools::Permission::AskProtected { summary, .. } => Some(summary),
+        });
+    hotl_types::sanitize::safe_summary(&summary.unwrap_or_else(|| name.to_string()))
+}
+
+fn is_prompt(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::User {
+            synthetic: None,
+            ..
+        }
+    )
+}
+
+fn replay_value(update: crate::acp::ReplayUpdate) -> Value {
+    serde_json::to_value(update).expect("a replay update always serializes")
+}
+
+fn tool_replay(tool: OpenTool, result: Option<(bool, &str)>) -> Value {
+    let summary = replay_summary(&tool.name, &tool.input);
+    let (ok, lines, bytes) = match result {
+        Some((ok, content)) => (ok, content.lines().count() as u64, content.len() as u64),
+        None => (false, 0, 0),
+    };
+    replay_value(crate::acp::ReplayUpdate::ToolReplay {
+        id: tool.id,
+        name: tool.name,
+        summary,
+        ok,
+        lines,
+        bytes,
+    })
+}
+
+pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
+    let prompts: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| is_prompt(item))
+        .map(|(i, _)| i)
+        .collect();
+    let left_out = prompts.len().saturating_sub(turns);
+    let start = if left_out == 0 { 0 } else { prompts[left_out] };
+    let mut out = Vec::new();
+    if left_out > 0 {
+        out.push(replay_value(crate::acp::ReplayUpdate::ReplayGap {
+            turns: left_out,
+        }));
+    }
+    let mut open: Vec<OpenTool> = Vec::new();
+    let flush = |open: &mut Vec<OpenTool>, out: &mut Vec<Value>| {
+        out.extend(open.drain(..).map(|tool| tool_replay(tool, None)));
+    };
+    for item in &items[start..] {
+        match item {
+            Item::User {
+                text, synthetic, ..
+            } => {
+                flush(&mut open, &mut out);
+                match synthetic {
+                    Some(SyntheticReason::ShellCommand) => {
+                        if let Some(note) = hotl_engine::parse_shell_note_text(text) {
+                            out.push(replay_value(crate::acp::ReplayUpdate::ShellReplay {
+                                command: note.command,
+                                output: note.output,
+                                exit_code: note.exit_code,
+                                end: note.end,
+                            }));
+                        }
+                    }
+                    None | Some(SyntheticReason::Steer) if !text.is_empty() => {
+                        out.push(replay_value(crate::acp::ReplayUpdate::UserReplay {
+                            text: text.clone(),
+                            steer: synthetic.is_some(),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            Item::Assistant { blocks, .. } => {
+                flush(&mut open, &mut out);
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            if let Some(t) = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .filter(|t| !t.is_empty())
+                            {
+                                out.push(replay_value(crate::acp::ReplayUpdate::AssistantReplay {
+                                    text: t.into(),
+                                }));
+                            }
+                        }
+                        Some("tool_use") => open.push(OpenTool {
+                            id: block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            name: block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            input: block.get("input").cloned().unwrap_or(Value::Null),
+                        }),
+                        _ => {}
+                    }
+                }
+            }
+            Item::ToolResults { results } => {
+                for tool in std::mem::take(&mut open) {
+                    let result = results
+                        .iter()
+                        .find(|r| r.tool_use_id == tool.id)
+                        .map(|r| (!r.is_error, r.content.as_str()));
+                    out.push(tool_replay(tool, result));
+                }
+            }
+            Item::System { .. } | Item::Unknown => {}
+        }
+    }
+    flush(&mut open, &mut out);
+    out
+}
+
 pub fn open_extras(open: &SessionOpen, default_model: &str) -> SessionOpenExtras {
     SessionOpenExtras {
         name: open.name.clone(),
@@ -1505,6 +1640,144 @@ mod tests {
         let plain = wire(&replay_updates(&items, false).collect::<Vec<_>>());
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0]["sessionUpdate"], "user_message_chunk");
+    }
+
+    fn turn(prompt: &str, answer: &str) -> Vec<Item> {
+        vec![
+            user(prompt),
+            assistant(vec![json!({"type": "text", "text": answer})]),
+        ]
+    }
+
+    #[test]
+    fn replay_frames_keeps_the_last_n_turns_in_order() {
+        let mut items = vec![Item::System { text: "sys".into() }];
+        items.extend(turn("first", "one"));
+        items.push(user("second"));
+        items.push(Item::User {
+            text: "and the tests".into(),
+            synthetic: Some(SyntheticReason::Steer),
+            images: Vec::new(),
+        });
+        items.push(assistant(vec![
+            json!({"type": "thinking", "thinking": "hmm", "signature": "s"}),
+            json!({"type": "text", "text": "Looking."}),
+            json!({"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "echo hi"}}),
+        ]));
+        items.push(Item::ToolResults {
+            results: vec![ToolResultItem {
+                tool_use_id: "t1".into(),
+                content: "hi\n".into(),
+                is_error: false,
+            }],
+        });
+        items.extend(turn("third", "three"));
+        let out = replay_frames(&items, 2);
+        let summary = replay_summary("bash", &json!({"command": "echo hi"}));
+        assert!(summary.contains("echo hi"), "{summary}");
+        assert_eq!(
+            out,
+            vec![
+                json!({"type": "replay_gap", "turns": 1}),
+                json!({"type": "user_replay", "text": "second", "steer": false}),
+                json!({"type": "user_replay", "text": "and the tests", "steer": true}),
+                json!({"type": "assistant_replay", "text": "Looking."}),
+                json!({"type": "tool_replay", "id": "t1", "name": "bash", "summary": summary,
+                       "ok": true, "lines": 1, "bytes": 3}),
+                json!({"type": "user_replay", "text": "third", "steer": false}),
+                json!({"type": "assistant_replay", "text": "three"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_frames_carries_no_tool_output() {
+        let mut items = vec![user("fix it")];
+        items.push(assistant(vec![
+            json!({"type": "thinking", "thinking": "PRIVATE-THOUGHT", "signature": "s"}),
+            json!({"type": "tool_use", "id": "e1", "name": "edit",
+                   "input": {"path": "a.rs", "old_string": "OLD-FILE-TEXT", "new_string": "NEW-FILE-TEXT"}}),
+            json!({"type": "tool_use", "id": "r1", "name": "read", "input": {"path": "b.rs"}}),
+            json!({"type": "tool_use", "id": "u1", "name": "bash", "input": {"command": "true"}}),
+        ]));
+        items.push(Item::ToolResults {
+            results: vec![
+                ToolResultItem {
+                    tool_use_id: "e1".into(),
+                    content: "edited".into(),
+                    is_error: false,
+                },
+                ToolResultItem {
+                    tool_use_id: "r1".into(),
+                    content: "SECRET-OUTPUT\nline two".into(),
+                    is_error: true,
+                },
+            ],
+        });
+        let out = replay_frames(&items, 20);
+        let wire = serde_json::to_string(&out).unwrap();
+        for hidden in [
+            "SECRET-OUTPUT",
+            "OLD-FILE-TEXT",
+            "NEW-FILE-TEXT",
+            "PRIVATE-THOUGHT",
+        ] {
+            assert!(!wire.contains(hidden), "{hidden} leaked: {wire}");
+        }
+        let tools: Vec<&Value> = out.iter().filter(|f| f["type"] == "tool_replay").collect();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(
+            (&tools[1]["ok"], &tools[1]["lines"], &tools[1]["bytes"]),
+            (&json!(false), &json!(2), &json!(22))
+        );
+        assert_eq!(
+            (&tools[2]["id"], &tools[2]["ok"], &tools[2]["lines"]),
+            (&json!("u1"), &json!(false), &json!(0))
+        );
+        assert!(out.iter().all(|f| f["type"] != "assistant_replay"));
+    }
+
+    #[test]
+    fn replay_frames_reports_the_turns_left_out() {
+        let items: Vec<Item> = (0..5)
+            .flat_map(|n| turn(&format!("p{n}"), &format!("a{n}")))
+            .collect();
+        let out = replay_frames(&items, 2);
+        assert_eq!(out[0], json!({"type": "replay_gap", "turns": 3}));
+        assert_eq!(out[1]["text"], "p3");
+        assert_eq!(out.len(), 5);
+        let all = replay_frames(&items, 5);
+        assert!(all.iter().all(|f| f["type"] != "replay_gap"));
+        assert_eq!(all[0]["text"], "p0");
+        assert_eq!(all.len(), 10);
+    }
+
+    #[test]
+    fn shell_notes_replay_as_shell_cards() {
+        let mut items = turn("old", "gone");
+        items.push(shell_note(hotl_engine::shell_note_text(
+            "make old",
+            "x",
+            Some(0),
+            None,
+        )));
+        items.push(user("look"));
+        items.push(shell_note(hotl_engine::shell_note_text(
+            "ls",
+            "a b",
+            Some(0),
+            None,
+        )));
+        items.push(shell_note("<shell-command exit=\"0\">\nmangled".into()));
+        let out = replay_frames(&items, 1);
+        assert_eq!(
+            out,
+            vec![
+                json!({"type": "replay_gap", "turns": 1}),
+                json!({"type": "user_replay", "text": "look", "steer": false}),
+                json!({"type": "shell_replay", "command": "ls", "output": "a b", "exit_code": 0}),
+            ]
+        );
     }
 
     #[test]
