@@ -14,11 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{Entry, EntryPayload, Item, ToolResultItem};
 
 /// The user's own words. Every digest must be shown them, quoted.
@@ -122,27 +121,16 @@ fn session() -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        provider: Arc::new(Router {
+    let mut deps = session_deps(
+        Arc::new(Router {
             main,
             summarize: Arc::clone(&summarize),
         }),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
         log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: seeded(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        concurrency: Default::default(),
-        config,
-    });
+    );
+    deps.initial_items = seeded();
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session {
         handle,
         dir,

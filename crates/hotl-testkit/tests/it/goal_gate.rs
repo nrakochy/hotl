@@ -11,13 +11,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, GoalVerdictKind, Outcome, SessionDeps,
-    SessionHandle,
+    spawn_session, AskReply, EngineConfig, EngineEvent, GoalVerdictKind, Outcome, SessionHandle,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Permission, Registry, Tool, ToolOutcome};
+use hotl_testkit::session_deps;
+use hotl_tools::{Permission, Registry, Tool, ToolOutcome};
 use hotl_types::{Item, SyntheticReason};
 
 fn session(
@@ -46,24 +45,12 @@ fn session_seeded(
 ) -> (SessionHandle, std::path::PathBuf) {
     let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items,
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.system = "sys".into();
+    deps.initial_items = initial_items;
+    deps.config = config;
+    let handle = spawn_session(deps);
     (handle, log_path)
 }
 
@@ -1290,26 +1277,13 @@ async fn esc_before_the_next_goal_turn_ends_the_loop_as_cancelled() {
         ScriptedProvider::text_reply("must never be sampled"),
     ]));
     let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(HungStop {
-            entered: entered_tx,
-        })),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(HungStop {
+        entered: entered_tx,
+    }));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle
         .set_goal(Some("file_exists(\"absent.txt\")".into()))

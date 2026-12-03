@@ -12,13 +12,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hotl_engine::hooks::{Hooks, InProcessHooks, PreToolDecision};
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ScriptedProvider};
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use serde_json::{json, Value};
 
 struct Session {
@@ -32,32 +29,11 @@ fn session(provider: Arc<dyn Provider>, hooks: Arc<dyn Hooks>, config: EngineCon
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(hooks),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.hooks = Some(hooks);
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.handle.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 struct HangingPreTool;
@@ -97,7 +73,7 @@ async fn an_interrupt_lands_while_a_pre_tool_hook_hangs() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     s.handle.interrupt();
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -127,7 +103,7 @@ async fn a_pre_tool_hook_sees_a_command_longer_than_2048_bytes_in_full() {
     let mut asked = false;
     let mut blocked = false;
     loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 asked = true;
                 let _ = reply.send(AskReply::Deny { message: None });

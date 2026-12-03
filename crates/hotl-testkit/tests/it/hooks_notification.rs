@@ -7,13 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotl_engine::hooks::InProcessHooks;
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, NotificationKind, Outcome, SessionDeps,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, NotificationKind, Outcome};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, AskUserTool, Registry};
+use hotl_testkit::session_deps;
+use hotl_tools::{AskUserTool, Registry};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -38,24 +36,11 @@ async fn notification_hook_sees_blocked_then_done_then_idle_in_order() {
     let hooks = InProcessHooks::new().on_notification(move |kind, detail| {
         let _ = tx.send((kind, detail.to_string()));
     });
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(hooks)),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(hooks));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
 
@@ -130,24 +115,11 @@ async fn a_slow_notification_hook_never_stalls_turn_done() {
             released = cvar.wait(released).unwrap();
         }
     });
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(hooks)),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(hooks));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     let mut done = false;
@@ -211,25 +183,13 @@ async fn ask_user_question_fires_a_blocked_notification() {
         Some(hooks.clone()),
         notifications.clone(),
     ))));
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.system = "sys".into();
+    deps.hooks = Some(hooks);
+    deps.config = config;
     let mut handle = hotl_engine::spawn_session_with_channels(
-        SessionDeps {
-            concurrency: Default::default(),
-            provider,
-            registry: Arc::new(registry),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: dir.path().to_path_buf(),
-            hooks: Some(hooks),
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config,
-        },
+        deps,
         cmd_tx,
         cmd_rx,
         event_tx,

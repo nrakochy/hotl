@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotl_engine::hooks::{InProcessHooks, StopDecision};
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::session_deps;
 use hotl_types::{Entry, EntryPayload, Item, SyntheticReason, Todo, TodoStatus};
 
 fn logged_payloads(path: &std::path::Path) -> Vec<EntryPayload> {
@@ -58,24 +57,11 @@ async fn a_stop_hook_can_block_once_then_allow() {
             StopDecision::Allow
         }
     });
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(hooks)),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(hooks));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     let outcome = run_to_done(&mut handle).await;
@@ -130,24 +116,11 @@ async fn an_always_block_stop_hook_composed_with_the_todo_gate_never_exceeds_the
     let hooks = InProcessHooks::new().on_stop(|_outcome| StopDecision::Block {
         reason: "owner policy: always keep going".into(),
     });
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(hooks)),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(hooks));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle
         .set_todos(vec![Todo {
             content: "wire the gate".into(),
@@ -200,24 +173,10 @@ async fn no_hooks_means_stop_never_fires_and_todo_gate_is_unaffected() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "done",
     )]));
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle.prompt("go".into()).await;
     let outcome = run_to_done(&mut handle).await;
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
@@ -267,26 +226,13 @@ async fn esc_during_the_stop_hook_ends_the_turn_at_once() {
         ScriptedProvider::text_reply("must never be sampled"),
     ]));
     let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(HungStop {
-            entered: entered_tx,
-        })),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(HungStop {
+        entered: entered_tx,
+    }));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     tokio::time::timeout(Duration::from_secs(30), entered_rx.recv())
@@ -316,26 +262,13 @@ async fn esc_during_the_stop_hook_commits_no_todo_nudge() {
         ScriptedProvider::text_reply("must never be sampled"),
     ]));
     let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider: provider.clone(),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: Some(Arc::new(HungStop {
-            entered: entered_tx,
-        })),
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider.clone(), log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(HungStop {
+        entered: entered_tx,
+    }));
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     handle
         .set_todos(vec![Todo {
             content: "wire the gate".into(),

@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, ParentRef, SessionLog};
-use hotl_tools::{rules::Rules, Permission, Registry, Tool, ToolOutcome};
+use hotl_testkit::session_deps;
+use hotl_tools::{Permission, Registry, Tool, ToolOutcome};
 use hotl_types::Item;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -88,24 +88,12 @@ async fn run_once(initial_items: Vec<Item>, parent: Option<ParentRef>, answer: A
         ScriptedProvider::tool_call("t1", "peek", json!({})),
         ScriptedProvider::text_reply("done"),
     ]));
-    let mut handle: SessionHandle = spawn_session(SessionDeps {
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: true,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "test-system".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items,
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-        concurrency: Default::default(),
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.sandbox_enforced = true;
+    deps.initial_items = initial_items;
+    deps.config = config;
+    let mut handle: SessionHandle = spawn_session(deps);
     handle.prompt("go".into()).await;
 
     let mut asked = false;

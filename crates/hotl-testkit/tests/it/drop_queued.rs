@@ -2,13 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionCmd, SessionDeps,
-    SessionHandle, TurnEnd,
+    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionCmd, SessionHandle, TurnEnd,
 };
-use hotl_platform::SystemClock;
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_tools::{rules::Rules, Registry};
+use hotl_testkit::{next_event, session_deps};
 use hotl_types::TokenUsage;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -26,37 +24,16 @@ fn session(provider: Arc<ScriptedProvider>) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
-    let mut handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_goal: None,
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
     let events = std::mem::replace(&mut handle.events, tokio::sync::mpsc::channel(1).1);
     Session {
         handle: Arc::new(handle),
         events,
         dir,
     }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(30), s.events.recv())
-        .await
-        .expect("event timeout")
-        .expect("event channel closed")
 }
 
 async fn parked_at_an_ask(scripts: usize) -> (Session, oneshot::Sender<AskReply>) {
@@ -72,7 +49,7 @@ async fn parked_at_an_ask(scripts: usize) -> (Session, oneshot::Sender<AskReply>
         .await
         .expect("the session is running");
     let reply = loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.events).await {
             break reply;
         }
     };
@@ -96,7 +73,7 @@ async fn drain_started(s: &mut Session, window: Duration) -> Vec<Vec<u64>> {
 
 async fn queued(s: &mut Session) {
     loop {
-        if let EngineEvent::PromptQueued = next_event(s).await {
+        if let EngineEvent::PromptQueued = next_event(&mut s.events).await {
             return;
         }
     }

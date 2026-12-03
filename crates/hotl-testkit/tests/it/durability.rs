@@ -3,34 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog, WriteFault};
-use hotl_tools::{rules::Rules, Registry};
-
-fn deps(dir: &std::path::Path, log: SessionLog, config: EngineConfig) -> SessionDeps {
-    SessionDeps {
-        concurrency: Default::default(),
-        provider: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
-            "ok",
-        )])),
-        registry: Arc::new(Registry::builtin()),
-        rules: Arc::new(Rules::default()),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    }
-}
+use hotl_testkit::session_deps;
+use hotl_tools::Registry;
 
 /// A permission-free, read-only call that stays running long enough for a
 /// test to arm the writer fault while the turn is between commits — the
@@ -86,7 +63,15 @@ async fn disk_full_seals_the_session_with_a_clean_error_and_no_torn_entries() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
     log.inject_fault(WriteFault::TearThenFail);
-    let mut handle = spawn_session(deps(dir.path(), log, config));
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     let outcome = next_turn_done(&mut handle).await;
@@ -121,7 +106,15 @@ async fn a_writer_death_before_fsync_never_leaves_the_projection_ahead_of_the_lo
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
     let log_path = log.path().to_path_buf();
     log.inject_fault(WriteFault::DropAckBeforeFsync);
-    let mut handle = spawn_session(deps(dir.path(), log, config));
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    deps.system = "sys".into();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
 
     handle.prompt("go".into()).await;
     match next_turn_done(&mut handle).await {
@@ -165,7 +158,14 @@ async fn a_writer_death_before_fsync_never_resolves_a_pipelined_ticket() {
     // Armed later, once the tool is running: the log itself moves into the
     // session, so the arm has to be taken while it is still in hand.
     let injector = log.fault_injector();
-    let mut deps = deps(dir.path(), log, config);
+    let mut deps = session_deps(
+        Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+            "ok",
+        )])),
+        log,
+    );
+    deps.system = "sys".into();
+    deps.config = config;
     deps.registry = Arc::new(registry);
     deps.provider = provider.clone();
     let mut handle = spawn_session(deps);

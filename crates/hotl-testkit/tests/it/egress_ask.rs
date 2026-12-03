@@ -17,12 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
 use hotl_tools::{rules::Rules, Permission, Registry, Tool, ToolOutcome};
 use serde_json::{json, Value};
 
@@ -108,24 +106,12 @@ fn session(cmd: &str, host: &str, rules: Rules) -> (Session, Arc<AtomicBool>) {
         ScriptedProvider::tool_call("t1", "probe", json!({"cmd": cmd})),
         ScriptedProvider::text_reply("done"),
     ]));
-    let handle = spawn_session(SessionDeps {
-        concurrency: Default::default(),
-        provider,
-        registry: Arc::new(registry),
-        rules: Arc::new(rules),
-        sandbox_enforced: false,
-        clock: Arc::new(SystemClock),
-        log,
-        system: "sys".into(),
-        cwd: dir.path().to_path_buf(),
-        hooks: None,
-        initial_items: Vec::new(),
-        initial_todos: Vec::new(),
-        initial_decisions: Vec::new(),
-        plan_files: None,
-        initial_goal: None,
-        config,
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(rules);
+    deps.system = "sys".into();
+    deps.config = config;
+    let handle = spawn_session(deps);
     (Session { handle, dir }, saw)
 }
 
@@ -294,25 +280,11 @@ async fn an_idle_session_after_an_interrupt_still_asks() {
     let (cmd_tx, cmd_rx) = hotl_engine::session_channel();
     let (event_tx, event_rx) = hotl_engine::event_channel();
     let weak_events = event_tx.downgrade();
+    let mut deps = session_deps(Arc::new(SilentProvider), log);
+    deps.system = "sys".into();
+    deps.config = config;
     let mut handle = hotl_engine::spawn_session_with_channels(
-        SessionDeps {
-            concurrency: Default::default(),
-            provider: Arc::new(SilentProvider),
-            registry: Arc::new(Registry::builtin()),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: dir.path().to_path_buf(),
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config,
-        },
+        deps,
         cmd_tx,
         cmd_rx,
         event_tx,

@@ -6,12 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use hotl_engine::{
-    spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionDeps, SessionHandle,
-};
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionHandle};
 use hotl_provider::{Provider, ProviderError, SamplingRequest, ScriptedProvider, StreamEvent};
 use hotl_store::{Masker, SessionLog};
 use hotl_testkit::gate::{Gate, GatedProvider};
+use hotl_testkit::next_event;
 use hotl_testkit::session_deps;
 use hotl_tools::Registry;
 use serde_json::json;
@@ -33,16 +32,11 @@ fn session_with_hooks(
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        hooks,
-        config,
-        ..session_deps(provider, log)
-    });
+    let mut deps = session_deps(provider, log);
+    deps.hooks = hooks;
+    deps.config = config;
+    let handle = spawn_session(deps);
     Session { handle, dir }
-}
-
-async fn next_event(s: &mut Session) -> EngineEvent {
-    hotl_testkit::next_event(&mut s.handle.events).await
 }
 
 #[tokio::test]
@@ -58,13 +52,13 @@ async fn interrupt_ends_the_turn_while_an_ask_is_pending() {
     // Reach the ask and *hold* its reply channel open — the interrupt alone
     // must end the turn, not a dropped sender reading as a deny.
     let held_reply = loop {
-        if let EngineEvent::Ask { reply, .. } = next_event(&mut s).await {
+        if let EngineEvent::Ask { reply, .. } = next_event(&mut s.handle.events).await {
             break reply;
         }
     };
     s.handle.interrupt();
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -97,7 +91,7 @@ async fn a_cancelled_sample_adds_its_reported_input_tokens() {
     s.handle.prompt("go".into()).await;
     let mut spend = Vec::new();
     let (outcome, usage) = loop {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::TextDelta(_) => s.handle.interrupt(),
             EngineEvent::BudgetNotice { used_usd, .. } => spend.push(used_usd),
             EngineEvent::TurnDone { outcome, usage, .. } => break (outcome, usage),
@@ -143,7 +137,7 @@ async fn an_abandoned_speculative_digest_is_counted() {
     s.handle.prompt("start the long task".into()).await;
     let mut tools_done = 0;
     while tools_done < 2 {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -156,7 +150,8 @@ async fn an_abandoned_speculative_digest_is_counted() {
         .expect("the digest never reported its usage");
     s.handle.interrupt();
     let (outcome, usage) = loop {
-        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s.handle.events).await
+        {
             break (outcome, usage);
         }
     };
@@ -205,7 +200,7 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
     s.handle.prompt("start the long task".into()).await;
     let mut tools_done = 0;
     while tools_done < 2 {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(AskReply::Allow);
             }
@@ -218,7 +213,8 @@ async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
         .expect("the fold never reached the pre-compact hook");
     s.handle.interrupt();
     let (outcome, usage) = loop {
-        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, usage, .. } = next_event(&mut s.handle.events).await
+        {
             break (outcome, usage);
         }
     };
@@ -326,7 +322,7 @@ async fn interrupt_lands_during_the_inline_compaction_summarize() {
     s.handle.prompt("start the long task".into()).await;
     let mut tools_done = 0;
     while tools_done < 2 {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             // The filler `read` targets an absolute tempdir path, which is
             // outside the working directory the tool guard is anchored to, so
             // it is a protected ask. Approve it — this test is about the
@@ -342,7 +338,7 @@ async fn interrupt_lands_during_the_inline_compaction_summarize() {
     summarize.entered().await;
     s.handle.interrupt();
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -388,7 +384,7 @@ async fn interrupt_lands_during_the_speculative_summarize() {
     s.handle.prompt("start the long task".into()).await;
     let mut tools_done = 0;
     while tools_done < 2 {
-        match next_event(&mut s).await {
+        match next_event(&mut s.handle.events).await {
             // Same protected ask as the test above: the filler `read` targets
             // an absolute tempdir path outside the guard's anchor. Approve it —
             // this test is about the speculation window, not permissions.
@@ -405,7 +401,7 @@ async fn interrupt_lands_during_the_speculative_summarize() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     s.handle.interrupt();
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -547,12 +543,11 @@ fn fold_session(
     let log_path = log.path().to_path_buf();
     let pause_acks = log.pause_ack_handle();
     let fault = Box::new(log.fault_injector());
-    let handle = spawn_session(SessionDeps {
-        hooks,
-        initial_items,
-        config,
-        ..session_deps(provider, log)
-    });
+    let mut deps = session_deps(provider, log);
+    deps.hooks = hooks;
+    deps.initial_items = initial_items;
+    deps.config = config;
+    let handle = spawn_session(deps);
     FoldSession {
         handle,
         log_path,
@@ -793,17 +788,16 @@ async fn a_cancel_between_gates_starts_none_of_the_rest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        registry: Arc::new(registry),
-        config,
-        ..session_deps(provider, log)
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
 
     let outcome = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::Ask { .. } => s.handle.interrupt(),
                 EngineEvent::ToolStart { id, .. } => panic!("{id} started after the cancel"),
                 EngineEvent::TurnDone { outcome, .. } => return outcome,
@@ -907,7 +901,7 @@ async fn a_full_event_channel_does_not_block_cancel() {
         .expect("a cancelled turn must let go of its stream while nobody reads its events");
 
     let outcome = loop {
-        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
             break outcome;
         }
     };
@@ -1075,11 +1069,10 @@ async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        hooks: Some(hooks.clone()),
-        config,
-        ..session_deps(provider, log)
-    });
+    let mut deps = session_deps(provider, log);
+    deps.hooks = Some(hooks.clone());
+    deps.config = config;
+    let handle = spawn_session(deps);
     let s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
     wait_until_the_event_buffer_is_full(&s).await;
@@ -1123,18 +1116,17 @@ async fn a_call_gated_before_esc_with_a_free_slot_never_starts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
-    let handle = spawn_session(SessionDeps {
-        registry: Arc::new(registry),
-        config,
-        ..session_deps(provider, log)
-    });
+    let mut deps = session_deps(provider, log);
+    deps.registry = Arc::new(registry);
+    deps.config = config;
+    let handle = spawn_session(deps);
     let mut s = Session { handle, dir };
     s.handle.prompt("go".into()).await;
 
     let (outcome, closed) = tokio::time::timeout(Duration::from_secs(10), async {
         let mut closed = None;
         loop {
-            match next_event(&mut s).await {
+            match next_event(&mut s.handle.events).await {
                 EngineEvent::Ask { .. } => s.handle.interrupt(),
                 EngineEvent::ToolStart { id, .. } => panic!("{id} started after the cancel"),
                 EngineEvent::ToolDone { id, ok, output, .. } if id == "f0" => {
