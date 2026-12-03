@@ -16,6 +16,23 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | `doctor` provider line shows `FAIL` | Same as the above three. | Fix the env vars in the shell you'll run `hotl` from, then re-run `hotl doctor`. |
 | `WARNING — HOTL_OPENAI_BASE_URL is a non-loopback http:// URL and OPENAI_API_KEY is set` | Your key would cross the network unencrypted. | Use `https://`, an SSH tunnel, or a loopback address. The run proceeds, but the key is exposed. |
 
+## Settings in `config.toml` and the environment
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `… config.toml could not be loaded, so hotl did not start.` | `config.toml` has a syntax error, a value of the wrong type (`max_turns = "5"` where a number belongs), or cannot be read. hotl exits with code 2 rather than run on defaults. | Fix the line the message names and run again. `hotl doctor` and `hotl setup` still run while the file is broken. |
+| `unknown section [<name>]` or `unknown key permissions.<key>` (also `network.`, `sandbox.`) after `could not be loaded` | A section name hotl does not know, or a misspelled key in `[permissions]`, `[network]` or `[sandbox]`. hotl stops rather than run without the setting you meant, for example `[permission] mode = "ask"` running in bypass. | Use the name the `did you mean` part suggests, or remove the line. |
+| `config.toml: unknown key <section>.<key> … — ignored` | A key hotl does not know in a section other than `[permissions]`, `[network]` or `[sandbox]`. hotl starts and ignores the key. | Fix the spelling the warning suggests, or remove the line. A key written for a newer hotl also shows this. |
+| `config.toml [[deny]] could not be read, so hotl did not start: …` | A `[[deny]]` entry has a value of the wrong type or shape (for example `path_prefix = 5`), a key hotl does not know (`prefx`), or neither `prefix` nor `path_prefix`. hotl stops rather than run without the rule, because a deny rule that is not loaded blocks nothing. | Fix the entry the message shows and run again. `hotl doctor` shows the same line as a `FAIL` row. |
+| `config.toml [[allow]] ignored: … — no allow rule is in force; [[deny]] rules still apply` | An `[[allow]]` entry has a value of the wrong type or shape. hotl starts, but none of your allow rules are used, so actions they would have approved ask you instead. Your `[[deny]]` rules still apply. | Fix the entry the message shows and restart the session. |
+| `config.toml [[hook]] could not be read, so hotl did not start: …` | A `[[hook]]` entry has a value of the wrong type, or a key hotl does not know (`on_falure` for `on_failure`). hotl stops rather than run without the hook, because a guard hook that is not loaded blocks nothing. | Fix the entry the message shows and run again. `hotl doctor` shows the same line as a `FAIL` row. |
+| `config.toml [[hook]] event = "…" is not an event (…), so hotl did not start.` | The `event` of a `[[hook]]` entry is misspelled, for example `pre-tool` for `pre_tool`. | Use one of the events the message lists. |
+| `config.toml [[hook]] on_failure = "…" is not deny or allow, so hotl did not start.` | `on_failure` takes only `"deny"` (the default) or `"allow"`. | Write one of the two. `"allow"` lets a call through when that hook fails, as before this setting existed. |
+| `config.toml [[hook]] on_failure is only read on a pre_tool hook, and this one has event = "…", so hotl did not start.` | `on_failure` is set on a hook that is not a `pre_tool` hook. Only a `pre_tool` hook can block a call, so the key would do nothing there. | Remove the `on_failure` line from that entry. |
+| ``HOTL_MAX_COST_USD=`…` is not an amount in dollars (write 5 or 2.50), so hotl did not start: the spend cap would be off.`` (also `[behavior] max_cost_usd = …`) | The spend cap is not a plain amount, is negative, or the variable is set but empty (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset). | Write a plain amount such as `5` or `2.50`, or leave the variable out to run without a cap. |
+| ``HOTL_MAX_TOOL_CALLS=`…` is not a whole number, so hotl did not start: the tool-call cap would be off.`` | The tool-call cap is not a whole number, or the variable is set but empty. | Write a whole number, or leave the variable out. |
+| ``HOTL_MAX_TURNS=`…` is not a whole number (-1 removes the cap), so hotl did not start: the step cap would be off.`` | The step cap is not a whole number, or the variable is set but empty. | Write a whole number (`-1` removes the cap), or leave the variable out. |
+
 ## Permissions & sandbox
 
 | Message or symptom | Cause | Fix |
@@ -96,11 +113,6 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `… config.toml could not be loaded, so hotl did not start.` | `config.toml` has a syntax error, a value of the wrong type (`max_turns = "5"` where a number belongs), or cannot be read. hotl exits with code 2 rather than run on defaults. | Fix the line the message names and run again. `hotl doctor` and `hotl setup` still run while the file is broken. |
-| `unknown section [<name>]` or `unknown key permissions.<key>` (also `network.`, `sandbox.`) after `could not be loaded` | A section name hotl does not know, or a misspelled key in `[permissions]`, `[network]` or `[sandbox]`. hotl stops rather than run without the setting you meant, for example `[permission] mode = "ask"` running in bypass. | Use the name the `did you mean` part suggests, or remove the line. |
-| `config.toml: unknown key <section>.<key> … — ignored` | A key hotl does not know in a section other than `[permissions]`, `[network]` or `[sandbox]`. hotl starts and ignores the key. | Fix the spelling the warning suggests, or remove the line. A key written for a newer hotl also shows this. |
-| `config.toml [[deny]] could not be read, so hotl did not start: …` | A `[[deny]]` entry has a value of the wrong type or shape (for example `path_prefix = 5`), a key hotl does not know (`prefx`), or neither `prefix` nor `path_prefix`. hotl stops rather than run without the rule, because a deny rule that is not loaded blocks nothing. | Fix the entry the message shows and run again. `hotl doctor` shows the same line as a `FAIL` row. |
-| `config.toml [[allow]] ignored: … — no allow rule is in force; [[deny]] rules still apply` | An `[[allow]]` entry has a value of the wrong type or shape. hotl starts, but none of your allow rules are used, so actions they would have approved ask you instead. Your `[[deny]]` rules still apply. | Fix the entry the message shows and restart the session. |
 | First `mcp` use shows a `PROTECTED PATH`-style screen with a hash | First use of that server (or its binary changed). | Expected — approving runs that binary and lets its output into context. Verify the path/hash, then approve. |
 | MCP call returns `… timed out after 30s` | The server didn't respond. | Check the server runs standalone; hotl won't hang on it. |
 

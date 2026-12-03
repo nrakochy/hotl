@@ -115,6 +115,31 @@ semver promise of their own.
 
 ### Changed
 
+- Settings that used to warn, or pass without a word, now stop hotl before it
+  starts, with a message that names the file, line or variable and the
+  reason. Check these before you upgrade:
+  - a `config.toml` that cannot be read, has a syntax error or has a value of
+    the wrong type (exit code 2);
+  - an unknown section, or an unknown key inside `[permissions]`, `[network]`
+    or `[sandbox]`;
+  - a `[[deny]]` or `[[hook]]` entry that cannot be read, including one with
+    a key hotl does not know, and a `[[deny]]` entry with neither `prefix` nor
+    `path_prefix`;
+  - an admin rules file (`/etc/hotl/preapproved.toml`) that is there but
+    refused;
+  - `HOTL_MAX_COST_USD`, `HOTL_MAX_TOOL_CALLS`, `HOTL_MAX_TURNS` or
+    `[behavior] max_cost_usd` with a value hotl cannot read, or a cap
+    variable that is set but empty.
+
+  `hotl doctor` and `hotl setup` still run. Other changes you may notice: a
+  `pre_tool` hook that fails now blocks the call unless its entry says
+  `on_failure = "allow"`. A config that already has `[behavior] sandbox =
+  false`, which used to do nothing, now runs without the shell sandbox, so
+  the console asks before every shell command and `hotl -p` refuses them.
+  `hotl workflows show --mermaid <name>` must now be written
+  `hotl workflows show <name> --mermaid`. When `config.toml` is a link to a
+  file that does not exist, hotl refuses to write it instead of replacing
+  the link with a new file.
 - The reminder about repeated edits to one file now counts failed edits only,
   and fires at three. It no longer fires on a run of successful edits, which
   is ordinary work in a long headless turn.
