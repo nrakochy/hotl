@@ -189,8 +189,10 @@ semver promise of their own.
   absolute pattern anywhere else is refused with a note that patterns are
   relative to `path`. The `bash` note that blames the sandbox for a refusal
   now appears only when the refusal names a path outside the workspace, the
-  temp directory and `[sandbox].writable`, so an SSH key refusal or a locked
-  file inside the project no longer sends the model to the sandbox settings.
+  temp directory and `[sandbox].writable` (a relative path such as
+  `../sibling/out.txt` counts from the workspace), so an SSH key refusal or
+  a locked file inside the project no longer sends the model to the sandbox
+  settings.
 - A `recall` search of the session log now shows the part of a long item
   where the text matched: the excerpt starts up to 1,000 bytes before the
   match and marks how many bytes were left out before and after it. Before,

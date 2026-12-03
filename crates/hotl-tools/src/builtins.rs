@@ -2364,10 +2364,11 @@ fn sandbox_denial_hint(
                 .map(|word| word.trim_end_matches([':', '.', ';']))
                 .filter_map(|word| match word.strip_prefix("~/") {
                     Some(rest) => home.as_ref().map(|h| h.join(rest)),
-                    None => word
-                        .starts_with('/')
-                        .then(|| std::path::PathBuf::from(word)),
+                    None if word.starts_with('/') => Some(std::path::PathBuf::from(word)),
+                    None if word.contains('/') => Some(root.join(word)),
+                    None => None,
                 })
+                .map(|path| lexical_normalize(&path))
                 .any(|path| !allowed.iter().any(|dir| path.starts_with(dir)))
     });
     denied.then_some(
@@ -5535,6 +5536,17 @@ mod tests {
                 .trim_end_matches('/')
         );
         assert!(sandbox_denial_hint(&temp, &ENFORCED, root, &[]).is_none());
+    }
+
+    #[test]
+    fn the_sandbox_hint_is_added_for_a_relative_path_that_leaves_the_workspace() {
+        let root = Path::new("/work/proj");
+        let sibling = "sh: ../sibling/out.txt: Operation not permitted";
+        assert!(sandbox_denial_hint(sibling, &ENFORCED, root, &[]).is_some());
+        let dotted = "touch: /work/proj/../other/x: Operation not permitted";
+        assert!(sandbox_denial_hint(dotted, &ENFORCED, root, &[]).is_some());
+        let inside = "sh: build/out.txt: Permission denied";
+        assert!(sandbox_denial_hint(inside, &ENFORCED, root, &[]).is_none());
     }
 
     #[test]
