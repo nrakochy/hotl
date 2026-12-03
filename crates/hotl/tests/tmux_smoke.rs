@@ -36,6 +36,7 @@ struct SmokeConfig {
     seed_prompt: Option<&'static str>,
     first_run: bool,
     mouse: bool,
+    quiet_clipboard: bool,
 }
 
 impl Default for SmokeConfig {
@@ -50,6 +51,7 @@ impl Default for SmokeConfig {
             seed_prompt: None,
             first_run: false,
             mouse: false,
+            quiet_clipboard: false,
         }
     }
 }
@@ -166,6 +168,19 @@ async fn launch(
     ];
     if let Some(editor) = &cfg.editor {
         env.push(("EDITOR".to_string(), editor.clone()));
+    }
+    if cfg.quiet_clipboard {
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["pbcopy", "wl-copy", "xclip", "xsel"] {
+            let stub = bin.join(name);
+            std::fs::write(&stub, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            std::fs::set_permissions(&stub, perms).unwrap();
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        env.push(("PATH".to_string(), format!("{}:{path}", bin.display())));
     }
     if let Some(prompt) = cfg.seed_prompt {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_hotl"))
@@ -896,6 +911,54 @@ async fn wheel_up_from_the_bottom_shows_earlier_rows_and_a_full_pane() {
         |rows| rows.len() > STRIP && rows[TRANSCRIPT].iter().any(|r| r.contains("line 60 of")),
         s(10),
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dragging_across_a_wrapped_line_copies_it_whole() {
+    let answer = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango";
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            mouse: true,
+            quiet_clipboard: true,
+            ..SmokeConfig::default()
+        },
+        Script::queue(vec![fake::text(answer).into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("talk");
+    smoke.wait_any_row("the answer's last word", "tango", s(20));
+    let rows = smoke.wait_at_rest(s(10));
+    let first = rows
+        .iter()
+        .position(|r| r.contains("alpha bravo"))
+        .expect("the answer's first row");
+    let last = rows
+        .iter()
+        .position(|r| r.contains("tango"))
+        .expect("the answer's last row");
+    assert!(last > first, "the answer must wrap: {rows:#?}");
+    let (top, bottom) = (first + 1, last + 1);
+    smoke.tmux.type_text(&format!("\x1b[<0;1;{top}M"));
+    smoke.tmux.type_text(&format!("\x1b[<32;40;{top}M"));
+    smoke.tmux.type_text(&format!("\x1b[<32;80;{bottom}M"));
+    smoke.tmux.type_text(&format!("\x1b[<0;80;{bottom}m"));
+    smoke.wait_any_row("the copy notice", "copied 1 line", s(10));
+    let deadline = std::time::Instant::now() + s(10);
+    let buffer = loop {
+        let out = std::process::Command::new("tmux")
+            .args(["-L", smoke.tmux.socket(), "show-buffer"])
+            .output()
+            .expect("tmux show-buffer");
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        if text == answer || std::time::Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(buffer, answer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
