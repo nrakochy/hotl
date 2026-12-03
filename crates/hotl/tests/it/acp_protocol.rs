@@ -107,7 +107,6 @@ fn scripted_factory_recording(
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
@@ -169,7 +168,6 @@ fn interrupted_factory(seen: Arc<std::sync::Mutex<Vec<String>>>) -> acp::Session
                     log,
                 );
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.initial_items = vec![hotl_types::Item::User {
                     text: "the parent's last, unanswered prompt".into(),
                     synthetic: None,
@@ -374,7 +372,6 @@ fn inherited_state_factory(effort: Option<Option<String>>) -> acp::SessionFactor
                     log,
                 );
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.initial_items = vec![hotl_types::Item::User {
                     text: "an inherited turn's worth of context".into(),
                     synthetic: None,
@@ -545,7 +542,6 @@ async fn the_open_reply_carries_the_title_and_session_titled_is_broadcast() {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     auto_title: title.is_none(),
                     ..EngineConfig::default()
@@ -854,7 +850,6 @@ async fn session_aside_acks_then_broadcasts_the_answer() {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps
             }),
             name: None,
@@ -1267,7 +1262,6 @@ async fn overlapping_prompts_resolve_in_order() {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
@@ -1604,7 +1598,6 @@ async fn prompt_images_are_validated_at_the_wire() {
                     log,
                 );
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps
             }),
             name,
@@ -1862,7 +1855,6 @@ fn ask_user_factory(multi: bool) -> acp::SessionFactory {
         let mut deps = session_deps(provider, log);
         deps.registry = Arc::new(registry);
         deps.system = "sys".into();
-        deps.cwd = std::env::temp_dir();
         deps.config = EngineConfig {
             max_turns: 6,
             ..Default::default()
@@ -2668,7 +2660,6 @@ async fn a_resumed_session_runs_its_last_model_set() {
             handle: spawn_session({
                 let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps
             }),
             name: None,
@@ -2968,7 +2959,6 @@ async fn the_open_reply_carries_the_resumed_goal_and_a_forks_is_null() {
             handle: spawn_session({
                 let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.initial_items = vec![hotl_types::Item::Assistant {
                     blocks: vec![json!({"type":"text","text":"done"})],
                     model: None,
@@ -3352,7 +3342,6 @@ fn memory_factory(
         let mut deps = session_deps(provider, log);
         deps.registry = Arc::new(registry);
         deps.system = "sys".into();
-        deps.cwd = std::env::temp_dir();
         deps.config = EngineConfig {
             max_turns: 6,
             memory_files: Some(hotl_engine::MemoryFiles {
@@ -3611,7 +3600,6 @@ fn jobs_factory(command: &str) -> acp::SessionFactory {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
@@ -3836,7 +3824,6 @@ fn children_factory() -> acp::SessionFactory {
                 let mut deps = session_deps(provider, log);
                 deps.registry = Arc::new(registry);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
@@ -4484,7 +4471,6 @@ fn history_factory(
             handle: spawn_session({
                 let mut deps = session_deps(Arc::new(ScriptedProvider::new(turns)), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.initial_items = items;
                 deps.config = EngineConfig {
                     max_turns: 6,
@@ -5035,7 +5021,6 @@ fn store_factory(
             handle: spawn_session({
                 let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps
             }),
             name: None,
@@ -5460,7 +5445,6 @@ fn factory_with(
             handle: spawn_session({
                 let mut deps = session_deps(provider.clone(), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.initial_items = items.clone();
                 deps.initial_goal = goal.clone();
                 deps.config = EngineConfig {

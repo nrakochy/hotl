@@ -176,7 +176,6 @@ mod tests {
         ]));
         let mut deps = hotl_testkit::session_deps(provider.clone(), log);
         deps.system = "sys".into();
-        deps.cwd = std::env::temp_dir();
         deps.config = EngineConfig {
             max_turns: 4,
             ..Default::default()

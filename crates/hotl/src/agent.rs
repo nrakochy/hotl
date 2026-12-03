@@ -7464,7 +7464,7 @@ mod tests {
             rules: Arc::new(hotl_tools::rules::Rules::default()),
             clock: Arc::new(SystemClock),
             config: EngineConfig::default(),
-            cwd: std::env::temp_dir(),
+            cwd: store.path().to_path_buf(),
             hooks_toml: None,
             system: "parent system prompt".into(),
             model: "parent-model".into(),

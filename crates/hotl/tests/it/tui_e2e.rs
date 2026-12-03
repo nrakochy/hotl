@@ -42,7 +42,6 @@ fn memory_factory(mem: std::path::PathBuf) -> acp::SessionFactory {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     memory_files: Some(hotl_engine::MemoryFiles {
@@ -149,7 +148,6 @@ fn provider_factory(provider: Arc<ScriptedProvider>) -> acp::SessionFactory {
             handle: spawn_session({
                 let mut deps = session_deps(provider, log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
@@ -214,7 +212,6 @@ fn scripted_ask_user_factory() -> acp::SessionFactory {
                     let mut deps = session_deps(provider, log);
                     deps.registry = Arc::new(registry);
                     deps.system = "sys".into();
-                    deps.cwd = std::env::temp_dir();
                     deps.config = EngineConfig {
                         max_turns: 6,
                         ..Default::default()
@@ -681,7 +678,6 @@ fn history_factory(history: Vec<hotl_types::Item>) -> acp::SessionFactory {
             handle: spawn_session({
                 let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
                 deps.system = "sys".into();
-                deps.cwd = std::env::temp_dir();
                 deps
             }),
             name: None,

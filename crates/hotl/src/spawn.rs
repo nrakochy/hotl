@@ -2095,7 +2095,6 @@ pub(crate) mod tests {
             )]));
             let mut deps = hotl_testkit::session_deps(provider, log);
             deps.system = "child".into();
-            deps.cwd = std::env::temp_dir();
             deps.config = EngineConfig {
                 max_turns: 4,
                 ..Default::default()
@@ -2127,7 +2126,6 @@ pub(crate) mod tests {
             }];
             let mut deps = hotl_testkit::session_deps(provider, log);
             deps.system = "child".into();
-            deps.cwd = std::env::temp_dir();
             deps.initial_items = initial_items;
             deps.config = EngineConfig {
                 max_turns: 4,
@@ -2329,7 +2327,6 @@ pub(crate) mod tests {
             let mut deps = hotl_testkit::session_deps(provider, log);
             deps.registry = Arc::new(registry);
             deps.system = "child".into();
-            deps.cwd = std::env::temp_dir();
             deps.initial_items = initial_items;
             deps.config = EngineConfig {
                 max_turns: self.max_turns,
@@ -3213,7 +3210,6 @@ pub(crate) mod tests {
             ]));
             let mut deps = hotl_testkit::session_deps(provider, log);
             deps.system = "child".into();
-            deps.cwd = std::env::temp_dir();
             deps.config = EngineConfig {
                 max_turns: 4,
                 ..Default::default()
@@ -3562,7 +3558,6 @@ pub(crate) mod tests {
             deps.rules =
                 Arc::new(Rules::default().with_mode(hotl_tools::rules::PermissionMode::Bypass));
             deps.system = "child".into();
-            deps.cwd = std::env::temp_dir();
             deps.config = EngineConfig {
                 max_turns: 4,
                 ..Default::default()
