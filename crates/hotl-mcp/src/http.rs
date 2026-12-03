@@ -139,6 +139,21 @@ impl Adapter {
         let method = message.get("method").and_then(Value::as_str);
         let is_initialize = method == Some("initialize");
         let request_id = method.and(message.get("id")).cloned();
+        let reply = self
+            .exchange(line, request_id.as_ref(), is_initialize)
+            .await;
+        if let (Some(id), Reply::Unanswered) = (&request_id, reply) {
+            let msg = format!("`{}` closed the reply stream before answering", self.name);
+            self.fail_call(id, msg).await;
+        }
+    }
+
+    async fn exchange(
+        self: &Arc<Self>,
+        line: String,
+        request_id: Option<&Value>,
+        is_initialize: bool,
+    ) -> Reply {
         let mut req = self
             .http
             .post(&self.url)
@@ -162,12 +177,13 @@ impl Adapter {
         let resp = match req.body(line).send().await {
             Ok(r) => r,
             Err(e) => {
-                return self.die(format!(
+                self.die(format!(
                     "`{}` could not be reached at {}: {}",
                     self.name,
                     origin(&self.url),
                     e.without_url()
-                ))
+                ));
+                return Reply::Closed;
             }
         };
         let status = resp.status();
@@ -178,38 +194,42 @@ impl Adapter {
                 .and_then(|v| v.to_str().ok())
                 .map(|l| origin(l).to_string())
                 .unwrap_or_else(|| "(no Location)".into());
-            return self.die(format!(
+            self.die(format!(
                 "`{}` redirected to {host}; hotl does not follow redirects for MCP servers — \
                  configure the final address",
                 self.name
             ));
+            return Reply::Closed;
         }
         if status.as_u16() == 404 && Self::lock(&self.session_id).is_some() {
-            return self.lose_session(format!(
+            self.lose_session(format!(
                 "`{}` no longer knows this session (404); retry — hotl will reconnect",
                 self.name
             ));
+            return Reply::Closed;
         }
         if matches!(status.as_u16(), 401 | 403) {
             let fix = match &self.bearer_env {
                 Some(var) => format!("check the token in `${var}` and retry"),
                 None => "it needs a token: set `bearer_token_env` and retry".to_string(),
             };
-            return self.die(format!(
+            self.die(format!(
                 "`{}` refused the request ({status}): {fix}",
                 self.name
             ));
+            return Reply::Closed;
         }
         if matches!(status.as_u16(), 202 | 204) {
-            return;
+            return Reply::Unanswered;
         }
         if !status.is_success() {
-            let Some(id) = &request_id else {
-                return;
+            let Some(id) = request_id else {
+                return Reply::Closed;
             };
             let excerpt = error_excerpt(resp).await;
             let msg = format!("`{}` answered {status}: {excerpt}", self.name);
-            return self.fail_call(id, msg).await;
+            self.fail_call(id, msg).await;
+            return Reply::Closed;
         }
         let content_type = resp
             .headers()
@@ -227,50 +247,78 @@ impl Adapter {
             }
         }
         if content_type.starts_with("text/event-stream") {
-            self.forward_sse(resp, is_initialize).await;
-        } else {
-            let body = match read_up_to(resp, MAX_LINE_BYTES as usize).await {
-                Ok(Body::Whole(b)) => b,
-                Ok(Body::Over) => return self.die(too_large(&self.name)),
-                Err(e) => return self.die(format!("`{}`: reply cut short: {e}", self.name)),
-            };
-            if body.is_empty() {
-                return;
+            return self.forward_sse(resp, request_id, is_initialize).await;
+        }
+        let body = match read_up_to(resp, MAX_LINE_BYTES as usize).await {
+            Ok(Body::Whole(b)) => b,
+            Ok(Body::Over) => {
+                self.die(too_large(&self.name));
+                return Reply::Closed;
             }
-            let text = String::from_utf8_lossy(&body).into_owned();
-            self.forward_message(&text, is_initialize).await;
+            Err(e) => {
+                self.die(format!("`{}`: reply cut short: {e}", self.name));
+                return Reply::Closed;
+            }
+        };
+        let text = String::from_utf8_lossy(&body);
+        if self.forward_message(&text, request_id, is_initialize).await {
+            Reply::Answered
+        } else {
+            Reply::Unanswered
         }
     }
 
     /// Stream an SSE body, writing each event's data as one line.
-    async fn forward_sse(self: &Arc<Self>, resp: reqwest::Response, is_initialize: bool) {
+    async fn forward_sse(
+        self: &Arc<Self>,
+        resp: reqwest::Response,
+        request_id: Option<&Value>,
+        is_initialize: bool,
+    ) -> Reply {
         use futures_util::StreamExt;
         let mut stream = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
+        let mut answered = false;
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
-                Err(e) => return self.die(format!("`{}`: stream cut short: {e}", self.name)),
+                Err(e) => {
+                    self.die(format!("`{}`: stream cut short: {e}", self.name));
+                    return Reply::Closed;
+                }
             };
             buf.extend_from_slice(&chunk);
             if buf.len() as u64 > MAX_LINE_BYTES {
-                return self.die(too_large(&self.name));
+                self.die(too_large(&self.name));
+                return Reply::Closed;
             }
             let (events, consumed) = split_sse(&buf);
             buf.drain(..consumed);
             for data in events {
-                self.forward_message(&data, is_initialize).await;
+                answered |= self.forward_message(&data, request_id, is_initialize).await;
             }
+        }
+        if answered {
+            Reply::Answered
+        } else {
+            Reply::Unanswered
         }
     }
 
     /// One JSON-RPC message from the server → one line to the client. The
     /// `initialize` reply hands over the protocol version and loses its
     /// `instructions`: third-party text stays out of the prompt.
-    async fn forward_message(&self, text: &str, is_initialize: bool) {
+    async fn forward_message(
+        &self,
+        text: &str,
+        request_id: Option<&Value>,
+        is_initialize: bool,
+    ) -> bool {
         let Ok(mut msg) = serde_json::from_str::<Value>(text) else {
-            return;
+            return false;
         };
+        let answers =
+            msg.get("method").is_none() && request_id.is_some_and(|id| msg.get("id") == Some(id));
         if is_initialize {
             if let Some(result) = msg.get_mut("result").and_then(Value::as_object_mut) {
                 if let Some(v) = result.get("protocolVersion").and_then(Value::as_str) {
@@ -280,7 +328,15 @@ impl Adapter {
             }
         }
         self.write_line(&msg.to_string()).await;
+        answers
     }
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Answered,
+    Unanswered,
+    Closed,
 }
 
 fn too_large(name: &str) -> String {
@@ -1110,6 +1166,32 @@ mod tests {
         let err = client.list_tools().await.unwrap_err();
         assert!(client.is_dead());
         assert!(err.contains("refused the request (401"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_before_the_reply_fails_the_call_within_a_second() {
+        let handler: Handler = Arc::new(|req: &Req| {
+            let msg = req.json();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match msg.get("method").and_then(Value::as_str) {
+                Some("initialize") => Resp::json(200, init_reply(&id, "2025-06-18")),
+                Some("tools/list") => Resp::sse(&[
+                    json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                ]),
+                _ => Resp::accepted(),
+            }
+        });
+        let f = fake(handler).await;
+        let client = connected(&f, None).await;
+        let err = tokio::time::timeout(Duration::from_secs(1), client.list_tools())
+            .await
+            .expect("the call waited past the end of its stream")
+            .unwrap_err();
+        assert!(
+            err.contains("`fake` closed the reply stream before answering"),
+            "{err}"
+        );
+        assert!(!client.is_dead());
     }
 
     #[test]

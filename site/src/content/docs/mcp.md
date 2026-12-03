@@ -63,7 +63,10 @@ An error status such as `500` or `503` fails only the call it answered, with
 `` `<name>` answered <status>: <start of the reply> ``, and the next call goes
 through as usual; an error status in reply to a notice hotl sent is ignored.
 A `401`, a `403`, a redirect, or a `404` for a session the server no longer
-knows closes the connection.
+knows closes the connection. If a reply ends without an answer to the
+call, the call fails at once with
+`` `<name>` closed the reply stream before answering ``; hotl does not
+reopen a stream the server closed.
 
 **The token is a name, not a value.** `bearer_token_env` names an
 environment variable; hotl reads it when it connects and sends it as
