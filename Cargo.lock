@@ -1268,6 +1268,7 @@ version = "0.36.0"
 dependencies = [
  "ratatui",
  "serde",
+ "unicode-width",
 ]
 
 [[package]]

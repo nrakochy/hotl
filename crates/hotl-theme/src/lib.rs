@@ -4,6 +4,8 @@
 
 use serde::Deserialize;
 
+pub mod text;
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Theme {
