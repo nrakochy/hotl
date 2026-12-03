@@ -2011,9 +2011,24 @@ impl SessionHandle {
     /// this explicit wait.
     pub async fn finish(self, grace: Duration) {
         self.notifications.drain(grace).await;
-        let SessionHandle { cmd, actor, .. } = self;
+        let SessionHandle {
+            cmd,
+            actor,
+            mut events,
+            ..
+        } = self;
         drop(cmd);
-        let _ = tokio::time::timeout(grace, actor).await;
+        let drain = async move {
+            while events.recv().await.is_some() {}
+            std::future::pending::<()>().await
+        };
+        let _ = tokio::time::timeout(grace, async {
+            tokio::select! {
+                _ = actor => {}
+                _ = drain => {}
+            }
+        })
+        .await;
     }
 }
 

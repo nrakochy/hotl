@@ -19,6 +19,13 @@ semver promise of their own.
   with the goal still set. In a batch of calls, a call reached after `Esc`
   is no longer started. A network ask from a background job after an
   interrupted turn now reaches you, where before it was refused at once.
+- `Esc` now stops a turn even when the screen or client reading its output
+  has fallen behind. Before this, a reader that stopped reading left the
+  turn waiting to hand over its next piece of output, where `Esc` was never
+  seen, so the turn kept running. Now a stopped turn drops output nobody
+  has taken and ends. A one-shot `hotl` run now keeps reading the last
+  output while it shuts down, so a full output buffer can no longer make it
+  skip the `session_end` hook.
 - `Esc` during a fold can no longer leave the session log and the history in
   memory telling two different stories. Before this, a stop that landed
   while the fold's entry was being written could leave the entry on disk

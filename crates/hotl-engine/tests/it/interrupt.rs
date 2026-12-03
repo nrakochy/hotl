@@ -623,3 +623,175 @@ async fn a_cancel_between_gates_starts_none_of_the_rest() {
         });
     assert_eq!(free.as_deref(), Some("Not executed (turn stopped)."));
 }
+
+struct DropSignal(Arc<tokio::sync::Notify>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+struct EndlessDeltas {
+    dropped: Arc<tokio::sync::Notify>,
+}
+
+impl Provider for EndlessDeltas {
+    fn stream(
+        &self,
+        req: SamplingRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        use futures_util::StreamExt;
+        if req.tools.is_empty() {
+            return Box::pin(futures_util::stream::iter(ScriptedProvider::text_reply(
+                "a side request",
+            )));
+        }
+        let signal = DropSignal(Arc::clone(&self.dropped));
+        let head = futures_util::stream::iter(vec![
+            Ok(StreamEvent::Started { request_id: None }),
+            Ok(StreamEvent::BlockStart {
+                index: 0,
+                kind: "text".into(),
+            }),
+        ]);
+        let deltas = futures_util::stream::repeat_with(|| {
+            Ok(StreamEvent::TextDelta {
+                index: 0,
+                text: "x".into(),
+            })
+        });
+        Box::pin(head.chain(deltas).map(move |event| {
+            let _ = &signal;
+            event
+        }))
+    }
+}
+
+async fn wait_until_the_event_buffer_is_full(s: &Session) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while s.handle.events.capacity() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the turn must fill the event buffer");
+}
+
+#[tokio::test]
+async fn a_full_event_channel_does_not_block_cancel() {
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(EndlessDeltas {
+        dropped: Arc::clone(&dropped),
+    });
+    let mut s = session(
+        provider,
+        EngineConfig {
+            ack_mode: hotl_engine::AckMode::Sync,
+            ..EngineConfig::default()
+        },
+    );
+    s.handle.prompt("go".into()).await;
+    wait_until_the_event_buffer_is_full(&s).await;
+
+    s.handle.interrupt();
+    tokio::time::timeout(Duration::from_secs(30), dropped.notified())
+        .await
+        .expect("a cancelled turn must let go of its stream while nobody reads its events");
+
+    let outcome = loop {
+        if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s).await {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, Outcome::Cancelled);
+}
+
+#[derive(Default)]
+struct SessionEndCount(std::sync::atomic::AtomicU32);
+
+impl hotl_engine::hooks::Hooks for SessionEndCount {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn on_session_end<'a>(&'a self, _actor: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+    fn event_mask(&self) -> hotl_engine::hooks::EventMask {
+        hotl_engine::hooks::EventMask::SESSION_END
+    }
+}
+
+#[tokio::test]
+async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
+    let mut reply = vec![
+        Ok(StreamEvent::Started { request_id: None }),
+        Ok(StreamEvent::BlockStart {
+            index: 0,
+            kind: "text".into(),
+        }),
+    ];
+    for _ in 0..400 {
+        reply.push(Ok(StreamEvent::TextDelta {
+            index: 0,
+            text: "x".into(),
+        }));
+    }
+    reply.push(Ok(StreamEvent::BlockEnd { index: 0 }));
+    reply.push(Ok(StreamEvent::Completed {
+        stop: hotl_types::StopReason::EndTurn,
+        usage: hotl_types::TokenUsage::default(),
+        blocks: vec![json!({"type": "text", "text": "x".repeat(400)})],
+    }));
+    let provider = Arc::new(ScriptedProvider::new(vec![reply]));
+    let hooks = Arc::new(SessionEndCount::default());
+    let config = EngineConfig::default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider,
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default()),
+        sandbox_enforced: false,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: Some(hooks.clone()),
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    let s = Session { handle, dir };
+    s.handle.prompt("go".into()).await;
+    wait_until_the_event_buffer_is_full(&s).await;
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        s.handle.finish(Duration::from_secs(5)),
+    )
+    .await
+    .expect("finish is bounded by its grace");
+    assert_eq!(hooks.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

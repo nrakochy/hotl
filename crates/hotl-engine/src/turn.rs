@@ -202,19 +202,17 @@ pub(crate) async fn run(
     // Flush the ledger (§S1) on the existing event channel — never the
     // canon log — before telling the actor the turn is over.
     let report = turn.ledger.summary(crate::ledger::max_rss_bytes());
-    let _ = turn.events.send(EngineEvent::LedgerReport(report)).await;
+    turn.emit(EngineEvent::LedgerReport(report)).await;
     // Silent for a turn that delegated nothing: a row of zeros is not news.
     if turn.delegation.runs > 0 {
-        let _ = turn
-            .events
-            .send(EngineEvent::Delegation {
-                subagent_runs: turn.delegation.runs,
-                duplicate_work_paths: turn.delegation.duplicate_paths(),
-                false_completions: turn.delegation.false_completions,
-                usage: turn.delegation.usage,
-                tool_calls: turn.delegation.tool_calls,
-            })
-            .await;
+        turn.emit(EngineEvent::Delegation {
+            subagent_runs: turn.delegation.runs,
+            duplicate_work_paths: turn.delegation.duplicate_paths(),
+            false_completions: turn.delegation.false_completions,
+            usage: turn.delegation.usage,
+            tool_calls: turn.delegation.tool_calls,
+        })
+        .await;
     }
     let _ = cmd_tx
         .send(SessionCmd::TurnFinished {
@@ -3417,18 +3415,26 @@ impl Turn {
             origin,
             reply: tx,
         };
-        let reply = if self.events.send(event).await.is_err() {
-            AskReply::Deny { message: None }
-        } else {
-            // Race the human's reply against the interrupt token: an ask must
-            // never pin a turn the user has already cancelled (the batch loop
-            // sees the cancellation at the next chunk boundary and ends).
-            tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => AskReply::Deny {
-                    message: Some("the user interrupted the turn".into()),
-                },
-                reply = rx => reply.unwrap_or(AskReply::Deny { message: None }),
+        let interrupted = || AskReply::Deny {
+            message: Some("the user interrupted the turn".into()),
+        };
+        let sent = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => None,
+            sent = self.events.send(event) => Some(sent.is_ok()),
+        };
+        let reply = match sent {
+            None => interrupted(),
+            Some(false) => AskReply::Deny { message: None },
+            Some(true) => {
+                // Race the human's reply against the interrupt token: an ask must
+                // never pin a turn the user has already cancelled (the batch loop
+                // sees the cancellation at the next chunk boundary and ends).
+                tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => interrupted(),
+                    reply = rx => reply.unwrap_or(AskReply::Deny { message: None }),
+                }
             }
         };
         let allowed = matches!(
@@ -3448,7 +3454,11 @@ impl Turn {
     }
 
     async fn emit(&self, event: EngineEvent) {
-        let _ = self.events.send(event).await;
+        tokio::select! {
+            biased;
+            _ = self.events.send(event) => {}
+            _ = self.cancel.cancelled() => {}
+        }
     }
 
     /// Forward a provider delta as a surface event.
