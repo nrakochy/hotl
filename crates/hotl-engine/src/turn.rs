@@ -351,6 +351,7 @@ enum Commit {
     StaleEpoch,
     /// The actor is gone (channel closed / reply dropped): normal shutdown.
     Gone,
+    BuildFailed,
 }
 
 impl Commit {
@@ -374,6 +375,13 @@ impl Commit {
                 Commit::Unconfirmed
             }
             None => Commit::Gone,
+        }
+    }
+
+    fn from_prepare_error(e: PrepareError) -> Self {
+        match e {
+            PrepareError::Serialize => Commit::BuildFailed,
+            PrepareError::Offload => Commit::Gone,
         }
     }
 
@@ -421,6 +429,7 @@ impl Commit {
                  start a new session to keep working"
             }
             Commit::Gone => "the session is shutting down",
+            Commit::BuildFailed => "could not save this step (internal error)",
         }
     }
 }
@@ -478,20 +487,8 @@ fn value_size_estimate(value: &Value) -> usize {
     }
 }
 
-/// `prepare_entry` failed to produce a `PreparedEntry`. Both arms are
-/// effectively unreachable in practice (see call sites), but a proposal
-/// build must not panic the turn task, so they are surfaced as `Commit::Gone`
-/// rather than unwrapped.
 #[derive(Debug)]
 pub(crate) enum PrepareError {
-    /// `serde_json::to_string` on an `EntryPayload` errored — none of this
-    /// crate's payload shapes contain non-finite floats or non-string map
-    /// keys, so this should never actually happen (hence the `debug_assert`
-    /// at the one call site that observes this variant specifically, in
-    /// `Turn::propose_at_epoch`). Neither call site inspects the underlying
-    /// `serde_json::Error` (both just fall back to `Commit::Gone`), so it is
-    /// not carried — see `Commit::message`'s `StaleEpoch`/`Gone` text for
-    /// what the user actually sees.
     Serialize,
     /// The `spawn_blocking` task preparing a large payload panicked or was
     /// aborted (a runtime shutting down mid-proposal) — unlike `Serialize`,
@@ -1352,7 +1349,7 @@ impl Turn {
             };
         }
         let Some(head) = head else {
-            return SampleEnd::Fatal("session closed".into());
+            return SampleEnd::Fatal("the session ended before the model could be called".into());
         };
         let snapshot = head.snapshot();
         self.ledger.stamp(Phase::SnapshotReady);
@@ -2894,7 +2891,12 @@ impl Turn {
                 }
             }
         }
-        completed.ok_or_else(|| SampleEnd::Fatal("stream ended without completion".into()))
+        completed.ok_or_else(|| {
+            SampleEnd::Fatal(
+                "the model's reply ended early with no finish signal. Send the prompt again."
+                    .into(),
+            )
+        })
     }
 
     /// Anchored context estimate for the next request: the provider-reported
@@ -3349,20 +3351,13 @@ impl Turn {
         for payload in entries {
             match prepare_entry(payload, masker, epoch).await {
                 Ok(entry) => prepared.push(entry),
-                Err(PrepareError::Serialize) => {
-                    // Not expected — see `PrepareError::Serialize`'s doc —
-                    // so surface it loudly in dev/test builds rather than
-                    // just silently dropping the entry and reporting a
-                    // generic shutdown to the user.
+                Err(e) => {
                     debug_assert!(
-                        false,
+                        matches!(e, PrepareError::Offload),
                         "EntryPayload serialization must not fail for hotl's own payload shapes"
                     );
-                    return Err(Commit::Gone);
+                    return Err(Commit::from_prepare_error(e));
                 }
-                // `Offload` CAN legitimately happen on a real shutdown race
-                // (the spawn_blocking task got aborted) — not asserted.
-                Err(PrepareError::Offload) => return Err(Commit::Gone),
             }
         }
         let (tx, rx) = oneshot::channel();
@@ -4330,6 +4325,18 @@ mod tests {
         assert!(!Commit::Gone.message().contains("sealed"));
         assert!(Commit::Gone.message().contains("shutting down"));
         assert!(Commit::Committed.ok() && !Commit::Sealed.ok() && !Commit::Gone.ok());
+    }
+
+    #[test]
+    fn a_payload_that_could_not_be_built_is_not_reported_as_a_shutdown() {
+        assert_eq!(
+            Commit::from_prepare_error(PrepareError::Serialize).message(),
+            "could not save this step (internal error)"
+        );
+        assert_eq!(
+            Commit::from_prepare_error(PrepareError::Offload),
+            Commit::Gone
+        );
     }
 
     fn tool_results(content: &str) -> Item {

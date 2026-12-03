@@ -580,3 +580,22 @@ async fn four_cut_off_calls_on_a_tool_use_stop_do_not_blame_the_output_token_lim
         }
     );
 }
+
+#[tokio::test]
+async fn a_reply_with_no_finish_signal_says_what_to_do() {
+    let mut script = ScriptedProvider::text_reply("half an answer");
+    script.retain(|e| !matches!(e, Ok(StreamEvent::Completed { .. })));
+    let mut s = session(
+        Arc::new(ScriptedProvider::new(vec![script])),
+        EngineConfig::default(),
+    );
+    match run_to_done(&mut s).await {
+        Outcome::Error { message } => assert_eq!(
+            message,
+            "the model's reply ended early with no finish signal. Send the prompt again."
+        ),
+        other => {
+            panic!("a reply with no finish signal must end the turn as an error, got {other:?}")
+        }
+    }
+}

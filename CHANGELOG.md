@@ -8,6 +8,14 @@ semver promise of their own.
 
 ### Fixed
 
+- Three error messages now say what happened. A reply from the model that
+  stops with no finish signal says `the model's reply ended early with no
+  finish signal. Send the prompt again.` instead of `stream ended without
+  completion`; a turn whose session ended before the model was asked says
+  `the session ended before the model could be called` instead of `session
+  closed`; and a step that could not be prepared for saving says `could not
+  save this step (internal error)` instead of claiming the session was
+  shutting down.
 - A todo list or presented plan that could not be saved to the session log
   is no longer shown or used. Before this, the new list replaced the old
   one in the session, its plan file was written and the screen updated,
