@@ -1823,21 +1823,16 @@ pub(crate) async fn run(
                 // The same durable path a `todo_write` takes — a presented
                 // plan IS the plan, not a proposal held somewhere else — plus
                 // the event that puts it in front of the human.
-                let previous = head.plan_snapshot();
-                head.set_todos(nodes);
-                let items = (**head.todos()).clone();
-                let decisions = (**head.decisions()).clone();
-                if shared
-                    .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
-                        EntryPayload::Todos {
-                            items: items.clone(),
-                            decisions: decisions.clone(),
-                        },
-                    )
-                    .await
+                if let Some((items, decisions)) = commit_plan(
+                    &shared,
+                    &mut log,
+                    &mut head,
+                    &mut pipeline,
+                    nodes,
+                    Vec::new(),
+                    shared.clock.now_ms(),
+                )
+                .await
                 {
                     shared.write_plan_artifact(&crate::plan_state::PlanState {
                         todos: items.clone(),
@@ -1855,8 +1850,6 @@ pub(crate) async fn run(
                             path: shared.plan_artifact_path(),
                         })
                         .await;
-                } else {
-                    head.restore_plan(previous);
                 }
             }
             SessionCmd::SetTodos {
@@ -1866,23 +1859,16 @@ pub(crate) async fn run(
                 // Nodes replace, decisions append: the model rewrites the
                 // whole list every call, but "why we chose this" is a fact
                 // that happened — a rewrite must not be able to erase one.
-                let now_ms = shared.clock.now_ms();
-                let previous = head.plan_snapshot();
-                head.set_todos(new_todos);
-                head.append_decisions(new_decisions, now_ms);
-                let items = (**head.todos()).clone();
-                let decisions = (**head.decisions()).clone();
-                if shared
-                    .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
-                        EntryPayload::Todos {
-                            items: items.clone(),
-                            decisions: decisions.clone(),
-                        },
-                    )
-                    .await
+                if let Some((items, decisions)) = commit_plan(
+                    &shared,
+                    &mut log,
+                    &mut head,
+                    &mut pipeline,
+                    new_todos,
+                    new_decisions,
+                    shared.clock.now_ms(),
+                )
+                .await
                 {
                     // After the durable append, never before: the artifact is a
                     // convenience view of the log, and a file that leads it would
@@ -1892,8 +1878,6 @@ pub(crate) async fn run(
                         decisions,
                     });
                     let _ = events.send(EngineEvent::TodosChanged { items }).await;
-                } else {
-                    head.restore_plan(previous);
                 }
             }
             SessionCmd::SetGoal(condition) => {
@@ -3491,6 +3475,42 @@ async fn release_steers(
         }
     }
     earns_turn
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn commit_plan(
+    shared: &SharedDeps,
+    log: &mut SessionLog,
+    head: &mut Head,
+    pipeline: &mut Pipeline,
+    todos: Vec<Todo>,
+    new_decisions: Vec<hotl_types::Decision>,
+    now_ms: u64,
+) -> Option<(Vec<Todo>, Vec<hotl_types::Decision>)> {
+    pipeline.drain(head, Resolution::Ack).await;
+    let previous = head.plan_snapshot();
+    head.set_todos(todos);
+    head.append_decisions(new_decisions, now_ms);
+    let items = (**head.todos()).clone();
+    let decisions = (**head.decisions()).clone();
+    if shared
+        .append(
+            log,
+            pipeline,
+            head,
+            EntryPayload::Todos {
+                items: items.clone(),
+                decisions: decisions.clone(),
+            },
+        )
+        .await
+    {
+        Some((items, decisions))
+    } else {
+        head.restore_plan(previous);
+        head.publish();
+        None
+    }
 }
 
 struct PlanNote {
@@ -5383,6 +5403,60 @@ pub(crate) mod tests {
             assert!(ack.offset > last, "offsets follow disk order");
             last = ack.offset;
         }
+    }
+
+    #[tokio::test]
+    async fn an_unsaved_todo_list_is_never_published_behind_an_entry_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, mut log, mut head) = test_shared(dir.path());
+        let mut pipeline = Pipeline::default();
+        let old = vec![hotl_types::Todo {
+            content: "keep me".into(),
+            ..hotl_types::Todo::default()
+        }];
+        head.set_todos(old.clone());
+        head.publish();
+        log.inject_fault(hotl_store::WriteFault::DropAckBeforeFsync);
+        let reply = commit_prepared(
+            &shared,
+            &mut log,
+            &mut head,
+            &mut pipeline,
+            crate::EntryProposal::of(vec![prepared(&shared, user("in flight"))]),
+            crate::AckMode::Pipelined,
+            crate::SampleStage::AtBoundary,
+        )
+        .await;
+        assert!(matches!(reply, crate::ProposeReply::Ticket(_)));
+        let mut published = head.tx.subscribe();
+        let mut seen = Vec::new();
+        let committed = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            super::commit_plan(
+                &shared,
+                &mut log,
+                &mut head,
+                &mut pipeline,
+                vec![hotl_types::Todo {
+                    content: "never saved".into(),
+                    ..hotl_types::Todo::default()
+                }],
+                Vec::new(),
+                1,
+            ),
+        )
+        .await
+        .expect("commit_plan timeout");
+        assert!(committed.is_none());
+        while published.has_changed().unwrap_or(false) {
+            seen.push(published.borrow_and_update().plan_state().todos);
+        }
+        seen.push(head.tx.borrow().plan_state().todos);
+        assert!(
+            seen.iter().all(|todos| *todos == old),
+            "an unsaved list was published: {seen:?}"
+        );
+        assert_eq!(*head.todos().as_ref(), old);
     }
 
     /// The pipelined half of matrix case 4's invariant, at the seam that
