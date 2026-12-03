@@ -64,6 +64,7 @@ What it records:
 - Programs the model runs: a `spawn` named `bash` (or `bash.job` for a background command, `grep` for a search) with the process id and the command's first word and length.
 - The sandbox check: a `spawn` named `sandbox.probe` with the program and its arguments, and a `wait` named `sandbox.probe` with how long the check took and what it found.
 - MCP servers: a `spawn` named `mcp.server` with the program and its process id when hotl starts one, a `wait` named `mcp.connect` for the start-up handshake, a `wait` named `mcp.call` (detail `<server>/<tool>`) for each call or tool listing, and a `retry` named `mcp.restart` with the reason when a server that stopped is started again.
+- Stalls: hotl checks itself every 20 milliseconds. When that check comes back more than 50 milliseconds late, because something held hotl up, it writes a `stall` named `runtime` with how many milliseconds late it was.
 
 The log never holds what you or the model wrote, tool input or output, file contents, environment values, request or response headers, or your key helper's command. A shell command the model runs is recorded only as its first word and its length. Programs hotl runs for itself (`git`, `tmux`, `ps`, the sandbox check) are recorded with their arguments. Any text that matches the value of a secret in your environment is replaced with `«masked:NAME»` before it is written.
 

@@ -137,9 +137,55 @@ pub(crate) fn start(
     }
 }
 
+const STALL_TICK: Duration = Duration::from_millis(20);
+const STALL_LATE: Duration = Duration::from_millis(50);
+
+pub(crate) async fn watch_stalls(name: &'static str) {
+    loop {
+        let asleep = std::time::Instant::now();
+        tokio::time::sleep(STALL_TICK).await;
+        let late = asleep.elapsed().saturating_sub(STALL_TICK);
+        if late > STALL_LATE {
+            hotl_types::debug_log::record(hotl_types::debug_log::Kind::Stall, name, || {
+                hotl_types::debug_log::Fields {
+                    ms: Some(late.as_millis() as u64),
+                    ..Default::default()
+                }
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_runtime_thread_is_logged_as_a_stall() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let name = "runtime.for-the-stall-test";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let watcher = tokio::spawn(watch_stalls(name));
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            std::thread::sleep(Duration::from_millis(200));
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            watcher.abort();
+        });
+        let stalls: Vec<u64> = captured(Kind::Stall, name)
+            .iter()
+            .filter_map(|r| r["ms"].as_u64())
+            .collect();
+        assert_eq!(
+            stalls.iter().filter(|ms| **ms >= 150).count(),
+            1,
+            "{stalls:?}"
+        );
+    }
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)

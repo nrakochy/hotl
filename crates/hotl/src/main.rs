@@ -691,7 +691,12 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
     }
     let runtime = builder.build().expect("tokio runtime");
     timing::mark("runtime");
-    let code = runtime.block_on(f);
+    let code = runtime.block_on(async {
+        if hotl_types::debug_log::enabled() {
+            tokio::spawn(debug_log::watch_stalls("runtime"));
+        }
+        f.await
+    });
     // Bounded, not `Drop`: dropping the runtime waits forever for running
     // blocking-pool tasks, and `drain_capped_blocking` strands one whenever a
     // bash descendant escapes its process group and keeps the output pipe
