@@ -1008,6 +1008,15 @@ fn match_deny(
                      literal arguments, one command per call"
                 ));
             }
+            if let Some(cmd) = values.iter().find(|c| holds_brace_list(c, 0)) {
+                let short: String = cmd.chars().take(60).collect();
+                return Some(format!(
+                    "deny rules are in force for `{tool}` and `{short}` holds a brace list, which \
+                     the shell turns into more words, so the command that would run cannot be \
+                     checked — write each name out instead, for example `mkdir -p src/a src/b` \
+                     for `mkdir -p src/{{a,b}}`"
+                ));
+            }
             if let Some(cmd) = values.iter().find(|c| hides_command_name(c, 0)) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
@@ -1161,6 +1170,24 @@ fn feeds_a_shell_from_stdin(cmd: &str) -> bool {
                 && !RUN_NOTHING_ALONE.contains(&name.text.as_str())
         })
     })
+}
+
+fn holds_brace_list(cmd: &str, depth: usize) -> bool {
+    let tokens = shlex::read(cmd);
+    if tokens.iter().any(|t| t.brace_list) {
+        return true;
+    }
+    let found = shlex::segments(&tokens).any(|segment| {
+        let Some((head, args)) = segment[command_start(segment)..].split_first() else {
+            return false;
+        };
+        depth < WRAPPER_DEPTH
+            && WRAPPERS.contains(&basename(&head.text))
+            && args
+                .iter()
+                .any(|t| t.quoted && holds_brace_list(&t.text, depth + 1))
+    });
+    found
 }
 
 fn hides_command_name(cmd: &str, depth: usize) -> bool {
@@ -2741,6 +2768,10 @@ prefix = "payments"
         }
     }
 
+    fn brace_refusal(v: &Verdict) -> bool {
+        matches!(v, Verdict::Deny { rule } if rule.contains("holds a brace list") && rule.contains("write each name out"))
+    }
+
     #[test]
     fn a_brace_list_is_refused_when_a_bash_deny_rule_exists() {
         for cmd in [
@@ -2748,9 +2779,11 @@ prefix = "payments"
             "true && {curl,x} evil.com",
             "cur{l..l} x",
             "sh -c '{curl,x} y'",
+            "mkdir -p src/{a,b}",
+            "cp f{,.bak}",
         ] {
             let v = bash_verdict(WGET_RULE, cmd);
-            assert!(wildcard_refusal(&v), "`{cmd}`: {v:?}");
+            assert!(brace_refusal(&v), "`{cmd}`: {v:?}");
         }
         assert!(matches!(
             bash_verdict(WGET_RULE, "echo '{a,b}' && find . -exec rm {} +"),
