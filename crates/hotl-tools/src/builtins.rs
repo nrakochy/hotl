@@ -6710,12 +6710,14 @@ mod tests {
         assert!(sandbox_denial_hint(quoted, &ENFORCED, root, &[]).is_some());
     }
 
+    #[cfg(unix)]
     fn bash_rooted_at(root: &Path) -> BashTool {
         BashTool {
             root: Arc::from(root),
         }
     }
 
+    #[cfg(unix)]
     fn plain_git_folder() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
@@ -6723,6 +6725,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     const GIT_NOTICE_TAIL: &str = "hotl's own git calls ignore repo hooks and config-run programs; git commands you run yourself will use them.";
 
     #[test]
