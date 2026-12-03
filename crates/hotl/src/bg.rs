@@ -79,8 +79,6 @@ fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
 
 fn launch(mut cmd: Command, log: &Path) -> std::io::Result<Child> {
     let logfile = open_log(log).ok();
-    // Detach: no controlling terminal input, output to a log, own process
-    // group so the shell's SIGHUP on exit doesn't reach it.
     cmd.stdin(Stdio::null())
         .stdout(
             logfile

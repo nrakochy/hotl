@@ -206,13 +206,6 @@ fn open_on_log(
         client_mcp,
         replay,
     } = spec;
-    // §Task 4 (mode-derived 1h TTL): `hotl tui`/`hotl acp` sessions are
-    // human-approval-gated and long-lived — pauses > 5 min are the dominant
-    // cost pattern, and the stable prefix and rolling anchors are read every
-    // sample, so the 1h write premium pays for itself interactively. Set
-    // AFTER `scaffold()` returns, on the config `Scaffold::deps` clones per
-    // session — `spawn_builder`'s captured config predates this mutation
-    // (see `HotlChildBuilder::spawn_child`), so children are unaffected.
     if surface == Surface::Interactive {
         scaffold.config.cache_ttl = CacheTtl::OneHour;
     }
@@ -228,8 +221,6 @@ fn open_on_log(
         "the working directory",
     )
     .map_err(OpenError::Failed)?;
-    // Copy-forward: the resumed name lives in this log too, so listing
-    // and name resolution stay a single-file scan.
     if let Some(n) = &requested {
         log_or_stop(
             &mut log,
@@ -239,8 +230,6 @@ fn open_on_log(
         )
         .map_err(OpenError::Failed)?;
     }
-    // The title copies forward the same way (0071 T4); a fork inherits
-    // neither label (D-A3).
     let resumed_color = resumed.as_ref().and_then(|r| r.color.clone());
     let inherited_title = resumed
         .as_ref()
@@ -255,24 +244,14 @@ fn open_on_log(
         )
         .map_err(OpenError::Failed)?;
     }
-    // Title once, on the first completed turn, unless the session already
-    // has a name or a title (a resumed one is never re-titled).
     let auto_title = surface == Surface::Interactive
         && scaffold.auto_title
         && requested.is_none()
         && inherited_title.is_none();
-    // Copy-forward the inherited mode too (same reasoning as the name):
-    // this log is now the single-file source of truth for `hotl resume`.
-    // An unrecognized mode string (a future build's mode this binary
-    // doesn't know) copies forward as history but never overrides —
-    // `mode_override` stays `None`, so the session keeps its own default.
     let inherited_mode = resumed.as_ref().and_then(|r| r.mode.clone());
     let mode_override = inherited_mode
         .as_deref()
         .and_then(hotl_tools::rules::PermissionMode::from_str);
-    // A log written before plan became its own axis says `mode: "plan"`.
-    // That turns the overlay on and leaves the mode alone — it never
-    // named one. An explicit `PlanSet` (newer log) outranks it.
     let legacy_plan = inherited_mode
         .as_deref()
         .is_some_and(hotl_tools::rules::is_legacy_plan_word);
@@ -289,10 +268,6 @@ fn open_on_log(
         scaffold.clock.now_ms(),
     )
     .map_err(OpenError::Failed)?;
-    // A resumed `/model` switch (0067): run it when this machine can
-    // serve it, else warn and run the configured model. A fork inherits
-    // the model too (it is the history's dialect). The entry copies
-    // forward so this log is self-contained.
     let configured_spec = {
         let (p, m) = selected_model(current_cfg, secrets);
         format!("{p}/{m}")
@@ -327,10 +302,6 @@ fn open_on_log(
             }
         }
     }
-    // Copy-forward the inherited effort, same shape as the mode: this log
-    // is the single-file source of truth for `hotl resume`. An
-    // unrecognized level (a future build's rung) copies forward as history
-    // but leaves this session on its configured default.
     let effort_override = resumed
         .as_ref()
         .and_then(|r| r.effort.clone())
@@ -358,12 +329,6 @@ fn open_on_log(
         )
         .map_err(OpenError::Failed)?;
     }
-    // Unlike name/mode, the inherited todos are *not* copy-forwarded
-    // into this log: `hotl_store::replay`/`session_name` never need a
-    // single-file todos scan the way listing needs the name, and
-    // re-appending here would durably log a second `Todos` entry this
-    // session never actually wrote (`SetTodos` was never called). The
-    // list instead seeds the actor's starting state directly below.
     let inherited_todos = resumed
         .as_ref()
         .map(|r| r.todos.clone())
@@ -372,12 +337,6 @@ fn open_on_log(
         .as_ref()
         .map(|r| r.decisions.clone())
         .unwrap_or_default();
-    // Like todos, the goal seeds the actor directly and is never
-    // copy-forwarded (chain replay already finds the parent's `GoalSet`).
-    // A fork never inherits it, even at the head (0034 decision 6): a
-    // fork exists to be redirected, and inheriting would immediately
-    // spend money driving the parent's target — mirroring "a fork never
-    // auto-continues".
     let inherited_goal = goal.or_else(|| {
         if is_fork {
             None
@@ -385,10 +344,6 @@ fn open_on_log(
             resumed.as_ref().and_then(|r| r.goal.clone())
         }
     });
-    // The effective mode this session will actually run under: the
-    // inherited-and-coerced override, else the configured default. The
-    // same value `deps()` hands the actor — computed once, reported once,
-    // never inferred by a client.
     let mode = mode_override
         .map(hotl_tools::rules::enforced_mode)
         .unwrap_or_else(|| scaffold.rules.mode())
@@ -396,9 +351,6 @@ fn open_on_log(
         .to_string();
     let plan = plan_override.unwrap_or_else(|| scaffold.rules.plan());
     let session_id = log.session_id.clone();
-    // The session root (0065): a new worktree, the chain's reopened, or
-    // the main checkout. `-w` on a fork opens a new one and does not
-    // inherit the parent's.
     let opened = match (
         &worktree_arg,
         resumed.as_ref().and_then(|r| r.worktree.clone()),
@@ -467,15 +419,8 @@ fn open_on_log(
     }
     crate::timing::mark("seed_logged");
     let startup_fsyncs = log.fsync_count();
-    // What the open reply needs, taken before the engine-spawn closure
-    // moves the inherited state (0040): the client seeds its status
-    // surface from these, or it lies by omission at open (§5.7). The
-    // wire mirrors the engine even for an unrecognized inherited level —
-    // it parsed to `Some(None)` above, so both run the provider default.
     let todos_wire = inherited_todos.clone();
     let effort_wire = effort_override.map(|o| o.map(|e| e.as_str().to_string()));
-    // Compared against the model actually running (0067): a resumed
-    // switch this machine serves is not a change.
     let running_bare = running_spec
         .split_once('/')
         .map_or(running_spec.as_str(), |(_, m)| m);
@@ -583,12 +528,8 @@ fn open_on_log(
             .memory_files
             .as_ref()
             .map(|f| f.mode.as_str().to_string()),
-        // Display-only: what a bare `/effort` reports as the session
-        // default. The engine already holds the same resolved value.
         default_effort: scaffold.config.effort.map(|e| e.as_str().to_string()),
         effort_schedule: scaffold.config.effort_schedule.map(|s| s.to_string()),
-        // This log's own id — the one a later `session/load` (and so
-        // `_hotl/session/reload_config`) must name to replay this chain.
         session_id,
         warnings: notices,
         mcp_warnings,

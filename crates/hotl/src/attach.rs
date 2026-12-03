@@ -780,9 +780,6 @@ impl Attached {
                 });
                 Some(true)
             }
-            // Deliberately different wording and framing from the tool ask above:
-            // a human who just approved `npm install` must not read this as a
-            // duplicate and reflex-key it.
             ServerMsg::EgressRequest { req_id, host } => {
                 self.say(&format!(
                     "\nnetwork: reaching \"{host}\" was not in the approved command"

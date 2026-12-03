@@ -866,7 +866,6 @@ async fn build_acp_shared(
                     mcp,
                 } => {
                     let resumed = load_lineage(&sessions, &sid, KeepSpec::All)?;
-                    // An explicit rename-on-resume beats the inherited name.
                     let name = name.or_else(|| resumed.inherited_name.clone());
                     (
                         Some(resumed),
@@ -880,9 +879,6 @@ async fn build_acp_shared(
                         replay,
                     )
                 }
-                // A fork is a resume that (a) may stop at a prefix and (b) never
-                // takes the parent's name: two live sessions sharing one name
-                // would break `-r <name>` resolution outright (D-A3).
                 crate::acp::SessionSpec::Fork {
                     session_id: sid,
                     keep,

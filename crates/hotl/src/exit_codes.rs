@@ -1,11 +1,7 @@
 use hotl_engine::Outcome;
 
 pub(crate) const EXIT_PLAN_CHANGED: i32 = 3;
-/// Exit 4: a cap you set stopped the run (`max_turns`, `max_tool_calls`,
-/// `max_cost_usd`).
 pub(crate) const EXIT_CAP: i32 = 4;
-/// Exit 5: a brake the harness pulled (doom loop, tool-failure budget,
-/// denial spiral, a stalled goal).
 pub(crate) const EXIT_BRAKE: i32 = 5;
 pub(crate) const EXIT_CANCELLED: i32 = 130;
 pub(crate) const EXIT_OUTPUT_CLOSED: i32 = 141;
@@ -24,8 +20,6 @@ pub(crate) const EXIT_CODES: &[(i32, &str)] = &[
     (EXIT_TERMINATED, "terminated"),
 ];
 
-/// The shell's twin of `turn_done.outcome.kind`: 0 done, 1 failed or
-/// refused, 4 a cap you set, 5 a brake the harness pulled, 130 interrupted.
 pub(crate) fn exit_code(outcome: &Outcome) -> i32 {
     match outcome {
         Outcome::Done { .. } => 0,
