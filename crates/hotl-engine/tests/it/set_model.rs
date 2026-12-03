@@ -614,3 +614,26 @@ async fn signed_thinking_survives_a_round_trip_in_the_log() {
         .iter()
         .any(|i| matches!(&**i, Item::Assistant { blocks, .. } if blocks.contains(&signed))));
 }
+
+#[tokio::test]
+async fn btw_uses_the_switched_model() {
+    let mut s = session(vec![
+        ScriptedProvider::text_reply("one"),
+        ScriptedProvider::text_reply("the aside answer"),
+    ]);
+    run_turn(&mut s, "a").await;
+    assert_eq!(
+        s.handle.set_model(switch("anthropic/other", None)).await,
+        Ok(true)
+    );
+    next_event(&mut s).await;
+    s.handle.aside("what now?".into()).await;
+    loop {
+        match next_event(&mut s).await {
+            EngineEvent::AsideDone { .. } => break,
+            EngineEvent::AsideFailed { reason, .. } => panic!("{reason}"),
+            _ => {}
+        }
+    }
+    assert_eq!(s.main.requests().last().unwrap().model, "other");
+}

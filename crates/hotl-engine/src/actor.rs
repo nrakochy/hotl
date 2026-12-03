@@ -2352,7 +2352,7 @@ fn spawn_aside(
     let request = SamplingRequest {
         // The session model, not the utility one: the point is the cached
         // prefix, and only the session model has it.
-        model: shared.config.model.clone(),
+        model: shared.active().model.clone(),
         max_tokens: shared.active().profile.max_tokens,
         system: Arc::clone(&shared.system),
         items: Arc::clone(&snapshot.durable),
