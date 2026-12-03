@@ -744,6 +744,10 @@ async fn slash_completion_and_help_name_the_right_things() {
     smoke.tmux.send_keys(&["Tab"]);
     smoke.wait_any_row("the completed command", "/effort", s(5));
     smoke.tmux.send_keys(&["C-a", "C-k"]);
+    smoke.tmux.type_text("/cop");
+    smoke.tmux.send_keys(&["Tab"]);
+    smoke.wait_any_row("the completed copy command", "/copy", s(5));
+    smoke.tmux.send_keys(&["C-a", "C-k"]);
     smoke.tmux.type_text("?");
     // Wait for the whole box: a capture can land mid-redraw, after `/goal`'s
     // row and before `/workflows`'.
@@ -751,12 +755,16 @@ async fn slash_completion_and_help_name_the_right_things() {
         "the help box",
         |rows| {
             let all = rows.join("\n");
-            all.contains("/goal") && all.contains("/workflows") && all.contains("ctrl-g")
+            all.contains("/goal")
+                && all.contains("/copy")
+                && all.contains("/workflows")
+                && all.contains("ctrl-g")
         },
         s(5),
     );
     let all = rows.join("\n");
     assert!(all.contains("/workflows"), "{all}");
+    assert!(all.contains("/copy"), "{all}");
     assert!(all.contains("ctrl-g"), "{all}");
     smoke.tmux.send_keys(&["Escape"]);
     smoke.tmux.wait_for(
