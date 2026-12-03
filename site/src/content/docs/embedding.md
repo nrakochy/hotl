@@ -402,7 +402,7 @@ Then each retry arrives as a `session/update` of kind `notice`, titled
 |---|---|
 | `attempt` | Which try just failed, counting from 1. The next try is `attempt` + 1. |
 | `max` | The limit for this kind of retry. For a request that failed before any reply arrived, it is the most tries in all: 5. For a reply that was cut off part way through, it is the most re-tries: 2. |
-| `status` | The HTTP status that caused the retry. Left out when there was none. |
+| `status` | The HTTP status that caused the retry. Left out when there was none. When the provider refused an optional field and hotl sends the request again without it, `status` is the status of the refused request, with every provider. |
 | `delayMs` | How long hotl waits before the next try, in milliseconds. |
 | `scope` | What was being retried: `sample` (a reply from the model), `summarize` (summarizing older history), `goal_eval` (checking a `/goal` condition), `title` (naming the session) or `aside` (a `/btw` side question). |
 

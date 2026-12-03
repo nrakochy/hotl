@@ -608,26 +608,11 @@ semver promise of their own.
   it is. Before this, hotl took it for a refusal of structured output,
   re-sent without `output_config.format` and left it off for the session.
   Only a 400 that names `output_config` or `json_schema` counts now.
-- New: `hotl_provider::bounded_index(raw, what)`, the one check every
-  dialect uses to keep a block number the provider sends under
-  `MAX_BLOCK_INDEX`.
-- `hotl_provider::ProviderError::Auth` is now a struct variant,
-  `Auth { status, message, request_id }`: `status` is the HTTP status for a
-  refused key and `None` when no key could be found or sent. New variant
-  `ProviderError::Truncated` for a reply cut off before its last event;
-  `retry::classify` retries it and `retry::is_availability` counts it. New:
-  `retry::gave_up(err, tries)`, and `hotl_provider_http::network_cause` and
-  `hotl_provider_http::host_of`. `drive_sse` now shows a byte-stream error as
-  it is, without a `stream interrupted:` opening.
 - A provider that accepts the request and then sends nothing is re-sent once,
   not four times. After the second wait of `[provider] headers_secs` the
   request ends with `<host> accepted the request but sent nothing for <N>s, twice — giving up`.
   At the default that is 20 minutes, not 50. Refused and reset connections
   are still tried five times.
-- `hotl_provider::retry::Decision::Retry` now carries `floor`, the provider's
-  `Retry-After`, beside `delay`, the ladder's own wait. New:
-  `retry::sleep_for(delay, floor)` and `retry::HEADER_TIMEOUT_RESENDS`.
-  `classify` no longer panics when given attempt 0.
 
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
@@ -826,13 +811,11 @@ semver promise of their own.
   of its own list. Before this, no setting made hotl reach the provider
   there. A certificate failure now reads
   `could not reach <host>: the server's certificate is not trusted (<cause>) — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate`
-  and is not retried. `hotl_provider_http::ClientOptions` has a new `roots`
-  field, and the crate has new `read_ca_file` and `trust_ca_file` functions.
+  and is not retried.
 - A single streamed event line can now be as long as a whole event, 4 MiB.
   Before this, a line over 1 MiB, such as a large tool input sent in one
   piece, ended the reply with `SSE line exceeded 1048576 bytes without a newline`
-  even though the event limit allowed it. `hotl_provider::SSE_MAX_BUFFER`
-  now equals `SSE_MAX_EVENT`.
+  even though the event limit allowed it.
 - With the OpenAI Responses provider, a reasoning summary in several parts
   now shows a blank line between the parts. Before this, the end of one
   part ran straight into the start of the next.
@@ -956,20 +939,61 @@ semver promise of their own.
 - With `auth = "subscription"`, a 401 or 403 from the endpoint is now shown
   as it is. Before this, hotl ran `api_key_helper` once and sent the request
   again, though in this mode the key it makes is never sent.
-- Both OpenAI dialects now write the request straight to bytes instead of
-  building a JSON tree first. The bytes sent are the same as before.
-  `hotl_provider_openai_responses::body_for`, which returned a
-  `serde_json::Value`, is replaced by `wire_body(req, explicit)`, which
-  returns the request as a `String`, the same name and shape the Anthropic
-  crate uses; parse it if you need a tree. New module
-  `hotl_provider::openai_wire` holds the pieces both OpenAI dialects share:
-  the `[tool_error] ` prefix, the image data URL, the cache marker and the
-  check for whether to send cache markers.
+
+### Crate API
+
+For programs that use hotl's crates as a library. Nothing here changes what
+hotl does.
+
+- New crate `hotl-provider-http` holds the HTTP code the three provider
+  crates had each copied: the client builder (`http_client`,
+  `ClientOptions`, which has a `roots` field for extra root certificates),
+  the sorting of a failed send into retry or fail, the connection warm-up,
+  and the one attempt loop. A provider describes its wire with the `Dialect`
+  trait and hands it to `HttpTransport::stream`, which fetches the key,
+  waits for the response, retries, refreshes the key once, re-sends a
+  request a server rejected for an optional field, and reads the reply.
+  `AttemptObserver` hears about each attempt and each wait; it is given the
+  host name only, never the path, query, key or body. `HttpTransport::arm`
+  does nothing when no async runtime is running, where before the warm-up
+  stopped the program. Also new: `network_cause`, `host_of`, `read_ca_file`
+  and `trust_ca_file`.
+- The `Warmable` trait is gone from `hotl-provider`; call `Provider::arm`
+  instead, which every provider already had.
+- `hotl_provider::ProviderError::Auth` is now a struct variant,
+  `Auth { status, message, request_id }`: `status` is the HTTP status for a
+  refused key and `None` when no key could be found or sent.
+- New variant `hotl_provider::ProviderError::Truncated` for a reply cut off
+  before its last event; `retry::classify` retries it and
+  `retry::is_availability` counts it.
+- `hotl_provider::retry::Decision::Retry` now carries `floor`, the provider's
+  `Retry-After`, beside `delay`, the ladder's own wait. `classify` no longer
+  panics when given attempt 0.
+- New: `hotl_provider::retry::sleep_for(delay, floor)`,
+  `retry::HEADER_TIMEOUT_RESENDS` and `retry::gave_up(err, tries)`.
+- New: `hotl_provider::catalog::PriceBook` and `catalog::Prices`. A price
+  book looks a model up in the user's own prices first and the built-in
+  table second. `hotl_engine::EngineConfig` has a new `prices` field, and
+  `EngineEvent::UnpricedModel` is new.
 - `hotl_provider::ScriptedProvider`, the fake provider that plays back
-  scripted replies in tests, is no longer in the shipped binary or the
-  default `hotl-provider` library. Turn on the new `testing` feature
+  scripted replies in tests, is no longer in the default `hotl-provider`
+  library. Turn on the new `testing` feature
   (`hotl-provider = { …, features = ["testing"] }`, usually as a
   dev-dependency) to use it; `hotl-testkit` turns it on for you.
+- `hotl_provider_openai_responses::body_for`, which returned a
+  `serde_json::Value`, is replaced by `wire_body(req, explicit)`, which
+  returns the request as a `String`, the same name and shape the Anthropic
+  crate uses; parse it if you need a tree. Both OpenAI dialects now write
+  the request straight to bytes; the bytes sent are the same as before.
+- New module `hotl_provider::openai_wire` holds the pieces both OpenAI
+  dialects share: the `[tool_error] ` prefix, the image data URL, the cache
+  marker and the check for whether to send cache markers.
+- New: `hotl_provider::bounded_index(raw, what)`, the one check every
+  dialect uses to keep a block number the provider sends under
+  `MAX_BLOCK_INDEX`.
+- `hotl_provider::SSE_MAX_BUFFER` now equals `SSE_MAX_EVENT` (4 MiB), and
+  `drive_sse` shows a byte-stream error as it is, without a
+  `stream interrupted:` opening.
 
 ## [0.36.0] - 2026-12-02
 
