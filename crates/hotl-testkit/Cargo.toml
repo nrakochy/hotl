@@ -45,6 +45,7 @@ tempfile = { workspace = true }
 
 [dev-dependencies]
 libc = { workspace = true }
+hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
 # The minified-read savings assertion is stated on the engine's own estimator,
 # not a private one.
 hotl-context = { path = "../hotl-context", version = "0.36.0" }

@@ -13,17 +13,8 @@ use hotl_engine::{EngineConfig, EngineEvent, Outcome};
 use hotl_provider::ScriptedProvider;
 use hotl_testkit::Harness;
 
-/// Poll (yielding) until `cond` holds or ~2s pass. The scripted provider
-/// records requests synchronously at `stream()`, so this observes the
-/// speculative dispatch the moment the turn makes it.
-async fn wait_until(mut cond: impl FnMut() -> bool, what: &str) {
-    for _ in 0..2_000 {
-        if cond() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
-    panic!("timed out waiting for: {what}");
+async fn wait_until(cond: impl FnMut() -> bool, what: &str) {
+    hotl_platform::testing::wait::until(what, cond).await;
 }
 
 /// The overlap itself: with the prompt's ack withheld, the provider must

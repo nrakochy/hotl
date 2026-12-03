@@ -91,25 +91,42 @@ fn subagent_items(items: &[Item]) -> usize {
         .count()
 }
 
-/// Drive the turn until `id`'s `ToolDone`, answering asks; the next sample is
-/// then streaming (with a paused completion) and a command sent now is held.
-async fn until_tool_done(h: &mut Harness, id: &str) {
+async fn drive_until(h: &mut Harness, what: &str, stop: impl Fn(&EngineEvent) -> bool) {
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(20), h.handle.events.recv())
             .await
             .expect("event timeout")
             .expect("event channel closed");
         h.seen.push(format!("{ev:?}"));
+        if stop(&ev) {
+            return;
+        }
         match ev {
             EngineEvent::Ask { reply, .. } => {
                 let _ = reply.send(hotl_engine::AskReply::Allow);
             }
-            EngineEvent::ToolDone { id: done, .. } if done == id => break,
-            EngineEvent::TurnDone { .. } => panic!("the turn ended before {id} finished"),
+            EngineEvent::TurnDone { .. } => panic!("the turn ended before {what}"),
             _ => {}
         }
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// Drive the turn until `id`'s `ToolDone`, answering asks; the next sample is
+/// then streaming (with a paused completion) and a command sent now is held.
+async fn until_tool_done(h: &mut Harness, id: &str) {
+    drive_until(
+        h,
+        id,
+        |ev| matches!(ev, EngineEvent::ToolDone { id: done, .. } if done == id),
+    )
+    .await;
+    drive_until(h, "the next sample streamed", |ev| {
+        matches!(
+            ev,
+            EngineEvent::TextDelta(_) | EngineEvent::ToolInputProgress { .. }
+        )
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -182,7 +199,18 @@ async fn a_child_notify_never_splits_a_tool_batch() {
     );
     h.handle.prompt("go".into()).await;
     // Mid-batch: `a` is done, `b` still runs.
-    until_tool_done(&mut h, "a").await;
+    drive_until(
+        &mut h,
+        "a finished",
+        |ev| matches!(ev, EngineEvent::ToolDone { id, .. } if id == "a"),
+    )
+    .await;
+    drive_until(
+        &mut h,
+        "b started",
+        |ev| matches!(ev, EngineEvent::ToolStart { id, .. } if id == "b"),
+    )
+    .await;
     notify(&h, "child done mid-batch", Some("k"), None).await;
     h.wait_for_outcome().await;
     let items = h.items();

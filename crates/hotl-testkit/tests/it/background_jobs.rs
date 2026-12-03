@@ -216,7 +216,17 @@ async fn a_cancelled_turn_leaves_the_job_running() {
             _ => {}
         }
     };
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), h.handle.events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event channel closed");
+        match ev {
+            EngineEvent::TextDelta(_) => break,
+            EngineEvent::TurnDone { .. } => panic!("the turn ended before the next sample"),
+            _ => {}
+        }
+    }
     h.handle.interrupt();
     let outcome = h.wait_for_outcome().await;
     assert!(format!("{outcome:?}").contains("Cancelled"), "{outcome:?}");
@@ -227,12 +237,7 @@ async fn a_cancelled_turn_leaves_the_job_running() {
     assert!(!jobs[0].rc_path().exists());
     let Harness { handle, .. } = h;
     handle.finish(Duration::from_secs(5)).await;
-    for _ in 0..50 {
-        if !alive(pid) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    hotl_platform::testing::wait::until("the job to die", || !alive(pid)).await;
     assert!(!alive(pid), "session end kills the job");
 }
 
@@ -260,12 +265,7 @@ async fn jobs_die_with_the_session_unless_detached() {
     assert!(alive(attached.pid) && alive(detached.pid));
     let Harness { handle, .. } = h;
     handle.finish(Duration::from_secs(5)).await;
-    for _ in 0..50 {
-        if !alive(attached.pid) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    hotl_platform::testing::wait::until("the job to die", || !alive(attached.pid)).await;
     assert!(
         !alive(attached.pid),
         "the attached job died with the session"

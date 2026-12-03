@@ -127,12 +127,14 @@ async fn an_aside_writes_no_item_and_replay_shows_no_trace_of_it() {
         matches!(e, EngineEvent::AsideDone { .. })
     })
     .await;
-    // The usage entry is appended through the actor; give the ack a moment.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let log = std::fs::read_to_string(&s.log_path).unwrap();
-    assert_eq!(hotl_store::replay(&s.log_path).unwrap().items, before);
     let mut expected = kinds_before;
     expected.push("usage".into());
+    hotl_platform::testing::wait::until("the aside's usage entry in the log", || {
+        kinds(&std::fs::read_to_string(&s.log_path).unwrap()).len() >= expected.len()
+    })
+    .await;
+    let log = std::fs::read_to_string(&s.log_path).unwrap();
+    assert_eq!(hotl_store::replay(&s.log_path).unwrap().items, before);
     assert_eq!(kinds(&log), expected, "{log}");
     assert!(!log.contains("hm?"), "the question never enters the log");
 }

@@ -36,7 +36,9 @@ fn session(provider: Arc<dyn Provider>, hooks: Arc<dyn Hooks>, config: EngineCon
     Session { handle, dir }
 }
 
-struct HangingPreTool;
+struct HangingPreTool {
+    entered: Arc<tokio::sync::Notify>,
+}
 
 impl Hooks for HangingPreTool {
     fn pre_tool<'a>(
@@ -45,6 +47,7 @@ impl Hooks for HangingPreTool {
         _n: &'a str,
         _i: &'a Value,
     ) -> BoxFuture<'a, PreToolDecision> {
+        self.entered.notify_one();
         Box::pin(std::future::pending())
     }
     fn post_tool<'a>(
@@ -65,12 +68,16 @@ async fn an_interrupt_lands_while_a_pre_tool_hook_hangs() {
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
         ScriptedProvider::text_reply("must never be reached"),
     ]));
-    let mut s = session(provider, Arc::new(HangingPreTool), EngineConfig::default());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let hook = HangingPreTool {
+        entered: Arc::clone(&entered),
+    };
+    let mut s = session(provider, Arc::new(hook), EngineConfig::default());
 
     s.handle.prompt("go".into()).await;
-    // The gate runs before any ToolStart event, so there is nothing to wait on
-    // but the settle: the turn is parked inside the hook by now.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(30), entered.notified())
+        .await
+        .expect("the turn never reached the pre_tool hook");
     s.handle.interrupt();
     let outcome = loop {
         if let EngineEvent::TurnDone { outcome, .. } = next_event(&mut s.handle.events).await {
