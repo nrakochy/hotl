@@ -170,8 +170,7 @@ impl Writer {
 pub(crate) enum Request {
     Ask {
         session_id: String,
-        ext: Box<crate::acp_types::ToolCallUpdate>,
-        plain: Box<crate::acp_types::ToolCallUpdate>,
+        asked: Box<crate::acp_map::Asked>,
         options: Vec<crate::acp_types::PermissionOption>,
     },
     Question {
@@ -189,19 +188,14 @@ impl Request {
         let line = match self {
             Request::Ask {
                 session_id,
-                ext,
-                plain,
+                asked,
                 options,
             } => hotl_rpc::encode(&hotl_rpc::Request::new(
                 id,
                 "session/request_permission",
                 RequestPermissionRequest {
                     session_id: session_id.clone(),
-                    tool_call: if caps.ext {
-                        (**ext).clone()
-                    } else {
-                        (**plain).clone()
-                    },
+                    tool_call: asked.wire(caps),
                     options: options.clone(),
                     meta: None,
                 },
@@ -246,18 +240,8 @@ impl Request {
     fn announce(&self, id: u64, caps: &ClientCaps) -> Option<Vec<u8>> {
         let (session_id, call) = match self {
             Request::Ask {
-                session_id,
-                ext,
-                plain,
-                ..
-            } => (
-                session_id,
-                if caps.ext {
-                    (**ext).clone()
-                } else {
-                    (**plain).clone()
-                },
-            ),
+                session_id, asked, ..
+            } => (session_id, asked.wire(caps)),
             Request::Egress { session_id, host } => {
                 (session_id, crate::acp_map::egress_tool_call(id, host, caps))
             }
@@ -269,6 +253,21 @@ impl Request {
         };
         hotl_rpc::encode(&hotl_rpc::Notification::new("session/update", &params)).ok()
     }
+}
+
+async fn read_before_off_thread(
+    root: &std::path::Path,
+    tool: &str,
+    input: &Value,
+) -> Option<hotl_tools::Before> {
+    if tool != "write" {
+        return None;
+    }
+    let (root, tool, input) = (root.to_path_buf(), tool.to_string(), input.clone());
+    tokio::task::spawn_blocking(move || crate::acp_map::read_before(&root, &tool, &input))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn form_of(question: &hotl_types::Question, caps: &ClientCaps) -> Option<FormAsk> {
@@ -3305,11 +3304,12 @@ async fn drain_events(
                     protected_why: protected_why.as_deref(),
                 };
                 let announced = calls.announced(&call_id);
-                let ext = calls.ask(&view, &ClientCaps { ext: true, ..caps });
-                let plain = calls.ask(&view, &ClientCaps { ext: false, ..caps });
+                let before = read_before_off_thread(calls.root(), &tool, &input).await;
+                let asked = calls.asked(&view, before);
+                let mut request = None;
                 if !announced {
-                    let shown = if caps.ext { &ext } else { &plain };
-                    send_update(&out, &session_id, crate::acp_map::announce(shown)).await;
+                    let shown = asked.wire(&caps);
+                    send_update(&out, &session_id, crate::acp_map::announce(&shown)).await;
                 }
                 let shown = ShownTo::new(out.client());
                 let reply = if origin.is_synthetic() {
@@ -3318,7 +3318,7 @@ async fn drain_events(
                         writer.clone(),
                         shown.clone(),
                         session_id.clone(),
-                        plain.tool_call_id.clone(),
+                        asked.tool_call_id(),
                         |r: &AskReply| {
                             matches!(r, AskReply::Allow | AskReply::AllowWithSecretReads)
                         },
@@ -3327,12 +3327,10 @@ async fn drain_events(
                     reply
                 };
                 let options = crate::acp_map::ask_options(&summary);
-                let mut request = None;
                 park(&parked, |id| {
                     let what = Request::Ask {
                         session_id: session_id.clone(),
-                        ext: Box::new(ext),
-                        plain: Box::new(plain),
+                        asked: Box::new(asked),
                         options: options.clone(),
                     };
                     request = what.build(id, &caps);
@@ -3923,18 +3921,13 @@ mod drain_tests {
             let (method, params) = match what {
                 Request::Ask {
                     session_id,
-                    ext,
-                    plain,
+                    asked,
                     options,
                 } => (
                     "session/request_permission",
                     to_json(&RequestPermissionRequest {
                         session_id: session_id.clone(),
-                        tool_call: if caps.ext {
-                            (**ext).clone()
-                        } else {
-                            (**plain).clone()
-                        },
+                        tool_call: asked.wire(caps),
                         options: options.clone(),
                         meta: None,
                     }),
@@ -4531,6 +4524,145 @@ mod parked_tests {
         );
         drop(q_rx);
     }
+
+    fn line_values(buf: &[u8]) -> Vec<Value> {
+        buf.split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_slice(l).expect("a line is JSON"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_ask_reads_the_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("old.txt"), "before\n").unwrap();
+        let parked = ParkedMap::default();
+        let (tx, rx) = mpsc::channel(4);
+        let (reply, reply_rx) = oneshot::channel();
+        tx.send(EngineEvent::Ask {
+            summary: "write old.txt".into(),
+            protected_why: None,
+            call_id: "w1".into(),
+            tool: "write".into(),
+            input: json!({"path": "old.txt", "content": "after\n"}),
+            origin: hotl_engine::AskOrigin::Tool,
+            reply,
+        })
+        .await
+        .unwrap();
+        let (write, read) = tokio::io::duplex(1 << 20);
+        let writer = Writer::new(write);
+        let caps = ClientCaps {
+            ext: true,
+            ..ClientCaps::default()
+        };
+        let drain = tokio::spawn(drain_events(
+            rx,
+            writer.clone(),
+            Arc::clone(&parked),
+            PendingPrompt::default(),
+            "s".into(),
+            "m".into(),
+            Arc::new(std::sync::Mutex::new(crate::acp_map::ConfigState {
+                model: "m".into(),
+                plan: false,
+                effort: "default".into(),
+                models: Vec::new(),
+                ext: false,
+                context_window: 200_000,
+            })),
+            EngineLink {
+                meter: hotl_engine::Meter::default(),
+                engine: std::sync::Weak::new(),
+            },
+            Arc::new(std::sync::Mutex::new(caps)),
+            crate::acp_map::ToolCalls::rooted(dir.path()),
+            None,
+        ));
+        let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(read));
+        let request = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = lines.next_line().await.unwrap().expect("a line");
+                let value: Value = serde_json::from_str(&line).unwrap();
+                if value["method"] == "session/request_permission" {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("the ask was sent");
+        assert_eq!(
+            request["params"]["toolCall"]["content"][0]["oldText"],
+            "before\n"
+        );
+        std::fs::write(dir.path().join("old.txt"), "changed on disk\n").unwrap();
+        let mut rebuilt = Vec::new();
+        parked.each_mut(|id, slot| {
+            rebuilt.extend(slot.sent().what.build(id, &ClientCaps::default()));
+        });
+        let rebuilt = line_values(&rebuilt.concat());
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(
+            rebuilt[0]["params"]["toolCall"]["content"][0]["oldText"], "before\n",
+            "a rebuilt ask uses the text read when the ask arrived"
+        );
+        assert!(!rebuilt[0].to_string().contains("changed on disk"));
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), drain)
+            .await
+            .expect("the drain ends when its events end")
+            .unwrap();
+        drop(reply_rx);
+    }
+
+    #[tokio::test]
+    async fn a_parked_ask_is_rebuilt_for_a_client_with_different_capabilities() {
+        let mut connection = connection();
+        let input = json!({"path": "a.rs", "old_string": "x", "new_string": "y"});
+        let view = crate::acp_map::AskView {
+            call_id: "e1",
+            tool: "edit",
+            input: &input,
+            summary: "edit a.rs",
+            protected_why: Some("a protected file"),
+        };
+        let asked = crate::acp_map::ToolCalls::rooted("/r").asked(&view, None);
+        let (reply, _rx) = oneshot::channel();
+        park(&connection.parked, |_| {
+            Parked::Ask(AskSlot {
+                reply,
+                offered: crate::acp_map::ask_options("edit a.rs"),
+                ext: true,
+                sent: sent_at(
+                    Request::Ask {
+                        session_id: "s".into(),
+                        asked: Box::new(asked),
+                        options: crate::acp_map::ask_options("edit a.rs"),
+                    },
+                    std::time::Instant::now(),
+                ),
+            })
+        });
+        connection.set_client_caps(ClientCaps::default());
+        let plain = parked_values(&connection);
+        let call = &plain[1]["params"]["toolCall"];
+        assert_eq!(call["title"], "edit a.rs — a protected file");
+        assert!(call.get("_meta").is_none(), "{call}");
+        assert_eq!(call["content"][0]["oldText"], "x");
+        connection.writer.reinitialized();
+        connection.set_client_caps(ClientCaps {
+            ext: true,
+            ..ClientCaps::default()
+        });
+        let ext = parked_values(&connection);
+        let call = &ext[1]["params"]["toolCall"];
+        assert_eq!(call["title"], "edit a.rs");
+        assert_eq!(
+            call["_meta"][crate::acp_map::META_ASK]["diff"],
+            json!([{"op": "del", "text": "x"}, {"op": "add", "text": "y"}])
+        );
+        assert_eq!(call["content"][0]["newText"], "y");
+    }
 }
 
 #[cfg(test)]
@@ -4544,11 +4676,9 @@ fn ask_request(summary: &str) -> Request {
         protected_why: None,
     };
     let mut calls = crate::acp_map::ToolCalls::default();
-    let caps = ClientCaps::default();
     Request::Ask {
         session_id: "s".into(),
-        ext: Box::new(calls.ask(&view, &ClientCaps { ext: true, ..caps })),
-        plain: Box::new(calls.ask(&view, &caps)),
+        asked: Box::new(calls.asked(&view, None)),
         options: crate::acp_map::ask_options(summary),
     }
 }

@@ -197,23 +197,85 @@ pub struct AskView<'a> {
     pub protected_why: Option<&'a str>,
 }
 
+#[derive(Debug, Clone)]
+pub struct Asked {
+    call_id: String,
+    tool: String,
+    input: Value,
+    summary: String,
+    protected_why: Option<String>,
+    before: Option<hotl_tools::Before>,
+    path: Option<String>,
+    locations: Option<Vec<ToolCallLocation>>,
+}
+
+pub fn read_before(
+    root: &std::path::Path,
+    tool: &str,
+    input: &Value,
+) -> Option<hotl_tools::Before> {
+    (tool == "write").then(|| hotl_tools::before_write(root, input))
+}
+
 impl ToolCalls {
-    fn proposed_diff(&self, tool: &str, input: &Value) -> Option<ToolCallContent> {
-        match tool {
-            "edit" => self.diff(tool, input, None),
-            "write" => {
-                let before = hotl_tools::before_write(&self.root, input);
-                self.diff(tool, input, Some(&before))
-            }
-            _ => None,
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub fn asked(&mut self, ask: &AskView, before: Option<hotl_tools::Before>) -> Asked {
+        if !self.settled.contains(ask.call_id) {
+            self.open.insert(ask.call_id.to_string(), ask.input.clone());
+        }
+        Asked {
+            call_id: ask.call_id.to_string(),
+            tool: ask.tool.to_string(),
+            input: ask.input.clone(),
+            summary: ask.summary.to_string(),
+            protected_why: ask.protected_why.map(str::to_string),
+            before,
+            path: self.path(ask.input),
+            locations: self.locations(ask.tool, ask.input),
         }
     }
 
+    #[cfg(test)]
     pub fn ask(&mut self, ask: &AskView, caps: &ClientCaps) -> ToolCallUpdate {
-        let diff = self.proposed_diff(ask.tool, ask.input);
-        let title = match (ask.protected_why, caps.ext) {
-            (Some(why), false) => format!("{} — {why}", ask.summary),
-            _ => ask.summary.to_string(),
+        let before = read_before(&self.root, ask.tool, ask.input);
+        self.asked(ask, before).wire(caps)
+    }
+}
+
+impl Asked {
+    pub fn tool_call_id(&self) -> String {
+        wire_id(&self.call_id)
+    }
+
+    fn diff(&self) -> Option<ToolCallContent> {
+        let text = |key: &str| {
+            self.input
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let (old_text, new_text) = match (self.tool.as_str(), &self.before) {
+            ("edit", _) => (text("old_string"), text("new_string")?),
+            ("write", Some(hotl_tools::Before::Absent)) => (None, text("content")?),
+            ("write", Some(hotl_tools::Before::Text(old))) => (Some(old.clone()), text("content")?),
+            _ => return None,
+        };
+        Some(ToolCallContent::Diff(Diff {
+            path: self.path.clone()?,
+            old_text,
+            new_text,
+        }))
+    }
+
+    pub fn wire(&self, caps: &ClientCaps) -> ToolCallUpdate {
+        let diff = self.diff();
+        let summary = &self.summary;
+        let title = match (&self.protected_why, caps.ext) {
+            (Some(why), false) => format!("{summary} — {why}"),
+            _ => summary.clone(),
         };
         let meta = caps.ext.then(|| {
             let rows: Vec<crate::acp_ext::DiffRow> = match &diff {
@@ -226,33 +288,29 @@ impl ToolCalls {
                 _ => Vec::new(),
             };
             let mut m = Meta::new();
-            if let Some(why) = ask.protected_why {
-                m.insert(META_PROTECTED_WHY.into(), Value::String(why.to_string()));
+            if let Some(why) = &self.protected_why {
+                m.insert(META_PROTECTED_WHY.into(), Value::String(why.clone()));
             }
             m.insert(
                 META_ASK.into(),
                 serde_json::to_value(crate::acp_ext::AskDetail {
-                    summary: ask.summary.to_string(),
-                    protected_why: ask.protected_why.map(str::to_string),
+                    summary: summary.clone(),
+                    protected_why: self.protected_why.clone(),
                     diff: rows,
                 })
                 .unwrap_or_default(),
             );
             m
         });
-        let locations = self.locations(ask.tool, ask.input);
-        if !self.settled.contains(ask.call_id) {
-            self.open.insert(ask.call_id.to_string(), ask.input.clone());
-        }
         ToolCallUpdate {
-            tool_call_id: wire_id(ask.call_id),
+            tool_call_id: self.tool_call_id(),
             fields: ToolCallUpdateFields {
-                kind: Some(tool_kind(ask.tool)),
+                kind: Some(tool_kind(&self.tool)),
                 status: Some(ToolCallStatus::Pending),
                 title: Some(title),
                 content: diff.map(|d| vec![d]),
-                locations,
-                raw_input: Some(ask.input.clone()),
+                locations: self.locations.clone(),
+                raw_input: Some(self.input.clone()),
                 raw_output: None,
             },
             meta,
