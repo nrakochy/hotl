@@ -55,11 +55,10 @@ repo="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner
 
 names_json="$(printf '%s\n' "${REQUIRED[@]}" | jq -R . | jq -sc .)"
 
-# group_by | max_by(.started_at) is latest-run-wins: the API returns superseded
-# check runs alongside current ones, so a job that was re-run green still reads
-# as failed without this — a gate that refuses forever.
 filter="[ .check_runs[] | select(.name as \$n | $names_json | index(\$n)) ]
-  | group_by(.name) | map(max_by(.started_at))
+  | group_by(.name)
+  | map(. as \$g | [ \$g[] | select(.conclusion != \"skipped\") ]
+      | if length > 0 then max_by(.started_at) else (\$g | max_by(.started_at)) end)
   | .[] | [.name, .status, .conclusion // \"\", .html_url] | @tsv"
 
 elapsed_str() {
