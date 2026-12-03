@@ -95,8 +95,12 @@ fn inside_harmless_word(upper: &str, marker: &str, at: usize) -> bool {
 
 impl Masker {
     pub fn from_env() -> Self {
+        Self::from_vars(std::env::vars())
+    }
+
+    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut pairs: Vec<(String, String)> = Vec::new();
-        for (name, value) in std::env::vars() {
+        for (name, value) in vars {
             if !is_secret_name(&name) {
                 continue;
             }
@@ -1822,8 +1826,8 @@ mod tests {
     #[test]
     fn log_appends_chain_and_masks_secrets() {
         // A "secret" that will appear in a tool result.
-        std::env::set_var("HOTL_TEST_API_KEY", "sk-super-secret-12345");
-        let masker = Masker::from_env();
+        let masker =
+            Masker::from_vars([("HOTL_TEST_API_KEY".into(), "sk-super-secret-12345".into())]);
         let dir = tempfile::tempdir().unwrap();
         let mut log = SessionLog::create(dir.path(), "test-model", None, masker, 1000).unwrap();
 
@@ -1854,7 +1858,6 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(matches!(lines[0].payload, EntryPayload::Header { .. }));
         assert_eq!(lines[1].parent_id.as_ref(), Some(&lines[0].id));
-        std::env::remove_var("HOTL_TEST_API_KEY");
     }
 
     #[test]
@@ -1877,8 +1880,7 @@ mod tests {
     fn masks_secrets_with_json_special_chars() {
         // A secret with a quote and a backslash: it serializes escaped in the
         // log line, so raw-substring masking used to miss it (H-05).
-        std::env::set_var("HOTL_TEST_TOKEN", r#"p@ss"w0rd\x"#);
-        let masker = Masker::from_env();
+        let masker = Masker::from_vars([("HOTL_TEST_TOKEN".into(), r#"p@ss"w0rd\x"#.into())]);
         let dir = tempfile::tempdir().unwrap();
         let mut log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
         log.append(
@@ -1899,7 +1901,6 @@ mod tests {
         );
         assert!(!content.contains("w0rd"), "secret body leaked in any form");
         assert!(content.contains("«masked:HOTL_TEST_TOKEN»"));
-        std::env::remove_var("HOTL_TEST_TOKEN");
     }
 
     /// The whole point of the cheap rung: the projection shrinks, the log
@@ -1976,8 +1977,7 @@ mod tests {
 
     #[test]
     fn blob_is_masked_and_beside_the_log() {
-        std::env::set_var("HOTL_BLOB_SECRET", "sk-topsecret-value");
-        let masker = Masker::from_env();
+        let masker = Masker::from_vars([("HOTL_BLOB_SECRET".into(), "sk-topsecret-value".into())]);
         let dir = tempfile::tempdir().unwrap();
         let log = SessionLog::create(dir.path(), "m", None, masker, 1).unwrap();
         let p = log
@@ -1990,7 +1990,6 @@ mod tests {
         );
         assert!(on_disk.contains("«masked:HOTL_BLOB_SECRET»"));
         assert!(p.parent().unwrap().to_string_lossy().ends_with(".blobs"));
-        std::env::remove_var("HOTL_BLOB_SECRET");
     }
 
     #[test]
@@ -2921,8 +2920,10 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_payload_matches_legacy_bytes_for_escaping_heavy_content() {
-        std::env::set_var("HOTL_T8_ESC_TOKEN", r#"esc"ape\d-secret-9999"#);
-        let masker = Masker::from_env();
+        let masker = Masker::from_vars([(
+            "HOTL_T8_ESC_TOKEN".into(),
+            r#"esc"ape\d-secret-9999"#.into(),
+        )]);
         assert_prepared_matches_legacy(
             EntryPayload::Item {
                 item: Item::User {
@@ -2936,13 +2937,14 @@ mod tests {
             masker,
         )
         .await;
-        std::env::remove_var("HOTL_T8_ESC_TOKEN");
     }
 
     #[tokio::test]
     async fn prepare_payload_matches_legacy_bytes_for_a_multi_kb_tool_result() {
-        std::env::set_var("HOTL_T8_BIG_TOKEN", "big-payload-secret-value-123456");
-        let masker = Masker::from_env();
+        let masker = Masker::from_vars([(
+            "HOTL_T8_BIG_TOKEN".into(),
+            "big-payload-secret-value-123456".into(),
+        )]);
         let mut content = "big-payload-secret-value-123456 leaked here\n".repeat(500);
         content.push_str(&"z".repeat(4096));
         assert_prepared_matches_legacy(
@@ -2958,7 +2960,6 @@ mod tests {
             masker,
         )
         .await;
-        std::env::remove_var("HOTL_T8_BIG_TOKEN");
     }
 
     #[test]

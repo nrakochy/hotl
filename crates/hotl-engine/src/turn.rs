@@ -4581,8 +4581,10 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_entry_masks_and_stamps_the_epoch() {
-        std::env::set_var("HOTL_T8_TURN_TOKEN", "sk-super-secret-turntest-1");
-        let masker = Arc::new(hotl_store::Masker::from_env());
+        let masker = Arc::new(hotl_store::Masker::from_vars([(
+            "HOTL_T8_TURN_TOKEN".into(),
+            "sk-super-secret-turntest-1".into(),
+        )]));
         let payload = EntryPayload::Item {
             item: Item::User {
                 text: "key: sk-super-secret-turntest-1".into(),
@@ -4599,7 +4601,6 @@ mod tests {
             "secret must be masked before it ever reaches the actor: {text}"
         );
         assert!(matches!(prepared.item.as_deref(), Some(Item::User { .. })));
-        std::env::remove_var("HOTL_T8_TURN_TOKEN");
     }
 
     #[tokio::test]

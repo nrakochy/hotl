@@ -868,7 +868,11 @@ const SECRET_NAME_MARKERS: [&str; 7] = [
     "AUTH",
 ];
 
-fn names_to_scrub(extra: Option<&str>, strict: bool) -> Vec<String> {
+fn names_to_scrub(
+    extra: Option<&str>,
+    strict: bool,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<String> {
     let mut names: Vec<String> = PROVIDER_CREDENTIAL_VARS
         .iter()
         .map(|s| s.to_string())
@@ -883,7 +887,7 @@ fn names_to_scrub(extra: Option<&str>, strict: bool) -> Vec<String> {
         );
     }
     if strict {
-        for (name, value) in std::env::vars() {
+        for (name, value) in vars {
             let upper = name.to_uppercase();
             if value.len() >= 8 && SECRET_NAME_MARKERS.iter().any(|m| upper.contains(m)) {
                 names.push(name);
@@ -907,6 +911,7 @@ fn apply_child_env(
     for name in names_to_scrub(
         std::env::var("HOTL_SCRUB_ENV").ok().as_deref(),
         std::env::var("HOTL_SCRUB_ENV_STRICT").is_ok_and(|v| v == "1"),
+        std::env::vars(),
     ) {
         cmd.env_remove(name);
     }
@@ -1728,21 +1733,24 @@ mod env_tests {
 
     #[test]
     fn strict_mode_extends_the_scrub_and_explicit_names_add_to_it() {
-        assert!(names_to_scrub(Some("MY_THING,OTHER"), false)
+        assert!(names_to_scrub(Some("MY_THING,OTHER"), false, [])
             .iter()
             .any(|n| n == "MY_THING"));
-        assert!(names_to_scrub(None, false)
+        assert!(names_to_scrub(None, false, [])
             .iter()
             .any(|n| n == "ANTHROPIC_API_KEY"));
-        // Strict adds every secret-named var *present in this process*.
-        std::env::set_var("HOTL_TEST_SCRUB_TOKEN", "abcdefghij");
-        assert!(names_to_scrub(None, true)
+        let vars = || {
+            [(
+                "HOTL_TEST_SCRUB_TOKEN".to_string(),
+                "abcdefghij".to_string(),
+            )]
+        };
+        assert!(names_to_scrub(None, true, vars())
             .iter()
             .any(|n| n == "HOTL_TEST_SCRUB_TOKEN"));
-        assert!(!names_to_scrub(None, false)
+        assert!(!names_to_scrub(None, false, vars())
             .iter()
             .any(|n| n == "HOTL_TEST_SCRUB_TOKEN"));
-        std::env::remove_var("HOTL_TEST_SCRUB_TOKEN");
     }
 
     #[test]
