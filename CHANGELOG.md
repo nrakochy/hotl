@@ -388,7 +388,9 @@ semver promise of their own.
   the model's last words have none. When stdout closes early
   (`hotl -p … | head -1`), the run stops the turn, prints nothing more, runs
   `SessionEnd` hooks and exits 141 instead of crashing. `SIGTERM` and `SIGHUP`
-  stop the turn, wait up to 2 s for it, run `SessionEnd` hooks and exit 143. A
+  stop the turn, wait up to 2 s for it, run `SessionEnd` hooks and exit 143.
+  A run or `hotl serve` started with SIGHUP ignored, as `nohup` does, keeps
+  ignoring it, so closing the terminal still leaves it running. A
   second `Ctrl-C` now exits at once rather than waiting up to 20 s for hooks.
   `--json` runs send the model the same "do not retry bash" text a text run
   does, and `--json-schema` runs now do too. The first denied ask in a run

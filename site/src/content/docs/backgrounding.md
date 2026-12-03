@@ -108,7 +108,7 @@ question again.
 - **Detach:** `Ctrl-D` — the session keeps running; reattach anytime with `hotl attach <id>`.
 - **Reattach:** `hotl attach <id>` — any parked permission ask or question is shown again immediately.
 - **Stop the session:** type `/stop` while attached — ends the background process and removes its socket.
-- **Stop it from outside:** `kill <pid>` (SIGTERM) or a hangup (SIGHUP) stops it the same way. The pid is the `pid` field of `<id>.status.json`, next to the session's socket. Either way the `session_end` hook runs first, then the socket, the token file and the status file are removed, and the process exits 0.
+- **Stop it from outside:** `kill <pid>` (SIGTERM) or a hangup (SIGHUP) stops it the same way. A `hotl serve` you start yourself under `nohup` keeps ignoring hangups. The pid is the `pid` field of `<id>.status.json`, next to the session's socket. Either way the `session_end` hook runs first, then the socket, the token file and the status file are removed, and the process exits 0.
 
 ## Attaching from another ACP client
 

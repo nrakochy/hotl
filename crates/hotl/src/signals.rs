@@ -43,7 +43,7 @@ pub(crate) struct Shutdown {
     #[cfg(unix)]
     term: tokio::signal::unix::Signal,
     #[cfg(unix)]
-    hup: tokio::signal::unix::Signal,
+    hup: Option<tokio::signal::unix::Signal>,
 }
 
 impl Shutdown {
@@ -53,7 +53,11 @@ impl Shutdown {
             use tokio::signal::unix::{signal, SignalKind};
             Ok(Self {
                 term: signal(SignalKind::terminate())?,
-                hup: signal(SignalKind::hangup())?,
+                hup: if hangup_was_ignored() {
+                    None
+                } else {
+                    Some(signal(SignalKind::hangup())?)
+                },
             })
         }
         #[cfg(windows)]
@@ -67,12 +71,87 @@ impl Shutdown {
         {
             tokio::select! {
                 got = self.term.recv() => got,
-                got = self.hup.recv() => got,
+                got = async {
+                    match self.hup.as_mut() {
+                        Some(hup) => hup.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => got,
             }
         }
         #[cfg(windows)]
         {
             std::future::pending().await
         }
+    }
+}
+
+#[cfg(unix)]
+fn hangup_was_ignored() -> bool {
+    static IGNORED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IGNORED.get_or_init(|| {
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut old) };
+        read == 0 && old.sa_sigaction == libc::SIG_IGN
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ignored_hangup_stays_ignored() {
+        if !crate::agent::runs_in_its_own_process(module_path!(), "an_ignored_hangup_stays_ignored")
+        {
+            return;
+        }
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut shutdown = Shutdown::new().unwrap();
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGHUP);
+            }
+            let got =
+                tokio::time::timeout(std::time::Duration::from_millis(300), shutdown.recv()).await;
+            assert!(got.is_err(), "a hangup the caller ignored stopped the run");
+        });
+        let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut now);
+        }
+        assert_eq!(now.sa_sigaction, libc::SIG_IGN, "SIGHUP is still ignored");
+    }
+
+    #[test]
+    fn a_hangup_stops_the_run_when_nobody_ignored_it() {
+        if !crate::agent::runs_in_its_own_process(
+            module_path!(),
+            "a_hangup_stops_the_run_when_nobody_ignored_it",
+        ) {
+            return;
+        }
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut shutdown = Shutdown::new().unwrap();
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGHUP);
+            }
+            let got =
+                tokio::time::timeout(std::time::Duration::from_secs(10), shutdown.recv()).await;
+            assert_eq!(got, Ok(Some(())));
+        });
     }
 }

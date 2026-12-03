@@ -1076,7 +1076,9 @@ Stopping a run:
   200 ms instead of their usual time.
 - `SIGTERM` (as `kill <pid>` sends) or `SIGHUP` prints `hotl: terminated —
   stopping the turn`, interrupts the turn, waits up to 2 s for it to end,
-  runs the `SessionEnd` hooks and exits `143`. Windows has no such signal.
+  runs the `SessionEnd` hooks and exits `143`. A run started with `SIGHUP`
+  ignored, as `nohup hotl -p …` starts it, keeps ignoring it and carries on
+  when the terminal closes. Windows has no such signal.
 - When stdout closes early (`hotl -p … | head -1`), hotl stops the turn,
   prints nothing more, runs the `SessionEnd` hooks and exits `141`.
 
