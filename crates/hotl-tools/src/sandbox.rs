@@ -53,6 +53,16 @@ pub fn container_sandbox() -> bool {
     CONTAINER_SANDBOX.get().is_some()
 }
 
+static DISABLED_BY_CONFIG: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+pub fn init_disabled_by_config() {
+    let _ = DISABLED_BY_CONFIG.set(());
+}
+
+pub fn disabled_by_config() -> bool {
+    DISABLED_BY_CONFIG.get().is_some()
+}
+
 const CONTAINER_MARKER_FILES: &[&str] = &["/.dockerenv", "/run/.containerenv"];
 const CONTAINER_CGROUP_WORDS: &[&str] = &["docker", "kubepods", "containerd", "lxc", "podman"];
 const CONTAINER_DAEMON_SOCKETS: &[&str] = &[
@@ -127,9 +137,17 @@ impl SandboxStatus {
                 label_with(m, unix_socket_policy(), automation_policy(), read_posture())
             }
             SandboxStatus::Unavailable(_) => "UNSANDBOXED".to_string(),
-            SandboxStatus::Disabled => "UNSANDBOXED(by HOTL_SANDBOX=off)".to_string(),
+            SandboxStatus::Disabled => disabled_label(disabled_by_config()).to_string(),
             SandboxStatus::ContainerSandbox => CONTAINER_SANDBOX_VALUE.to_string(),
         }
+    }
+}
+
+fn disabled_label(by_config: bool) -> &'static str {
+    if by_config {
+        "UNSANDBOXED(by [behavior] sandbox = false)"
+    } else {
+        "UNSANDBOXED(by HOTL_SANDBOX=off)"
     }
 }
 
@@ -377,14 +395,20 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// `doctor.rs`, `shell_hooks.rs` and `agent.rs` all call this directly.
 pub fn probe() -> SandboxStatus {
     static STATUS: std::sync::OnceLock<SandboxStatus> = std::sync::OnceLock::new();
-    status_with(container_sandbox(), || {
+    status_with(container_sandbox(), disabled_by_config(), || {
         STATUS.get_or_init(probe_uncached).clone()
     })
 }
 
-fn status_with(container: bool, probed: impl FnOnce() -> SandboxStatus) -> SandboxStatus {
+fn status_with(
+    container: bool,
+    disabled_by_config: bool,
+    probed: impl FnOnce() -> SandboxStatus,
+) -> SandboxStatus {
     if container {
         SandboxStatus::ContainerSandbox
+    } else if disabled_by_config {
+        SandboxStatus::Disabled
     } else {
         probed()
     }
@@ -1567,8 +1591,31 @@ mod env_tests {
     #[test]
     fn container_sandbox_outranks_a_probe_that_already_ran() {
         let enforced = || SandboxStatus::Enforced("landlock");
-        assert_eq!(status_with(true, enforced), SandboxStatus::ContainerSandbox);
-        assert_eq!(status_with(false, enforced), enforced());
+        assert_eq!(
+            status_with(true, false, enforced),
+            SandboxStatus::ContainerSandbox
+        );
+        assert_eq!(status_with(false, false, enforced), enforced());
+    }
+
+    #[test]
+    fn the_config_switch_outranks_a_probe_that_already_ran() {
+        let enforced = || SandboxStatus::Enforced("landlock");
+        assert_eq!(status_with(false, true, enforced), SandboxStatus::Disabled);
+        assert_eq!(
+            status_with(true, true, enforced),
+            SandboxStatus::ContainerSandbox
+        );
+        assert_eq!(status_with(false, false, enforced), enforced());
+    }
+
+    #[test]
+    fn the_disabled_label_names_its_cause() {
+        assert_eq!(
+            disabled_label(true),
+            "UNSANDBOXED(by [behavior] sandbox = false)"
+        );
+        assert_eq!(disabled_label(false), "UNSANDBOXED(by HOTL_SANDBOX=off)");
     }
 
     #[test]

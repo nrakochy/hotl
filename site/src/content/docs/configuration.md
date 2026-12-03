@@ -238,7 +238,7 @@ These are fixed for the life of the process; restart to change them:
 | Setting | Why |
 |---|---|
 | `[sandbox]`, `[network]` | Installed once, before the first tool can run. Widening egress or the write floor mid-process would defeat them. |
-| `[behavior] sandbox` | The confinement probe has already run. |
+| `[behavior] sandbox` | Decided once, when hotl starts. A reload that changes it warns `[behavior] sandbox is read when hotl starts — restart to apply the change.` |
 | `[concurrency] worker_threads`, `blocking_threads` | Resolved before the async runtime is built. |
 | `[history]` | The recall ring is loaded at startup; re-reading it would drop prompts submitted since. |
 
@@ -323,7 +323,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_EVICT_TOKENS` | `[context].evict_tokens` | Tool-result eviction threshold (`0` disables). A value that is not a number warns and is ignored. |
 | `HOTL_PERMISSIONS` | `[permissions].mode` | `bypass` (default: no per-action asks) \| `ask` \| `dontask`; `auto` still parses as `bypass`, and a typo fails closed to `ask`. |
 | `HOTL_PLAN` | `[permissions].plan` | Any value but `0`/`false`/empty turns plan mode on. |
-| `HOTL_SANDBOX` | `[behavior].sandbox` | `off` disables the bash sandbox floor. `best-effort` accepts a *partial* Linux floor on kernels 5.13–6.1 (no truncate right); every ask is then labeled `sandboxed:landlock(partial)`. Unset is the hardened default. `container-sandbox` (environment or `--sandbox` only, never config) treats a disposable container as the sandbox in bypass mode. |
+| `HOTL_SANDBOX` | `[behavior].sandbox` | `off` disables the bash sandbox floor, as does `sandbox = false` in config when the variable is unset; any value of the variable wins over the config key. `best-effort` accepts a *partial* Linux floor on kernels 5.13–6.1 (no truncate right); every ask is then labeled `sandboxed:landlock(partial)`. Unset is the hardened default. `container-sandbox` (environment or `--sandbox` only, never config) treats a disposable container as the sandbox in bypass mode. |
 | `HOTL_SANDBOX_PROBE_DIR` | — | Where the startup smoke test writes its probe file. Must be writable and outside the whole write set — the working directory, `TMPDIR`, and any `[sandbox].writable` entry. Only needed on hosts where neither `/var/tmp` nor `$HOME` qualifies — otherwise the sandbox reports itself unavailable rather than unproven. |
 | `HOTL_UNIX_SOCKETS` | — | `open` lifts the macOS deny on the container/orchestrator daemon socket class (`docker.sock`, `podman.sock`, `containerd`, `crio`) for docker-in-the-loop workflows. Marks every ask `unix:open`. No effect on Linux, where the deny is not expressible. |
 | `HOTL_MACOS_AUTOMATION` | — | `allow` lifts the macOS Apple Events deny, for Xcode/Simulator/Instruments flows driven by AppleScript. Marks every ask `automation:allow`. |

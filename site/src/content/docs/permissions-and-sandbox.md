@@ -211,7 +211,7 @@ rules never move the kernel floor in either direction.
 
 *(Opinion:* with the default open egress, the honest rule is: don't run hotl against secrets you wouldn't paste into a terminal command yourself — or close the door: see the next section.*)*
 
-On hosts with no sandbox mechanism (older Linux kernels, or `HOTL_SANDBOX=off`), the floor is simply absent — every `bash` ask is marked `UNSANDBOXED`, and allow-rules for `bash` stop working. The gate still holds; the confinement doesn't.
+On hosts with no sandbox mechanism (older Linux kernels), or with `HOTL_SANDBOX=off` or `[behavior] sandbox = false` in `config.toml`, the floor is simply absent — every `bash` ask is marked `UNSANDBOXED`, and allow-rules for `bash` stop working. When the floor is switched off, the mark names what switched it off: `UNSANDBOXED(by HOTL_SANDBOX=off)` or `UNSANDBOXED(by [behavior] sandbox = false)`, and `hotl doctor` says the same. The variable wins over the config key: with `HOTL_SANDBOX` set to any value, `sandbox = false` is ignored. The gate still holds; the confinement doesn't.
 
 The floor is the checkout you ran `hotl` in, fixed at startup. A session started with `hotl -w` ([sessions.md](../sessions/#worktrees)) works in a worktree *under* that checkout's `.git/`, so the floor is unchanged: the file tools (`read`/`write`/`edit`/`glob`/`grep`) are rooted in the worktree and cannot name their way out of it, while `bash` starts there but can still `cd` back into the main tree — the same cooperative isolation sub-agent worktrees have.
 

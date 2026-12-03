@@ -1567,9 +1567,18 @@ async fn scaffold(
     let mut warnings: Vec<String> = cfg.warnings().to_vec();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
-    // config.toml [behavior].sandbox = false disables the floor (env still wins).
-    if cfg.behavior.sandbox == Some(false) && secrets.get("HOTL_SANDBOX").is_none() {
-        std::env::set_var("HOTL_SANDBOX", "off");
+    let sandbox_off =
+        sandbox_off_by_config(cfg.behavior.sandbox, secrets.get("HOTL_SANDBOX").as_deref());
+    static SANDBOX_OFF_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if SANDBOX_OFF_DECIDED.set(()).is_ok() {
+        if sandbox_off {
+            hotl_tools::sandbox::init_disabled_by_config();
+        }
+    } else {
+        warnings.extend(sandbox_off_after_start(
+            hotl_tools::sandbox::disabled_by_config(),
+            sandbox_off,
+        ));
     }
     let system = load_system_prompt(&config_dir);
     let (rules, rule_warnings) = load_rules_reporting(&cfg)?;
@@ -1819,6 +1828,17 @@ fn container_sandbox_request(
         );
     }
     On
+}
+
+pub(crate) fn sandbox_off_by_config(cfg_value: Option<bool>, env_value: Option<&str>) -> bool {
+    cfg_value == Some(false) && env_value.is_none()
+}
+
+fn sandbox_off_after_start(active: bool, wanted: bool) -> Option<String> {
+    (active != wanted).then(|| {
+        "WARNING — [behavior] sandbox is read when hotl starts — restart to apply the change."
+            .to_string()
+    })
 }
 
 fn container_sandbox_after_start(
@@ -10283,6 +10303,35 @@ mod tests {
         for request in [Off, Ignored("x".into()), Refused("x".into())] {
             let stays = container_sandbox_after_start(true, &request).expect("warns");
             assert!(stays.contains("stays on"), "{stays}");
+        }
+    }
+
+    #[test]
+    fn sandbox_false_in_config_disables_the_floor_when_the_variable_is_unset() {
+        assert!(sandbox_off_by_config(Some(false), None));
+        assert!(!sandbox_off_by_config(Some(true), None));
+        assert!(!sandbox_off_by_config(None, None));
+    }
+
+    #[test]
+    fn the_variable_wins_over_the_config_key() {
+        for value in ["off", "best-effort", "container-sandbox", ""] {
+            assert!(!sandbox_off_by_config(Some(false), Some(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_reload_that_changes_the_sandbox_key_only_warns() {
+        assert!(sandbox_off_after_start(true, true).is_none());
+        assert!(sandbox_off_after_start(false, false).is_none());
+        for (active, wanted) in [(true, false), (false, true)] {
+            assert_eq!(
+                sandbox_off_after_start(active, wanted).as_deref(),
+                Some(
+                    "WARNING — [behavior] sandbox is read when hotl starts — restart to apply \
+                     the change."
+                )
+            );
         }
     }
 

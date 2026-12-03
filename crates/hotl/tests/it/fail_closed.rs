@@ -365,3 +365,22 @@ fn subcommand_verbs_reject_words_they_do_not_take() {
         assert_refused_untouched(&home, args, cmd, bad);
     }
 }
+
+#[test]
+fn doctor_honours_sandbox_false_in_config_unless_the_variable_is_set() {
+    let home = Home::with_config("[behavior]\nsandbox = false\n");
+    let stdout = text(&home.run(&["doctor"]).stdout);
+    assert!(
+        stdout.contains("sandbox: disabled by [behavior] sandbox = false"),
+        "{stdout}"
+    );
+    let stdout = text(
+        &home
+            .run_with(&["doctor"], &[("HOTL_SANDBOX", "off")])
+            .stdout,
+    );
+    assert!(
+        stdout.contains("sandbox: disabled via HOTL_SANDBOX=off"),
+        "{stdout}"
+    );
+}

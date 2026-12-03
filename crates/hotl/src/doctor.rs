@@ -383,20 +383,17 @@ fn sandbox_check(
                 .into(),
         ));
     }
-    checks.push(match sandbox::probe() {
-        sandbox::SandboxStatus::Enforced(m) => ok(format!("sandbox: enforced ({m}){extra_note}")),
-        sandbox::SandboxStatus::Disabled => {
-            warn("sandbox: disabled via HOTL_SANDBOX=off — every exec is individually gated".into())
-        }
-        sandbox::SandboxStatus::Unavailable(reason) => warn(format!(
-            "sandbox: unavailable ({reason}) — every exec is individually gated"
-        )),
-        sandbox::SandboxStatus::ContainerSandbox => warn(
-            "sandbox: container-sandbox — no kernel floor; the container is the only limit on \
-             shell commands"
-                .into(),
-        ),
-    });
+    if crate::agent::sandbox_off_by_config(
+        cfg.behavior.sandbox,
+        std::env::var("HOTL_SANDBOX").ok().as_deref(),
+    ) {
+        sandbox::init_disabled_by_config();
+    }
+    checks.push(sandbox_row(
+        sandbox::probe(),
+        sandbox::disabled_by_config(),
+        &extra_note,
+    ));
     // The probe tests the read carve in the same spawn; a host that cannot
     // enforce it keeps its `bash` allow-rules and says so instead (plan 0022
     // decision 5).
@@ -419,6 +416,27 @@ fn sandbox_check(
         )));
     }
     checks
+}
+
+fn sandbox_row(status: sandbox::SandboxStatus, by_config: bool, extra_note: &str) -> Check {
+    match status {
+        sandbox::SandboxStatus::Enforced(m) => ok(format!("sandbox: enforced ({m}){extra_note}")),
+        sandbox::SandboxStatus::Disabled if by_config => warn(
+            "sandbox: disabled by [behavior] sandbox = false — every exec is individually gated"
+                .into(),
+        ),
+        sandbox::SandboxStatus::Disabled => {
+            warn("sandbox: disabled via HOTL_SANDBOX=off — every exec is individually gated".into())
+        }
+        sandbox::SandboxStatus::Unavailable(reason) => warn(format!(
+            "sandbox: unavailable ({reason}) — every exec is individually gated"
+        )),
+        sandbox::SandboxStatus::ContainerSandbox => warn(
+            "sandbox: container-sandbox — no kernel floor; the container is the only limit on \
+             shell commands"
+                .into(),
+        ),
+    }
 }
 
 /// The egress posture, with the effective allowlist split by source. The list
@@ -851,6 +869,21 @@ mod tests {
             check.line.contains("did you mean [permissions]"),
             "{}",
             check.line
+        );
+    }
+
+    #[test]
+    fn doctor_reports_the_sandbox_as_disabled_by_config() {
+        let row = sandbox_row(sandbox::SandboxStatus::Disabled, true, "");
+        assert!(matches!(row.status, Status::Warn));
+        assert_eq!(
+            row.line,
+            "sandbox: disabled by [behavior] sandbox = false — every exec is individually gated"
+        );
+        let row = sandbox_row(sandbox::SandboxStatus::Disabled, false, "");
+        assert_eq!(
+            row.line,
+            "sandbox: disabled via HOTL_SANDBOX=off — every exec is individually gated"
         );
     }
 

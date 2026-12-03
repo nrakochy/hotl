@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- `[behavior] sandbox = false` in `config.toml` now switches off the shell
+  sandbox as documented. Before this, the sandbox check ran before the
+  setting was read, so the setting did nothing. Each `bash` ask is marked
+  `UNSANDBOXED(by [behavior] sandbox = false)` and `hotl doctor` names the
+  setting. `HOTL_SANDBOX`, when set, still wins, and a reload that changes
+  the setting says to restart.
 - Unknown or misspelled names in `config.toml` are reported instead of
   silently skipped. An unknown section (`[permission]` for `[permissions]`)
   or an unknown key in `[permissions]`, `[network]` or `[sandbox]` stops hotl
