@@ -1421,6 +1421,7 @@ pub(crate) async fn run(
                     &mut held_steers,
                     &mut plan_note,
                     Boundary::CommitSettled { stage },
+                    &events,
                 )
                 .await;
                 head.publish();
@@ -1543,6 +1544,7 @@ pub(crate) async fn run(
                         synthetic: SyntheticReason::Steer,
                         key: None,
                     },
+                    &events,
                 )
                 .await
             }
@@ -1560,6 +1562,7 @@ pub(crate) async fn run(
                         synthetic: SyntheticReason::ShellCommand,
                         key: None,
                     },
+                    &events,
                 )
                 .await
             }
@@ -2038,6 +2041,7 @@ pub(crate) async fn run(
                         &mut held_steers,
                         &mut plan_note,
                         Boundary::CommitSettled { stage },
+                        &events,
                     )
                     .await;
                 }
@@ -2074,6 +2078,7 @@ pub(crate) async fn run(
                     &mut held_steers,
                     &mut plan_note,
                     Boundary::TurnEnded,
+                    &events,
                 )
                 .await;
                 on_turn_finished(
@@ -3321,6 +3326,7 @@ fn awaiting_tool_results<I: std::borrow::Borrow<Item>>(items: &[I]) -> bool {
 /// INVARIANT: a steer never precedes an assistant item that could not have seen
 /// it. Enforced by `a_mid_stream_steer_commits_after_the_reply_it_did_not_see`
 /// and `a_steer_inside_the_boundary_group_lands_after_the_assistant_item`.
+#[allow(clippy::too_many_arguments)]
 async fn admit_steer(
     shared: &SharedDeps,
     log: &mut SessionLog,
@@ -3329,6 +3335,7 @@ async fn admit_steer(
     held: &mut Vec<HeldSteer>,
     running: bool,
     steer: HeldSteer,
+    events: &mpsc::Sender<EngineEvent>,
 ) {
     if running || awaiting_tool_results(head.items()) {
         // Past either byte cap — text or images — fold into the last held
@@ -3336,7 +3343,13 @@ async fn admit_steer(
         push_or_fold_steer(held, steer);
         return;
     }
-    append_steer(shared, log, head, pipeline, steer).await;
+    if !append_steer(shared, log, head, pipeline, steer).await {
+        let _ = events
+            .send(EngineEvent::Notice {
+                message: STEER_NOT_SAVED.into(),
+            })
+            .await;
+    }
 }
 
 /// Push a steer onto the held buffer, or fold it into the last entry of its kind once
@@ -3390,7 +3403,7 @@ async fn append_steer(
     head: &mut Head,
     pipeline: &mut Pipeline,
     steer: HeldSteer,
-) {
+) -> bool {
     // The other half of the held-steer rule, as a structural guard: a steer
     // that split a tool batch would strand the results from the calls they
     // answer, and every API rejects that history outright.
@@ -3411,8 +3424,10 @@ async fn append_steer(
                 },
             },
         )
-        .await;
+        .await
 }
+
+const STEER_NOT_SAVED: &str = "your message was not saved: the session log is sealed";
 
 /// Append the steers that were waiting on a sample or a batch, oldest first,
 /// once the reply has landed and the pairing is closed.
@@ -3430,6 +3445,7 @@ async fn append_steer(
 ///
 /// Returns whether anything but a shell note was released — at turn end that
 /// is what earns a `Continue` (0064 D3).
+#[allow(clippy::too_many_arguments)]
 async fn release_steers(
     shared: &SharedDeps,
     log: &mut SessionLog,
@@ -3438,6 +3454,7 @@ async fn release_steers(
     held: &mut Vec<HeldSteer>,
     plan: &mut PlanNote,
     at: Boundary,
+    events: &mpsc::Sender<EngineEvent>,
 ) -> bool {
     debug_assert!(
         at.is_between_samples(),
@@ -3458,7 +3475,14 @@ async fn release_steers(
         .iter()
         .any(|s| s.synthetic != SyntheticReason::ShellCommand);
     for steer in std::mem::take(held) {
-        append_steer(shared, log, head, pipeline, steer).await;
+        if !append_steer(shared, log, head, pipeline, steer).await {
+            let _ = events
+                .send(EngineEvent::Notice {
+                    message: STEER_NOT_SAVED.into(),
+                })
+                .await;
+            return false;
+        }
     }
     earns_turn
 }
@@ -5561,8 +5585,45 @@ pub(crate) mod tests {
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::InSample,
             },
+            &tokio::sync::mpsc::channel(8).0,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_steer_released_onto_a_sealed_log_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, mut log, mut head) = test_shared(dir.path());
+        log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
+        let mut held = vec![super::HeldSteer {
+            text: "keep me".to_string(),
+            images: Vec::new(),
+            synthetic: SyntheticReason::Steer,
+            key: None,
+        }];
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        release_steers(
+            &shared,
+            &mut log,
+            &mut head,
+            &mut Pipeline::default(),
+            &mut held,
+            &mut super::PlanNote::new(false),
+            super::Boundary::TurnEnded,
+            &tx,
+        )
+        .await;
+        let mut notices = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let crate::EngineEvent::Notice { message } = ev {
+                notices.push(message);
+            }
+        }
+        assert_eq!(
+            notices,
+            vec!["your message was not saved: the session log is sealed".to_string()]
+        );
+        assert!(head.items().is_empty());
     }
 
     /// …and the boundary every shipped site actually declares does release.
@@ -5586,6 +5647,7 @@ pub(crate) mod tests {
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::AtBoundary,
             },
+            &tokio::sync::mpsc::channel(8).0,
         )
         .await;
         assert!(held.is_empty(), "the steer must have landed");
