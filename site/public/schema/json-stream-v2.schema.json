@@ -1093,6 +1093,23 @@
       "type": "object"
     },
     {
+      "description": "Something the user should know that is not tied to a tool call or a turn's end.",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "type": {
+          "const": "notice",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
       "description": "The context ladder cleared `count` old tool results.",
       "properties": {
         "count": {

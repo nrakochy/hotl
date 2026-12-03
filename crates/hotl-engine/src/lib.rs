@@ -741,6 +741,9 @@ pub enum EngineEvent {
     ModelSwitchSkipped {
         reason: String,
     },
+    Notice {
+        message: String,
+    },
     PromptQueued,
     /// A session spend budget crossed one of its thresholds (0059 T5).
     /// Fires once per threshold per session; `pct` is 50, 80 or 100.
@@ -938,6 +941,7 @@ impl std::fmt::Debug for EngineEvent {
             Self::FallbackModel { model } => write!(f, "FallbackModel({model})"),
             Self::ModelChanged { model, .. } => write!(f, "ModelChanged({model})"),
             Self::ModelSwitchSkipped { reason } => write!(f, "ModelSwitchSkipped({reason})"),
+            Self::Notice { message } => write!(f, "Notice({message})"),
             Self::PromptQueued => write!(f, "PromptQueued"),
             Self::BudgetNotice { pct, .. } => write!(f, "BudgetNotice({pct}%)"),
             Self::Compacted { degraded, .. } => write!(f, "Compacted({degraded})"),

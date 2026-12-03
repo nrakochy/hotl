@@ -929,6 +929,8 @@ frames only), `retrying`, `fallback_model`, `prompt_queued`,
 `context_window` — the cache cost of the switch),
 `model_switch_skipped` (with `reason` — a switch that waited for the turn
 to end and was then refused),
+`notice` (with `message` — something hotl wants you to know that is not
+tied to a tool call or to the end of a turn, also printed on stderr),
 `todos_changed`, `ask_denied`, `question_no_human`, `cache_warm` (a cache
 keep-alive ping's `usage`, with `cost_usd` when the model has a price), and a
 terminal

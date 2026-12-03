@@ -796,6 +796,12 @@ fn standard(
             format!("model not switched: {reason}"),
             "The session stays on the model it was using".into(),
         ),
+        EngineEvent::Notice { message } if caps.notices => SessionUpdate::Notice(Notice {
+            severity: NoticeSeverity::Warning,
+            title: message.clone(),
+            description: None,
+            meta: None,
+        }),
         EngineEvent::AsideFailed { question, reason } if caps.notices => notice(
             NoticeSeverity::Warning,
             "The side question failed".into(),
@@ -2253,6 +2259,7 @@ mod tests {
             EngineEvent::FallbackModel { .. } => "FallbackModel",
             EngineEvent::ModelChanged { .. } => "ModelChanged",
             EngineEvent::ModelSwitchSkipped { .. } => "ModelSwitchSkipped",
+            EngineEvent::Notice { .. } => "Notice",
             EngineEvent::PromptQueued => "PromptQueued",
             EngineEvent::BudgetNotice { .. } => "BudgetNotice",
             EngineEvent::Compacted { .. } => "Compacted",
@@ -2277,7 +2284,7 @@ mod tests {
         }
     }
 
-    const VARIANTS: usize = 41;
+    const VARIANTS: usize = 42;
 
     fn every_event() -> Vec<EngineEvent> {
         let usage = hotl_types::TokenUsage::default();
@@ -2374,6 +2381,9 @@ mod tests {
             },
             EngineEvent::ModelSwitchSkipped {
                 reason: "too big".into(),
+            },
+            EngineEvent::Notice {
+                message: "heads up".into(),
             },
             EngineEvent::PromptQueued,
             EngineEvent::BudgetNotice {

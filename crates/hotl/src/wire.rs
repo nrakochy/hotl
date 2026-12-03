@@ -171,6 +171,10 @@ pub enum Frame {
         description = "A `/model` switch waiting for the turn to end was not made; the session keeps its model."
     )]
     ModelSwitchSkipped { reason: String },
+    #[schemars(
+        description = "Something the user should know that is not tied to a tool call or a turn's end."
+    )]
+    Notice { message: String },
     /// The context ladder cleared `count` old tool results.
     Cleared { count: usize },
     /// The todo list changed.
@@ -525,6 +529,9 @@ impl Frame {
             },
             EngineEvent::ModelSwitchSkipped { reason } => Frame::ModelSwitchSkipped {
                 reason: reason.clone(),
+            },
+            EngineEvent::Notice { message } => Frame::Notice {
+                message: message.clone(),
             },
             EngineEvent::Cleared { count } => Frame::Cleared { count: *count },
             EngineEvent::TodosChanged { items } => Frame::TodosChanged {

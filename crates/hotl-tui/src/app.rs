@@ -2394,6 +2394,9 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         "model_switch_skipped" => {
             notice(state, format!("model not switched: {}", text_of("reason")));
         }
+        "notice" => {
+            notice(state, text_of("message"));
+        }
         // The rung below `compacted`: no history was lost, so the notice says
         // so rather than sounding like a fold.
         "cleared" => {
@@ -10243,6 +10246,19 @@ mod tests {
         press(&mut s, KeyCode::Esc);
         upd(&mut s, json!({"type":"compacted","degraded":false}));
         assert!(!s.interrupt_sent);
+    }
+
+    #[test]
+    fn a_notice_frame_becomes_a_notice() {
+        let mut s = State::test_default();
+        upd(
+            &mut s,
+            json!({"type":"notice","message":"your message was not saved: the session log is sealed"}),
+        );
+        assert_eq!(
+            last_notice(&s),
+            "your message was not saved: the session log is sealed"
+        );
     }
 
     #[test]

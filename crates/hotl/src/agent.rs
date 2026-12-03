@@ -4667,6 +4667,7 @@ impl Surface {
             EngineEvent::ModelSwitchSkipped { reason } => {
                 eprintln!("(model not switched: {reason})")
             }
+            EngineEvent::Notice { message } => eprintln!("({message})"),
             EngineEvent::Cleared { count } => {
                 eprintln!("(cleared {count} old tool results — recall fetches any of them back)")
             }

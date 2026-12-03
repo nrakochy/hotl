@@ -779,6 +779,7 @@ fn update_line(update: &Value) -> Option<String> {
             "fold_skipped" => format!("(fold skipped: {})", s("reason")),
             "model_changed" => format!("· model → {} (was {})", s("model"), s("previous")),
             "model_switch_skipped" => format!("· model not switched: {}", s("reason")),
+            "notice" => format!("· {}", s("message")),
             "compacted" => {
                 let focus = update
                     .get("focus")
@@ -1041,6 +1042,9 @@ mod tests {
             },
             EngineEvent::ModelSwitchSkipped {
                 reason: "too big".into(),
+            },
+            EngineEvent::Notice {
+                message: "heads up".into(),
             },
             EngineEvent::TodosChanged { items: Vec::new() },
             EngineEvent::GoalChanged {

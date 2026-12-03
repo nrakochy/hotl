@@ -158,6 +158,9 @@ fn every_frame_is_tagged_and_versioned() {
         EngineEvent::ModelSwitchSkipped {
             reason: "too big".into(),
         },
+        EngineEvent::Notice {
+            message: "heads up".into(),
+        },
         EngineEvent::JobStarted {
             id: Some("t9".into()),
             job: "a1b2c3".into(),
@@ -1074,4 +1077,17 @@ fn model_switch_skipped_is_a_stream_frame() {
     .expect("model_switch_skipped is a stream frame");
     assert_eq!(f["type"], "model_switch_skipped");
     assert_eq!(f["reason"], "the context does not fit");
+}
+
+#[test]
+fn notice_is_a_stream_frame() {
+    let f = wire::update_frame(&EngineEvent::Notice {
+        message: "your message was not saved: the session log is sealed".into(),
+    })
+    .expect("notice is a stream frame");
+    assert_eq!(f["type"], "notice");
+    assert_eq!(
+        f["message"],
+        "your message was not saved: the session log is sealed"
+    );
 }

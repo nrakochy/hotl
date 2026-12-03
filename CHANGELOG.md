@@ -6,6 +6,14 @@ semver promise of their own.
 
 ## [Unreleased]
 
+### Added
+
+- A `notice` event carries a plain message for things hotl must tell you
+  that belong to no tool call and no turn end. The console shows it as a
+  notice line, `hotl attach` prints `· ` and the message, headless prints it
+  on stderr, `--json` emits a `notice` frame with `message`, and ACP clients
+  get a standard notice.
+
 ### Fixed
 
 - Three error messages now say what happened. A reply from the model that
