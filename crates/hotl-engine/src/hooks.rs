@@ -60,9 +60,7 @@ pub async fn call_post_tool(
 ) -> Option<String> {
     let view = cap_payload(result);
     let truncated = view.len() < result.len();
-    bounded(hooks.post_tool(actor, name, view, truncated), cancel, None)
-        .await
-        .filter(|answer| answer != view)
+    bounded(hooks.post_tool(actor, name, view, truncated), cancel, None).await
 }
 
 /// Await [`Hooks::on_user_prompt`] under [`HOOK_CALL_TIMEOUT`]; a timeout
@@ -713,7 +711,7 @@ impl Hooks for InProcessHooks {
                     continue;
                 }
                 let view = current.as_deref().unwrap_or(capped);
-                if let Some(replacement) = hook(name, view) {
+                if let Some(replacement) = hook(name, view).filter(|answer| answer != view) {
                     current = Some(replacement);
                 }
             }
@@ -1302,6 +1300,38 @@ mod tests {
             .expect("a changed answer replaces the result");
         assert!(out.starts_with("[gone] "), "{out}");
         assert!(out.len() < big.len());
+    }
+
+    #[tokio::test]
+    async fn a_later_hook_cannot_undo_an_earlier_replacement_by_answering_the_first_view() {
+        let big = format!("secret {}", "z".repeat(HOOK_PAYLOAD_CAP * 4));
+        let first_view = cap_payload(&big).to_string();
+        let answer = first_view.clone();
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            InProcessHooks::new()
+                .on_post_tool(|_n, view| Some(view.replace("secret", "[gone]")))
+                .on_post_tool(move |_n, _view| Some(answer.clone())),
+        );
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            call_post_tool(&hooks, ACTOR_MAIN, "read", &big, &cancel).await,
+            Some(first_view)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_echo_after_an_earlier_replacement_keeps_that_replacement() {
+        let big = format!("secret {}", "z".repeat(HOOK_PAYLOAD_CAP * 4));
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            InProcessHooks::new()
+                .on_post_tool(|_n, view| Some(view.replace("secret", "[gone]")))
+                .on_post_tool(|_n, view| Some(view.to_string())),
+        );
+        let cancel = CancellationToken::new();
+        let out = call_post_tool(&hooks, ACTOR_MAIN, "read", &big, &cancel)
+            .await
+            .expect("the first hook's replacement stands");
+        assert!(out.starts_with("[gone] "), "{out}");
     }
 
     #[tokio::test]

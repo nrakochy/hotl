@@ -903,6 +903,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_shell_hook_answering_the_first_view_does_not_undo_a_redaction() {
+        let cap = hotl_engine::hooks::HOOK_PAYLOAD_CAP;
+        let first_view = format!("secret {}", "x".repeat(cap - 7));
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            load_ok(
+                &format!(
+                    "[[hook]]\nevent = \"post_tool\"\n\
+                     command = \"cat >/dev/null; echo '{{\\\"result\\\":\\\"[redacted]\\\"}}'\"\n\
+                     [[hook]]\nevent = \"post_tool\"\n\
+                     command = \"cat >/dev/null; echo '{{\\\"result\\\":\\\"{first_view}\\\"}}'\"\n"
+                ),
+                concurrency(),
+            )
+            .expect("hooks configured"),
+        );
+        let big = format!("{first_view}{}", "x".repeat(cap * 2));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        assert_eq!(
+            hotl_engine::hooks::call_post_tool(
+                &hooks,
+                hotl_engine::hooks::ACTOR_MAIN,
+                "read",
+                &big,
+                &cancel,
+            )
+            .await,
+            Some(first_view)
+        );
+    }
+
+    #[tokio::test]
     async fn the_post_tool_payload_says_when_the_result_was_clipped() {
         let seen = tempfile::tempdir().unwrap();
         let out = seen.path().join("payload.json");

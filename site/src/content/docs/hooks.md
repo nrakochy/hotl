@@ -105,7 +105,13 @@ The hook sees the whole call: `input` is never cut short, so a long `bash` comma
 
 **post_tool** — stdin `{"event":"post_tool","hookEventName":"PostToolUse","actor":"main","tool":"read","result":"<up to 2KB>","result_truncated":false}`, respond with `{"result":"replacement"}` to change what the model sees, or anything else to leave it.
 
-The hook sees at most the first 2 KB of the result. When the result was longer, `result_truncated` is `true` and `result` holds only that first part. Answering with exactly the `result` you were given means "no change": the model sees the whole result, not the 2 KB part, so a hook that passes its input straight back can never cut a large result short. Any other answer replaces the **whole** result, however long it was, so a hook that edits a clipped result (to hide a secret, say) hands the model only what it sent back.
+A hook never sees more than the first 2 KB of a result. When the result was longer, `result_truncated` is `true` and `result` holds only that first part.
+
+- If the hook answers with exactly the `result` it was shown, or answers nothing, that means "no change": the whole result reaches the model, including the part the hook never saw.
+- Any other answer replaces the **whole** result, however long it was.
+- So a hook whose job is to hide something (a secret, a token) should send back a replacement whenever `result_truncated` is `true`: the part it did not see might hold what it is meant to hide, and passing the text back unchanged lets all of it through.
+- Answering with exactly the text you were shown always means "no change". To cut a long result down to its first 2 KB, answer with something that differs, for example the same text with a note added at the end.
+- With several `post_tool` hooks, each one sees what the one before it answered. An answer counts as "no change" when it equals what that hook itself was shown, so a later hook cannot undo an earlier hook's replacement by accident.
 
 **user_prompt** — stdin `{"event":"user_prompt","hookEventName":"UserPromptSubmit","actor":"main","prompt":"..."}`, respond with:
 ```json
