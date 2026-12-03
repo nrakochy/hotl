@@ -541,12 +541,12 @@ async fn accept_loop(
             }
             line = next_line(&mut reader), if reader.is_some() => {
                 let action = match crate::acp::incoming(line) {
-                    crate::acp::Incoming::Message(msg) => on_line(msg, &mut connection).await,
-                    crate::acp::Incoming::Refused(reply) => {
+                    crate::acp::ClientLine::Message(msg) => on_line(msg, &mut connection).await,
+                    crate::acp::ClientLine::Refused(reply) => {
                         crate::acp::send(connection.writer(), &reply).await;
                         ClientAction::Continue
                     }
-                    crate::acp::Incoming::End => ClientAction::Detach,
+                    crate::acp::ClientLine::End => ClientAction::Detach,
                 };
                 match action {
                     ClientAction::Continue => {}

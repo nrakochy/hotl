@@ -9,8 +9,8 @@ mod stderr;
 pub use child::{ChildPipes, ChildStdio};
 pub use line::{Line, LineReader, CLIENT_LINE_MAX, SERVER_LINE_MAX};
 pub use message::{
-    decode, encode, ErrorObject, ErrorResponse, Id, Incoming, Malformed, Notification, Request,
-    Response, JSONRPC,
+    decode, decode_object, encode, ErrorObject, ErrorResponse, Id, Incoming, Malformed,
+    Notification, Request, Response, JSONRPC,
 };
 pub use outbox::{Closed, Outbox, OutboxConfig};
 pub use peer::{Inbound, Issued, Peer, PeerConfig, PeerWords, RpcError};

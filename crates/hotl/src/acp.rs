@@ -846,9 +846,9 @@ pub async fn serve(
             line = reader.next() => line,
         };
         match incoming(line) {
-            Incoming::Message(msg) => connection.on_message(&msg).await,
-            Incoming::Refused(reply) => send(&connection.writer, &reply).await,
-            Incoming::End => break ServeEnd::InputClosed,
+            ClientLine::Message(msg) => connection.on_message(&msg).await,
+            ClientLine::Refused(reply) => send(&connection.writer, &reply).await,
+            ClientLine::End => break ServeEnd::InputClosed,
         }
     };
     connection.close(CLOSE_GRACE).await;
@@ -875,13 +875,13 @@ fn serve_end(closed: Option<hotl_rpc::Closed>) -> Option<ServeEnd> {
     }
 }
 
-pub(crate) enum Incoming {
+pub(crate) enum ClientLine {
     Message(Value),
     Refused(Value),
     End,
 }
 
-pub(crate) fn incoming(line: std::io::Result<hotl_rpc::Line>) -> Incoming {
+pub(crate) fn incoming(line: std::io::Result<hotl_rpc::Line>) -> ClientLine {
     let bytes = match line {
         Ok(hotl_rpc::Line::Message(bytes)) => bytes,
         Ok(hotl_rpc::Line::TooLong { .. }) => {
@@ -893,21 +893,25 @@ pub(crate) fn incoming(line: std::io::Result<hotl_rpc::Line>) -> Incoming {
                 ),
             )
         }
-        Ok(hotl_rpc::Line::Eof) | Err(_) => return Incoming::End,
+        Ok(hotl_rpc::Line::Eof) | Err(_) => return ClientLine::End,
     };
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(msg @ Value::Object(_)) => Incoming::Message(msg),
-        Ok(Value::Array(_)) => refused(codes::INVALID_REQUEST, "batch requests are not supported"),
-        Ok(_) => refused(codes::INVALID_REQUEST, "invalid request: not a JSON object"),
-        Err(_) => refused(
+    match hotl_rpc::decode_object(&bytes) {
+        Ok(fields) => ClientLine::Message(Value::Object(fields)),
+        Err(hotl_rpc::Malformed::Batch) => {
+            refused(codes::INVALID_REQUEST, "batch requests are not supported")
+        }
+        Err(hotl_rpc::Malformed::NotAnObject) => {
+            refused(codes::INVALID_REQUEST, "invalid request: not a JSON object")
+        }
+        Err(hotl_rpc::Malformed::NotJson) => refused(
             codes::PARSE_ERROR,
             "parse error: the line is not valid JSON",
         ),
     }
 }
 
-fn refused(code: i64, message: &str) -> Incoming {
-    Incoming::Refused(
+fn refused(code: i64, message: &str) -> ClientLine {
+    ClientLine::Refused(
         json!({"jsonrpc": "2.0", "id": null, "error": ErrorObject::new(code, message)}),
     )
 }

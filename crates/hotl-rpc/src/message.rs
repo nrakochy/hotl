@@ -178,13 +178,16 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, RpcError> {
 }
 
 pub fn decode(line: &[u8]) -> Result<Incoming, Malformed> {
-    let fields = match serde_json::from_slice::<Value>(line) {
-        Ok(Value::Object(fields)) => fields,
-        Ok(Value::Array(_)) => return Err(Malformed::Batch),
-        Ok(_) => return Err(Malformed::NotAnObject),
-        Err(_) => return Err(Malformed::NotJson),
-    };
-    Ok(incoming(fields))
+    decode_object(line).map(incoming)
+}
+
+pub fn decode_object(line: &[u8]) -> Result<Map<String, Value>, Malformed> {
+    match serde_json::from_slice::<Value>(line) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(Value::Array(_)) => Err(Malformed::Batch),
+        Ok(_) => Err(Malformed::NotAnObject),
+        Err(_) => Err(Malformed::NotJson),
+    }
 }
 
 fn incoming(mut fields: Map<String, Value>) -> Incoming {

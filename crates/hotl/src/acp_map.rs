@@ -92,18 +92,7 @@ impl ToolCalls {
         input: &Value,
         before: Option<&hotl_tools::Before>,
     ) -> Option<ToolCallContent> {
-        let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
-        let (old_text, new_text) = match (name, before) {
-            ("edit", _) => (text("old_string"), text("new_string")?),
-            ("write", Some(hotl_tools::Before::Absent)) => (None, text("content")?),
-            ("write", Some(hotl_tools::Before::Text(old))) => (Some(old.clone()), text("content")?),
-            _ => return None,
-        };
-        Some(ToolCallContent::Diff(Diff {
-            path: self.path(input)?,
-            old_text,
-            new_text,
-        }))
+        diff_content(name, input, before, || self.path(input))
     }
 
     fn touch(
@@ -245,29 +234,35 @@ impl ToolCalls {
     }
 }
 
+fn diff_content(
+    name: &str,
+    input: &Value,
+    before: Option<&hotl_tools::Before>,
+    path: impl FnOnce() -> Option<String>,
+) -> Option<ToolCallContent> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
+    let (old_text, new_text) = match (name, before) {
+        ("edit", _) => (text("old_string"), text("new_string")?),
+        ("write", Some(hotl_tools::Before::Absent)) => (None, text("content")?),
+        ("write", Some(hotl_tools::Before::Text(old))) => (Some(old.clone()), text("content")?),
+        _ => return None,
+    };
+    Some(ToolCallContent::Diff(Diff {
+        path: path()?,
+        old_text,
+        new_text,
+    }))
+}
+
 impl Asked {
     pub fn tool_call_id(&self) -> String {
         wire_id(&self.call_id)
     }
 
     fn diff(&self) -> Option<ToolCallContent> {
-        let text = |key: &str| {
-            self.input
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        };
-        let (old_text, new_text) = match (self.tool.as_str(), &self.before) {
-            ("edit", _) => (text("old_string"), text("new_string")?),
-            ("write", Some(hotl_tools::Before::Absent)) => (None, text("content")?),
-            ("write", Some(hotl_tools::Before::Text(old))) => (Some(old.clone()), text("content")?),
-            _ => return None,
-        };
-        Some(ToolCallContent::Diff(Diff {
-            path: self.path.clone()?,
-            old_text,
-            new_text,
-        }))
+        diff_content(&self.tool, &self.input, self.before.as_ref(), || {
+            self.path.clone()
+        })
     }
 
     pub fn wire(&self, caps: &ClientCaps) -> ToolCallUpdate {
