@@ -862,6 +862,11 @@ async fn dispatch(shared: &Arc<Shared>, msg: Inbound) {
                             name: d.tool.clone(),
                         })
                         .await;
+                    if let Some(reason) = &d.reason {
+                        shared
+                            .emit(EngineEvent::TextDelta(format!("\n[{reason}]\n")))
+                            .await;
+                    }
                 }
                 if let Ok(peer) = shared.peer() {
                     let _ = peer.respond(&id, &d.reply());
@@ -1030,6 +1035,7 @@ pub mod gate {
         pub allowed: bool,
         /// The hotl tool it was judged as (`unknown` when untranslatable).
         pub tool: String,
+        pub reason: Option<String>,
     }
 
     impl Decision {
@@ -1118,8 +1124,16 @@ pub mod gate {
 
     /// The permission hotl's own tool would ask for this call, rooted at the
     /// child's root — so "outside the root" means what it means natively.
-    fn permission(tools: &hotl_tools::Registry, g: &GateInput) -> (Permission, bool, bool) {
-        match g.tool {
+    fn permission(
+        tools: &hotl_tools::Registry,
+        g: &GateInput,
+    ) -> Result<(Permission, bool, bool), String> {
+        let tool = |name: &str| {
+            tools
+                .get(name)
+                .ok_or_else(|| format!("hotl has no tool named `{name}`"))
+        };
+        Ok(match g.tool {
             "web_fetch" => {
                 let t = hotl_tools::web::WebFetchTool::new(Default::default());
                 (t.permission(&g.input), t.read_only(), t.edits_files())
@@ -1127,14 +1141,14 @@ pub mod gate {
             // A search is placed like a read of its path: native `grep` asks
             // nothing, but an agent's search outside the root is a read there.
             "grep" => {
-                let t = tools.get("read").expect("read is a builtin");
+                let t = tool("read")?;
                 (t.permission(&g.input), true, false)
             }
             name => {
-                let t = tools.get(name).expect("translate names builtins only");
+                let t = tool(name)?;
                 (t.permission(&g.input), t.read_only(), t.edits_files())
             }
-        }
+        })
     }
 
     /// Whether hotl's rules (and the deny-only hooks) let this call through.
@@ -1144,11 +1158,11 @@ pub mod gate {
         g: &GateInput,
         tools: &hotl_tools::Registry,
         sandbox_enforced: bool,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if rules.denied(g.tool, &g.input).is_some() {
-            return false;
+            return Ok(false);
         }
-        let (perm, read_only, edits_files) = permission(tools, g);
+        let (perm, read_only, edits_files) = permission(tools, g)?;
         let by_rules = match perm {
             Permission::None => true,
             Permission::Ask { .. } => matches!(
@@ -1185,17 +1199,17 @@ pub mod gate {
             ),
         };
         if !by_rules {
-            return false;
+            return Ok(false);
         }
         // After the rules, deny-only: a rewrite cannot be applied to a call
         // the agent makes itself, so it rejects too.
-        match hooks {
+        Ok(match hooks {
             Some(h) => matches!(
                 h.pre_tool("", g.tool, &g.input).await,
                 PreToolDecision::Continue
             ),
             None => true,
-        }
+        })
     }
 
     /// Decide one `session/request_permission`. Never `allow_always` or
@@ -1209,9 +1223,12 @@ pub mod gate {
     ) -> Decision {
         let g = req.tool_call.valid().and_then(translate);
         let tool = g.as_ref().map_or("unknown", |g| g.tool).to_string();
-        let allow = match &g {
-            Some(g) => allowed(rules, hooks, g, tools, sandbox_enforced).await,
-            None => false,
+        let (allow, reason) = match &g {
+            Some(g) => match allowed(rules, hooks, g, tools, sandbox_enforced).await {
+                Ok(allow) => (allow, None),
+                Err(reason) => (false, Some(reason)),
+            },
+            None => (false, None),
         };
         if allow {
             if let Some(id) = req.option(PermissionOptionKind::AllowOnce) {
@@ -1219,6 +1236,7 @@ pub mod gate {
                     option_id: Some(id.to_string()),
                     allowed: true,
                     tool,
+                    reason,
                 };
             }
         }
@@ -1228,6 +1246,7 @@ pub mod gate {
                 .map(str::to_string),
             allowed: false,
             tool,
+            reason,
         }
     }
 }
@@ -2393,6 +2412,35 @@ pub(crate) mod tests {
             answer["result"],
             json!({"outcome": {"outcome": "selected", "optionId": "r1"}})
         );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_tool_name_is_denied_not_a_panic() {
+        let (_d, root) = root();
+        let rules = Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"\"\n").unwrap();
+        let cases = [
+            (
+                "bash",
+                json!({"toolCallId": "t", "kind": "execute", "title": "ls"}),
+            ),
+            (
+                "read",
+                json!({"toolCallId": "t", "kind": "search", "locations": [{"path": root.join("a.rs")}]}),
+            ),
+        ];
+        for (missing, tc) in cases {
+            let tools = gate::tools(&root).filtered(|t| t.name() != missing);
+            let d = gate::decide(&rules, None, &ask(req(tc)), &tools, true).await;
+            assert_eq!(
+                (d.allowed, d.option_id.as_deref()),
+                (false, Some("r1")),
+                "{missing}"
+            );
+            assert_eq!(
+                d.reason.as_deref(),
+                Some(format!("hotl has no tool named `{missing}`").as_str())
+            );
+        }
     }
 
     #[tokio::test]
