@@ -3023,6 +3023,18 @@
         }
       }
     ],
+    "hotl.dev/closed": [
+      {
+        "on": "session/update notice: _meta (hotl serve socket only)",
+        "schema": {
+          "description": "The ids of the parked requests this notice closes, because another terminal answered them or they expired. A client still waiting on one of them stops waiting and reads the next line as new input",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      }
+    ],
     "hotl.dev/denied": [
       {
         "on": "session/update tool_call_update: _meta",

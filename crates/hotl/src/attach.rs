@@ -433,6 +433,18 @@ impl Attached {
             }
             return;
         }
+        let closes_parked = msg
+            .pointer("/params/update/_meta")
+            .and_then(|meta| meta.get(crate::acp_ext::META_CLOSED))
+            .and_then(Value::as_array)
+            .zip(self.pending_ask.as_ref())
+            .is_some_and(|(ids, parked)| ids.iter().any(|id| id.as_u64() == Some(parked.id)));
+        if closes_parked {
+            self.pending_ask = None;
+            if std::mem::take(&mut self.mid_line) {
+                let _ = writeln!(self.err);
+            }
+        }
         let Some(msg) = hotl_tui::client::decode(msg) else {
             return;
         };
@@ -1829,6 +1841,39 @@ mod tests {
     }
 
     const QUESTION_TEXT: &str = "\nquestion #7: Scope: How far?\n  1. MVP\n  2. Full\n  3. Docs only\nanswer with a number, or type your own answer: ";
+
+    fn closing_notice(ids: &[u64]) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "notice", "severity": "warning",
+                "title": "question #7 was answered from another terminal",
+                "_meta": {"hotl.dev/closed": ids}}}})
+    }
+
+    #[test]
+    fn a_parked_item_answered_elsewhere_is_dropped_and_the_next_line_is_a_prompt() {
+        let (mut other, _, _) = captured();
+        other.on_server(&question_frame(7, false));
+        other.on_server(&closing_notice(&[3]));
+        assert!(
+            other.pending_ask.is_some(),
+            "another item's notice keeps it"
+        );
+        let (mut state, _out, err) = captured();
+        state.on_server(&question_frame(7, false));
+        state.on_server(&closing_notice(&[7]));
+        assert_eq!(state.pending_ask, None);
+        assert!(!state.mid_line);
+        assert!(
+            err.text()
+                .ends_with("answer with a number, or type your own answer: \n· question #7 was answered from another terminal\n"),
+            "{:?}",
+            err.text()
+        );
+        assert_eq!(
+            route("now run the linter", false, state.pending_ask.as_ref()),
+            Action::Prompt("now run the linter".into())
+        );
+    }
 
     #[test]
     fn a_question_is_printed_with_numbered_options_and_parked() {

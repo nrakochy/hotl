@@ -22,6 +22,8 @@ pub const META_SIDE: &str = "hotl.dev/side";
 
 pub const SIDE_READY: &str = "_hotl/side/ready";
 
+pub const META_CLOSED: &str = "hotl.dev/closed";
+
 pub fn ext(method: &str) -> String {
     format!("{EXT_PREFIX}{method}")
 }
@@ -340,6 +342,7 @@ pub fn schema() -> Value {
             at("session/new, session/load, session/resume params: _meta", sub::<OpenParams>(g)),
             at("session/new, session/load, session/resume, _hotl/session/fork result: _meta", sub::<SessionOpenExtras>(g)),
         ],
+        (META_CLOSED): [at("session/update notice: _meta (hotl serve socket only)", json!({"type": "array", "items": {"type": "integer"}, "description": "The ids of the parked requests this notice closes, because another terminal answered them or they expired. A client still waiting on one of them stops waiting and reads the next line as new input"}))],
         (crate::acp_map::META_RETRY): [at("session/update notice: _meta (client offered session.notices)", sub::<crate::acp_types::RetryMeta>(g))],
         (crate::acp::META_SESSION): [at("session/list result: sessions[]._meta", sub::<crate::acp_types::SessionRowMeta>(g))],
         (crate::acp::META_MODEL): [

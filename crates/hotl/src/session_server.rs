@@ -549,13 +549,17 @@ async fn accept_loop(
             // (0059 T5). Denying it is the fail-closed answer, and the engine
             // commits the `AskResolved` when its await returns.
             _ = sweep.tick() => {
-                let n = connection.expire_parked(ask_expiry);
-                if n > 0 {
+                let closed = connection.expire_parked(ask_expiry);
+                if !closed.is_empty() {
                     connection
-                        .notice(format!(
-                            "{n} parked item(s) expired after {} s with no human: asks were denied, questions were left unanswered",
-                            ask_expiry.as_secs()
-                        ))
+                        .notice_closing(
+                            format!(
+                                "{} parked item(s) expired after {} s with no human: asks were denied, questions were left unanswered",
+                                closed.len(),
+                                ask_expiry.as_secs()
+                            ),
+                            closed,
+                        )
                         .await;
                 }
             }
@@ -604,7 +608,10 @@ async fn accept_loop(
                 if let Some((kind, id)) = connection.answer_from_side(&msg, &caps).await {
                     if reader.is_some() {
                         connection
-                            .notice(format!("{kind} #{id} was answered from another terminal"))
+                            .notice_closing(
+                                format!("{kind} #{id} was answered from another terminal"),
+                                vec![id],
+                            )
                             .await;
                     }
                 }
@@ -1411,6 +1418,7 @@ mod tests {
         let (id, _task) = start(handle, std::time::Duration::from_millis(200));
         let mut client = Client::attach(&id, hotl_caps()).await;
         let prompt = client.prompt("go").await;
+        let asked = client.request_of("session/request_permission").await;
         let notice = client
             .until(|m| m["params"]["update"]["sessionUpdate"] == "notice")
             .await;
@@ -1419,6 +1427,11 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .contains("expired"),
+            "{notice}"
+        );
+        assert_eq!(
+            notice["params"]["update"]["_meta"][crate::acp_ext::META_CLOSED],
+            json!([asked["id"]]),
             "{notice}"
         );
         assert_eq!(
@@ -2177,6 +2190,11 @@ mod tests {
         );
         let notice = first.until(|m| m.to_string().contains(&want)).await;
         assert_eq!(notice["method"], "session/update", "{notice}");
+        assert_eq!(
+            notice["params"]["update"]["_meta"][crate::acp_ext::META_CLOSED],
+            json!([asked["id"]]),
+            "{notice}"
+        );
     }
 
     #[tokio::test]

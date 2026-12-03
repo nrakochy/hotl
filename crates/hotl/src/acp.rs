@@ -1204,16 +1204,16 @@ impl Connection {
         book.schemas.clear();
     }
 
-    pub(crate) fn expire_parked(&self, after: std::time::Duration) -> usize {
+    pub(crate) fn expire_parked(&self, after: std::time::Duration) -> Vec<u64> {
         if after.is_zero() {
-            return 0;
+            return Vec::new();
         }
         let message = format!("expired after {} s with no human", after.as_secs());
         let now = std::time::Instant::now();
         let expired = |sent: &Sent| now.duration_since(sent.at) >= after;
-        let mut n = 0;
+        let mut closed = Vec::new();
         let gone = self.parked.retain(|_, slot| !expired(slot.sent()));
-        for (_, slot) in gone {
+        for (id, slot) in gone {
             match slot {
                 Parked::Ask(slot) => {
                     let _ = slot.reply.send(AskReply::Deny {
@@ -1227,12 +1227,15 @@ impl Connection {
                     let _ = slot.reply.send(hotl_types::QuestionAnswer::NoHuman);
                 }
             }
-            n += 1;
+            closed.push(id);
         }
-        n
+        closed.sort_unstable();
+        closed
     }
 
-    pub(crate) async fn notice(&mut self, text: String) {
+    pub(crate) async fn notice_closing(&mut self, text: String, closed: Vec<u64>) {
+        let mut meta = crate::acp_types::Meta::new();
+        meta.insert(crate::acp_ext::META_CLOSED.to_string(), json!(closed));
         let Some(session_id) = self.session_id() else {
             return;
         };
@@ -1244,7 +1247,7 @@ impl Connection {
                     severity: NoticeSeverity::Warning,
                     title: text,
                     description: None,
-                    meta: None,
+                    meta: Some(meta),
                 }),
             )
             .await;
@@ -4670,7 +4673,7 @@ mod parked_tests {
         park(&connection.parked, |_| Parked::Ask(fresh));
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
-            1
+            vec![1]
         );
         match old_rx.await.expect("the expired ask was answered") {
             AskReply::Deny { message } => assert_eq!(
@@ -4706,7 +4709,7 @@ mod parked_tests {
         });
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
-            1
+            vec![1]
         );
         assert_eq!(
             rx.await.expect("the expired egress ask was answered"),
@@ -4738,12 +4741,12 @@ mod parked_tests {
         .expect("the fresh question is parked");
         assert_eq!(
             connection.expire_parked(std::time::Duration::ZERO),
-            0,
+            Vec::<u64>::new(),
             "a zero expiry never expires anything"
         );
         assert_eq!(
             connection.expire_parked(std::time::Duration::from_secs(3600)),
-            2
+            vec![1, 2]
         );
         assert!(matches!(ask_rx.await, Ok(AskReply::Deny { .. })));
         assert_eq!(

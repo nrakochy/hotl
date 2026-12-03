@@ -105,7 +105,10 @@ connects, and it runs while a program is connected too. Set
 `[behavior] ask_expiry_secs` in `config.toml` to change the limit, or to `0` to
 turn it off. When held items expire, a connected program that offered notices
 gets one titled `<N> parked item(s) expired after <seconds> s with no human:
-asks were denied, questions were left unanswered`.
+asks were denied, questions were left unanswered`. On the `hotl serve` socket
+that notice, and the one sent when `hotl approve` answers an item, carry
+`_meta["hotl.dev/closed"]`: the ids of the held requests it closes, so a
+program still waiting on one of them can stop waiting.
 
 ## Find running sessions
 
