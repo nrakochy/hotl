@@ -1,4 +1,4 @@
-use hotl_provider::repair::parse_or_repair;
+use hotl_provider::repair::{parse_args, ParsedArgs};
 use hotl_provider::SseParser;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -180,8 +180,8 @@ proptest! {
             damaged_json(),
         ],
     ) {
-        if let Some(value) = parse_or_repair(&raw) {
-            let text = serde_json::to_string(&value).unwrap();
+        if let Some(parsed) = parse_args(&raw) {
+            let text = serde_json::to_string(&parsed.value).unwrap();
             prop_assert!(serde_json::from_str::<Value>(&text).is_ok(), "{}", text);
         }
     }
@@ -194,6 +194,12 @@ proptest! {
             serde_json::to_string(&value).unwrap()
         };
         let strict: Value = serde_json::from_str(&text).unwrap();
-        prop_assert_eq!(parse_or_repair(&text), Some(strict));
+        prop_assert_eq!(
+            parse_args(&text),
+            Some(ParsedArgs {
+                value: strict,
+                cut_off: false,
+            })
+        );
     }
 }
