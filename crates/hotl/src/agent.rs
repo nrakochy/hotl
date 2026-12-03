@@ -8456,6 +8456,9 @@ mod tests {
         let admin = dir.path().join("preapproved.toml");
         std::fs::write(&admin, "[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n").unwrap();
         std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&admin).unwrap()) == 0 {
+            return;
+        }
         let Err(why) = load_rules_with(&crate::config::Config::default(), Some(&admin), None, None)
         else {
             panic!("an admin file that is refused stops start-up");
