@@ -279,6 +279,9 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- `hotl skills add`, `hotl plugins add` and their `update` pass a git source
+  to `git clone` after `--`, so a source that starts with `-` is read as a
+  repository and never as a git option.
 - A sub-agent that was stopped mid-turn and then resumed returns the answer
   of its new turn. Before, `resume` could return the stopped turn's
   "cancelled" result at once and leave the new answer unread.

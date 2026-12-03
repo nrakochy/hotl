@@ -155,7 +155,7 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
         hotl_platform::PRIVATE_FS
             .create_dir_all(&config_dir.join("plugins"))
             .map_err(|e| format!("cannot create plugins dir: {e}"))?;
-        git(&["clone", source, &dest.to_string_lossy()])?;
+        git(&["clone", "--", source, &dest.to_string_lossy()])?;
         note = format!(" (cloned to {})", dest.display());
         dest
     } else {
@@ -220,7 +220,7 @@ fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
             hotl_platform::PRIVATE_FS
                 .create_dir_all(&config_dir.join("plugins"))
                 .map_err(|e| format!("cannot create plugins dir: {e}"))?;
-            git(&["clone", source, &dest.to_string_lossy()])?;
+            git(&["clone", "--", source, &dest.to_string_lossy()])?;
             lines.push(format!("{handle}: cloned"));
         }
     }
@@ -494,6 +494,47 @@ mod tests {
         git_in(&origin, &["add", "."]);
         git_in(&origin, &["commit", "-m", "init", "--no-gpg-sign"]);
         origin
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_config_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = "# mine\n[skills]\nclaude = false\n";
+        std::fs::write(dir.path().join("config.toml"), old).unwrap();
+        std::fs::create_dir_all(
+            dir.path()
+                .join(format!(".config.toml.{}.tmp", std::process::id())),
+        )
+        .unwrap();
+        let err = add(dir.path(), dir.path(), "team", "/abs/x").unwrap_err();
+        assert!(err.contains("cannot write config.toml"), "{err}");
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert_eq!(text, old);
+    }
+
+    #[test]
+    fn a_source_that_starts_with_a_dash_is_not_read_as_a_git_flag() {
+        if !git_available() {
+            eprintln!("skipping: git not available");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let source = format!("--upload-pack=touch {} #.git", marker.display());
+        let err = add(dir.path(), dir.path(), "acme", &source).unwrap_err();
+        assert!(err.contains(&format!("clone -- {source}")), "{err}");
+        assert!(!marker.exists());
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!(
+                "[plugins.sources]\nacme = {}\n",
+                toml_edit::value(source.as_str())
+            ),
+        )
+        .unwrap();
+        let err = update(dir.path(), Some("acme")).unwrap_err();
+        assert!(err.contains(&format!("clone -- {source}")), "{err}");
+        assert!(!marker.exists());
     }
 
     #[test]
