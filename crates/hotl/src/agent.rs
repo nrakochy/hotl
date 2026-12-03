@@ -483,9 +483,6 @@ pub async fn agent_main(args: Vec<String>) -> i32 {
         Err(code) => return code,
     };
     let cfg = crate::config::Config::load_or_refuse(&config_dir());
-    // Same shape as `behavior.sandbox` → `HOTL_SANDBOX` below: the flag rides
-    // the env var `load_rules` already consults, rather than threading a bool
-    // through every session-construction signature.
     if parsed.plan {
         std::env::set_var("HOTL_PLAN", "1");
     }
@@ -1225,9 +1222,6 @@ fn acp_server_info(
             description: description.clone(),
         })
         .collect();
-    // What a new session starts in, already coerced by `load_rules`
-    // (`with_mode` runs `enforced_mode`), plus the window a context gauge
-    // divides by. Advertised at `initialize` so no client has to guess either.
     crate::acp::ServerInfo {
         skills,
         workflows,
@@ -1577,14 +1571,8 @@ async fn scaffold(
         std::env::set_var("HOTL_SANDBOX", "off");
     }
     let system = load_system_prompt(&config_dir);
-    let rules = load_rules(&cfg);
-    // [sandbox] extras — installed process-wide (set-once) BEFORE the probe,
-    // so the certified floor is the widened floor children actually get, and
-    // the probe's outside-the-floor target avoids the configured roots.
-    // `rules` above is fully assembled (the admin tier merged inside
-    // `load_rules`), which is what the read-carve's third tier is projected
-    // from — a narrower set here would ship a kernel floor weaker than the
-    // rules the gate enforces.
+    let (rules, rule_warnings) = load_rules_reporting(&cfg)?;
+    warnings.extend(rule_warnings);
     let (sandbox_extras, sandbox_warnings) = cfg.sandbox.resolve(&config_dir, &data_dir(), &rules);
     for w in &sandbox_warnings {
         warnings.push(format!("WARNING — {w}"));
@@ -4198,21 +4186,9 @@ fn load_hooks(
 
 pub(crate) const ADMIN_RULES_PATH: &str = "/etc/hotl/preapproved.toml";
 
-/// Allow/deny rules from config.toml plus the admin tier, with the resolved
-/// permission mode. Prints its startup warnings — posture never changes
-/// silently.
-pub(crate) fn load_rules(cfg: &crate::config::Config) -> Arc<Rules> {
-    let (rules, warnings) = load_rules_reporting(cfg);
-    for w in warnings {
-        eprintln!("hotl: {w}");
-    }
-    rules
-}
-
-/// [`load_rules`] without the printing, so `hotl doctor` can render the same
-/// warnings as report rows instead of stderr noise — and so it loads the rule
-/// set exactly once (each load re-runs the lint).
-pub(crate) fn load_rules_reporting(cfg: &crate::config::Config) -> (Arc<Rules>, Vec<String>) {
+pub(crate) fn load_rules_reporting(
+    cfg: &crate::config::Config,
+) -> Result<(Arc<Rules>, Vec<String>), String> {
     let admin_path = std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| ADMIN_RULES_PATH.into());
     let env_mode = std::env::var("HOTL_PERMISSIONS").ok();
     let env_plan = std::env::var("HOTL_PLAN").ok();
@@ -4224,22 +4200,27 @@ pub(crate) fn load_rules_reporting(cfg: &crate::config::Config) -> (Arc<Rules>, 
     )
 }
 
-/// The testable core of [`load_rules`]: explicit admin path + env mode, no
-/// process-global reads. Returns the rules and the warnings to print.
-fn load_rules_with(
+pub(crate) fn load_rules_with(
     cfg: &crate::config::Config,
     admin_path: Option<&std::path::Path>,
     env_mode: Option<&str>,
     env_plan: Option<&str>,
-) -> (Arc<Rules>, Vec<String>) {
+) -> Result<(Arc<Rules>, Vec<String>), String> {
     let mut warnings = Vec::new();
-    let mut rules = match cfg.rules_toml() {
-        Some(t) => Rules::from_toml(&t).unwrap_or_else(|e| {
-            warnings.push(format!("config.toml [[allow]] ignored: {e}"));
-            Rules::default()
-        }),
-        None => Rules::default(),
-    };
+    let (mut rules, allow_error) =
+        Rules::from_sections(cfg.allow_toml().as_deref(), cfg.deny_toml().as_deref()).map_err(
+            |e| {
+                format!(
+                    "config.toml [[deny]] could not be read, so hotl did not start: {e}. \
+                     A deny rule that is not loaded blocks nothing."
+                )
+            },
+        )?;
+    if let Some(e) = allow_error {
+        warnings.push(format!(
+            "config.toml [[allow]] ignored: {e} — no allow rule is in force; [[deny]] rules still apply"
+        ));
+    }
     let resolved = cfg.permissions.resolve(env_mode, env_plan);
     warnings.extend(resolved.warning);
     if hotl_tools::rules::enforced_build()
@@ -4269,7 +4250,7 @@ fn load_rules_with(
     // nothing, or that the kernel cannot reach, used to be silent — and a silent
     // permission rule is the whole shape of T1-7.
     warnings.extend(rules.lint_containment(&|p| dunce::canonicalize(p).ok()));
-    (Arc::new(rules), warnings)
+    Ok((Arc::new(rules), warnings))
 }
 
 /// Read + trust-check the admin file. `Ok(None)` = file absent (normal).
@@ -8172,7 +8153,7 @@ mod tests {
             std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o666)).unwrap();
         }
         let (rules, warnings) =
-            load_rules_with(&crate::config::Config::default(), Some(&admin), None, None);
+            load_rules_with(&crate::config::Config::default(), Some(&admin), None, None).unwrap();
         #[cfg(unix)]
         assert!(
             warnings.iter().any(|w| w.contains("preapproved")),
@@ -8194,12 +8175,75 @@ mod tests {
             Some(&dir.path().join("nope.toml")),
             None,
             None,
-        );
+        )
+        .unwrap();
         assert!(warnings.is_empty(), "warnings: {warnings:?}");
         // Explicit ask via the env seam.
         let (rules, _) =
-            load_rules_with(&crate::config::Config::default(), None, Some("ask"), None);
+            load_rules_with(&crate::config::Config::default(), None, Some("ask"), None).unwrap();
         assert_eq!(rules.mode(), hotl_tools::rules::PermissionMode::Ask);
+    }
+
+    #[test]
+    fn a_bad_allow_entry_does_not_drop_the_kernel_read_deny() {
+        let Ok(base) = hotl_tools::sandbox::probe_dir() else {
+            return;
+        };
+        let vault = base.join(format!("hotl-0089-vault-{}", std::process::id()));
+        std::fs::create_dir_all(&vault).unwrap();
+        let vault = dunce::canonicalize(vault).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let config_dir = scratch.path().join("config");
+        let data_dir = scratch.path().join("data");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            config_dir.join("config.toml"),
+            format!(
+                "[[allow]]\ntool = \"bash\"\nprefix = 5\n\n[[deny]]\ntool = \"read\"\npath_prefix = {}\n",
+                crate::config::toml_path(vault.as_path())
+            ),
+        )
+        .unwrap();
+        let cfg = crate::config::Config::load(&config_dir).unwrap();
+        let loaded = load_rules_with(&cfg, None, None, None);
+        let resolved = loaded
+            .as_ref()
+            .ok()
+            .map(|(rules, _)| cfg.sandbox.resolve(&config_dir, &data_dir, rules).0);
+        std::fs::remove_dir_all(&vault).ok();
+        let (_, warnings) = loaded.expect("a bad [[allow]] does not stop start-up");
+        let extras = resolved.unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("config.toml [[allow]] ignored: ")
+                    && w.ends_with(" — no allow rule is in force; [[deny]] rules still apply")),
+            "{warnings:?}"
+        );
+        assert_eq!(extras.read_deny.rules, vec![vault]);
+    }
+
+    #[test]
+    fn a_bad_deny_section_refuses_start() {
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(
+            scratch.path().join("config.toml"),
+            "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n\n[[deny]]\ntool = \"read\"\npath_prefix = 5\n",
+        )
+        .unwrap();
+        let cfg = crate::config::Config::load(scratch.path()).unwrap();
+        let Err(why) = load_rules_with(&cfg, None, None, None) else {
+            panic!("a [[deny]] that does not parse stops start-up");
+        };
+        assert!(
+            why.starts_with("config.toml [[deny]] could not be read, so hotl did not start: "),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(". A deny rule that is not loaded blocks nothing."),
+            "{why}"
+        );
     }
 
     /// In-memory `SecretStore` for tests — no real env mutation, no races

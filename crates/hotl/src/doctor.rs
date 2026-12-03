@@ -75,14 +75,15 @@ pub fn doctor_main() -> i32 {
     let cfg = loaded.as_ref().unwrap_or(&fallback);
     let key_helper = key_helper_check(&rt, cfg);
     let gateway = gateway_check(&rt, cfg);
-    // Loaded once, here: every load re-runs the lint, and the containment floor
-    // must be computed from the same rule set the sandbox section describes.
-    let (rules, rule_warnings) = crate::agent::load_rules_reporting(cfg);
+    let (rules, rule_report) = match crate::agent::load_rules_reporting(cfg) {
+        Ok((rules, warnings)) => (rules, Ok(warnings)),
+        Err(why) => (Default::default(), Err(why)),
+    };
     let mut checks = vec![provider_check(cfg)];
     checks.extend(sandbox_check(&config_dir, &rules, cfg));
     checks.extend(egress_checks(cfg));
     checks.extend([config_check(&config_dir, &loaded), permissions_check(cfg)]);
-    checks.extend(rules_check(rule_warnings, cfg));
+    checks.extend(rules_check(rule_report, cfg));
     checks.push(sessions_check(&sessions_dir));
     checks.extend(mcp_check(&config_dir, cfg));
     checks.extend(skills_check(
@@ -314,10 +315,6 @@ fn sandbox_check(
     rules: &hotl_tools::rules::Rules,
     cfg: &crate::config::Config,
 ) -> Vec<Check> {
-    // `rules` came from the same `load_rules` agent startup uses, admin tier
-    // included: `doctor` computing its own weaker rule set would have it
-    // confidently describing a containment floor nobody has (plan 0025
-    // watch-out 5).
     let (extras, warnings) = cfg
         .sandbox
         .resolve(config_dir, &crate::agent::data_dir(), rules);
@@ -518,22 +515,23 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
 /// The rule set, plus its lint. `Rules::lint` reports rules that can never
 /// match and `lint_containment` adds the ones the kernel cannot reach; a lint
 /// line nobody prints is a rule that fails silently, which is the shape of T1-7.
-fn rules_check(rule_warnings: Vec<String>, cfg: &crate::config::Config) -> Vec<Check> {
-    let mut checks = match cfg.rules_toml() {
-        None => vec![ok("allow rules: none (every gated tool call asks)".into())],
-        Some(t) => match hotl_tools::rules::Rules::from_toml(&t) {
-            Ok(_) => vec![ok(
-                "allow rules: [[allow]]/[[deny]] in config.toml loaded".into()
-            )],
-            Err(e) => vec![warn(format!(
-                "allow rules: config.toml [[allow]] ignored: {e}"
-            ))],
-        },
+fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config) -> Vec<Check> {
+    let rule_warnings = match loaded {
+        Ok(warnings) => warnings,
+        Err(why) => return vec![fail(format!("rules: {why}"))],
     };
-    // `rule_warnings` are the lines agent startup prints. The kernel-reach notes
-    // among them are already listed under the containment section above, so only
-    // the real problems — a rule that matches nothing, a refused admin file —
-    // get a row here.
+    let allow_ignored = rule_warnings
+        .iter()
+        .any(|w| w.starts_with("config.toml [[allow]] ignored: "));
+    let mut checks = if cfg.allow_toml().is_none() && cfg.deny_toml().is_none() {
+        vec![ok("allow rules: none (every gated tool call asks)".into())]
+    } else if allow_ignored {
+        Vec::new()
+    } else {
+        vec![ok(
+            "allow rules: [[allow]]/[[deny]] in config.toml loaded".into()
+        )]
+    };
     for line in rule_warnings {
         if line.starts_with("note: ") {
             continue;
@@ -783,6 +781,57 @@ mod tests {
                 format!("{tag} {}\n", c.line)
             })
             .collect()
+    }
+
+    fn rules_rows(text: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), text).unwrap();
+        let cfg = crate::config::Config::load(dir.path()).unwrap();
+        let loaded = crate::agent::load_rules_with(&cfg, None, None, None);
+        lines(&rules_check(loaded.map(|(_, w)| w), &cfg))
+    }
+
+    #[test]
+    fn rules_check_fails_when_deny_does_not_parse() {
+        let report = rules_rows(
+            "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n\n[[deny]]\ntool = \"read\"\npath_prefix = 5\n",
+        );
+        assert!(
+            report.starts_with(
+                "FAIL rules: config.toml [[deny]] could not be read, so hotl did not start: "
+            ),
+            "{report}"
+        );
+        assert_eq!(report.matches("FAIL ").count(), 1, "{report}");
+        assert!(!report.contains("ok allow rules"), "{report}");
+    }
+
+    #[test]
+    fn rules_check_warns_once_when_allow_does_not_parse() {
+        let report = rules_rows(
+            "[[allow]]\ntool = \"bash\"\nprefix = 5\n\n[[deny]]\ntool = \"read\"\npath_prefix = \"/x\"\n",
+        );
+        assert!(!report.contains("FAIL"), "{report}");
+        assert_eq!(
+            report
+                .matches("warn rules: config.toml [[allow]] ignored: ")
+                .count(),
+            1,
+            "{report}"
+        );
+        assert!(
+            report.contains(" — no allow rule is in force; [[deny]] rules still apply"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn rules_check_is_ok_for_rules_that_load() {
+        let report = rules_rows("[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n");
+        assert!(
+            report.starts_with("ok allow rules: [[allow]]/[[deny]] in config.toml loaded"),
+            "{report}"
+        );
     }
 
     #[test]

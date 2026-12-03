@@ -149,6 +149,18 @@ pub struct AdminRules {
     pub lock_user_allows: bool,
 }
 
+#[derive(Deserialize)]
+struct AllowSection {
+    #[serde(default)]
+    allow: Vec<AllowRule>,
+}
+
+#[derive(Deserialize)]
+struct DenySection {
+    #[serde(default)]
+    deny: Vec<AllowRule>,
+}
+
 impl AdminRules {
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
@@ -254,6 +266,33 @@ impl Rules {
     /// single config.toml — the binary feeds that section in).
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    pub fn from_sections(
+        allow: Option<&str>,
+        deny: Option<&str>,
+    ) -> Result<(Self, Option<String>), String> {
+        let deny = match deny {
+            Some(t) => {
+                toml::from_str::<DenySection>(t)
+                    .map_err(|e| e.to_string().trim_end().to_string())?
+                    .deny
+            }
+            None => Vec::new(),
+        };
+        let (allow, why) = match allow.map(toml::from_str::<AllowSection>) {
+            Some(Ok(section)) => (section.allow, None),
+            Some(Err(e)) => (Vec::new(), Some(e.to_string().trim_end().to_string())),
+            None => (Vec::new(), None),
+        };
+        Ok((
+            Rules {
+                allow,
+                deny,
+                ..Rules::default()
+            },
+            why,
+        ))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1719,6 +1758,38 @@ path_prefix = "src/"
             r.denied("read", &json!({"path": ".env"})).is_none(),
             "the rule is grep-specific, not a blanket deny"
         );
+    }
+
+    #[test]
+    fn a_bad_allow_entry_keeps_every_deny_rule() {
+        let (r, why) = Rules::from_sections(
+            Some("[[allow]]\ntool = \"bash\"\nprefix = 5\n"),
+            Some("[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n"),
+        )
+        .expect("a bad [[allow]] is not an error");
+        assert!(why.is_some(), "a bad [[allow]] must say why it was dropped");
+        assert!(r.is_empty(), "no allow rule is in force");
+        let r = r.with_mode(PermissionMode::Bypass);
+        assert!(matches!(
+            r.evaluate(
+                r.mode(),
+                false,
+                "bash",
+                &json!({ "command": "curl x" }),
+                facts(true, false, false)
+            ),
+            Verdict::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn a_bad_deny_entry_is_an_error() {
+        assert!(Rules::from_sections(
+            Some("[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n"),
+            Some("[[deny]]\ntool = \"bash\"\nprefix = 5\n"),
+        )
+        .is_err());
+        assert!(Rules::from_sections(None, Some("deny = 3\n")).is_err());
     }
 
     #[test]

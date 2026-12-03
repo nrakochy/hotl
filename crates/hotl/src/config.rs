@@ -1401,24 +1401,22 @@ impl Config {
         }
     }
 
-    /// The `[[allow]]` **and `[[deny]]`** rules as one standalone TOML string
-    /// (for `Rules::from_toml`), or `None` if config.toml declares neither.
-    ///
-    /// Both sections, deliberately: lifting only `allow` dropped every user
-    /// `[[deny]]` on the floor, so a rule the owner wrote governed nothing and
-    /// said nothing about it. Only the admin tier could deny.
-    pub fn rules_toml(&self) -> Option<String> {
-        let raw = self.raw.as_ref()?;
+    pub fn allow_toml(&self) -> Option<String> {
+        self.rule_section_toml("allow")
+    }
+
+    pub fn deny_toml(&self) -> Option<String> {
+        self.rule_section_toml("deny")
+    }
+
+    fn rule_section_toml(&self, key: &str) -> Option<String> {
+        let section = self.raw.as_ref()?.get(key)?;
         let mut doc = toml::map::Map::new();
-        for key in ["allow", "deny"] {
-            if let Some(section) = raw.get(key) {
-                doc.insert(key.into(), section.clone());
-            }
-        }
-        if doc.is_empty() {
-            return None;
-        }
-        toml::to_string(&toml::Value::Table(doc)).ok()
+        doc.insert(key.into(), section.clone());
+        Some(
+            toml::to_string(&toml::Value::Table(doc))
+                .unwrap_or_else(|e| format!("{key} = 'could not be written back: {e}'")),
+        )
     }
 
     /// The `[[mcp]]` servers as a `[[server]]`-shaped TOML string (matching the
@@ -1833,7 +1831,7 @@ mod tests {
         assert_eq!(cfg.retention.max_age_days, Some(30));
         assert_eq!(cfg.retention.max_sessions, Some(100));
         // Domain sections reserialize to their loaders' shapes.
-        assert!(cfg.rules_toml().unwrap().contains("prefix = \"cargo \""));
+        assert!(cfg.allow_toml().unwrap().contains("prefix = \"cargo \""));
         assert!(
             cfg.mcp_toml().unwrap().contains("[[server]]")
                 && cfg.mcp_toml().unwrap().contains("docs")
@@ -1899,11 +1897,8 @@ mod tests {
         assert!(cfg_with("").retrieval_toml().is_none());
     }
 
-    /// A user `[[deny]]` used to be lifted out of config.toml by nothing at
-    /// all, so it governed nothing and said nothing about it — only the admin
-    /// tier could deny. Both sections reach `Rules` now.
     #[test]
-    fn rules_toml_carries_both_allow_and_deny_sections() {
+    fn allow_and_deny_sections_are_lifted_one_each() {
         let cfg = cfg_with(
             r#"
 [[allow]]
@@ -1915,24 +1910,40 @@ tool = "read"
 path_prefix = "/Volumes/secrets"
 "#,
         );
-        let t = cfg.rules_toml().unwrap();
-        let rules = hotl_tools::rules::Rules::from_toml(&t).unwrap();
+        let allow = cfg.allow_toml().unwrap();
+        let deny = cfg.deny_toml().unwrap();
+        assert!(
+            !allow.contains("deny") && !deny.contains("allow"),
+            "{allow}\n{deny}"
+        );
+        let (rules, why) =
+            hotl_tools::rules::Rules::from_sections(Some(&allow), Some(&deny)).unwrap();
+        assert!(why.is_none());
         assert!(
             rules
                 .denied("read", &serde_json::json!({"path": "/Volumes/secrets/k"}))
                 .is_some(),
-            "a user [[deny]] must reach Rules: {t}"
+            "a user [[deny]] must reach Rules: {deny}"
         );
-        // Neither section present → nothing, so the caller can fall back.
-        assert!(cfg_with("[provider]\nmodel = \"x\"\n")
-            .rules_toml()
-            .is_none());
-        // Only a deny section is still a rule set.
-        assert!(
-            cfg_with("[[deny]]\ntool = \"read\"\npath_prefix = \"/x\"\n")
-                .rules_toml()
-                .is_some()
-        );
+        let none = cfg_with("[provider]\nmodel = \"x\"\n");
+        assert!(none.allow_toml().is_none() && none.deny_toml().is_none());
+        let deny_only = cfg_with("[[deny]]\ntool = \"read\"\npath_prefix = \"/x\"\n");
+        assert!(deny_only.allow_toml().is_none() && deny_only.deny_toml().is_some());
+    }
+
+    #[test]
+    fn a_deny_value_of_any_shape_is_lifted_for_the_parser_to_judge() {
+        for text in [
+            "deny = 3\n",
+            "deny = [1, { tool = \"read\" }]\n",
+            "deny = \"x\"\n",
+        ] {
+            let deny = cfg_with(text).deny_toml().expect(text);
+            assert!(
+                hotl_tools::rules::Rules::from_sections(None, Some(&deny)).is_err(),
+                "{text} -> {deny}"
+            );
+        }
     }
 
     #[test]
@@ -2553,9 +2564,6 @@ path_prefix = "/Volumes/secrets"
         );
     }
 
-    /// Watch-out 5: `doctor` and agent startup must compute one floor. Both
-    /// paths go through `load_rules` + `sandbox.resolve`, so a config with a
-    /// projectable rule yields the same Tier C on both.
     #[test]
     fn doctor_and_agent_compute_the_same_containment() {
         let (scratch, config_dir, _data_dir) = sandbox_dirs();
@@ -2580,7 +2588,7 @@ path_prefix = "/Volumes/secrets"
         std::fs::create_dir_all(&data_dir).unwrap();
         // Both call sites build their rules the same way; the point of the test
         // is that neither invents a narrower set.
-        let rules = crate::agent::load_rules(&cfg);
+        let (rules, _) = crate::agent::load_rules_with(&cfg, None, None, None).unwrap();
         let (a, _) = cfg.sandbox.resolve(&config_dir, &data_dir, &rules);
         let (b, _) = cfg.sandbox.resolve(&config_dir, &data_dir, &rules);
         std::fs::remove_dir_all(&vault).ok();
@@ -2592,11 +2600,6 @@ path_prefix = "/Volumes/secrets"
         );
     }
 
-    /// Plan 0025 step 3.3: the admin tier reaches the projection. `merge_admin`
-    /// runs inside `load_rules`, which returns before `sandbox.resolve` is
-    /// called, so the rules the containment is built from already carry it —
-    /// this drives the seam directly, because the `uid == 0` trust gate means no
-    /// non-root test can load a real `/etc/hotl/preapproved.toml`.
     #[test]
     fn resolve_projects_an_admin_deny() {
         let (scratch, config_dir, _) = sandbox_dirs();
@@ -3211,7 +3214,10 @@ path_prefix = "/Volumes/secrets"
         let cfg = Config::load(std::path::Path::new("/no/such/dir")).unwrap();
         assert!(cfg.provider.model.is_none());
         assert!(
-            cfg.rules_toml().is_none() && cfg.mcp_toml().is_none() && cfg.hooks_toml().is_none()
+            cfg.allow_toml().is_none()
+                && cfg.deny_toml().is_none()
+                && cfg.mcp_toml().is_none()
+                && cfg.hooks_toml().is_none()
         );
         assert!(cfg.retention.max_age_days.is_none());
     }

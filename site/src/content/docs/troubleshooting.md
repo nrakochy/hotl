@@ -96,6 +96,8 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | Message or symptom | Cause | Fix |
 |---|---|---|
 | `… config.toml could not be loaded, so hotl did not start.` | `config.toml` has a syntax error, a value of the wrong type (`max_turns = "5"` where a number belongs), or cannot be read. hotl exits with code 2 rather than run on defaults. | Fix the line the message names and run again. `hotl doctor` and `hotl setup` still run while the file is broken. |
+| `config.toml [[deny]] could not be read, so hotl did not start: …` | A `[[deny]]` entry has a value of the wrong type or shape, for example `path_prefix = 5`. hotl stops rather than run without the rule, because a deny rule that is not loaded blocks nothing. | Fix the entry the message shows and run again. `hotl doctor` shows the same line as a `FAIL` row. |
+| `config.toml [[allow]] ignored: … — no allow rule is in force; [[deny]] rules still apply` | An `[[allow]]` entry has a value of the wrong type or shape. hotl starts, but none of your allow rules are used, so actions they would have approved ask you instead. Your `[[deny]]` rules still apply. | Fix the entry the message shows and restart the session. |
 | First `mcp` use shows a `PROTECTED PATH`-style screen with a hash | First use of that server (or its binary changed). | Expected — approving runs that binary and lets its output into context. Verify the path/hash, then approve. |
 | MCP call returns `… timed out after 30s` | The server didn't respond. | Check the server runs standalone; hotl won't hang on it. |
 

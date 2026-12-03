@@ -25,6 +25,10 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hotl"));
         cmd.args(args)
             .env_clear()
@@ -34,6 +38,7 @@ impl Home {
             .env("XDG_DATA_HOME", self.data())
             .env("XDG_RUNTIME_DIR", self.root.join("xdg-runtime"))
             .current_dir(self.root.join("work"))
+            .envs(vars.iter().copied())
             .stdin(Stdio::null());
         cmd.output().expect("hotl runs")
     }
@@ -101,4 +106,42 @@ fn setup_and_doctor_still_run_with_a_broken_config() {
         assert!(out.status.code().is_some(), "{args:?}: {all}");
         assert!(!all.contains(REFUSAL), "{args:?}: {all}");
     }
+}
+
+#[test]
+fn headless_refuses_a_deny_rule_that_does_not_parse() {
+    let home = Home::with_config(
+        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[deny]]\ntool = \"read\"\npath_prefix = 5\n",
+    );
+    let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("config.toml [[deny]] could not be read, so hotl did not start: "),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("A deny rule that is not loaded blocks nothing."),
+        "{stderr}"
+    );
+    let sessions = files_under(&home.data().join("hotl/sessions"));
+    assert!(sessions.is_empty(), "{sessions:?}");
+}
+
+#[test]
+fn headless_runs_past_a_bad_allow_rule_with_a_warning() {
+    let home = Home::with_config(
+        "[provider]\nbase_url = \"http://127.0.0.1:9\"\n\n[[allow]]\ntool = \"bash\"\nprefix = 5\n",
+    );
+    let out = home.run_with(&["-p", "hi"], &[("ANTHROPIC_API_KEY", "sk-ant-test")]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("config.toml [[allow]] ignored: "),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(" — no allow rule is in force; [[deny]] rules still apply"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("did not start"), "{stderr}");
 }

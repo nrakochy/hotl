@@ -1530,8 +1530,6 @@ fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
                     None => return Err("-n/--name needs a value of 1–64 chars".to_string()),
                 }
             }
-            // Start with the plan overlay on; `/plan` toggles it after. Rides
-            // the env var `load_rules` reads, same as the headless `--plan`.
             "--plan" => std::env::set_var("HOTL_PLAN", "1"),
             "--sandbox" => match it.next() {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => {

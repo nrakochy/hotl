@@ -13,6 +13,11 @@ semver promise of their own.
   the reason, and exit code 2. Before this, hotl ran on its defaults, so a
   typo could silently drop a setting such as `mode = "ask"`. `hotl doctor`
   and `hotl setup` still run while the file is broken.
+- One bad `[[allow]]` entry in `config.toml` no longer switches off every
+  `[[deny]]` rule. The two sections now load separately: a bad `[[allow]]`
+  section is ignored with a warning while every deny rule still applies, and
+  a `[[deny]]` section that cannot be read stops hotl before it starts.
+  `hotl doctor` shows a bad `[[deny]]` as a `FAIL` row.
 - `hotl doctor` now reads `config.toml` instead of only checking that it
   exists. A file that does not load shows as `FAIL config: ... not loaded`
   with the reason, and doctor exits with code 1.

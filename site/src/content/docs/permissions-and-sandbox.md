@@ -126,6 +126,13 @@ Admins can also pre-approve known tools machine-wide in
 config, plus `lock_user_allows = true` to make theirs the only allow tier.
 hotl refuses that file unless it is root-owned and not group/world-writable.
 
+Your `[[allow]]` and `[[deny]]` rules in `config.toml` load separately, so a
+mistake in one cannot switch off the other. If `[[deny]]` cannot be read (say
+`path_prefix = 5` where a path belongs), hotl does not start: a deny rule that
+is not loaded blocks nothing. If `[[allow]]` cannot be read, hotl starts with
+a warning, no allow rule is in force, and every `[[deny]]` rule still applies.
+`hotl doctor` shows the first as a `FAIL` row and the second as a warning.
+
 Everything else below exists to make that gate trustworthy: to keep an approved action from doing more than you thought, and to give you a way back if you approve something you shouldn't have.
 
 ### `ask_user` is not a permission gate
