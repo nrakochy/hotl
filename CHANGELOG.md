@@ -903,6 +903,9 @@ semver promise of their own.
 
 ### Changed
 
+- A paste longer than 2,048 bytes becomes a `[Pasted text #1 +N lines]`
+  token even when it has only one or two lines, the same as a paste of
+  three or more lines. Before, it went into the input box as text.
 - For programs that use hotl's library crates: `Hooks::post_tool` takes a
   fourth argument, `truncated`, true when the result the hook is shown was
   cut short. `hotl_context::project_instructions` returns the loaded files

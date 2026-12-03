@@ -280,9 +280,10 @@ Multi-line paste works: the terminal hands the whole payload over at once. It
 does not submit — press `Enter` when you are ready. (Before bracketed paste, a
 ten-line paste arrived as ten `Enter` presses and fired ten turns.)
 
-A paste of three or more lines compacts to a `[Pasted text #1 +N lines]` token
-instead of flooding the input box; the full text is held aside and reaches the
-model verbatim when you submit. The transcript keeps the token — what you see
+A paste of three or more lines, or of more than 2,048 bytes however many lines
+it has, compacts to a `[Pasted text #1 +N lines]` token instead of flooding
+the input box; the full text is held aside and reaches the model verbatim
+when you submit. The transcript keeps the token — what you see
 is what you typed, not a wall of paste.
 
 Drag an image file onto the terminal and the pasted path becomes an

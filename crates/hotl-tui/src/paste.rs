@@ -1,8 +1,7 @@
 //! Paste compaction: the token vocabulary for dropped images and long pastes.
 //!
 //! A bracketed paste that is a single image path (a terminal drag-and-drop)
-//! compacts to `[Image #N]`; a paste of three or more lines compacts to
-//! `[Pasted text #N +M lines]`. The compacted content lives in a side table
+//! compacts to `[Image #N]`. The compacted content lives in a side table
 //! (`Attachment`) on `State` — deliberately not in `Editor`, whose buffer is
 //! plain lines and whose `set_text` (used by `$EDITOR` round-trips and
 //! history recall) replaces the buffer wholesale and must not orphan tokens.
@@ -40,7 +39,7 @@ pub enum Attachment {
     /// A dropped image path. The runtime reads + base64s it at send time —
     /// this crate is pure and never touches the fs.
     Image { path: String, media_type: String },
-    /// A 3+-line paste; `lines` regenerates the exact marker at expansion.
+    /// `lines` regenerates the exact marker at expansion.
     Paste { text: String, lines: usize },
 }
 
@@ -85,6 +84,8 @@ pub struct ImageAttachment {
     pub data: Option<String>,
 }
 
+const LONG_PASTE_BYTES: usize = 2_048;
+
 /// Classify a paste. Normalizes line endings the same way
 /// `Editor::insert_text` does, so the stored content matches what literal
 /// insertion would have produced.
@@ -94,9 +95,9 @@ pub fn classify(text: &str) -> PasteKind {
         return PasteKind::Image { path, media_type };
     }
     // `str::lines` ignores a trailing newline: "a\nb\n" is two lines of
-    // content, not three — only pastes with 3+ lines of content compact.
+    // content, not three.
     let lines = normalized.lines().count();
-    if lines >= 3 {
+    if lines >= 3 || normalized.len() > LONG_PASTE_BYTES {
         return PasteKind::Text {
             text: normalized,
             lines,
@@ -563,6 +564,32 @@ mod tests {
         ] {
             assert_eq!(classify(paste), PasteKind::Literal, "{paste:?}");
         }
+    }
+
+    #[test]
+    fn a_long_single_line_paste_becomes_a_token() {
+        let line = "x".repeat(2_049);
+        assert_eq!(
+            classify(&line),
+            PasteKind::Text {
+                text: line.clone(),
+                lines: 1
+            }
+        );
+        let two = format!("{}\n{}", "y".repeat(1_500), "z".repeat(1_500));
+        assert_eq!(
+            classify(&two),
+            PasteKind::Text {
+                text: two.clone(),
+                lines: 2
+            }
+        );
+        assert_eq!(classify(&"x".repeat(2_048)), PasteKind::Literal);
+    }
+
+    #[test]
+    fn a_short_two_line_paste_stays_literal() {
+        assert_eq!(classify("first line\nsecond line"), PasteKind::Literal);
     }
 
     #[test]
