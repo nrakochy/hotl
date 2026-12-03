@@ -318,27 +318,131 @@ pub fn first_run_hint(config_dir: &Path) -> Option<String> {
 /// with an inline note — never silently dropped, never a hard error. Each
 /// captured file is wrapped so the model knows where the text came from.
 pub fn expand_file_refs(text: &str) -> String {
+    let mut taken = 0u64;
+    each_file_ref(text, |path| read_file_ref(path, &mut taken))
+}
+
+pub const FILE_REF_MAX_BYTES: u64 = 256 * 1024;
+pub const FILE_REF_PROMPT_MAX_BYTES: u64 = 1024 * 1024;
+pub const FILE_REF_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub async fn expand_file_refs_off_thread(text: &str) -> String {
+    expand_file_refs_within(text, FILE_REF_WAIT, expand_file_refs).await
+}
+
+pub(crate) async fn expand_file_refs_within(
+    text: &str,
+    wait: std::time::Duration,
+    expand: fn(&str) -> String,
+) -> String {
+    if !text.contains("@[") {
+        return text.to_owned();
+    }
+    let owned = text.to_owned();
+    let job = tokio::task::spawn_blocking(move || expand(&owned));
+    match tokio::time::timeout(wait, job).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => each_file_ref(text, |path| format!("@[{path}] (could not read: {e})")),
+        Err(_) => each_file_ref(text, |path| {
+            format!(
+                "@[{path}] (not read: the disk did not answer in {} s)",
+                wait.as_secs()
+            )
+        }),
+    }
+}
+
+fn each_file_ref(text: &str, mut replace: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("@[") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
         let Some(end) = after.find(']') else {
-            // No closing bracket: emit the rest verbatim and stop.
             out.push_str(&rest[start..]);
             return out;
         };
-        let path = &after[..end];
-        match std::fs::read_to_string(path) {
-            Ok(content) => {
-                out.push_str(&format!("\n<file path=\"{path}\">\n{content}\n</file>\n"));
-            }
-            Err(e) => out.push_str(&format!("@[{path}] (could not read: {e})")),
-        }
+        out.push_str(&replace(&after[..end]));
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
+}
+
+fn read_file_ref(path: &str, taken: &mut u64) -> String {
+    use std::io::Read;
+    let not_regular = || format!("@[{path}] (not read: not a regular file)");
+    let over_cap = |bytes: u64| {
+        format!(
+            "@[{path}] (not read: {} KB is over the {} KB limit for @[file]; ask for it to be read instead)",
+            bytes.div_ceil(1024),
+            FILE_REF_MAX_BYTES / 1024
+        )
+    };
+    let over_total = || {
+        format!(
+            "@[{path}] (not read: this prompt's @[file] total is over {} MB)",
+            FILE_REF_PROMPT_MAX_BYTES / (1024 * 1024)
+        )
+    };
+    let could_not = |e: std::io::Error| format!("@[{path}] (could not read: {e})");
+    if *taken > FILE_REF_PROMPT_MAX_BYTES {
+        return over_total();
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => return could_not(e),
+    };
+    if !meta.is_file() {
+        return not_regular();
+    }
+    if meta.len() > FILE_REF_MAX_BYTES {
+        return over_cap(meta.len());
+    }
+    if *taken + meta.len() > FILE_REF_PROMPT_MAX_BYTES {
+        *taken = FILE_REF_PROMPT_MAX_BYTES + 1;
+        return over_total();
+    }
+    let file = match open_without_waiting(path) {
+        Ok(file) => file,
+        Err(e) => return could_not(e),
+    };
+    match file.metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return not_regular(),
+        Err(e) => return could_not(e),
+    }
+    let mut content = String::new();
+    let read = match file
+        .take(FILE_REF_MAX_BYTES + 1)
+        .read_to_string(&mut content)
+    {
+        Ok(read) => read as u64,
+        Err(e) => return could_not(e),
+    };
+    if read > FILE_REF_MAX_BYTES {
+        return over_cap(read);
+    }
+    if *taken + read > FILE_REF_PROMPT_MAX_BYTES {
+        *taken = FILE_REF_PROMPT_MAX_BYTES + 1;
+        return over_total();
+    }
+    *taken += read;
+    format!("\n<file path=\"{path}\">\n{content}\n</file>\n")
+}
+
+#[cfg(unix)]
+fn open_without_waiting(path: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 #[cfg(test)]
@@ -508,6 +612,105 @@ mod tests {
         assert_eq!(expand_file_refs("plain prompt"), "plain prompt");
         // Unclosed token is left verbatim.
         assert_eq!(expand_file_refs("oops @[unclosed"), "oops @[unclosed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        let prompt = format!("see @[{}]", fifo.display());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(expand_file_refs(&prompt));
+        });
+        let out = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let writer = std::os::unix::fs::OpenOptionsExt::custom_flags(
+            std::fs::OpenOptions::new().write(true),
+            libc::O_NONBLOCK,
+        )
+        .open(&fifo);
+        drop(writer);
+        let out = out.expect("the expansion opened the pipe and waited on it");
+        assert_eq!(
+            out,
+            format!("see @[{}] (not read: not a regular file)", fifo.display())
+        );
+        let dir_ref = format!("@[{}]", dir.path().display());
+        assert_eq!(
+            expand_file_refs(&dir_ref),
+            format!("{dir_ref} (not read: not a regular file)")
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_cap_is_left_as_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.log");
+        std::fs::write(&big, vec![b'x'; 300 * 1024]).unwrap();
+        let at_cap = dir.path().join("at_cap.log");
+        std::fs::write(&at_cap, vec![b'y'; 256 * 1024]).unwrap();
+        let out = expand_file_refs(&format!("@[{}] @[{}]", big.display(), at_cap.display()));
+        assert!(
+            out.starts_with(&format!(
+                "@[{}] (not read: 300 KB is over the 256 KB limit for @[file]; ask for it to be read instead)",
+                big.display()
+            )),
+            "{}",
+            &out[..200]
+        );
+        assert!(!out.contains(&"x".repeat(1024)));
+        assert!(out.contains(&"y".repeat(256 * 1024)));
+    }
+
+    #[test]
+    fn the_per_prompt_total_stops_further_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut refs = Vec::new();
+        for i in 0..5 {
+            let f = dir.path().join(format!("part{i}.txt"));
+            std::fs::write(&f, vec![b'a' + i as u8; 250 * 1024]).unwrap();
+            refs.push(format!("@[{}]", f.display()));
+        }
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "tiny").unwrap();
+        refs.push(format!("@[{}]", small.display()));
+        let out = expand_file_refs(&refs.join(" "));
+        for i in 0..4u8 {
+            assert!(out.contains(&((b'a' + i) as char).to_string().repeat(250 * 1024)));
+        }
+        assert!(!out.contains(&"e".repeat(1024)));
+        for r in &refs[4..] {
+            assert!(
+                out.contains(&format!(
+                    "{r} (not read: this prompt's @[file] total is over 1 MB)"
+                )),
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_silent_disk_leaves_every_ref_as_a_note() {
+        fn silent(text: &str) -> String {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            text.to_owned()
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = runtime.block_on(expand_file_refs_within(
+            "see @[a.txt] and @[b.txt]",
+            std::time::Duration::from_secs(1),
+            silent,
+        ));
+        assert_eq!(
+            out,
+            "see @[a.txt] (not read: the disk did not answer in 1 s) and @[b.txt] (not read: the disk did not answer in 1 s)"
+        );
     }
 
     // Version comparison moved to `update.rs` with its only caller.

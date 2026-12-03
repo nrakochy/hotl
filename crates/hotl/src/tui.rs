@@ -1134,7 +1134,15 @@ fn local_hhmm() -> Option<String> {
 /// (`MAX_PROMPT_DECODED_BYTES`) — so a well-behaved client never sends what
 /// the server would reject.
 async fn outbound(p: hotl_tui::paste::PromptPayload) -> hotl_tui::paste::PromptPayload {
-    let mut text = crate::setup::expand_file_refs(&p.text);
+    outbound_with(p, crate::setup::expand_file_refs).await
+}
+
+async fn outbound_with(
+    p: hotl_tui::paste::PromptPayload,
+    expand: fn(&str) -> String,
+) -> hotl_tui::paste::PromptPayload {
+    let mut text =
+        crate::setup::expand_file_refs_within(&p.text, crate::setup::FILE_REF_WAIT, expand).await;
     let mut images = Vec::new();
     let mut total = 0usize;
     for img in p.images {
@@ -2773,6 +2781,27 @@ mod tests {
             super::outbound(payload("plain", Vec::new())).await.text,
             "plain"
         );
+    }
+
+    #[test]
+    fn sending_a_prompt_with_a_file_ref_stays_live() {
+        fn slow_disk(text: &str) -> String {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            crate::setup::expand_file_refs(text)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("note.txt");
+        std::fs::write(&p, "CONTENTS").unwrap();
+        let typed = format!("look at @[{}]", p.display());
+        let sent = std::sync::Mutex::new(None);
+        let started = std::time::Instant::now();
+        let gap = hotl_testkit::stays_live(async {
+            let out = super::outbound_with(payload(&typed, Vec::new()), slow_disk).await;
+            *sent.lock().unwrap() = Some(out.text);
+        });
+        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(gap < std::time::Duration::from_millis(100), "{gap:?}");
+        assert!(sent.into_inner().unwrap().unwrap().contains("CONTENTS"));
     }
 
     #[tokio::test]

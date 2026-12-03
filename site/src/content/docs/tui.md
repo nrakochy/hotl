@@ -296,6 +296,14 @@ total all degrade to an inline note on that one attachment — never an error,
 and the rest of the prompt still sends. Models whose catalog entry cannot
 take images get the text with a one-line omission note instead.
 
+An `@[path]` token in a prompt is replaced, on submit, by that file's
+contents, the same as in the shell integration. Only regular files are read,
+256 KB per file and 1 MB per prompt; anything else stays in the prompt with a
+note saying why, and the rest of the prompt still sends. The files are read
+beside the console, so it keeps drawing while they load. If the disk has not
+answered in 5 seconds, each token is sent with
+`(not read: the disk did not answer in 5 s)`.
+
 `Ctrl-V` pastes the system clipboard directly. A copied screenshot — a
 bitmap, not a file — is written to a temp PNG and lands as `[Image #1]`
 exactly like a dropped file; copied text inserts as an ordinary paste;

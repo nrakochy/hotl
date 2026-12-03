@@ -133,6 +133,13 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- `@[path]` in a prompt now reads only regular files, at most 256 KB each
+  and 1 MB per prompt. A folder, pipe or device, a file over the limit, or
+  a file past the prompt's total stays in the prompt with a note saying
+  why, instead of the prompt waiting on a pipe or carrying a huge file.
+  In the console and `hotl attach` the files are read beside the console,
+  which keeps drawing, and a disk that has not answered in 5 seconds
+  leaves each token with a note.
 - Opening `$EDITOR` with `Ctrl-G` or `:e` no longer stops a running turn.
   The model's reply keeps arriving while you type, and the console shows
   all of it when the editor closes. The console also stops reading keys

@@ -551,7 +551,7 @@ fn hold(state: &mut Attached, text: String) -> String {
 }
 
 async fn send_typed(text: String, client: &mut AcpClient, state: &mut Attached) {
-    let text = crate::setup::expand_file_refs(&text);
+    let text = crate::setup::expand_file_refs_off_thread(&text).await;
     if state.turn_running {
         let _ = client.request("_hotl/session/steer", json!({"text": text}));
         return;
