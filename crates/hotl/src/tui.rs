@@ -885,14 +885,7 @@ async fn run_loop(
                         move || run_external_editor(&text),
                         |m| {
                             client.note_server_msg(&m);
-                            let msg = translate(
-                                m,
-                                &mut prompt_ids,
-                                &mut steer_ids,
-                                &mut model_ids,
-                                &mut remember_ids,
-                                &mut shell_note_ids,
-                            );
+                            let msg = translate(m, client.sent_mut());
                             if matches!(msg, Some(Msg::PromptResult { .. })) {
                                 client.clear_questions();
                             }
@@ -2592,7 +2585,6 @@ mod tests {
     use hotl_tui::app::Phase;
     use hotl_tui::app::{update, Msg, State};
     use serde_json::json;
-    use std::collections::VecDeque;
     use std::time::Duration;
     use std::time::SystemTime;
 
@@ -3920,17 +3912,10 @@ mod tests {
             .collect()
     }
 
-    fn to_msg(prompt_ids: &mut VecDeque<u64>) -> impl FnMut(ServerMsg) -> Option<Msg> + '_ {
-        move |m| {
-            translate(
-                m,
-                prompt_ids,
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-                &mut VecDeque::new(),
-            )
-        }
+    fn to_msg(
+        sent: &mut std::collections::HashMap<u64, hotl_tui::client::Sent>,
+    ) -> impl FnMut(ServerMsg) -> Option<Msg> + '_ {
+        move |m| translate(m, sent)
     }
 
     #[tokio::test]
@@ -3944,7 +3929,7 @@ mod tests {
         let seen = sent_when_closed.clone();
         let sent = all_sent.clone();
         let mut state = hotl_tui::app::State::new(false, "m".into());
-        let mut prompt_ids = VecDeque::from([7]);
+        let mut prompt_ids = std::collections::HashMap::from([(7, hotl_tui::client::Sent::Prompt)]);
         let gate = std::sync::Arc::new(super::KeyGate::default());
         gate.leave();
         let (_cmds, closed) = tokio::time::timeout(
@@ -4006,7 +3991,7 @@ mod tests {
         let (at_start, during) = (reading_at_start.clone(), polled_during.clone());
         let (p, busy) = (polls.clone(), in_poll.clone());
         let mut state = hotl_tui::app::State::new(false, "m".into());
-        let mut prompt_ids = VecDeque::new();
+        let mut prompt_ids = std::collections::HashMap::new();
         tokio::time::timeout(
             Duration::from_secs(10),
             super::edit_outside(
@@ -4058,7 +4043,7 @@ mod tests {
         let seen = at_editor.clone();
         let editor_log = log.clone();
         let mut state = hotl_tui::app::State::new(false, "m".into());
-        let mut prompt_ids = VecDeque::from([3]);
+        let mut prompt_ids = std::collections::HashMap::from([(3, hotl_tui::client::Sent::Prompt)]);
         let gate = std::sync::Arc::new(super::KeyGate::default());
         gate.leave();
         tokio::time::timeout(
