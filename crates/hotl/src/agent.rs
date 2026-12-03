@@ -13403,6 +13403,20 @@ mod headless_output_tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct CountedClosedPipe(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl std::io::Write for CountedClosedPipe {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
     struct SessionEnd {
         ran: Arc<AtomicBool>,
         hang: bool,
@@ -13577,6 +13591,23 @@ mod headless_output_tests {
             .await
             .unwrap();
         assert!(ran.load(Ordering::SeqCst), "session end ran");
+    }
+
+    #[tokio::test]
+    async fn a_closed_stdout_is_written_to_once_and_never_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = handle(dir.path(), vec![hanging()], None);
+        let pipe = CountedClosedPipe::default();
+        let (mut surface, _tx) = surface(h, false, Box::new(pipe.clone()));
+        surface.handle.prompt("go".into()).await;
+        let code = tokio::time::timeout(Duration::from_secs(10), surface.run_until_idle())
+            .await
+            .expect("a closed stdout ends the run");
+        assert_eq!(code, EXIT_OUTPUT_CLOSED);
+        tokio::time::timeout(Duration::from_secs(10), surface.finish())
+            .await
+            .unwrap();
+        assert_eq!(pipe.0.load(Ordering::SeqCst), 1, "stdout was tried again");
     }
 
     #[test]
