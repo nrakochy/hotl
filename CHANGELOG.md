@@ -80,7 +80,8 @@ semver promise of their own.
   the `git` reads about your folder start as soon as hotl knows the folder
   and are picked up when the session opens. A `git` read still running
   after 1.5 seconds is stopped instead of left running. The console keeps
-  drawing and reading keys while a session opens.
+  drawing and reading keys while a session opens. A new session's first
+  entries reach the disk with one wait instead of one wait each.
 
 - `config.toml` is read once when hotl starts, and again only on `/reload`.
   `/model`, `/model default` and a new session opened from the console now

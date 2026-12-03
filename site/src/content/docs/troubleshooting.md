@@ -79,6 +79,34 @@ The file is readable only by you (mode `0600`; on Windows, only your account). L
 |---|---|---|
 | `debug log not started: <path>: <error>` | hotl could not create or open the log file, for example because the folder in `HOTL_LOG=<path>` does not exist. hotl runs without the log. | Create the folder, or point `HOTL_LOG` somewhere you can write. |
 
+## When hotl seems stuck
+
+The screen stops moving, keys do nothing, or a turn sits on the same line for a long time. To find out why:
+
+1. Start hotl again with the [debug log](#the-debug-log) on: `HOTL_LOG=1 hotl` (or set `[debug] log = true` in `config.toml`). `hotl doctor` shows where the file goes.
+2. Do what you did before until it gets stuck, wait a little, then quit.
+3. Open the newest file in `<data dir>/logs/`. Each line has a `t` (milliseconds since 1970, UTC), so you can find the moment it got stuck.
+
+What each kind of line tells you:
+
+| `kind` | What it means when hotl seems stuck |
+|---|---|
+| `stall` | hotl itself was held up: for `ms` milliseconds it could not redraw the screen, read keys or show the model's text. This should not happen; a `stall` line is worth a bug report. |
+| `wait` | hotl was waiting on something outside it: the model (`provider.request`), an MCP server (`mcp.connect`, `mcp.call`), your key helper, `git` or the sandbox check. A large `ms` means that thing was slow, not hotl. The line is written when the wait ends, so a wait still going on when you quit has no line yet. |
+| `spawn` | hotl started a program. The `detail` holds its process id, so you can look for it with `ps`. A `git` or `key_helper` program with a `spawn` line and no `wait` line after it was still running when you quit. |
+| `retry` | hotl asked the model again after an error, or started an MCP server that had stopped. Many of these in a row look like a hang from outside; `detail` says why and how long hotl waits before the next try. |
+| `hook` | One of your hooks ran, how long it took and its exit code. A hook that runs close to its time limit slows every tool call. |
+| `ignored_error` | Something failed and hotl carried on without it, such as the plan file not being written. |
+| `note` | A decision or event worth knowing, such as a network host allowed or refused, a hook switched off after three failures, or a session that stopped because of a fault inside hotl. |
+
+What to send with a bug report:
+
+- the log file, or the lines from a minute before it got stuck until you quit;
+- the output of `hotl --version` and `hotl doctor`;
+- what you were doing, and roughly what time it was.
+
+What is never in the log: what you or the model wrote, tool input or output, file contents, environment values, request or response headers, and your key helper's command and key. A shell command the model runs appears only as its first word and its length, and any text that matches a secret in your environment is replaced with `«masked:NAME»`. Programs hotl runs for itself appear with their arguments, which can include folder names; look through the file before you send it if that matters to you.
+
 ## Settings in `config.toml` and the environment
 
 | Message or symptom | Cause | Fix |
