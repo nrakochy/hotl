@@ -121,6 +121,25 @@ impl Git {
             .filter(|o| o.status.success())
     }
 
+    fn add_worktree(&self, top: &Path, args: &[&str], path: &Path) -> Result<Output, String> {
+        let mut add = vec!["worktree", "add", "--no-checkout"];
+        add.extend_from_slice(args);
+        let added = self.run(top, &add, self.limits.add)?;
+        if !added.status.success() {
+            return Ok(added);
+        }
+        let filled = self.run(path, &["reset", "--hard", "-q", "HEAD"], self.limits.add);
+        if !filled.as_ref().is_ok_and(|o| o.status.success()) {
+            let path_s = path.display().to_string();
+            let _ = self.run(
+                top,
+                &["worktree", "remove", "--force", "--force", &path_s],
+                self.limits.remove,
+            );
+        }
+        filled
+    }
+
     fn checked(&self, dir: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
         let out = self.run(dir, args, limit)?;
         if out.status.success() {
@@ -464,11 +483,7 @@ impl Worktree {
         // `--detach`: no branch is created, so the user's ref namespace stays
         // clean. The id is a fresh ULID per child — `worktree add` refuses an
         // existing path and reuse is never attempted.
-        let added = git.run(
-            &wt.workspace,
-            &["worktree", "add", "--detach", &path_s, "HEAD"],
-            git.limits.add,
-        );
+        let added = git.add_worktree(&wt.workspace, &["--detach", &path_s, "HEAD"], &wt.path);
         let added = match added {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => Err(format!(
@@ -893,15 +908,11 @@ impl SessionWorktree {
             }
         };
         let fresh = git
-            .run(
-                &top,
-                &["worktree", "add", "-b", branch, &path_s, "HEAD"],
-                git.limits.add,
-            )
+            .add_worktree(&top, &["-b", branch, &path_s, "HEAD"], &path)
             .inspect_err(|_| abandon(!had_branch))?;
         if !fresh.status.success() {
             let reuse = git
-                .run(&top, &["worktree", "add", &path_s, branch], git.limits.add)
+                .add_worktree(&top, &[&path_s, branch], &path)
                 .inspect_err(|_| abandon(false))?;
             if !reuse.status.success() {
                 let why = first_line(&reuse.stderr)
@@ -956,11 +967,7 @@ impl SessionWorktree {
         // The lock reason outlives the directory; `prune` clears the stale
         // registration or `worktree add` reports the path as taken.
         let _ = git_ok(&top, &["worktree", "prune"], REMOVE);
-        let out = git(
-            &top,
-            &["worktree", "add", &path.display().to_string(), branch],
-            ADD,
-        )?;
+        let out = Git::system().add_worktree(&top, &[&path.display().to_string(), branch], path)?;
         if !out.status.success() {
             return Err(format!(
                 "could not recreate the worktree on `{branch}`: {}",
@@ -2184,6 +2191,72 @@ mod session_tests {
         git_ok(root, &["branch", "-D", "fix-auth"]).unwrap();
         let err = SessionWorktree::reopen(root, wt.path(), "fix-auth").unwrap_err();
         assert!(err.contains("no longer exists"), "{err}");
+    }
+
+    fn plant_conditional_filter(root: &Path, condition: &str) -> (tempfile::TempDir, PathBuf) {
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("smudged");
+        let included = outside.path().join("filters.config");
+        std::fs::write(
+            &included,
+            format!(
+                "[filter \"y\"]\n\tsmudge = touch '{}' && cat\n\tclean = cat\n",
+                marker.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        hotl_platform::testing::git::git(
+            root,
+            &[
+                "config",
+                &format!("includeIf.{condition}.path"),
+                &included.to_string_lossy().replace('\\', "/"),
+            ],
+        );
+        commit(root, ".gitattributes", "*.txt filter=y\n", "attributes");
+        (outside, marker)
+    }
+
+    #[test]
+    fn a_filter_included_only_inside_linked_worktrees_does_not_run_when_one_is_made() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let (_outside, marker) = plant_conditional_filter(root, "gitdir:**/worktrees/**");
+        let child = Worktree::create(root, "01JFILTER", "01JPARENT")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !marker.exists(),
+            "the smudge command ran for a sub-agent worktree"
+        );
+        assert_eq!(
+            std::fs::read_to_string(child.path().join("a.txt")).unwrap(),
+            "a1\n"
+        );
+        child.remove();
+        let wt = SessionWorktree::open(root, "kid").unwrap();
+        assert!(!marker.exists(), "the smudge command ran for hotl -w");
+        assert!(wt.path().join("a.txt").exists());
+        std::fs::remove_dir_all(wt.path()).unwrap();
+        let (_, how) = SessionWorktree::reopen(root, wt.path(), "kid").unwrap();
+        assert_eq!(how, Reopened::RecreatedFromBranch);
+        assert!(!marker.exists(), "the smudge command ran on reopen");
+        assert!(wt.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_filter_included_only_on_the_new_branch_does_not_run_when_its_worktree_is_made() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let (_outside, marker) = plant_conditional_filter(root, "onbranch:kid");
+        let wt = SessionWorktree::open(root, "kid").unwrap();
+        assert!(!marker.exists(), "the smudge command ran for hotl -w");
+        assert!(wt.path().join("a.txt").exists());
+        std::fs::remove_dir_all(wt.path()).unwrap();
+        let (_, how) = SessionWorktree::reopen(root, wt.path(), "kid").unwrap();
+        assert_eq!(how, Reopened::RecreatedFromBranch);
+        assert!(!marker.exists(), "the smudge command ran on reopen");
+        assert!(wt.path().join("a.txt").exists());
     }
 
     #[test]

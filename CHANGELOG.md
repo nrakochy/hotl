@@ -1215,7 +1215,10 @@ semver promise of their own.
   git 2.31 or newer (older git cannot be told about such a name). hotl reads
   the filter names as raw bytes from `.git/config`, from `config.worktree`
   when the repo turns that file on, and from the files they include, so a
-  name that is not valid UTF-8 is turned off too. When hotl cannot read that
+  name that is not valid UTF-8, or an empty name, is turned off too. A new
+  worktree is added empty and then filled by a git call inside it, so a
+  filter included only for linked worktrees or only on the new branch is
+  turned off as well. When hotl cannot read that
   list, it does not run the git command and says why. hotl's git calls no
   longer get your provider keys in their environment. A filter added to
   `.git/config` in the moment between hotl reading that list and git
