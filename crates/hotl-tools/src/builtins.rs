@@ -2169,6 +2169,22 @@ fn any_name_covered(blob: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) -> boo
         .any(|start| covered(Path::new(&blob[start..])))
 }
 
+fn error_lines_shown(stderr: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|line| {
+            let body = line.trim_end_matches(['\n', '\r']);
+            let starts = std::iter::once(0).chain(body.match_indices(": ").map(|(at, _)| at + 2));
+            !starts.into_iter().any(|start| {
+                let rest = &body[start..];
+                std::iter::once(rest.len())
+                    .chain(rest.match_indices(':').map(|(at, _)| at))
+                    .any(|end| covered(Path::new(&rest[..end])))
+            })
+        })
+        .collect()
+}
+
 fn push_uncovered_lines(out: &mut String, text: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) {
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
@@ -2300,7 +2316,7 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
     if let Some(name) = killed_by(&status) {
         return Err(ToolOutcome::err(format!("ripgrep was killed by {name}.")));
     }
-    let stderr = String::from_utf8_lossy(&captured.stderr);
+    let stderr = error_lines_shown(&String::from_utf8_lossy(&captured.stderr), view.covered);
     let unreadable = first_lines(&stderr, 3);
     let code = status.code();
     if !captured.stdout.is_empty() {
@@ -2310,7 +2326,7 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
             return Ok(grep_found(body));
         }
         if !body.is_empty() {
-            if code == Some(2) {
+            if code == Some(2) && !unreadable.is_empty() {
                 body.push_str(&format!(
                     "\n[ripgrep could not read some paths: {unreadable}]"
                 ));
@@ -2322,6 +2338,11 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
         Some(0) | Some(1) => Ok(grep_missed(format!(
             "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
         ))),
+        Some(2) if unreadable.is_empty() && !stderr.contains("regex parse error") => {
+            Ok(grep_missed(format!(
+                "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
+            )))
+        }
         Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(format!(
             "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
              {unreadable}."
@@ -6252,6 +6273,39 @@ mod tests {
             "{}",
             &body[body.len() - 100..]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ripgrep_s_error_lines_do_not_name_a_denied_file() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (_dir, root) = deny_tree(&[
+            ("d/secret.txt", "TOKEN=x\n"),
+            ("d/locked.txt", "TOKEN=y\n"),
+            ("d/a.txt", "plain\n"),
+        ]);
+        for name in ["d/secret.txt", "d/locked.txt"] {
+            std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+        }
+        let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \"secret.txt\"\n";
+        let out = grep_under(&root, rule, json!({"pattern": "zzz", "path": "d"})).await;
+        for name in ["d/secret.txt", "d/locked.txt"] {
+            std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        assert!(!out.content.contains("secret"), "{}", out.content);
+        assert!(out.content.contains("locked.txt"), "{}", out.content);
+        let open = grep_under(&root, rule, json!({"pattern": "zzz", "path": "d"})).await;
+        let secret = root.join("d/secret.txt");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = grep_under(&root, rule, json!({"pattern": "zzz", "path": "d"})).await;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(open.content, shut.content);
+        assert_eq!(open.is_error, shut.is_error);
     }
 
     #[tokio::test]
