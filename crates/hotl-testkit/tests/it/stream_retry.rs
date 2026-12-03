@@ -541,7 +541,15 @@ async fn cancel_during_the_backoff_ends_the_turn() {
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
         .expect("session log");
     let provider = Arc::new(ScriptedProvider::new(vec![
-        ScriptedProvider::error_after(ScriptedProvider::partial_text("half"), overloaded()),
+        ScriptedProvider::error_after(
+            ScriptedProvider::partial_text("half"),
+            ProviderError::Http {
+                status: 529,
+                message: "overloaded_error".into(),
+                retry_after: Some(60),
+                request_id: None,
+            },
+        ),
         ScriptedProvider::text_reply("never reached"),
     ]));
     let mut deps = session_deps(provider, log);
@@ -565,7 +573,7 @@ async fn cancel_during_the_backoff_ends_the_turn() {
     };
     assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
     assert!(
-        started.elapsed() < Duration::from_millis(900),
+        started.elapsed() < Duration::from_secs(15),
         "the cancel waited out the backoff: {:?}",
         started.elapsed()
     );

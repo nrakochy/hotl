@@ -7166,12 +7166,12 @@ mod tests {
         let t = std::time::Instant::now();
         let out = run_capped(
             "sh",
-            &["-c", "sleep 5"],
+            &["-c", "sleep 30"],
             std::path::Path::new("/"),
             std::time::Duration::from_millis(200),
         );
         assert!(out.is_empty());
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert!(t.elapsed() < std::time::Duration::from_secs(15));
     }
 
     /// The success path still returns stdout lines, empties filtered.
