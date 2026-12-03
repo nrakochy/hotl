@@ -109,7 +109,8 @@ jobs:
       - name: No test equipment in the shipped graph
         run: |
           for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            if cargo tree -p hotl -e normal,features --target "$target" --locked | grep 'feature "testing"'; then
+            tree="$(cargo tree -p hotl -e normal,features --target "$target" --locked)"
+            if printf '%s\n' "$tree" | grep 'feature "testing"'; then
               echo "::error::a crate's testing feature is on in the hotl build for $target; turn it on only from [dev-dependencies] or hotl-testkit"
               exit 1
             fi
@@ -134,8 +135,10 @@ jobs:
             conformance/acp -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      # tmux too: the security-enforced pass runs the tmux smoke, and
+      # HOTL_TMUX_SMOKE=required on that step turns a skip into a failure.
+      - name: Install ripgrep and tmux
+        run: sudo apt-get update && sudo apt-get install -y ripgrep tmux
       - name: Clippy (ACP conformance)
         run: cargo clippy --manifest-path conformance/acp/Cargo.toml --all-targets --locked -- -D warnings
       - name: ACP conformance (official SDK client)
@@ -158,6 +161,8 @@ jobs:
       # One invocation so both crates share one build. Linux only — the
       # coercion is platform-independent.
       - name: Test (security-enforced feature)
+        env:
+          HOTL_TMUX_SMOKE: required
         run: cargo test -p hotl-tools -p hotl --features hotl/security-enforced --locked
       # Decision D1's escape hatch, gated because it is easy to break silently:
       # every internal crate between `hotl` and `hotl-tools` has to opt out of
@@ -170,7 +175,8 @@ jobs:
         run: |
           cargo test -p hotl --no-default-features --locked
           for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            if cargo tree -p hotl --no-default-features -e normal --target "$target" | grep -q tree-sitter; then
+            tree="$(cargo tree -p hotl --no-default-features -e normal --target "$target" --locked)"
+            if printf '%s\n' "$tree" | grep -q tree-sitter; then
               echo "::error::tree-sitter is in the no-minify graph for $target"
               exit 1
             fi
