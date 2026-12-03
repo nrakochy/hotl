@@ -243,7 +243,7 @@ impl HttpTransport {
                         let refused = ProviderError::Auth { status: auth_status, message: msg, request_id: auth_id.clone() };
                         record(attempt, started, "auth failed", auth_status, None, auth_id, Some(refused.to_string()));
                         if dialect.key_use() == KeyUse::Never {
-                            yield Err(with_key_hint(refused, dialect.key_hint()));
+                            yield Err(refused);
                             return;
                         }
                         match refresh_once(&source, &mut auth_retry, refused).await {
@@ -1520,6 +1520,8 @@ mod transport_tests {
         assert!(!*source.refreshed.lock().unwrap());
         assert_eq!(source.gets.load(Ordering::SeqCst), 0);
         assert_eq!(seen.lock().unwrap().len(), 1);
+        let shown = events[0].as_ref().unwrap_err().to_string();
+        assert!(!shown.contains("check"), "{shown}");
     }
 
     #[tokio::test]

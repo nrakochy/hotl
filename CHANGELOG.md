@@ -560,6 +560,7 @@ semver promise of their own.
   instead of sleeping 30 to 60 seconds and re-sending early.
 - Provider errors now say what happened and what to do next. A 401 reads
   `the provider rejected the API key (HTTP 401): … — check ANTHROPIC_API_KEY or [provider] api_key_helper`,
+  with no key to check under `auth = "subscription"`, where hotl sends none,
   a 403 is told apart from it (`the provider refused this request (HTTP 403): …`),
   and rate limits, overloads, server errors and refused requests each have
   their own opening words. A failure that used up all five tries ends with
