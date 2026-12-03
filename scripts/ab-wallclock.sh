@@ -11,10 +11,15 @@ SESSDIR="${XDG_DATA_HOME:-$HOME/.local/share}/hotl/sessions"
 OUT=$(mktemp)
 trap 'rm -f "$OUT"' EXIT
 START=$(date +%s)
+NAME="ab-wallclock-$$-$START"
 # `-p "$PROMPT" --json`, in that order: a flag right after -p means stdin.
-"$BIN" -p "$PROMPT" --json >"$OUT"
+"$BIN" -p "$PROMPT" --json -n "$NAME" >"$OUT"
 WALL=$(( $(date +%s) - START ))
-LOG=$(ls -t "$SESSDIR"/*.jsonl | head -1)
+LOG=$(grep -lF "\"name\":\"$NAME\"" "$SESSDIR"/*.jsonl || true)
+if [ -z "$LOG" ] || [ "$(printf '%s\n' "$LOG" | wc -l)" -ne 1 ]; then
+  echo "ab-wallclock: expected one session log named $NAME in $SESSDIR, found: ${LOG:-none}" >&2
+  exit 1
+fi
 echo "log: $LOG   wall-clock: ${WALL}s"
 jq -rs '
   [.[] | select(.payload.kind=="usage")] as $u
