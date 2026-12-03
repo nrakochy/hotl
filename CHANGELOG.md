@@ -790,6 +790,10 @@ semver promise of their own.
   instead of ninety seconds. Before this, the first request after a pause of
   over ninety seconds (reading a reply, thinking about the next prompt) paid
   for a fresh connection and TLS handshake.
+- The connection hotl opens ahead of the first request is now the one that
+  request uses. Before this, when the provider's answer to the warm-up came
+  in two pieces, the warm-up connection was thrown away and the first
+  request opened another.
 
 ### Changed
 

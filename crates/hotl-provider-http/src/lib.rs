@@ -572,7 +572,12 @@ pub fn spawn_arm(client: reqwest::Client, url: String, armed: Arc<AtomicU64>) ->
     }
     let task_flag = armed.clone();
     let handle = tokio::spawn(async move {
-        let _ = tokio::time::timeout(ARM_TIMEOUT, client.get(&url).send()).await;
+        let _ = tokio::time::timeout(ARM_TIMEOUT, async {
+            if let Ok(resp) = client.get(&url).send().await {
+                let _ = resp.bytes().await;
+            }
+        })
+        .await;
         let _ = task_flag.compare_exchange(token, 0, Ordering::AcqRel, Ordering::Acquire);
     });
     let cancel_flag = armed;
@@ -940,6 +945,28 @@ mod tests {
     #[test]
     fn the_default_pool_idle_is_ten_minutes() {
         assert_eq!(ClientOptions::default().pool_idle, Duration::from_secs(600));
+    }
+
+    #[tokio::test]
+    async fn the_warm_up_connection_serves_the_first_request() {
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let base = keep_alive_double(accepted.clone()).await;
+        let client = client();
+        let armed = Arc::new(AtomicU64::new(0));
+        let guard = spawn_arm(client.clone(), format!("{base}/messages"), armed.clone());
+        wait_until_idle(
+            &armed,
+            Duration::from_millis(5),
+            "the warm request finishes on its own",
+        )
+        .await;
+        drop(guard);
+        post_ok(&client, &base).await;
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "the sample must reuse the connection the warm-up opened"
+        );
     }
 }
 
