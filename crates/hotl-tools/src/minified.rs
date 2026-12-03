@@ -50,6 +50,7 @@ mod disabled {
         _root: &Path,
         _input: &Value,
         _cfg: &MinifyConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
     ) -> crate::builtins::ToolResult {
         refuse("read")
     }
@@ -82,6 +83,7 @@ mod enabled {
     use serde_json::Value;
     use std::io::Read;
     use std::path::Path;
+    use tokio_util::sync::CancellationToken;
 
     pub(crate) fn available() -> bool {
         true
@@ -97,6 +99,7 @@ mod enabled {
         root: &Path,
         input: &Value,
         cfg: &MinifyConfig,
+        cancel: &CancellationToken,
     ) -> ToolResult {
         let path = builtins::str_arg(input, "path")?;
         if input.get("offset").is_some() || input.get("limit").is_some() {
@@ -118,7 +121,7 @@ mod enabled {
             Ok(body) => Ok(ToolOutcome::ok(body)),
             // Every failure degrades to the plain view rather than to nothing:
             // an imperfect minifier costs savings, never access.
-            Err(reason) => plain_with_note(root, path, input, &reason).await,
+            Err(reason) => plain_with_note(root, path, input, &reason, cancel).await,
         }
     }
 
@@ -167,8 +170,14 @@ mod enabled {
 
     /// The raw fallback: the plain view plus a note naming the reason, so a
     /// silent degradation is still a visible one.
-    async fn plain_with_note(root: &Path, path: &str, input: &Value, reason: &str) -> ToolResult {
-        let mut out = builtins::read_in(root, input).await?;
+    async fn plain_with_note(
+        root: &Path,
+        path: &str,
+        input: &Value,
+        reason: &str,
+        cancel: &CancellationToken,
+    ) -> ToolResult {
+        let mut out = builtins::read_in(root, input, cancel).await?;
         out.content.push_str(&format!(
             "\n[minified unavailable for `{path}`: {reason}; served the plain view]"
         ));
@@ -312,6 +321,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/big.rs", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -337,6 +347,7 @@ mod enabled {
                 &root,
                 &json!({"path": "notes.md", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -356,6 +367,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/broken.rs", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -370,9 +382,14 @@ mod enabled {
                 let mut input = json!({"path": "src/lib.rs", "minified": true});
                 let (k, v) = extra.as_object().unwrap().iter().next().unwrap();
                 input[k] = v.clone();
-                let err = read_minified_in(&root, &input, &MinifyConfig::default())
-                    .await
-                    .unwrap_err();
+                let err = read_minified_in(
+                    &root,
+                    &input,
+                    &MinifyConfig::default(),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
                 assert!(
                     err.content.contains("plain read"),
                     "error tells the model the way out: {}",
@@ -388,9 +405,14 @@ mod enabled {
                 enable: false,
                 keep_comments: true,
             };
-            let out = read_minified_in(&root, &json!({"path": "src/lib.rs"}), &cfg)
-                .await
-                .unwrap();
+            let out = read_minified_in(
+                &root,
+                &json!({"path": "src/lib.rs"}),
+                &cfg,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert!(out.content.contains("     1\tfn a() {}"), "{}", out.content);
             assert!(
                 out.content.contains("disabled by config"),
@@ -408,9 +430,14 @@ mod enabled {
                 "/// doc\nfn f() -> u32 {\n    // inner\n    1\n}\n",
             );
             let input = json!({"path": "src/c.rs", "minified": true});
-            let kept = read_minified_in(&root, &input, &MinifyConfig::default())
-                .await
-                .unwrap();
+            let kept = read_minified_in(
+                &root,
+                &input,
+                &MinifyConfig::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             let stripped = read_minified_in(
                 &root,
                 &input,
@@ -418,6 +445,7 @@ mod enabled {
                     enable: true,
                     keep_comments: false,
                 },
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -440,6 +468,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/link.rs", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap_err();
@@ -776,6 +805,7 @@ mod enabled {
                 &root,
                 &json!({"path": "src/huge.rs", "minified": true}),
                 &MinifyConfig::default(),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();

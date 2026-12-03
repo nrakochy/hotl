@@ -173,6 +173,15 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- `read` now always ends. A file with no line break for 1 MB after a line
+  was clipped at 8 KB (minified or binary data) shows the clipped line and a
+  note saying to use `bash` (`head -c`, `cut -c`) instead of scanning the
+  whole file. A file whose first 8 KB holds a zero byte is refused as binary,
+  with its size. Outside the working directory, a folder, a device such as
+  `/dev/zero`, a pipe or a socket is refused before it is opened, so the call
+  no longer hangs; a folder's message points to `glob`. Esc now stops a long
+  `read`. A read whose `limit` ends on the last line of the file no longer
+  says the output was truncated.
 - `write` no longer empties a file before writing it. Inside the working
   directory or a granted writable folder, the new contents go to a temporary
   file that then replaces the old one in one step, as `edit` already did, so

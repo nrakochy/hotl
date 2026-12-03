@@ -16,6 +16,8 @@ pub(crate) const READ_MAX_BYTES: usize = 200 * 1024;
 const READ_MAX_LINES: usize = 2000;
 /// The most one "line" may ever occupy. A minified bundle is one line.
 const READ_MAX_LINE: usize = 8 * 1024;
+const READ_LINE_SCAN_MAX: usize = 1024 * 1024;
+const READ_BINARY_SNIFF: usize = 8 * 1024;
 const BASH_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const BASH_MIN_TIMEOUT_MS: u64 = 100;
 const BASH_MAX_TIMEOUT_MS: u64 = 600_000;
@@ -459,13 +461,13 @@ impl Tool for ReadTool {
     fn display_summary(&self, input: &Value) -> Option<String> {
         Some(read_display(input))
     }
-    fn run<'a>(&'a self, input: Value, _cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
+    fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move {
             let root = &*self.root;
             done(if wants_minified(&input) {
-                crate::minified::read_minified_in(root, &input, &self.minify).await
+                crate::minified::read_minified_in(root, &input, &self.minify, &cancel).await
             } else {
-                read_in(root, &input).await
+                read_in(root, &input, &cancel).await
             })
         })
     }
@@ -578,10 +580,14 @@ fn wants_minified(input: &Value) -> bool {
 /// had. That is what makes the fd check safe to do *after* the ask, with no
 /// shared state between the two. Enforced by
 /// `read_refuses_a_symlink_out_of_the_workspace_and_says_how_to_proceed`.
-pub(crate) async fn read_in(root: &std::path::Path, input: &Value) -> ToolResult {
+pub(crate) async fn read_in(
+    root: &std::path::Path,
+    input: &Value,
+    cancel: &CancellationToken,
+) -> ToolResult {
     let path = str_arg(input, "path")?;
     let file = open_for_read(root, path)?;
-    read_stream(tokio::fs::File::from_std(file), path, input).await
+    read_stream(tokio::fs::File::from_std(file), path, input, cancel).await
 }
 
 /// The read door, shared by the plain and minified modes so the two can never
@@ -604,12 +610,32 @@ pub(crate) fn open_for_read(
         // bypass mode — by the gate itself via `AutoFlagged` (allow + ⚑
         // notice). Either way the approval names *this path*, so open it
         // plainly — following links is what was agreed to.
-        fsguard::Placement::Outside(_) => std::fs::File::open(path).map_err(|e| {
-            ToolOutcome::err(format!(
-                "Could not read `{path}`: {e}. Check the path (use `glob`) and try again."
-            ))
-        }),
+        fsguard::Placement::Outside(_) => {
+            let could_not = |e: std::io::Error| {
+                ToolOutcome::err(format!(
+                    "Could not read `{path}`: {e}. Check the path (use `glob`) and try again."
+                ))
+            };
+            refuse_unless_regular(path, &std::fs::metadata(path).map_err(could_not)?)?;
+            let file = std::fs::File::open(path).map_err(could_not)?;
+            refuse_unless_regular(path, &file.metadata().map_err(could_not)?)?;
+            Ok(file)
+        }
     }
+}
+
+fn refuse_unless_regular(path: &str, meta: &std::fs::Metadata) -> Result<(), ToolOutcome> {
+    if meta.is_dir() {
+        return Err(ToolOutcome::err(format!(
+            "`{path}` is a directory. Use `glob` to list it."
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ToolOutcome::err(format!(
+            "`{path}` is not a regular file (a device, pipe or socket), so `read` will not open it."
+        )));
+    }
+    Ok(())
 }
 
 /// The output window: which lines were kept, and where the next call resumes.
@@ -670,7 +696,12 @@ fn stage_line(line: &mut Vec<u8>, clipped: &mut bool, bytes: &[u8]) {
 ///
 /// The handle arrives already validated by the guard — this never re-opens by
 /// name, which is the whole point of the containment layer.
-async fn read_stream(file: tokio::fs::File, path: &str, input: &Value) -> ToolResult {
+async fn read_stream(
+    file: tokio::fs::File,
+    path: &str,
+    input: &Value,
+    cancel: &CancellationToken,
+) -> ToolResult {
     use tokio::io::AsyncReadExt;
     let offset = input
         .get("offset")
@@ -702,11 +733,27 @@ async fn read_stream(file: tokio::fs::File, path: &str, input: &Value) -> ToolRe
         next: None,
     };
 
+    let mut line_len = 0usize;
+    let mut first = true;
+
     'read: while w.next.is_none() {
+        if cancel.is_cancelled() {
+            return Err(ToolOutcome::err("Read cancelled by the user."));
+        }
         let n = file.read(&mut chunk).await.map_err(read_err)?;
         if n == 0 {
             eof = true;
             break;
+        }
+        if first {
+            first = false;
+            if chunk[..n.min(READ_BINARY_SNIFF)].contains(&0) {
+                let size = file.metadata().await.map_err(read_err)?.len();
+                return Err(ToolOutcome::err(format!(
+                    "`{path}` is a binary file ({size} bytes), so `read` does not show it. \
+                     Use `bash` (`file`, `xxd | head`, `strings`) to inspect it."
+                )));
+            }
         }
         let mut rest = &chunk[..n];
         while let Some(nl) = rest.iter().position(|b| *b == b'\n') {
@@ -715,12 +762,26 @@ async fn read_stream(file: tokio::fs::File, path: &str, input: &Value) -> ToolRe
             lineno += 1;
             w.push(lineno, &line, clipped);
             line.clear();
+            line_len = 0;
             clipped = false;
             if w.next.is_some() {
+                if rest.is_empty() && file.read(&mut chunk).await.map_err(read_err)? == 0 {
+                    eof = true;
+                }
                 break 'read;
             }
         }
         stage_line(&mut line, &mut clipped, rest);
+        line_len += rest.len();
+        if line_len > READ_MAX_LINE + READ_LINE_SCAN_MAX {
+            lineno += 1;
+            w.push(lineno, &line, clipped);
+            w.out.push_str(&format!(
+                "\n[stopped: line {lineno} of `{path}` has no line break in the next 1MB — this \
+                 is minified or binary data; use `bash` (`head -c`, `cut -c`) to see more]"
+            ));
+            return Ok(ToolOutcome::ok(w.out));
+        }
     }
     // A trailing run with no final newline is still a line.
     if w.next.is_none() && (!line.is_empty() || clipped) {
@@ -2904,7 +2965,7 @@ mod tests {
     async fn read_refuses_a_symlink_out_of_the_workspace_and_says_how_to_proceed() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(home.join("id_rsa"), root.join("notes.md"));
-        let out = done(read_in(&root, &json!({"path": "notes.md"})).await);
+        let out = read_at(&root, json!({"path": "notes.md"})).await;
         assert!(out.is_error);
         assert!(
             !out.content.contains("BEGIN PRIVATE KEY"),
@@ -2923,13 +2984,11 @@ mod tests {
         // legitimate request that should simply be prompted.
         let (_o, _root, home) = fsguard::tests::fixture();
         let p = home.join("id_rsa");
-        let out = done(
-            read_in(
-                fsguard::workspace_root(),
-                &json!({"path": p.to_str().unwrap()}),
-            )
-            .await,
-        );
+        let out = read_at(
+            fsguard::workspace_root(),
+            json!({"path": p.to_str().unwrap()}),
+        )
+        .await;
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("BEGIN PRIVATE KEY"));
     }
@@ -2939,7 +2998,7 @@ mod tests {
         let (_o, root, _home) = fsguard::tests::fixture();
         // No newline at all — a minified bundle or a binary blob.
         std::fs::write(root.join("bundle.js"), "x".repeat(4 * 1024 * 1024)).unwrap();
-        let out = done(read_in(&root, &json!({"path": "bundle.js"})).await);
+        let out = read_at(&root, json!({"path": "bundle.js"})).await;
         assert!(!out.is_error, "{}", out.content);
         assert!(
             out.content.len() < 300 * 1024,
@@ -2961,13 +3020,11 @@ mod tests {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
         std::fs::write(root.join("many.txt"), &body).unwrap();
-        let out = done(
-            read_in(
-                &root,
-                &json!({"path": "many.txt", "offset": 50, "limit": 10}),
-            )
-            .await,
-        );
+        let out = read_at(
+            &root,
+            json!({"path": "many.txt", "offset": 50, "limit": 10}),
+        )
+        .await;
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("line 50") && out.content.contains("line 59"));
         assert!(
@@ -2979,6 +3036,152 @@ mod tests {
             out.content.contains("offset=60"),
             "must hint the next window: {}",
             out.content
+        );
+    }
+
+    async fn read_at(root: &std::path::Path, input: Value) -> ToolOutcome {
+        done(read_in(root, &input, &CancellationToken::new()).await)
+    }
+
+    #[tokio::test]
+    async fn read_stops_on_a_file_with_no_line_break() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("blob.min.js"), "a".repeat(3 * 1024 * 1024)).unwrap();
+        let out = read_at(&root, json!({"path": "blob.min.js"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("[stopped: line 1"), "{}", out.content);
+        assert!(
+            out.content
+                .contains("has no line break in the next 1MB — this is minified or binary data"),
+            "{}",
+            out.content
+        );
+        assert!(!out.content.contains("continue with offset"));
+        assert!(out.content.len() < 10 * 1024, "{}", out.content.len());
+    }
+
+    #[tokio::test]
+    async fn read_of_a_huge_one_line_file_then_a_short_line_still_reads_under_the_scan_cap() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let body = format!("{}\ntail\n", "a".repeat(500 * 1024));
+        std::fs::write(root.join("two.txt"), body).unwrap();
+        let out = read_at(&root, json!({"path": "two.txt"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("long line truncated"),
+            "{}",
+            out.content
+        );
+        assert!(out.content.contains("     2\ttail"), "{}", out.content);
+        assert!(!out.content.contains("[stopped"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn read_can_be_cancelled() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let body: String = (0..20_000).map(|i| format!("line {i:045}\n")).collect();
+        std::fs::write(root.join("big.txt"), body).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let out = done(read_in(&root, &json!({"path": "big.txt"}), &cancel).await);
+        assert!(out.is_error);
+        assert_eq!(out.content, "Read cancelled by the user.");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_approved_outside_read_refuses_a_device() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_at(&root, json!({"path": "/dev/zero"})),
+        )
+        .await
+        .expect("a device read must return promptly");
+        assert!(out.is_error);
+        assert_eq!(
+            out.content,
+            "`/dev/zero` is not a regular file (a device, pipe or socket), so `read` will not open it."
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_approved_outside_read_refuses_a_fifo_without_blocking() {
+        let (o, root, _home) = fsguard::tests::fixture();
+        let fifo = o.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let path = fifo.to_str().unwrap().to_string();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_at(&root, json!({"path": path})),
+        )
+        .await
+        .expect("a fifo read must not block");
+        assert!(out.is_error);
+        assert!(
+            out.content
+                .contains("is not a regular file (a device, pipe or socket)"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approved_outside_read_of_a_directory_names_glob() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let path = home.to_str().unwrap().to_string();
+        let out = read_at(&root, json!({"path": path})).await;
+        assert!(out.is_error);
+        assert_eq!(
+            out.content,
+            format!("`{path}` is a directory. Use `glob` to list it.")
+        );
+    }
+
+    #[tokio::test]
+    async fn read_of_a_file_with_exactly_limit_lines_prints_no_truncation_notice() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("three.txt"), "one\ntwo\nthree\n").unwrap();
+        let out = read_at(&root, json!({"path": "three.txt", "limit": 3})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("three"), "{}", out.content);
+        assert!(!out.content.contains("[truncated"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn read_of_a_longer_file_still_prints_it() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(root.join("four.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        let out = read_at(&root, json!({"path": "four.txt", "limit": 3})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(!out.content.contains("four"), "{}", out.content);
+        assert!(
+            out.content.contains("continue with offset=4"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn read_refuses_a_binary_file() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        let mut bytes = b"PK\x03\x04header".to_vec();
+        bytes.push(0);
+        bytes.extend_from_slice(&[7u8; 200]);
+        std::fs::write(root.join("blob.bin"), &bytes).unwrap();
+        let out = read_at(&root, json!({"path": "blob.bin"})).await;
+        assert!(out.is_error);
+        assert_eq!(
+            out.content,
+            format!(
+                "`blob.bin` is a binary file ({} bytes), so `read` does not show it. Use `bash` (`file`, `xxd | head`, `strings`) to inspect it.",
+                bytes.len()
+            )
         );
     }
 
