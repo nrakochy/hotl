@@ -9,7 +9,7 @@
 
 use hotl_types::{Item, SyntheticReason};
 
-use crate::tokens::estimate_items;
+use crate::tokens::estimate_item;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
@@ -29,29 +29,38 @@ pub fn plan<I: std::borrow::Borrow<Item>>(
     tail_budget: u64,
     image_budget: usize,
 ) -> Option<Plan> {
-    let fits = |b: usize| {
-        estimate_items(&items[b..]) <= tail_budget
-            && crate::tokens::image_b64_bytes(&items[b..]) <= image_budget
-    };
     let prefix_end = preserved_prefix_len(items);
-    let boundaries: Vec<usize> = (prefix_end + 1..items.len())
-        .filter(|&i| {
-            matches!(
-                items[i].borrow(),
-                Item::User { .. } | Item::Assistant { .. }
-            )
-        })
-        .filter(|&i| is_clean_boundary(items, i))
-        .collect();
-    let latest = *boundaries.last()?;
-    let mut chosen = latest;
-    for &b in boundaries.iter().rev() {
-        if fits(b) {
-            chosen = b;
-        } else if chosen != latest || b != latest {
+    let mut tokens = 0u64;
+    let mut image_bytes = 0usize;
+    let mut results_follow = false;
+    let mut latest = None;
+    let mut chosen = 0;
+    for i in (prefix_end + 1..items.len()).rev() {
+        let item = items[i].borrow();
+        let boundary = match item {
+            Item::Assistant { .. } => true,
+            Item::User { .. } => !results_follow,
+            _ => false,
+        };
+        if !matches!(item, Item::User { .. }) {
+            results_follow = matches!(item, Item::ToolResults { .. });
+        }
+        tokens += estimate_item(item);
+        image_bytes += crate::tokens::image_b64_bytes(std::slice::from_ref(item));
+        if !boundary {
+            continue;
+        }
+        if latest.is_none() {
+            latest = Some(i);
+            chosen = i;
+        }
+        if tokens <= tail_budget && image_bytes <= image_budget {
+            chosen = i;
+        } else if latest != Some(i) {
             break;
         }
     }
+    latest?;
     Some(Plan {
         prefix_end,
         kept_from: chosen,
@@ -90,6 +99,7 @@ pub fn apply(
 /// would leave those results with no calls in front of them — the request is
 /// then rejected for having more tool_result blocks than the preceding turn
 /// has tool_use blocks, and the fold makes it permanent.
+#[cfg(test)]
 fn is_clean_boundary<I: std::borrow::Borrow<Item>>(items: &[I], i: usize) -> bool {
     if matches!(items[i].borrow(), Item::Assistant { .. }) {
         return true;
@@ -1223,5 +1233,160 @@ mod tests {
         // No plan, and an empty one, both leave the prompt alone.
         assert!(!summarize_prompt(&folded, None, None).contains("The session's plan"));
         assert!(!summarize_prompt(&folded, Some("  \n"), None).contains("The session's plan"));
+    }
+
+    fn reference_plan(items: &[Item], tail_budget: u64, image_budget: usize) -> Option<Plan> {
+        let fits = |b: usize| {
+            crate::tokens::estimate_items(&items[b..]) <= tail_budget
+                && crate::tokens::image_b64_bytes(&items[b..]) <= image_budget
+        };
+        let prefix_end = preserved_prefix_len(items);
+        let boundaries: Vec<usize> = (prefix_end + 1..items.len())
+            .filter(|&i| matches!(items[i], Item::User { .. } | Item::Assistant { .. }))
+            .filter(|&i| is_clean_boundary(items, i))
+            .collect();
+        let latest = *boundaries.last()?;
+        let mut chosen = latest;
+        for &b in boundaries.iter().rev() {
+            if fits(b) {
+                chosen = b;
+            } else if chosen != latest || b != latest {
+                break;
+            }
+        }
+        Some(Plan {
+            prefix_end,
+            kept_from: chosen,
+        })
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn generated_history(rng: &mut Lcg) -> Vec<Item> {
+        let mut items = Vec::new();
+        for _ in 0..rng.below(5) {
+            items.push(match rng.below(4) {
+                0 => Item::System { text: "sys".into() },
+                n => Item::User {
+                    text: "seed ".repeat(rng.below(40) as usize),
+                    synthetic: Some(
+                        [
+                            SyntheticReason::Environment,
+                            SyntheticReason::Memory,
+                            SyntheticReason::ProjectInstructions,
+                        ][n as usize - 1],
+                    ),
+                    images: Vec::new(),
+                },
+            });
+        }
+        for _ in 0..rng.below(40) {
+            let text = "word ".repeat(rng.below(80) as usize);
+            items.push(match rng.below(7) {
+                0 | 1 => user(&text),
+                2 => Item::User {
+                    text,
+                    synthetic: Some(SyntheticReason::Steer),
+                    images: Vec::new(),
+                },
+                3 => Item::User {
+                    text,
+                    synthetic: None,
+                    images: (0..1 + rng.below(2))
+                        .map(|_| hotl_types::UserImage {
+                            media_type: "image/png".into(),
+                            data: "QUJD".repeat(rng.below(16) as usize).into(),
+                        })
+                        .collect(),
+                },
+                4 => assistant(&text),
+                5 => call("t", "read", &text),
+                _ => results(&text),
+            });
+        }
+        items
+    }
+
+    const TAIL_BUDGETS: [u64; 7] = [0, 10, 50, 200, 1_000, 5_000, u64::MAX];
+    const IMAGE_BUDGETS: [usize; 5] = [0, 4, 32, 100, usize::MAX];
+
+    #[test]
+    fn the_single_pass_planner_picks_the_same_boundary() {
+        let mut rng = Lcg(0x0090_0017);
+        let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |v: u64| {
+            for b in v.to_le_bytes() {
+                digest ^= u64::from(b);
+                digest = digest.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        let mut planned = 0;
+        let mut widened = 0;
+        let mut over_budget = 0;
+        for case in 0..4_000u64 {
+            let items = generated_history(&mut rng);
+            let tail_budget = TAIL_BUDGETS[rng.below(TAIL_BUDGETS.len() as u64) as usize];
+            let image_budget = IMAGE_BUDGETS[rng.below(IMAGE_BUDGETS.len() as u64) as usize];
+            let got = plan(&items, tail_budget, image_budget);
+            assert_eq!(
+                got,
+                reference_plan(&items, tail_budget, image_budget),
+                "case {case}: {items:?} tail {tail_budget} image {image_budget}"
+            );
+            mix(case);
+            match got {
+                Some(p) => {
+                    let minimal = reference_plan(&items, 0, 0).expect("same boundaries");
+                    if p.kept_from < minimal.kept_from {
+                        widened += 1;
+                    }
+                    let tail = &items[p.kept_from..];
+                    if crate::tokens::estimate_items(tail) > tail_budget
+                        || crate::tokens::image_b64_bytes(tail) > image_budget
+                    {
+                        over_budget += 1;
+                    }
+                    planned += 1;
+                    mix(p.prefix_end as u64);
+                    mix(p.kept_from as u64);
+                }
+                None => mix(u64::MAX),
+            }
+        }
+        assert!(
+            widened > 100 && over_budget > 100,
+            "{widened} {over_budget}"
+        );
+        assert_eq!((planned, digest), (RECORDED_PLANNED, RECORDED_DIGEST));
+    }
+
+    const RECORDED_PLANNED: u32 = 3718;
+    const RECORDED_DIGEST: u64 = 16_427_869_821_590_541_841;
+
+    #[test]
+    fn planning_a_long_history_estimates_each_item_once() {
+        let mut items = Vec::new();
+        for i in 0..10_000 {
+            items.push(user(&format!("prompt {i}")));
+            items.push(assistant(&format!("answer {i}")));
+        }
+        let started = std::time::Instant::now();
+        let p = plan(&items, u64::MAX, usize::MAX).expect("plan");
+        let took = started.elapsed();
+        assert_eq!(p.kept_from, 1);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }

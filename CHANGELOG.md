@@ -271,6 +271,10 @@ semver promise of their own.
   only inside a check's parentheses. The record of commands a goal reads
   also keeps only the newest run of each command instead of every run in
   the session.
+- Choosing where to fold a long history no longer re-counts the kept part
+  once for every place it could start. hotl now counts each kept item once,
+  and picks the same place as before. A history of 20,000 short items that
+  took over two minutes to plan now takes a moment.
 
 ### Changed
 
