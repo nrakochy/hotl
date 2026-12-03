@@ -235,13 +235,25 @@ async fn the_completed_boundary_spends_one_sync_instead_of_two() {
 async fn a_steer_inside_the_boundary_group_lands_after_the_assistant_item() {
     async fn run(mode: hotl_engine::AckMode) -> Harness {
         let mut h = Harness::with_paused_completion(
-            vec![ScriptedProvider::text_reply("the reply")],
+            vec![
+                ScriptedProvider::text_reply("the reply"),
+                ScriptedProvider::text_reply("the answer to the steer"),
+            ],
             cfg_with(mode),
             std::time::Duration::from_millis(150),
         );
         h.steer_on_text_delta = Some("actually, do it differently".into());
         let outcome = h.prompt_and_wait("go").await;
         assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        hotl_platform::testing::wait::until("the turn the steer earned to finish", || {
+            let replies = h
+                .items()
+                .iter()
+                .filter(|i| matches!(i, Item::Assistant { .. }))
+                .count();
+            replies == 2 && h.kinds().last().is_some_and(|k| k == "usage")
+        })
+        .await;
         h
     }
 
