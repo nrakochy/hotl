@@ -5359,7 +5359,7 @@ fn engine_config(
         model: model.to_string(),
         ..Default::default()
     };
-    let max_turns = match secrets.get("HOTL_MAX_TURNS") {
+    let max_turns = match secrets.get_even_empty("HOTL_MAX_TURNS") {
         Some(raw) => Some(raw.parse::<i64>().map_err(|_| {
             format!(
                 "HOTL_MAX_TURNS=`{raw}` is not a whole number (-1 removes the cap), so hotl \
@@ -5368,7 +5368,7 @@ fn engine_config(
         })?),
         None => cfg.behavior.max_turns,
     };
-    let max_tool_calls = match secrets.get("HOTL_MAX_TOOL_CALLS") {
+    let max_tool_calls = match secrets.get_even_empty("HOTL_MAX_TOOL_CALLS") {
         Some(raw) => Some(raw.parse::<u64>().map_err(|_| {
             format!(
                 "HOTL_MAX_TOOL_CALLS=`{raw}` is not a whole number, so hotl did not start: \
@@ -5514,7 +5514,7 @@ fn spend_cap(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Result<f
     const RULE: &str = "is not an amount in dollars (write 5 or 2.50), so hotl did not start: \
                         the spend cap would be off.";
     let usable = |n: f64| n.is_finite() && n >= 0.0;
-    if let Some(raw) = secrets.get("HOTL_MAX_COST_USD") {
+    if let Some(raw) = secrets.get_even_empty("HOTL_MAX_COST_USD") {
         return match raw.parse::<f64>() {
             Ok(n) if usable(n) => Ok(n),
             _ => Err(format!("HOTL_MAX_COST_USD=`{raw}` {RULE}")),

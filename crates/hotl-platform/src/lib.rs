@@ -136,6 +136,10 @@ impl Clock for SystemClock {
 /// really are chosen at runtime and really are heterogeneous.
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
+
+    fn get_even_empty(&self, name: &str) -> Option<String> {
+        self.get(name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -144,5 +148,9 @@ pub struct EnvSecrets;
 impl SecretStore for EnvSecrets {
     fn get(&self, name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+
+    fn get_even_empty(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
     }
 }

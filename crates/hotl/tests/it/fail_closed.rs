@@ -310,6 +310,38 @@ fn headless_refuses_a_spend_cap_it_cannot_read() {
     assert!(sessions.is_empty(), "{sessions:?}");
 }
 
+#[test]
+fn headless_refuses_a_cap_variable_that_is_set_but_empty() {
+    for (name, want) in [
+        (
+            "HOTL_MAX_COST_USD",
+            "hotl: HOTL_MAX_COST_USD=`` is not an amount in dollars (write 5 or 2.50), so hotl \
+             did not start: the spend cap would be off.",
+        ),
+        (
+            "HOTL_MAX_TOOL_CALLS",
+            "hotl: HOTL_MAX_TOOL_CALLS=`` is not a whole number, so hotl did not start: the \
+             tool-call cap would be off.",
+        ),
+        (
+            "HOTL_MAX_TURNS",
+            "hotl: HOTL_MAX_TURNS=`` is not a whole number (-1 removes the cap), so hotl did \
+             not start: the step cap would be off.",
+        ),
+    ] {
+        let home = Home::with_config("[provider]\nbase_url = \"http://127.0.0.1:9\"\n");
+        let out = home.run_with(
+            &["-p", "hi"],
+            &[("ANTHROPIC_API_KEY", "sk-test-not-used"), (name, "")],
+        );
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains(want), "{name}: {stderr}");
+        let sessions = files_under(&home.data().join("hotl/sessions"));
+        assert!(sessions.is_empty(), "{name}: {sessions:?}");
+    }
+}
+
 fn snapshot(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all: Vec<(PathBuf, Vec<u8>)> = files_under(&home.root)
         .into_iter()

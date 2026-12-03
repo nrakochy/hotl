@@ -8,6 +8,11 @@ semver promise of their own.
 
 ### Fixed
 
+- A spend, tool-call or step cap variable that is set but empty
+  (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
+  starts, like any other cap value it cannot read. Before this, an empty
+  value counted as not set, so the session ran with no cap and no message.
+  To keep the default, leave the variable out.
 - `hotl bg` no longer says `started background session` for a session that
   then refuses to start. It now checks, before it starts anything, the same
   settings the background session would refuse: a `[[deny]]` or `[[hook]]`
