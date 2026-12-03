@@ -1006,6 +1006,7 @@ mod tests {
         let program = dir.path().join("docs-server");
         std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
         set_old_mtime(&program);
+        tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
         let tool = tiny_tool_running(program.to_str().unwrap(), dir.path());
         assert!(matches!(
             tool.permission(&json!({"server": "docs"})),
@@ -1015,6 +1016,10 @@ mod tests {
             .run(json!({"server": "docs"}), CancellationToken::new())
             .await;
         assert!(!first.is_error, "{}", first.content);
+        assert!(
+            crate::trust::is_remembered(&program),
+            "the first call did not remember the hash"
+        );
 
         std::fs::write(&program, b"#!/bin/sh\necho swapped\n").unwrap();
         set_old_mtime(&program);

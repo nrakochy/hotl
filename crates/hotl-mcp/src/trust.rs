@@ -505,13 +505,20 @@ pub fn binary_hash(command: &str) -> String {
 
 /// SHA-256 of a file's contents, or `unavailable:<err>` if it can't be read.
 fn file_hash(path: &Path) -> String {
+    remembered_hash(remembered(), path, SETTLE, read_hash)
+}
+
+fn remembered() -> &'static Remembered {
     static REMEMBERED: OnceLock<Remembered> = OnceLock::new();
-    remembered_hash(
-        REMEMBERED.get_or_init(Remembered::default),
-        path,
-        SETTLE,
-        read_hash,
-    )
+    REMEMBERED.get_or_init(Remembered::default)
+}
+
+#[cfg(test)]
+pub(crate) fn is_remembered(path: &Path) -> bool {
+    remembered()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(path)
 }
 
 const SETTLE: Duration = Duration::from_secs(2);
