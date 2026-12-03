@@ -265,6 +265,34 @@ impl Harness {
         )
     }
 
+    pub fn with_gated_completion(
+        scripts: Vec<Vec<Result<StreamEvent, ProviderError>>>,
+        config: EngineConfig,
+    ) -> (Self, gate::Gate) {
+        let slot: Arc<std::sync::Mutex<Option<gate::Gate>>> = Arc::default();
+        let out = Arc::clone(&slot);
+        let harness = Self::build_wrapped(
+            scripts,
+            config,
+            Vec::new(),
+            None,
+            Registry::builtin(),
+            Rules::default(),
+            false,
+            Some(Box::new(move |inner| {
+                let gated = gate::GatedProvider::before_completed(inner);
+                *out.lock().expect("gate slot") = Some(gated.gate());
+                Arc::new(gated)
+            })),
+        );
+        let gate = slot
+            .lock()
+            .expect("gate slot")
+            .take()
+            .expect("the wrap ran while the harness was built");
+        (harness, gate)
+    }
+
     /// Construct a harness with custom permission rules (mode/deny/admin
     /// scenarios).
     pub fn with_rules(
@@ -460,6 +488,12 @@ impl Harness {
         self.wait_for_outcome().await
     }
 
+    pub async fn commands_handled(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(60), self.handle.jobs())
+            .await
+            .expect("the session stopped answering commands");
+    }
+
     pub async fn wait_for_outcome(&mut self) -> Outcome {
         loop {
             let event = tokio::time::timeout(
@@ -644,6 +678,7 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
 /// within one. Asserting that from a second hand-rolled comparison would let
 /// the two definitions of "unchanged prefix" drift.
 pub mod fake_anthropic;
+pub mod gate;
 pub mod tmux;
 
 pub mod wire {
@@ -2119,6 +2154,34 @@ mod tests {
             pipelined.transcript(),
             sync.transcript(),
             "the boundary group must not reorder anything"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "engine race handed to plan 0090: in Pipelined mode a steer sent before the prompt's own write is acknowledged is released at that acknowledgement, ahead of the assistant item"]
+    async fn a_steer_sent_before_the_prompt_is_acknowledged_lands_after_the_assistant_item() {
+        let (mut h, gate) = Harness::with_gated_completion(
+            vec![ScriptedProvider::text_reply("the reply")],
+            cfg_with(hotl_engine::AckMode::Pipelined),
+        );
+        h.pause_writer(true);
+        h.handle.prompt("go".into()).await;
+        gate.entered().await;
+        h.handle.steer("actually, do it differently".into()).await;
+        h.commands_handled().await;
+        h.pause_writer(false);
+        gate.release();
+        let outcome = h.wait_for_outcome().await;
+        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        let items = h.items();
+        let assistant = items
+            .iter()
+            .position(|i| matches!(i, Item::Assistant { .. }))
+            .expect("the assistant item committed");
+        let steer = items.iter().position(is_steer).expect("the steer landed");
+        assert!(
+            steer > assistant,
+            "a steer must never precede the reply that could not have seen it: {items:#?}"
         );
     }
 
