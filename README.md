@@ -43,8 +43,11 @@ the working directory, temp, and any
 `[sandbox].writable` directories the owner listed (never widenable from
 inside: entries exposing hotl's own config are refused);
 writes to execute-later and credential paths (git hooks, shell rc, Makefiles,
-`.ssh/`, credential stores, agent-instruction files) always prompt, and are
-checked *before* allow-rules; and every silenced prompt stays visible in the
+`.ssh/`, credential stores, agent-instruction files) always prompt under `ask`,
+`dontask` and plan mode, and are checked *before* allow-rules; under the default
+`bypass` they never prompt: an execute-later write runs with a ⚑ notice, and a
+write outside the working folder or into hotl's own folders is refused with one;
+and every silenced prompt stays visible in the
 transcript. Where the floor can't be enforced, hotl degrades **fail-closed** —
 each exec is individually gated behind an `UNSANDBOXED` banner and bash
 allow-rules stop applying. `HOTL_SANDBOX=off` disables it loudly, never

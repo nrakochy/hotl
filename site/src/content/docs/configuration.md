@@ -879,7 +879,7 @@ If you need non-interactive provisioning, register servers with a pasted `[[mcp]
 
 ## Headless (`-p` / `--json`)
 
-`hotl -p "PROMPT"` runs one turn and exits. Because no human is present, **every permission ask is auto-denied** — headless runs cannot perform gated actions unless an allow-rule covers them. Configure `[[allow]]` rules in config.toml for anything a headless run must do. Memory is read-only in `-p` whatever `[memory] mode` says: there is nobody to confirm a write, so the `remember` tool is not offered.
+`hotl -p "PROMPT"` runs one turn and exits. Because no human is present, in `ask` and `dontask` mode a headless run refuses every gated action that no allow rule covers. In the default `bypass` mode nothing asks, so a headless run performs every action the sandbox allows. Configure `[[allow]]` rules in config.toml for anything a headless run must do. Memory is read-only in `-p` whatever `[memory] mode` says: there is nobody to confirm a write, so the `remember` tool is not offered.
 
 `hotl -p -` reads the prompt from stdin instead (`git log | hotl -p -`); a bare
 `-p` with something piped in does the same. A terminal with no prompt is still

@@ -512,7 +512,7 @@ fn help_text() -> &'static str {
          hotl init <shell>    zsh: the `:` prefix plugin + completion (eval it in ~/.zshrc); bash/fish: completion\n  \
          hotl doctor          check provider keys, sandbox, config, session store\n  \
          hotl doctor --args [--days N]  count tool-argument shape mismatches in recent sessions\n  \
-         hotl setup           write default config (safe defaults)\n  \
+         hotl setup           write a starter config\n  \
          hotl gc [--dry-run]  prune old sessions/blobs per [retention]; sweeps session worktrees when run in a repo\n  \
          hotl export <s>      print a session's transcript as Markdown (--html for a page); s = id, name, @last\n  \
          hotl stats           sessions, turns, tool calls, tokens and cost by model and by day (--days N, --json)\n  \
@@ -705,6 +705,12 @@ mod tests {
     use super::is_headless;
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+    #[test]
+    fn help_does_not_call_the_starter_config_safe() {
+        let help = super::help_text();
+        assert!(help.contains("write a starter config"), "{help}");
+        assert!(!help.contains("safe defaults"), "{help}");
     }
     #[test]
     fn headless_flags_route_to_agent() {

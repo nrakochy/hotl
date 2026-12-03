@@ -76,7 +76,7 @@ hotl 0.2.0 — doctor
   ok    provider: llama3.1 selected (keys present)
   ok    sandbox: enforced (seatbelt)
   ok    config: none at /Users/you/.config/hotl/config.toml (defaults; run `hotl setup`)
-  ok    allow rules: none (every gated tool call asks)
+  ok    allow rules: none (bypass: nothing asks)
   ok    sessions: /Users/you/.local/share/hotl/sessions (writable)
   ok    memory: none (create /Users/you/.config/hotl/memory/MEMORY.md to enable)
   ok    secrets audit: no current secret values found in stored logs
@@ -108,7 +108,7 @@ Type `y` and enter. It applies the edit and reports what it changed. Confirm wit
 
 ## You've now seen the whole loop
 
-Type a request → the agent reads freely → it **asks before changing anything** (in `ask` mode) → you approve per step. Reversing an edit is your own VCS's job: `git diff` shows exactly what the agent touched, and `git checkout` puts it back. When you drop the `HOTL_PERMISSIONS=ask` from step 2, the default `bypass` mode silences the ordinary prompts but keeps everything else: the kernel sandbox floor on `bash`, always-ask protection on execute-later paths (git hooks, shell rc, Makefiles, agent-instruction files), and the full transcript of every auto-allowed call.
+Type a request → the agent reads freely → it **asks before changing anything** (in `ask` mode) → you approve per step. Reversing an edit is your own VCS's job: `git diff` shows exactly what the agent touched, and `git checkout` puts it back. When you drop the `HOTL_PERMISSIONS=ask` from step 2, the default `bypass` mode silences the ordinary prompts but keeps everything else: the kernel sandbox floor on `bash`, a ⚑ notice on writes to execute-later paths (git hooks, shell rc, Makefiles, agent-instruction files) and a refusal, with the same notice, for writes outside the working folder or into hotl's own folders (under `ask`, `dontask` and plan mode those paths always prompt), and the full transcript of every auto-allowed call.
 
 **Next:**
 - Staying in `ask` mode but tired of approving trusted commands every time? → allow-rules in [configuration.md](../configuration/#allow-rules-allow).

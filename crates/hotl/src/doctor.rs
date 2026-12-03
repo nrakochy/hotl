@@ -108,7 +108,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     checks.extend(config_warning_rows(&loaded));
     checks.extend(config_file_access_check(&config_dir.join("config.toml")));
     checks.push(permissions_check(cfg));
-    checks.extend(rules_check(rule_report, cfg));
+    checks.extend(rules_check(rule_report, cfg, effective_mode(cfg)));
     checks.extend(hooks_check(cfg));
     checks.push(sessions_check(&sessions_dir));
     checks.extend(mcp_check(&config_dir, cfg));
@@ -599,7 +599,23 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
 /// The rule set, plus its lint. `Rules::lint` reports rules that can never
 /// match and `lint_containment` adds the ones the kernel cannot reach; a lint
 /// line nobody prints is a rule that fails silently, which is the shape of T1-7.
-fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config) -> Vec<Check> {
+fn effective_mode(cfg: &crate::config::Config) -> hotl_tools::rules::PermissionMode {
+    if hotl_tools::rules::enforced_build() {
+        return hotl_tools::rules::PermissionMode::Ask;
+    }
+    cfg.permissions
+        .resolve(
+            std::env::var("HOTL_PERMISSIONS").ok().as_deref(),
+            std::env::var("HOTL_PLAN").ok().as_deref(),
+        )
+        .mode
+}
+
+fn rules_check(
+    loaded: Result<Vec<String>, String>,
+    cfg: &crate::config::Config,
+    mode: hotl_tools::rules::PermissionMode,
+) -> Vec<Check> {
     let rule_warnings = match loaded {
         Ok(warnings) => warnings,
         Err(why) => return vec![fail(format!("rules: {why}"))],
@@ -608,7 +624,14 @@ fn rules_check(loaded: Result<Vec<String>, String>, cfg: &crate::config::Config)
         .iter()
         .any(|w| w.starts_with("config.toml [[allow]] ignored: "));
     let mut checks = if cfg.allow_toml().is_none() && cfg.deny_toml().is_none() {
-        vec![ok("allow rules: none (every gated tool call asks)".into())]
+        let meaning = match mode {
+            hotl_tools::rules::PermissionMode::Ask => "ask mode: every gated tool call asks",
+            hotl_tools::rules::PermissionMode::Bypass => "bypass: nothing asks",
+            hotl_tools::rules::PermissionMode::DontAsk => {
+                "dontask: every gated tool call is refused"
+            }
+        };
+        vec![ok(format!("allow rules: none ({meaning})"))]
     } else if allow_ignored {
         Vec::new()
     } else {
@@ -1005,7 +1028,32 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), text).unwrap();
         let cfg = crate::config::Config::load(dir.path()).unwrap();
         let loaded = crate::agent::load_rules_with(&cfg, None, None, None);
-        lines(&rules_check(loaded.map(|(_, w)| w), &cfg))
+        lines(&rules_check(
+            loaded.map(|(_, w)| w),
+            &cfg,
+            hotl_tools::rules::PermissionMode::Ask,
+        ))
+    }
+
+    #[test]
+    fn the_allow_rules_row_names_the_mode() {
+        use hotl_tools::rules::PermissionMode::*;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config::load(dir.path()).unwrap();
+        for (mode, want) in [
+            (
+                Ask,
+                "ok allow rules: none (ask mode: every gated tool call asks)",
+            ),
+            (Bypass, "ok allow rules: none (bypass: nothing asks)"),
+            (
+                DontAsk,
+                "ok allow rules: none (dontask: every gated tool call is refused)",
+            ),
+        ] {
+            let report = lines(&rules_check(Ok(Vec::new()), &cfg, mode));
+            assert_eq!(report, format!("{want}\n"), "{mode:?}");
+        }
     }
 
     #[test]

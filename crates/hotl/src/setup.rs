@@ -117,8 +117,10 @@ mode = \"bypass\"   # no per-action y/N; protected paths + sandbox still guard.
 # max_bytes = 2097152           # ...and past this size (2 MiB); smaller cap wins
 
 # --- allow-rules: auto-approve trusted tool calls (TRUST GRANTS, not scopes) ---
-# Anything not matched still asks. Protected paths (ssh/creds/build.rs/git hooks)
-# ALWAYS ask, rule or not. Read-only conveniences are safe to auto-allow:
+# In \"ask\" mode anything not matched asks, and protected paths (ssh, credentials,
+# build.rs, git hooks) ask whatever the rules say. In \"bypass\" (set above) nothing
+# asks: these rules change nothing, and protected paths run or are refused with a ⚑ notice.
+# Read-only conveniences are safe to auto-allow (in ask and dontask mode):
 [[allow]]
 tool = \"bash\"
 prefix = \"ls \"
@@ -305,7 +307,7 @@ pub fn first_run_hint(config_dir: &Path) -> Option<String> {
         }
     }
     Some(format!(
-        "first run — no config at {}. `hotl setup` writes safe defaults; `hotl doctor` checks your setup.",
+        "first run — no config at {}. `hotl setup` writes a starter config; `hotl doctor` checks your setup.",
         config_dir.display()
     ))
 }
@@ -341,6 +343,13 @@ pub fn expand_file_refs(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_starter_config_does_not_promise_a_prompt_under_bypass() {
+        assert!(!DEFAULT_CONFIG.contains("ALWAYS ask"));
+        assert!(!DEFAULT_CONFIG.contains("still asks"));
+        assert!(DEFAULT_CONFIG.contains("In \"bypass\" (set above) nothing"));
+    }
 
     #[test]
     fn setup_writes_then_preserves() {

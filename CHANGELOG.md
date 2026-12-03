@@ -8,6 +8,12 @@ semver promise of their own.
 
 ### Fixed
 
+- The README, quickstart, configuration page, starter `config.toml`, `hotl doctor`
+  and `hotl --help` no longer say protected paths always ask. Under `ask`,
+  `dontask` and plan mode they do; under the default `bypass` nothing asks, and
+  those paths run or are refused with a ⚑ notice. The `allow rules: none` row in
+  `hotl doctor` now names your mode, and `hotl setup` is described as writing a
+  starter config rather than "safe defaults".
 - The config directory, `config.toml` and the prompt history file are now
   created readable only by you, and a `config.toml` that hotl rewrites
   (`hotl setup`, `hotl skills add`, `hotl plugins add`, the first-run palette
