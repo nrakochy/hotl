@@ -534,19 +534,18 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
         std::env::var("HOTL_PERMISSIONS").ok().as_deref(),
         std::env::var("HOTL_PLAN").ok().as_deref(),
     );
+    let (admin, _) = crate::agent::admin_rules_path_from_env();
+    let admin_note = match crate::agent::load_admin(&admin) {
+        Ok(Some(_)) => format!(" · admin rules: {}", admin.display()),
+        Ok(None) => String::new(),
+        Err(refused) => return fail(format!("permissions: {}", refused.message(&admin))),
+    };
     if let Some(w) = resolved.warning {
         return warn(format!("permissions: {w}"));
     }
     if hotl_tools::rules::enforced_build() {
         return ok("permissions: enforced (build) — mode config is ignored".into());
     }
-    let admin =
-        std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| crate::agent::ADMIN_RULES_PATH.into());
-    let admin_note = match crate::agent::load_admin(Path::new(&admin)) {
-        Ok(Some(_)) => format!(" · admin rules: {admin}"),
-        Ok(None) => String::new(),
-        Err(why) => return warn(format!("permissions: admin file {admin} refused — {why}")),
-    };
     let mode_word = resolved.mode.as_str();
     let plan_note = if resolved.plan { " · plan" } else { "" };
     // 0036: bypass never blocks — the protected floor notifies (⚑) or

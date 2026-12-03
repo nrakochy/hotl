@@ -819,9 +819,17 @@ use for every hotl user. Same syntax as your `[[allow]]` rules, plus a lock:
 
 hotl trusts the file only when it is owned by root and not group/world-
 writable (`sudo chown root /etc/hotl/preapproved.toml && sudo chmod 644
-/etc/hotl/preapproved.toml`); otherwise it is refused with a startup warning
-and a `hotl doctor` row. Grants show in the transcript tagged `admin:`.
-Protected paths outrank admin grants; admin denies outrank everything.
+/etc/hotl/preapproved.toml`). A file that is there but not trusted, cannot be
+read, or does not parse stops hotl before it starts, because its deny rules
+would be missing; `hotl doctor` shows the same reason as a `FAIL` row. Grants
+show in the transcript tagged `admin:`. Protected paths outrank admin grants;
+admin denies outrank everything.
+
+`HOTL_PREAPPROVED=<path>` names an admin file for a machine that has none. It
+cannot replace one: when `/etc/hotl/preapproved.toml` exists, the variable is
+ignored with a warning, and a build with `--features security-enforced`
+always ignores it. A variable that names a missing file warns that no admin
+rules are loaded.
 
 ## hotl gc
 

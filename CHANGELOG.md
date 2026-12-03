@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Fixed
 
+- The admin rules file can no longer be dropped by the user it binds. When
+  `/etc/hotl/preapproved.toml` exists, `HOTL_PREAPPROVED` is ignored with a
+  warning instead of replacing it, and a security-enforced build always
+  ignores the variable. An admin file that is there but refused (wrong owner
+  or mode, unreadable, or does not parse) now stops hotl before it starts,
+  and `hotl doctor` shows it as a `FAIL` row. Before this, the file was
+  skipped with one warning line and its deny rules were not applied.
 - `[behavior] sandbox = false` in `config.toml` now switches off the shell
   sandbox as documented. Before this, the sandbox check ran before the
   setting was read, so the setting did nothing. Each `bash` ask is marked

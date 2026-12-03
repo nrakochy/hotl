@@ -52,7 +52,8 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | `retrying (attempt 1) — thinking block stalled for 120s` | The model's reasoning went quiet while the socket kept pinging; the sample was dropped and re-sent. The reasoning that streamed stays on screen. | None. `[provider] thinking_stall_secs` changes the number. |
 | `retrying … · request-id req_…` / `HTTP 5xx: … (request-id req_…)` | The provider's request id for the failed attempt. | Paste the id into the support ticket; it is also in the session log's `usage` entry for every completed sample. |
 | `session log is sealed` / `could not create session log` | The session log couldn't be written (permissions, disk). | Check `~/.local/share/hotl/sessions/` is writable (`hotl doctor` reports this). |
-| `preapproved rules at … refused` | The admin file isn't root-owned, or is group/world-writable. | `sudo chown root /etc/hotl/preapproved.toml && sudo chmod 644 /etc/hotl/preapproved.toml` |
+| `the admin rules file … exists but was not loaded (…), so hotl did not start` | The admin file isn't root-owned, is group/world-writable, cannot be read, or does not parse. hotl will not run without its deny rules. | For ownership or mode: `sudo chown root /etc/hotl/preapproved.toml && sudo chmod 644 /etc/hotl/preapproved.toml`. Otherwise fix the file the message names. |
+| `HOTL_PREAPPROVED ignored: …` | `/etc/hotl/preapproved.toml` exists, or this is a security-enforced build; the variable cannot replace the machine's admin file. | Unset `HOTL_PREAPPROVED`. |
 | `permissions.mode=auto requested, but this is a security-enforced build` | Expected on enforced builds; per-action asks are the build's contract. | None. |
 
 ## hotl in an editor (`hotl acp`)

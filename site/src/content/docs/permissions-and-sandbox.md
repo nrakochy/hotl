@@ -124,7 +124,10 @@ control, not DRM — a user with a toolchain can build a permissive binary).
 Admins can also pre-approve known tools machine-wide in
 `/etc/hotl/preapproved.toml` — same `[[allow]]`/`[[deny]]` syntax as your
 config, plus `lock_user_allows = true` to make theirs the only allow tier.
-hotl refuses that file unless it is root-owned and not group/world-writable.
+hotl refuses that file unless it is root-owned and not group/world-writable,
+and a refused file stops hotl before it starts, since its deny rules would be
+missing. `HOTL_PREAPPROVED` cannot replace that file, only add one where
+there is none ([configuration.md](../configuration/#admin-preapproved-rules)).
 
 Your `[[allow]]` and `[[deny]]` rules in `config.toml` load separately, so a
 mistake in one cannot switch off the other. If `[[deny]]` cannot be read (say

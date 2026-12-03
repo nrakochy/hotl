@@ -43,7 +43,7 @@ next release.
 | `HOTL_SCRUB_ENV` | stable | 0.5.2 | extra env names scrubbed from children |
 | `HOTL_SANDBOX_PROBE_DIR` | stable | 0.5.2 | where the sandbox probe writes |
 | `HOTL_SHELL` | stable | 0.12.0 | the POSIX shell `bash` runs |
-| `HOTL_PREAPPROVED` | stable | 0.2.0 | admin preapproved-rules file |
+| `HOTL_PREAPPROVED` | stable | 0.2.0 | admin preapproved-rules file, used only where `/etc/hotl/preapproved.toml` is absent; ignored in a security-enforced build |
 | `HOTL_THINKING` | beta | 0.5.2 | extended thinking on/off (config key pending) |
 | `HOTL_SCRUB_ENV_STRICT` | beta | 0.5.2 | heuristic scrub of secret-looking env |
 | `HOTL_COMPACTION_RESET` | beta | 0.2.0 | fresh-slate folds |

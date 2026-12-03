@@ -1588,8 +1588,7 @@ async fn scaffold(
         warnings.push(format!("WARNING — {w}"));
     }
     hotl_tools::sandbox::init_extras(sandbox_extras);
-    let admin_rules_path =
-        std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| ADMIN_RULES_PATH.into());
+    let (admin_rules_path, _) = admin_rules_path_from_env();
     static CONTAINER_SANDBOX_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let first_decision = CONTAINER_SANDBOX_DECIDED.set(()).is_ok();
     let container_request = container_sandbox_request(
@@ -1597,7 +1596,7 @@ async fn scaffold(
         &ContainerSandboxFacts {
             mode: rules.mode(),
             enforced_build: hotl_tools::rules::enforced_build(),
-            admin_rules: std::path::Path::new(&admin_rules_path).exists(),
+            admin_rules: admin_rules_path.exists(),
             egress_open: matches!(
                 cfg.network.egress_policy().0,
                 hotl_tools::net::EgressPolicy::Open
@@ -4219,23 +4218,89 @@ fn load_hooks(
 
 pub(crate) const ADMIN_RULES_PATH: &str = "/etc/hotl/preapproved.toml";
 
+pub(crate) fn admin_rules_path(
+    env: Option<&str>,
+    default_exists: bool,
+    enforced: bool,
+) -> (std::path::PathBuf, Option<String>) {
+    let default = std::path::PathBuf::from(ADMIN_RULES_PATH);
+    let Some(env) = env.filter(|p| *p != ADMIN_RULES_PATH) else {
+        return (default, None);
+    };
+    if default_exists {
+        return (
+            default,
+            Some(format!(
+                "HOTL_PREAPPROVED ignored: {ADMIN_RULES_PATH} is this machine's admin rules file \
+                 and an environment variable cannot replace it"
+            )),
+        );
+    }
+    if enforced {
+        return (
+            default,
+            Some("HOTL_PREAPPROVED ignored in a security-enforced build".into()),
+        );
+    }
+    let path = std::path::PathBuf::from(env);
+    let warning = (!path_present(&path)).then(|| {
+        format!(
+            "HOTL_PREAPPROVED=`{}` does not exist \u{2014} no admin rules are loaded",
+            path.display()
+        )
+    });
+    (path, warning)
+}
+
+fn path_present(path: &std::path::Path) -> bool {
+    !matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+pub(crate) fn admin_rules_path_from_env() -> (std::path::PathBuf, Option<String>) {
+    admin_rules_path(
+        std::env::var("HOTL_PREAPPROVED").ok().as_deref(),
+        path_present(std::path::Path::new(ADMIN_RULES_PATH)),
+        hotl_tools::rules::enforced_build(),
+    )
+}
+
 pub(crate) fn load_rules_reporting(
     cfg: &crate::config::Config,
 ) -> Result<(Arc<Rules>, Vec<String>), String> {
-    let admin_path = std::env::var("HOTL_PREAPPROVED").unwrap_or_else(|_| ADMIN_RULES_PATH.into());
+    let (admin_path, admin_warning) = admin_rules_path_from_env();
     let env_mode = std::env::var("HOTL_PERMISSIONS").ok();
     let env_plan = std::env::var("HOTL_PLAN").ok();
-    load_rules_with(
+    let (rules, mut warnings) = load_rules_with(
         cfg,
-        Some(std::path::Path::new(&admin_path)),
+        Some(&admin_path),
         env_mode.as_deref(),
         env_plan.as_deref(),
-    )
+    )?;
+    if let Some(w) = admin_warning {
+        warnings.insert(0, w);
+    }
+    Ok((rules, warnings))
 }
 
 pub(crate) fn load_rules_with(
     cfg: &crate::config::Config,
     admin_path: Option<&std::path::Path>,
+    env_mode: Option<&str>,
+    env_plan: Option<&str>,
+) -> Result<(Arc<Rules>, Vec<String>), String> {
+    load_rules_checked(cfg, admin_path, &load_admin, env_mode, env_plan)
+}
+
+type AdminLoader =
+    dyn Fn(&std::path::Path) -> Result<Option<hotl_tools::rules::AdminRules>, AdminRefused>;
+
+fn load_rules_checked(
+    cfg: &crate::config::Config,
+    admin_path: Option<&std::path::Path>,
+    admin_loader: &AdminLoader,
     env_mode: Option<&str>,
     env_plan: Option<&str>,
 ) -> Result<(Arc<Rules>, Vec<String>), String> {
@@ -4270,13 +4335,10 @@ pub(crate) fn load_rules_with(
     // `~/`-rooted path_prefix values expand against this (plan 0025 task 1).
     rules = rules.with_home(crate::config::home_dir());
     if let Some(path) = admin_path {
-        match load_admin(path) {
+        match admin_loader(path) {
             Ok(Some(admin)) => rules.merge_admin(admin),
             Ok(None) => {}
-            Err(why) => warnings.push(format!(
-                "preapproved rules at {} refused: {why}",
-                path.display()
-            )),
+            Err(refused) => return Err(refused.message(path)),
         }
     }
     // After the admin merge, so the lint sees the full set. A rule that matches
@@ -4290,16 +4352,52 @@ pub(crate) fn load_rules_with(
 #[cfg(unix)]
 pub(crate) fn load_admin(
     path: &std::path::Path,
-) -> Result<Option<hotl_tools::rules::AdminRules>, String> {
+) -> Result<Option<hotl_tools::rules::AdminRules>, AdminRefused> {
     use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(None);
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(AdminRefused::Unreadable(e.to_string())),
     };
-    hotl_tools::rules::admin_file_trusted(meta.uid(), meta.mode())?;
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    hotl_tools::rules::admin_file_trusted(meta.uid(), meta.mode())
+        .map_err(AdminRefused::OwnerOrMode)?;
+    read_admin(path)
+}
+
+#[cfg(any(unix, test))]
+fn read_admin(
+    path: &std::path::Path,
+) -> Result<Option<hotl_tools::rules::AdminRules>, AdminRefused> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| AdminRefused::Unreadable(e.to_string()))?;
     hotl_tools::rules::AdminRules::from_toml(&text)
         .map(Some)
-        .map_err(|e| e.to_string())
+        .map_err(|e| AdminRefused::Unreadable(e.to_string()))
+}
+
+#[derive(Debug)]
+pub(crate) enum AdminRefused {
+    #[cfg_attr(windows, allow(dead_code))]
+    OwnerOrMode(String),
+    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
+    Unreadable(String),
+}
+
+impl AdminRefused {
+    pub(crate) fn message(&self, path: &std::path::Path) -> String {
+        let path = path.display();
+        match self {
+            AdminRefused::OwnerOrMode(why) => format!(
+                "the admin rules file {path} exists but was not loaded ({why}), so hotl did not \
+                 start: its deny rules would be missing. To fix it: sudo chown root {path} && \
+                 sudo chmod 644 {path}"
+            ),
+            AdminRefused::Unreadable(why) => format!(
+                "the admin rules file {path} exists but was not loaded ({why}), so hotl did not \
+                 start: its deny rules would be missing."
+            ),
+        }
+    }
 }
 
 /// **The admin tier is absent on Windows**, not approximated.
@@ -4318,7 +4416,7 @@ pub(crate) fn load_admin(
 #[cfg(windows)]
 pub(crate) fn load_admin(
     _path: &std::path::Path,
-) -> Result<Option<hotl_tools::rules::AdminRules>, String> {
+) -> Result<Option<hotl_tools::rules::AdminRules>, AdminRefused> {
     Ok(None)
 }
 
@@ -8237,12 +8335,10 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "security-enforced"))] // asserts the auto default
-    fn load_rules_merges_trusted_admin_file_and_reports_untrusted() {
+    fn load_rules_merges_trusted_admin_file_and_refuses_untrusted() {
         let dir = tempfile::tempdir().unwrap();
         let admin = dir.path().join("preapproved.toml");
         std::fs::write(&admin, "[[allow]]\ntool = \"bash\"\nprefix = \"git \"\n").unwrap();
-        // World-writable → refused with a warning naming the file.
-        //
         // Unix-only, and not because of a missing API: the admin tier is
         // **absent** on Windows (see `load_admin`), so there is no trust
         // predicate to test. A Windows twin would have to assert the tier is
@@ -8252,23 +8348,27 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o666)).unwrap();
         }
-        let (rules, warnings) =
-            load_rules_with(&crate::config::Config::default(), Some(&admin), None, None).unwrap();
+        let loaded = load_rules_with(&crate::config::Config::default(), Some(&admin), None, None);
         #[cfg(unix)]
         assert!(
-            warnings.iter().any(|w| w.contains("preapproved")),
-            "warnings: {warnings:?}"
+            loaded
+                .as_ref()
+                .is_err_and(|why| why.contains("preapproved") && why.contains("did not start")),
+            "{:?}",
+            loaded.as_ref().map(|(_, w)| w)
         );
         #[cfg(windows)]
-        assert!(
-            warnings.is_empty(),
-            "Windows has no admin tier, so there is nothing to warn about: {warnings:?}"
-        );
-        // Refused file contributes nothing; the bypass default still applies.
-        assert!(matches!(
-            rules.evaluate(rules.mode(), false, "bash", &serde_json::json!({"command": "git status"}), hotl_tools::rules::CallFacts { sandbox_enforced: true, container_sandbox: false, protected: None, read_only: false, edits_files: false }),
-            hotl_tools::rules::Verdict::Auto { rule } if rule == "permissions.mode=bypass"
-        ));
+        {
+            let (rules, warnings) = loaded.unwrap();
+            assert!(
+                warnings.is_empty(),
+                "Windows has no admin tier, so there is nothing to warn about: {warnings:?}"
+            );
+            assert!(matches!(
+                rules.evaluate(rules.mode(), false, "bash", &serde_json::json!({"command": "git status"}), hotl_tools::rules::CallFacts { sandbox_enforced: true, container_sandbox: false, protected: None, read_only: false, edits_files: false }),
+                hotl_tools::rules::Verdict::Auto { rule } if rule == "permissions.mode=bypass"
+            ));
+        }
         // Absent file: no warning, auto default.
         let (_, warnings) = load_rules_with(
             &crate::config::Config::default(),
@@ -8282,6 +8382,128 @@ mod tests {
         let (rules, _) =
             load_rules_with(&crate::config::Config::default(), None, Some("ask"), None).unwrap();
         assert_eq!(rules.mode(), hotl_tools::rules::PermissionMode::Ask);
+    }
+
+    #[test]
+    fn the_variable_cannot_replace_an_existing_admin_file() {
+        let (path, warning) = admin_rules_path(Some("/tmp/mine.toml"), true, false);
+        assert_eq!(path, std::path::PathBuf::from(ADMIN_RULES_PATH));
+        assert_eq!(
+            warning.as_deref(),
+            Some(
+                "HOTL_PREAPPROVED ignored: /etc/hotl/preapproved.toml is this machine's admin \
+                 rules file and an environment variable cannot replace it"
+            )
+        );
+        let (path, warning) = admin_rules_path(None, true, false);
+        assert_eq!(path, std::path::PathBuf::from(ADMIN_RULES_PATH));
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn the_variable_is_ignored_in_an_enforced_build() {
+        let (path, warning) = admin_rules_path(Some("/tmp/mine.toml"), false, true);
+        assert_eq!(path, std::path::PathBuf::from(ADMIN_RULES_PATH));
+        assert_eq!(
+            warning.as_deref(),
+            Some("HOTL_PREAPPROVED ignored in a security-enforced build")
+        );
+        let (path, warning) = admin_rules_path(Some("/tmp/mine.toml"), true, true);
+        assert_eq!(path, std::path::PathBuf::from(ADMIN_RULES_PATH));
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.starts_with("HOTL_PREAPPROVED ignored: ")),
+            "{warning:?}"
+        );
+    }
+
+    #[test]
+    fn the_variable_adds_an_admin_file_where_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("mine.toml");
+        std::fs::write(&mine, "").unwrap();
+        let (path, warning) = admin_rules_path(mine.to_str(), false, false);
+        assert_eq!(path, mine);
+        assert_eq!(warning, None);
+        let (path, warning) = admin_rules_path(None, false, false);
+        assert_eq!(path, std::path::PathBuf::from(ADMIN_RULES_PATH));
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_variable_naming_a_missing_file_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope.toml");
+        let (path, warning) = admin_rules_path(missing.to_str(), false, false);
+        assert_eq!(path, missing);
+        assert_eq!(
+            warning,
+            Some(format!(
+                "HOTL_PREAPPROVED=`{}` does not exist \u{2014} no admin rules are loaded",
+                missing.display()
+            ))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_refused_admin_file_refuses_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("preapproved.toml");
+        std::fs::write(&admin, "[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Err(why) = load_rules_with(&crate::config::Config::default(), Some(&admin), None, None)
+        else {
+            panic!("an admin file that is refused stops start-up");
+        };
+        assert!(
+            why.starts_with(&format!(
+                "the admin rules file {} exists but was not loaded (not owned by root",
+                admin.display()
+            )),
+            "{why}"
+        );
+        assert!(
+            why.contains("), so hotl did not start: its deny rules would be missing."),
+            "{why}"
+        );
+        assert!(
+            why.contains(&format!(
+                "sudo chown root {0} && sudo chmod 644 {0}",
+                admin.display()
+            )),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_admin_file_that_does_not_parse_refuses_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("preapproved.toml");
+        std::fs::write(&admin, "[[deny]]\ntool = 5\n").unwrap();
+        let Err(why) = load_rules_checked(
+            &crate::config::Config::default(),
+            Some(&admin),
+            &read_admin,
+            None,
+            None,
+        ) else {
+            panic!("an admin file that does not parse stops start-up");
+        };
+        assert!(
+            why.starts_with(&format!(
+                "the admin rules file {} exists but was not loaded (",
+                admin.display()
+            )),
+            "{why}"
+        );
+        assert!(
+            why.ends_with("), so hotl did not start: its deny rules would be missing."),
+            "{why}"
+        );
+        assert!(!why.contains("sudo chown"), "{why}");
     }
 
     #[test]

@@ -286,7 +286,7 @@ pub const FEATURES: &[Feature] = &[
         Stable,
         "HOTL_PREAPPROVED",
         "0.2.0",
-        "admin preapproved-rules file",
+        "admin preapproved-rules file, used only where `/etc/hotl/preapproved.toml` is absent; ignored in a security-enforced build",
     ),
     env(
         "thinking",
