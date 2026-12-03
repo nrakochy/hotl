@@ -598,24 +598,28 @@ mod tests {
 
     #[tokio::test]
     async fn interactive_open_sets_the_one_hour_cache_lifetime() {
-        let (mut scaffold, _) = test_scaffold().await;
+        let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
         let base = scaffold.cwd.clone();
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
-        let opened = open_session(
+        let opened = open_session_in(
             &mut scaffold,
             fresh_spec(
                 LogHome::Store(store.path()),
                 base.clone(),
                 Surface::Headless,
             ),
+            &cfg,
+            &Keys,
         )
         .unwrap();
         drop(opened);
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
-        let opened = open_session(
+        let opened = open_session_in(
             &mut scaffold,
             fresh_spec(LogHome::Store(store.path()), base, Surface::Interactive),
+            &cfg,
+            &Keys,
         )
         .unwrap();
         assert_eq!(opened.root, None);
