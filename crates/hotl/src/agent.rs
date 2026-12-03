@@ -12433,13 +12433,16 @@ mod tests {
         }
     }
 
+    fn crates_folder() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+            .join("..")
+    }
+
     #[test]
     fn no_production_code_writes_the_process_environment() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("crates folder");
+        let crates = crates_folder();
         let mut files = Vec::new();
-        rust_sources(crates, &mut files);
+        rust_sources(&crates, &mut files);
         assert!(
             files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
             "the scan must see this crate's sources"
@@ -12466,11 +12469,9 @@ mod tests {
     }
 
     fn production_matches(hit: impl Fn(&std::path::Path, &str) -> bool) -> Vec<String> {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("crates folder");
+        let crates = crates_folder();
         let mut files = Vec::new();
-        rust_sources(crates, &mut files);
+        rust_sources(&crates, &mut files);
         assert!(
             files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
             "the scan must see this crate's sources"
