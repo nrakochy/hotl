@@ -996,7 +996,9 @@ of the schema that has `additionalProperties: false` on every object and the
 numeric/string constraints stripped (the check here still enforces them). The
 first attempt is byte-for-byte what it was, a schema with `$ref` keeps the
 plain retry, and an endpoint that rejects the field is tried once and left
-alone. Other dialects keep the retry loop as it was.
+alone. Only a 400 that names `output_config` or `json_schema` counts as that
+rejection; any other 400, such as `invalid base64 format`, is shown as it is
+and the field stays on. Other dialects keep the retry loop as it was.
 
 `--json` emits one JSON object per line — a machine contract, not a log. Every
 frame carries `"schema_version"` and a `"type"`: `text_delta`,

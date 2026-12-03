@@ -759,9 +759,7 @@ pub fn rejects_output_format(err: &ProviderError) -> bool {
         err,
         ProviderError::Http { status, message, .. }
             if (*status == 400 || *status == 422)
-                && (message.contains("output_config")
-                    || message.contains("format")
-                    || message.contains("json_schema"))
+                && (message.contains("output_config") || message.contains("json_schema"))
     )
 }
 
@@ -1419,6 +1417,62 @@ mod tests {
         let b = bodies.lock().unwrap();
         assert_eq!(b.len(), 3);
         assert!(!b[2].contains("output_config"), "{}", b[2]);
+    }
+
+    fn plain_400(message: &str) -> String {
+        let body = format!(
+            r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"{message}"}}}}"#
+        );
+        format!(
+            "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_400_that_says_format_is_not_a_probe_case() {
+        let bodies = Arc::new(StdMutex::new(Vec::new()));
+        let base = tcp_double_bodies(
+            vec![
+                plain_400("messages.0.content.0: invalid base64 format"),
+                plain_400("messages.1.content.0: invalid tool_use id format"),
+                SSE_OK.to_string(),
+            ],
+            bodies.clone(),
+        )
+        .await;
+        let p = AnthropicProvider::new(Arc::new(hotl_provider::key::StaticKey(Some("k".into()))))
+            .with_base_url(&base);
+        let mut req = sampling_req();
+        req.model = "claude-opus-5".into();
+        req.output_format = Some(schema());
+
+        for expected in ["invalid base64 format", "invalid tool_use id format"] {
+            let events: Vec<_> = p.stream(req.clone()).collect::<Vec<_>>().await;
+            assert!(
+                events
+                    .iter()
+                    .all(|e| !matches!(e, Ok(StreamEvent::Retrying { .. }))),
+                "{events:?}"
+            );
+            let Some(Err(ProviderError::Http {
+                status, message, ..
+            })) = events.last()
+            else {
+                panic!("expected the 400 as it is: {events:?}");
+            };
+            assert_eq!(*status, 400);
+            assert!(message.contains(expected), "{message}");
+        }
+        assert!(!p.dialect.format_rejected.load(Ordering::Relaxed));
+
+        let events: Vec<_> = p.stream(req).collect::<Vec<_>>().await;
+        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+        let b = bodies.lock().unwrap();
+        assert_eq!(b.len(), 3);
+        for body in b.iter() {
+            assert!(body.contains("\"json_schema\""), "{body}");
+        }
     }
 
     #[test]

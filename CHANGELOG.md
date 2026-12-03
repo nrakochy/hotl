@@ -603,6 +603,11 @@ semver promise of their own.
 - An older OpenAI-compatible server that refuses `max_completion_tokens` is
   now asked once per session. Before this, every sample sent the new
   spelling, got the 400 and was sent again with `max_tokens`.
+- An Anthropic 400 that says `format` about something else, such as
+  `invalid base64 format` or `invalid tool_use id format`, is now shown as
+  it is. Before this, hotl took it for a refusal of structured output,
+  re-sent without `output_config.format` and left it off for the session.
+  Only a 400 that names `output_config` or `json_schema` counts now.
 - New: `hotl_provider::bounded_index(raw, what)`, the one check every
   dialect uses to keep a block number the provider sends under
   `MAX_BLOCK_INDEX`.
