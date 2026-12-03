@@ -1,7 +1,7 @@
 //! Hand-run the scripted Anthropic SSE server (0074 T4):
 //!
 //! ```sh
-//! cargo run -p hotl-testkit --example fake_anthropic -- script.jsonl
+//! cargo run -p hotl-testkit --example fake_anthropic -- [--strict] script.jsonl
 //! # prints http://127.0.0.1:PORT, then serves until ctrl-c
 //! ANTHROPIC_API_KEY=x HOTL_ANTHROPIC_BASE_URL=http://127.0.0.1:PORT hotl -p "go"
 //! ```
@@ -38,6 +38,9 @@
 //! call's JSON. `split_at` writes the stream in pieces at those byte offsets
 //! of the body. `raw_bytes` sends those bytes as the body, valid UTF-8 or
 //! not. `pings` puts a `ping` frame between events.
+//!
+//! `--strict` answers 400 `invalid_request_error` to a request the real API
+//! would refuse, naming the rule, and prints `fake strict: <rule>` to stderr.
 //!
 //! A line with `route` is tried first against any request whose body
 //! contains it (consumed on first match); every other line joins the queue
@@ -156,15 +159,23 @@ fn reply(line: &Value) -> Option<Reply> {
 
 #[tokio::main]
 async fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| {
-        eprintln!("usage: fake_anthropic <script.jsonl>");
-        std::process::exit(2);
-    });
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let strict = args.iter().any(|a| a == "--strict");
+    let path = args
+        .into_iter()
+        .find(|a| a != "--strict")
+        .unwrap_or_else(|| {
+            eprintln!("usage: fake_anthropic [--strict] <script.jsonl>");
+            std::process::exit(2);
+        });
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         eprintln!("{path}: {e}");
         std::process::exit(2);
     });
     let mut script = Script::default();
+    if strict {
+        script = script.strict();
+    }
     for (n, raw) in text.lines().enumerate() {
         if raw.trim().is_empty() {
             continue;

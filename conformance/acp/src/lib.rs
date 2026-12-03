@@ -37,6 +37,7 @@ fn fake_bin() -> PathBuf {
 struct Fake {
     child: Child,
     url: String,
+    stderr: PathBuf,
 }
 
 impl Fake {
@@ -45,10 +46,12 @@ impl Fake {
         let lines: Vec<String> = script.iter().map(Value::to_string).collect();
         std::fs::write(&path, lines.join("\n")).unwrap();
         let bin = fake_bin();
+        let stderr = dir.join("fake.stderr");
         let mut child = Command::new(&bin)
+            .arg("--strict")
             .arg(&path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&stderr).unwrap())
             .spawn()
             .unwrap_or_else(|e| {
                 panic!(
@@ -63,6 +66,7 @@ impl Fake {
         Fake {
             child,
             url: url.trim().to_string(),
+            stderr,
         }
     }
 }
@@ -71,6 +75,17 @@ impl Drop for Fake {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let said = std::fs::read_to_string(&self.stderr).unwrap_or_default();
+        let refused: Vec<&str> = said
+            .lines()
+            .filter(|l| l.starts_with("fake strict: "))
+            .collect();
+        if !std::thread::panicking() {
+            assert!(
+                refused.is_empty(),
+                "the fake Anthropic server refused requests the real API would refuse: {refused:?}"
+            );
+        }
     }
 }
 

@@ -713,6 +713,7 @@ async fn serve_one(mut sock: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         };
         match broken {
             Some(rule) => {
+                eprintln!("fake strict: {rule}");
                 st.rejections.push(rule.clone());
                 Err((rule, number))
             }
