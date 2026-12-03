@@ -2576,7 +2576,10 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     }
 }
 
-type GitControlFiles = std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>;
+type GitControlFiles =
+    std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>, Option<Vec<u8>>)>;
+
+const GIT_CONTROL_FILE_READ_CAP: u64 = 1024 * 1024;
 
 fn git_folders(root: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let dot_git = root.join(".git");
@@ -2602,7 +2605,10 @@ fn git_control_files(root: &Path) -> GitControlFiles {
     };
     let mut note = |label: String, path: &Path| {
         if let Ok(meta) = std::fs::symlink_metadata(path) {
-            files.insert(label, (meta.len(), meta.modified().ok()));
+            let bytes = (meta.is_file() && meta.len() <= GIT_CONTROL_FILE_READ_CAP)
+                .then(|| std::fs::read(path).ok())
+                .flatten();
+            files.insert(label, (meta.len(), meta.modified().ok(), bytes));
         }
     };
     note(".git/config".into(), &common.join("config"));
@@ -7017,6 +7023,27 @@ mod tests {
         assert_eq!(
             out.facts.flag.as_deref(),
             Some("this command changed .git/config")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bash_call_that_edits_git_config_and_keeps_its_size_and_time_is_flagged() {
+        let dir = plain_git_folder();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "cp -p .git/config ref && printf '[core]\\n\\tbare = falsx\\n' > .git/config && touch -r ref .git/config && rm ref"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".git/config")).unwrap(),
+            "[core]\n\tbare = falsx\n"
+        );
+        assert_eq!(
+            out.facts.flag.as_deref(),
+            Some("this command changed .git/config"),
+            "{}",
+            out.content
         );
     }
 

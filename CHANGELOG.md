@@ -1085,8 +1085,10 @@ semver promise of their own.
   without a word. Now the result ends with `[notice] this command changed
   <file>. hotl's own git calls ignore repo hooks and config-run programs;
   git commands you run yourself will use them.` and the call gets the same
-  ⚑ notice a protected write gets. The command is not stopped. Background
-  jobs are not checked.
+  ⚑ notice a protected write gets. hotl compares the files' contents, not
+  only their size and time, so a change that puts the old time back is seen
+  too. The command is not stopped. Background jobs, and files that
+  `.git/config` includes, are not checked.
 
 - The `read` and `edit` tools can no longer reach hotl's own folders through
   a hard link. Before this, a second name for the session token made
