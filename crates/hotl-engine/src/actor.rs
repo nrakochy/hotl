@@ -670,6 +670,7 @@ pub(crate) struct SharedDeps {
     /// The one thing every model read goes through. A `RwLock` held for a
     /// pointer copy — no new crate.
     active: std::sync::RwLock<Arc<ActiveModel>>,
+    rosters: Rosters,
     pub registry: Arc<Registry>,
     pub rules: Arc<Rules>,
     /// The session's *current effective* permission mode — separate from
@@ -869,6 +870,7 @@ impl SharedDeps {
         });
         let shared = Self {
             active: std::sync::RwLock::new(active),
+            rosters: Rosters::of(&deps.registry),
             registry: deps.registry,
             rules: deps.rules,
             mode,
@@ -1014,6 +1016,16 @@ impl SharedDeps {
     /// the end of a child's life, and a resumed session has a fresh budget.
     pub(crate) fn effective_wrapup(&self) -> bool {
         self.wrapup.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn current_tool_defs(&self) -> &Arc<[ToolDef]> {
+        if self.effective_wrapup() {
+            &self.rosters.wrapup
+        } else if self.effective_plan() {
+            &self.rosters.plan
+        } else {
+            &self.rosters.all
+        }
     }
 
     fn set_wrapup(&self, on: bool) {
@@ -2356,19 +2368,22 @@ fn title_material(items: &[Arc<Item>]) -> Option<String> {
     None
 }
 
-/// The roster the turn would advertise right now — the aside carries it so
-/// its request is the same cached prefix, and refuses to run any of it.
-fn current_tool_defs(shared: &SharedDeps) -> Arc<[ToolDef]> {
-    if shared.effective_wrapup() {
-        shared
-            .registry
-            .filtered(|t| t.read_only() || t.name() == "report_result")
-            .defs()
-            .into()
-    } else if shared.effective_plan() {
-        shared.registry.without_edit_tools().defs().into()
-    } else {
-        shared.registry.without_plan_tools().defs().into()
+pub(crate) struct Rosters {
+    all: Arc<[ToolDef]>,
+    plan: Arc<[ToolDef]>,
+    wrapup: Arc<[ToolDef]>,
+}
+
+impl Rosters {
+    fn of(registry: &Registry) -> Self {
+        Self {
+            all: registry.without_plan_tools().defs().into(),
+            plan: registry.without_edit_tools().defs().into(),
+            wrapup: registry
+                .filtered(|t| t.read_only() || t.name() == "report_result")
+                .defs()
+                .into(),
+        }
     }
 }
 
@@ -2401,7 +2416,7 @@ fn spawn_aside(
         system: Arc::clone(&shared.system),
         items: Arc::clone(&snapshot.durable),
         ephemeral_tail: Arc::new(tail),
-        tools: current_tool_defs(shared),
+        tools: Arc::clone(shared.current_tool_defs()),
         thinking: false,
         effort: None,
         cache: if shared.config.cache_static {
@@ -5233,6 +5248,43 @@ pub(crate) mod tests {
 
     pub(crate) fn test_shared_deps(dir: &std::path::Path) -> Arc<SharedDeps> {
         test_shared(dir).0
+    }
+
+    #[test]
+    fn the_rosters_are_built_once_and_follow_the_plan_and_wrap_up_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared_deps(dir.path());
+        let json = |defs: &[hotl_provider::ToolDef]| serde_json::to_string(defs).unwrap();
+        let fresh = |registry: hotl_tools::Registry| json(&registry.defs());
+        let registry = hotl_tools::Registry::clone(&shared.registry);
+
+        assert_eq!(
+            json(shared.current_tool_defs()),
+            fresh(registry.without_plan_tools())
+        );
+        assert!(Arc::ptr_eq(
+            shared.current_tool_defs(),
+            shared.current_tool_defs()
+        ));
+
+        shared.set_plan(true);
+        assert_eq!(
+            json(shared.current_tool_defs()),
+            fresh(registry.without_edit_tools())
+        );
+
+        shared.set_wrapup(true);
+        assert_eq!(
+            json(shared.current_tool_defs()),
+            fresh(registry.filtered(|t| t.read_only() || t.name() == "report_result"))
+        );
+
+        shared.set_wrapup(false);
+        shared.set_plan(false);
+        assert_eq!(
+            json(shared.current_tool_defs()),
+            fresh(registry.without_plan_tools())
+        );
     }
 
     /// commit-protocol.md §Proposal payloads' rules_epoch guard: "the actor

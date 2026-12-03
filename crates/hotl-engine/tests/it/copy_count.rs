@@ -209,14 +209,28 @@ fn a_prompt_with_one_mib_of_text_and_a_one_mib_image() {
 }
 
 #[test]
-fn a_text_only_turn() {
-    let (counts, _) = one_turn(
-        vec![ScriptedProvider::text_reply("done")],
-        EngineConfig::default(),
-        usize::MAX,
-        ("go".into(), Vec::new()),
-    );
-    report("text-only turn", counts);
+fn a_second_text_only_turn() {
+    let rt = armed_runtime();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("first"),
+        ScriptedProvider::text_reply("second"),
+    ]));
+    let mut handle =
+        rt.block_on(async { session(Arc::clone(&provider), dir.path(), EngineConfig::default()) });
+    rt.block_on(async {
+        handle.prompt("first".into()).await;
+        until_done(&mut handle).await;
+    });
+    let ((), counts) = measure(usize::MAX, || {
+        rt.block_on(async {
+            handle.prompt("second".into()).await;
+            until_done(&mut handle).await;
+        })
+    });
+    drop(handle);
+    report("second text-only turn", counts);
+    assert!(counts.allocations <= 300, "{counts:?}");
 }
 
 #[test]

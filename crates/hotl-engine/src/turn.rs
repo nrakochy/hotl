@@ -879,15 +879,6 @@ struct Turn {
     cmd_tx: mpsc::Sender<SessionCmd>,
     events: mpsc::Sender<EngineEvent>,
     cancel: CancellationToken,
-    /// The two rosters, both built once per turn: plan mode drops the tools
-    /// that edit files, so what the model can see matches what it is allowed
-    /// to do. Picked per use by [`Turn::tool_defs`] — a mid-session `/plan`
-    /// has to move the roster, and rebuilding it per sample would cost a
-    /// cache break every time instead of once at the toggle.
-    tool_defs_all: Arc<[ToolDef]>,
-    tool_defs_plan: Arc<[ToolDef]>,
-    /// The wrap-up roster (0058 T8): reads plus `report_result`, nothing else.
-    tool_defs_wrapup: Arc<[ToolDef]>,
     /// The model, provider and profile this turn runs on, taken once at
     /// `new` (0067): a `/model` switch never reaches a running turn.
     active: Arc<crate::actor::ActiveModel>,
@@ -1026,13 +1017,6 @@ impl Turn {
         let started_ms = shared.clock.now_ms();
         let model_idx = cont.model_idx.min(models.len() - 1);
         Self {
-            tool_defs_all: shared.registry.without_plan_tools().defs().into(),
-            tool_defs_plan: shared.registry.without_edit_tools().defs().into(),
-            tool_defs_wrapup: shared
-                .registry
-                .filtered(|t| t.read_only() || t.name() == "report_result")
-                .defs()
-                .into(),
             shared,
             active,
             cmd_tx,
@@ -1362,14 +1346,7 @@ impl Turn {
     /// The roster this turn advertises right now — the live plan flag, not a
     /// snapshot, so a `/plan` between samples moves it at the next boundary.
     fn tool_defs(&self) -> &Arc<[ToolDef]> {
-        // Wrap-up outranks plan: it is the strictly narrower of the two.
-        if self.shared.effective_wrapup() {
-            &self.tool_defs_wrapup
-        } else if self.shared.effective_plan() {
-            &self.tool_defs_plan
-        } else {
-            &self.tool_defs_all
-        }
+        self.shared.current_tool_defs()
     }
 
     async fn inject_reminder(&mut self, body: String) -> Commit {
