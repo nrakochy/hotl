@@ -8637,6 +8637,52 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_to_the_last_item_shows_when_a_prompt_follows_before_the_next_frame() {
+        let edits: [&[serde_json::Value]; 4] = [
+            &[serde_json::json!({"type": "text_delta", "text": "line two of the answer\n"})],
+            &[serde_json::json!({"type": "thinking_delta", "text": "second thought\n"})],
+            &[
+                serde_json::json!({"type": "tool_start", "id": "b2", "name": "bash", "summary": "bash: make"}),
+            ],
+            &[serde_json::json!({"type": "retrying", "attempt": 1, "discarded_partial": true})],
+        ];
+        let setup: [&[serde_json::Value]; 4] = [
+            &[serde_json::json!({"type": "text_delta", "text": "line one\n"})],
+            &[serde_json::json!({"type": "thinking_delta", "text": "first thought\n"})],
+            &[
+                serde_json::json!({"type": "tool_start", "id": "b1", "name": "bash", "summary": "bash: make"}),
+            ],
+            &[
+                serde_json::json!({"type": "tool_start", "id": "c1", "name": "read", "summary": "read a.rs"}),
+                serde_json::json!({"type": "tool_done", "id": "c1", "name": "read", "ok": true}),
+                serde_json::json!({"type": "text_delta", "text": "kept\n"}),
+                serde_json::json!({"type": "usage_hint"}),
+                serde_json::json!({"type": "text_delta", "text": "PARTIAL-RETRIED\n"}),
+            ],
+        ];
+        for (case, (before, edit)) in setup.iter().zip(edits.iter()).enumerate() {
+            let mut s = State::new(false, "test-model".into());
+            s.thinking_expanded = true;
+            let mut warm = TranscriptCache::default();
+            ask(&mut s, "first prompt");
+            for v in before.iter() {
+                send(&mut s, v.clone());
+            }
+            drawn(&mut s, &mut warm, 60, 16);
+            for v in edit.iter() {
+                send(&mut s, v.clone());
+            }
+            press(&mut s, KeyCode::Esc, KeyModifiers::NONE);
+            press(&mut s, KeyCode::Esc, KeyModifiers::NONE);
+            finish_turn(&mut s);
+            ask(&mut s, "next prompt");
+            let cold = render_at(&s, &mut TranscriptCache::default(), 60, 16);
+            let hot = drawn(&mut s, &mut warm, 60, 16);
+            assert_eq!(hot, cold, "case {case}");
+        }
+    }
+
+    #[test]
     fn a_frame_with_nothing_changed_fingerprints_only_the_current_turn() {
         let mut s = State::new(false, "test-model".into());
         for n in 0..20 {

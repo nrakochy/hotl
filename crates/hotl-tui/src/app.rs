@@ -914,6 +914,12 @@ impl State {
         self.transcript.get_mut(i)
     }
 
+    fn last_item_edited(&mut self) {
+        self.changed_from = self
+            .changed_from
+            .min(self.transcript.len().saturating_sub(1));
+    }
+
     fn edit_each(&mut self, mut edit: impl FnMut(&mut TranscriptItem) -> bool) {
         for (i, item) in self.transcript.iter_mut().enumerate() {
             if edit(item) {
@@ -1678,6 +1684,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                     });
                     *prev_summary = key.to_string();
                     *prev_status = status;
+                    state.last_item_edited();
                     state.phase = Phase::Tool { name, ticks: 0 };
                     return Vec::new();
                 }
@@ -1956,7 +1963,10 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             let delta = text_of("text");
             if !delta.is_empty() {
                 match state.transcript.last_mut() {
-                    Some(TranscriptItem::Thinking { text }) => text.push_str(&delta),
+                    Some(TranscriptItem::Thinking { text }) => {
+                        text.push_str(&delta);
+                        state.last_item_edited();
+                    }
                     _ => state
                         .transcript
                         .push(TranscriptItem::Thinking { text: delta.into() }),
@@ -4562,6 +4572,7 @@ fn on_tick(state: &mut State) {
 fn append_assistant(state: &mut State, text: &str) {
     if let Some(TranscriptItem::Assistant { text: t }) = state.transcript.last_mut() {
         t.push_str(text);
+        state.last_item_edited();
     } else {
         state
             .transcript
@@ -4594,6 +4605,7 @@ fn truncate_open_assistant(state: &mut State) {
         state.changed_from = state.changed_from.min(state.transcript.len());
     } else {
         text.truncate(mark);
+        state.last_item_edited();
     }
 }
 
