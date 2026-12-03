@@ -13,15 +13,22 @@ semver promise of their own.
   notice line, `hotl attach` prints `· ` and the message, headless prints it
   on stderr, `--json` emits a `notice` frame with `message`, and ACP clients
   get a standard notice.
+- A `/model` switch that waited for the turn to end and was then refused is
+  now its own `model_switch_skipped` event, with `reason`. `--json` emits a
+  `model_switch_skipped` frame, where before such a switch came as a
+  `fold_skipped` frame; a reader that matched `fold_skipped` for it should
+  match the new frame.
 
 ### Fixed
 
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
-  after it broke off, a call sent ahead and then thrown away, and a
-  compaction summary that was stopped or given up on are counted from the
-  prompt size the provider reported when the call started; a call that
-  finishes is counted once, at its final figure. A cache keep-alive call
+  after it broke off, and a call sent ahead and then thrown away are counted
+  from the prompt size the provider reported when the call started; a call
+  that finishes is counted once, at its final figure. A compaction summary
+  that was stopped or given up on, or whose fold could not be saved, is
+  counted the same way in the session totals, but like every summary it
+  does not yet count toward `max_cost_usd`. A cache keep-alive call
   still running when its tool ends gets up to 200 ms to report before it is
   stopped. The OpenAI dialects report nothing until a call finishes, so
   there such calls are still not counted.
@@ -118,7 +125,10 @@ semver promise of their own.
   `post_tool` hook had rewritten it, so a right guess could count as wrong
   and the rest of the calls in that batch were skipped. When the same call
   appears twice in one batch, the note about a wrong guess now names the
-  call that was wrong, where before it could name a different one.
+  call that was wrong, where before it could name a different one. A call
+  that never ran, because it was refused, blocked by a hook, named a tool
+  that does not exist or was stopped, no longer counts as a wrong guess in
+  `turn_done`'s `mispredictions`.
 - `Esc` during a fold can no longer leave the session log and the history in
   memory telling two different stories. Before this, a stop that landed
   while the fold's entry was being written could leave the entry on disk
@@ -296,6 +306,13 @@ semver promise of their own.
 
 ### Changed
 
+- For programs that use hotl's library crates: `Hooks::post_tool` takes a
+  fourth argument, `truncated`, true when the result the hook is shown was
+  cut short. `hotl_context::project_instructions` returns the loaded files
+  and a list of skipped-file notices, and `nested_instructions` returns a
+  list. `PreparedEntry::into_parts` returns its item as an
+  `Option<Arc<Item>>`, and `Snapshot` has a new public field,
+  `durable_image_bytes`.
 - Each tool call does less copying. A large tool result or a long prompt is
   copied three or four fewer times on its way into the session (a 1 MiB
   result went from 13 large copies to 10), the tool lists are built once per

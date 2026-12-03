@@ -264,14 +264,18 @@ at, `AGENTS.md` wins over `CLAUDE.md`; an empty file counts as missing.
 - **At start.** hotl loads the file at the repo root (the nearest folder at or
   above the one you started in that holds a `.git` folder or file), then, if
   you started in a subfolder, the file in that subfolder too. Root first. Outside
-  any repo, only the file in the starting folder loads. Either file may be a
+  any repo, only the file in the starting folder loads. A `.git` far above
+  counts too: with a dotfiles repo at `~/.git`, starting anywhere under your
+  home folder loads `~/AGENTS.md` and the session is reported as inside a
+  git repo. Either file may be a
   symbolic link to another file inside the repo (`CLAUDE.md -> AGENTS.md`). A
   link to a file outside the repo, or outside the starting folder when there
   is no repo, is not loaded, and hotl says so once at start, naming the file
   and where it points.
 - **While working.** The first time a tool touches a file below the starting
   folder, hotl adds the instruction file of every folder between the two, the
-  outermost first, each once per session. A path that leaves the starting
+  outermost first, each once, and again after a fold has summarized it away.
+  A path that leaves the starting
   folder, through `..` or a symbolic link, adds nothing.
 - Each file is cut at `[context] instructions_max_bytes` (32 KB by default),
   and hotl reads no more of it than that.
