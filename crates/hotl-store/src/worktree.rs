@@ -172,13 +172,16 @@ fn run_logged(
     result
 }
 
-fn git_command(program: &Path, dir: &Path, local: bool) -> Command {
+fn git_command(program: &Path, dir: &Path, local: bool) -> Result<Command, Failed> {
     let mut cmd = Command::new(program);
     if !local {
         cmd.arg("-C").arg(dir);
-        return cmd;
+        return Ok(cmd);
     }
-    let helper = hotl_platform::git::local_command(dir);
+    let helper = hotl_platform::git::local_command(dir).map_err(|e| Failed {
+        missing: false,
+        message: e.to_string(),
+    })?;
     cmd.args(helper.get_args());
     for (key, value) in helper.get_envs() {
         match value {
@@ -186,7 +189,7 @@ fn git_command(program: &Path, dir: &Path, local: bool) -> Command {
             None => cmd.env_remove(key),
         };
     }
-    cmd
+    Ok(cmd)
 }
 
 fn shown(dir: &Path, args: &[&str]) -> String {
@@ -208,7 +211,7 @@ fn run_bounded(
     limit: Duration,
     local: bool,
 ) -> Result<Output, Failed> {
-    let mut child = git_command(program, dir, local)
+    let mut child = git_command(program, dir, local)?
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -2257,7 +2260,7 @@ mod session_tests {
         let root = tmp.path();
         let upstream = tempfile::tempdir().unwrap();
         let up = upstream.path();
-        git_ok(up, &["init", "-q", "-b", "main"]).unwrap();
+        hotl_platform::testing::git::git(up, &["init", "-q", "-b", "main"]);
         git_ok(up, &["config", "user.email", "t@example.com"]).unwrap();
         git_ok(up, &["config", "user.name", "t"]).unwrap();
         std::fs::write(up.join("s.txt"), "s1\n").unwrap();

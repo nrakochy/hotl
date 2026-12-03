@@ -2180,6 +2180,7 @@ impl PlanCheck {
 #[allow(clippy::disallowed_methods)]
 fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = hotl_platform::git::local_command(workspace)
+        .ok()?
         .arg("--no-optional-locks")
         .args(args)
         .env_remove("GIT_INDEX_FILE")
@@ -5567,7 +5568,7 @@ fn start_git(
     let cwd = cwd.to_path_buf();
     hotl_store::capped::Later::start(
         move || {
-            let mut cmd = hotl_platform::git::local_command(&cwd);
+            let mut cmd = hotl_platform::git::local_command(&cwd)?;
             cmd.args(args);
             Ok(cmd)
         },

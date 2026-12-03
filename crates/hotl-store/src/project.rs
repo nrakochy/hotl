@@ -83,7 +83,7 @@ fn origin_key(url: &str) -> String {
 /// `git remote get-url origin`, trimmed. `None` on any failure — not a repo,
 /// no origin, git missing, or the cap expiring.
 fn origin_url(cwd: &Path) -> Option<String> {
-    let mut cmd = hotl_platform::git::local_command(cwd);
+    let mut cmd = hotl_platform::git::local_command(cwd).ok()?;
     cmd.args(["--no-optional-locks", "remote", "get-url", "origin"]);
     let out = crate::capped::Capped::spawn(cmd)?.finish(std::time::Instant::now() + GIT_CAP)?;
     let s = String::from_utf8_lossy(&out).trim().to_string();

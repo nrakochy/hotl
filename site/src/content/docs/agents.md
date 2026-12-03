@@ -387,7 +387,9 @@ sub-agent's worktree is checked out without `post-checkout`. Filters set in
 your own `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff
 calls skip submodules, so a filter in a submodule's own config does not run
 under them, and changes inside a submodule are not carried into a
-sub-agent's worktree.
+sub-agent's worktree. If hotl cannot read the repo's list of filters, it does
+not run that git call, and the sub-agent's worktree is not made; the error
+says why.
 
 **Where it lives.** `<workspace>/.git/hotl-worktrees/<id>` — inside `.git/`,
 so it never shows up in `git status`, `glob`, or `grep`.

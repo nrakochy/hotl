@@ -1190,7 +1190,11 @@ semver promise of their own.
   `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff calls
   skip submodules, so a filter set in a submodule's own config does not run
   either, and a filter whose name holds `=` is turned off like any other on
-  git 2.31 or newer (older git cannot be told about such a name).
+  git 2.31 or newer (older git cannot be told about such a name). hotl reads
+  the filter names as raw bytes from `.git/config`, from `config.worktree`
+  when the repo turns that file on, and from the files they include, so a
+  name that is not valid UTF-8 is turned off too. When hotl cannot read that
+  list, it does not run the git command and says why.
   hotl's git calls never stop to ask for a password, so `hotl plugins add` and
   `hotl skills add` of a private HTTPS repo now fail unless a git credential
   helper answers for it; use an SSH URL or set up a helper.
@@ -1628,6 +1632,9 @@ semver promise of their own.
 For programs that use hotl's crates as a library. Nothing here changes what
 hotl does.
 
+- `hotl_platform::git::local_command` and `hotl_platform::git::status` now
+  return `std::io::Result<Command>`: an error when the repo's filter list
+  could not be read, in which case no git command should run.
 - New crate `hotl-provider-http` holds the HTTP code the three provider
   crates had each copied: the client builder (`http_client`,
   `ClientOptions`, which has a `roots` field for extra root certificates),

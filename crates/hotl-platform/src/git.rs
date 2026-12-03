@@ -8,8 +8,6 @@ const NULL_DEVICE: &str = "/dev/null";
 
 pub const IGNORE_SUBMODULES: &str = "--ignore-submodules=all";
 
-const FILTER_KEYS: &str = r"^filter\..*\.(clean|smudge|process)$";
-
 pub fn command(dir: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     if let Some(dir) = dir {
@@ -27,11 +25,11 @@ pub fn command(dir: Option<&Path>) -> Command {
     cmd
 }
 
-pub fn local_command(dir: &Path) -> Command {
+pub fn local_command(dir: &Path) -> std::io::Result<Command> {
+    let names = repo_filter_names(dir)?;
     let mut cmd = command(Some(dir));
-    let names = repo_filter_names(dir);
     if names.is_empty() {
-        return cmd;
+        return Ok(cmd);
     }
     let mut next = std::env::var("GIT_CONFIG_COUNT")
         .ok()
@@ -44,79 +42,108 @@ pub fn local_command(dir: &Path) -> Command {
             ("process", ""),
             ("required", "false"),
         ] {
-            if !name.contains('=') {
-                cmd.arg("-c").arg(format!("filter.{name}.{part}={value}"));
+            let mut key = b"filter.".to_vec();
+            key.extend_from_slice(&name);
+            key.push(b'.');
+            key.extend_from_slice(part.as_bytes());
+            if !name.contains(&b'=') {
+                let mut setting = key.clone();
+                setting.push(b'=');
+                setting.extend_from_slice(value.as_bytes());
+                cmd.arg("-c").arg(os_text(setting)?);
             }
-            cmd.env(
-                format!("GIT_CONFIG_KEY_{next}"),
-                format!("filter.{name}.{part}"),
-            )
-            .env(format!("GIT_CONFIG_VALUE_{next}"), value);
+            cmd.env(format!("GIT_CONFIG_KEY_{next}"), os_text(key)?)
+                .env(format!("GIT_CONFIG_VALUE_{next}"), value);
             next += 1;
         }
     }
     cmd.env("GIT_CONFIG_COUNT", next.to_string());
-    cmd
+    Ok(cmd)
 }
 
-pub fn status(dir: &Path) -> Command {
-    let mut cmd = local_command(dir);
+fn refused(why: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(format!(
+        "hotl did not run git: it could not read this repository's filter settings, so it could not turn them off ({why})"
+    ))
+}
+
+#[cfg(unix)]
+fn os_text(bytes: Vec<u8>) -> std::io::Result<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(not(unix))]
+fn os_text(bytes: Vec<u8>) -> std::io::Result<std::ffi::OsString> {
+    String::from_utf8(bytes)
+        .map(std::ffi::OsString::from)
+        .map_err(|_| {
+            refused("a filter name is not valid UTF-8 and cannot be passed to git on this system")
+        })
+}
+
+pub fn status(dir: &Path) -> std::io::Result<Command> {
+    let mut cmd = local_command(dir)?;
     cmd.args([
         "--no-optional-locks",
         "status",
         "--porcelain",
         IGNORE_SUBMODULES,
     ]);
-    cmd
+    Ok(cmd)
 }
 
-fn repo_filter_names(dir: &Path) -> Vec<String> {
-    let scoped = command(Some(dir))
-        .args([
-            "config",
-            "--show-scope",
-            "--includes",
-            "--name-only",
-            "--get-regexp",
-            FILTER_KEYS,
-        ])
-        .output();
-    let lines: Vec<String> = match scoped {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .filter(|(scope, _)| matches!(*scope, "local" | "worktree"))
-            .map(|(_, key)| key.to_string())
-            .collect(),
-        Ok(o) if o.status.code() == Some(1) => Vec::new(),
-        _ => command(Some(dir))
-            .args([
-                "config",
-                "--local",
-                "--includes",
-                "--name-only",
-                "--get-regexp",
-                FILTER_KEYS,
-            ])
-            .output()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    let mut names: Vec<String> = lines.iter().filter_map(|k| filter_name(k)).collect();
+fn repo_filter_names(dir: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let mut keys = config_keys(dir, "--local")?;
+    if keys
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(b"extensions.worktreeconfig"))
+    {
+        keys.extend(config_keys(dir, "--worktree")?);
+    }
+    let mut names: Vec<Vec<u8>> = keys.iter().filter_map(|k| filter_name(k)).collect();
     names.sort();
     names.dedup();
-    names
+    Ok(names)
 }
 
-fn filter_name(key: &str) -> Option<String> {
-    let rest = key.trim().strip_prefix("filter.")?;
-    let (name, part) = rest.rsplit_once('.')?;
-    (matches!(part, "clean" | "smudge" | "process") && !name.is_empty()).then(|| name.to_string())
+fn config_keys(dir: &Path, scope: &str) -> std::io::Result<Vec<Vec<u8>>> {
+    let out = command(Some(dir))
+        .env("LC_ALL", "C")
+        .args(["config", scope, "--includes", "-z", "--list"])
+        .output()
+        .map_err(refused)?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = why.lines().next().unwrap_or("").trim();
+        if why.ends_with("can only be used inside a git repository") {
+            return Ok(Vec::new());
+        }
+        return Err(refused(if why.is_empty() {
+            format!("git config {scope} --list exited with {}", out.status)
+        } else {
+            why.to_string()
+        }));
+    }
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .split(|b| *b == b'\n')
+                .next()
+                .unwrap_or_default()
+                .to_vec()
+        })
+        .collect())
+}
+
+fn filter_name(key: &[u8]) -> Option<Vec<u8>> {
+    let rest = key.strip_prefix(b"filter.")?;
+    let dot = rest.iter().rposition(|b| *b == b'.')?;
+    let (name, part) = (&rest[..dot], &rest[dot + 1..]);
+    (matches!(part, b"clean" | b"smudge" | b"process") && !name.is_empty()).then(|| name.to_vec())
 }
 
 #[cfg(test)]
@@ -178,7 +205,7 @@ mod tests {
         }
 
         fn local(&self, args: &[&str]) -> std::process::Output {
-            isolated(local_command(&self.root), &self.global)
+            isolated(local_command(&self.root).unwrap(), &self.global)
                 .args(args)
                 .output()
                 .unwrap()
@@ -259,10 +286,11 @@ mod tests {
 
     #[test]
     fn a_filter_name_is_read_from_its_key() {
-        assert_eq!(filter_name("filter.lfs.clean"), Some("lfs".into()));
-        assert_eq!(filter_name("filter.a.b.process"), Some("a.b".into()));
-        assert_eq!(filter_name("filter.x.required"), None);
-        assert_eq!(filter_name("core.fsmonitor"), None);
+        assert_eq!(filter_name(b"filter.lfs.clean"), Some(b"lfs".to_vec()));
+        assert_eq!(filter_name(b"filter.a.b.process"), Some(b"a.b".to_vec()));
+        assert_eq!(filter_name(b"filter.x\xff.smudge"), Some(b"x\xff".to_vec()));
+        assert_eq!(filter_name(b"filter.x.required"), None);
+        assert_eq!(filter_name(b"core.fsmonitor"), None);
     }
 
     #[test]
@@ -295,7 +323,7 @@ mod tests {
         repo.plain(&["config", "filter.x.clean", &repo.touch_command("clean")]);
         repo.plain(&["config", "filter.x.required", "true"]);
         repo.dirty_the_tracked_file();
-        let mut cmd = isolated(local_command(&repo.root), &repo.global);
+        let mut cmd = isolated(local_command(&repo.root).unwrap(), &repo.global);
         cmd.env_remove("GIT_CONFIG_COUNT");
         let out = cmd.args(["status", "--porcelain"]).output().unwrap();
         assert!(
@@ -333,6 +361,84 @@ mod tests {
         assert!(!repo.marker("clean").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_repo_filter_whose_name_is_not_valid_text_does_not_run() {
+        let Some(repo) = Repo::new() else { return };
+        std::fs::write(repo.root.join(".gitattributes"), b"*.txt filter=x\xff\n").unwrap();
+        repo.plain(&["add", "-A"]);
+        repo.plain(&["commit", "-qm", "attrs"]);
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.root.join(".git").join("config"))
+            .unwrap();
+        let mut section = b"[filter \"x\xff\"]\n\tclean = ".to_vec();
+        section.extend_from_slice(repo.touch_command("clean").as_bytes());
+        section.push(b'\n');
+        std::io::Write::write_all(&mut config, &section).unwrap();
+        repo.dirty_the_tracked_file();
+        let out = repo.local(&["status", "--porcelain"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("clean").exists());
+    }
+
+    #[test]
+    fn a_filter_in_the_worktree_config_or_an_included_file_does_not_run() {
+        let Some(repo) = Repo::new() else { return };
+        let included = repo.markers.join("included.config");
+        std::fs::write(
+            &included,
+            format!(
+                "[filter \"x\"]\n\tclean = {}\n",
+                repo.touch_command("included")
+            ),
+        )
+        .unwrap();
+        repo.plain(&["config", "include.path", &slashed(&included)]);
+        repo.dirty_the_tracked_file();
+        let out = repo.local(&["status", "--porcelain"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("included").exists());
+        repo.plain(&["config", "--unset", "include.path"]);
+        repo.plain(&["config", "extensions.worktreeConfig", "true"]);
+        repo.plain(&[
+            "config",
+            "--worktree",
+            "filter.x.clean",
+            &repo.touch_command("worktree"),
+        ]);
+        std::fs::write(repo.root.join("a.txt"), "c1\nc2\nc3\n").unwrap();
+        let out = repo.local(&["status", "--porcelain"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("worktree").exists());
+    }
+
+    #[test]
+    fn git_does_not_run_when_the_filter_list_cannot_be_read() {
+        let Some(repo) = Repo::new() else { return };
+        let outside = tempfile::tempdir().unwrap();
+        assert!(
+            local_command(outside.path()).is_ok(),
+            "outside any repository there are no repo filters to list"
+        );
+        repo.plain(&["config", "include.path", "config"]);
+        let err = local_command(&repo.root).unwrap_err();
+        assert!(err.to_string().contains("did not run git"), "{err}");
+        assert!(status(&repo.root).is_err());
+    }
+
     #[test]
     fn a_filter_in_a_submodule_does_not_run() {
         let Some(repo) = Repo::new() else { return };
@@ -355,14 +461,16 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         std::fs::write(sub.join("a.txt"), "b1\nb2\nb3\n").unwrap();
-        let out = isolated(status(&repo.root), &repo.global).output().unwrap();
+        let out = isolated(status(&repo.root).unwrap(), &repo.global)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!repo.marker("sub-clean").exists());
-        let out = isolated(local_command(&repo.root), &repo.global)
+        let out = isolated(local_command(&repo.root).unwrap(), &repo.global)
             .args(["diff", "--no-ext-diff", "--no-textconv", IGNORE_SUBMODULES])
             .args(["HEAD", "--binary"])
             .output()
@@ -373,7 +481,7 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!repo.marker("sub-clean").exists());
-        let out = isolated(local_command(&repo.root), &repo.global)
+        let out = isolated(local_command(&repo.root).unwrap(), &repo.global)
             .args(["--no-optional-locks", "status", "--porcelain"])
             .output()
             .unwrap();
