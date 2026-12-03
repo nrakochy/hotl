@@ -1231,6 +1231,7 @@ dependencies = [
  "dunce",
  "hotl-platform",
  "hotl-types",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
