@@ -214,9 +214,7 @@ pub enum TranscriptItem {
     /// (`EngineConfig.thinking` defaults true) and, before this, never shown
     /// — T3-15. Collapsed to `view::THINKING_COLLAPSED_LINES` unless
     /// `State.thinking_expanded`. Its own variant rather than part of
-    /// `Assistant`: the spine marker and style differ, and the transcript is
-    /// what `Scroll::At` indexes, so conflating them would make thinking
-    /// un-skippable. Empty deltas create no item — until R3 sends
+    /// `Assistant`: the spine marker and style differ. Empty deltas create no item — until R3 sends
     /// `thinking.display: "summarized"` the text really is empty.
     Thinking {
         text: Streamed,
@@ -235,7 +233,7 @@ pub enum TranscriptItem {
         /// the merged status (D4) computable out of order.
         calls: Vec<ToolCall>,
         /// A spawn card's forwarded child calls (0039), rendered inside this
-        /// item's block — item-indexed scroll never sees them.
+        /// item's block.
         children: Vec<ChildCall>,
         /// The child's own words (0058 T2), tail-capped at
         /// [`CHILD_TEXT_CAP`]. Drill-in only, so outside the fingerprint
@@ -483,7 +481,7 @@ pub struct ChildCall {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scroll {
     Follow,
-    At(usize),
+    Row(usize),
 }
 
 /// A row of the agent band (0043): `main` or one spawn card, by anchor id.
@@ -553,6 +551,7 @@ pub struct State {
     pub work_ticks: u64,
     pub transcript: Vec<TranscriptItem>,
     pub scroll: Scroll,
+    pub viewport: crate::scroll::Viewport,
     pub editor: Editor,
     pub vim_mode: bool,
     pub model: String,
@@ -768,8 +767,8 @@ pub struct State {
     /// typing so you can watch a child while composing; a dangling id
     /// renders main.
     pub selected_agent: Option<String>,
-    /// Line offset into the child stream; `None` follows the tail (D7).
-    pub agent_scroll: Option<usize>,
+    pub agent_scroll: Scroll,
+    pub agent_viewport: crate::scroll::Viewport,
     /// The highlighted agent-band row (0043 D3); `None` = disengaged. Id-based
     /// so a row settling above it never shifts the highlight onto another agent.
     pub band_cursor: Option<BandRow>,
@@ -782,6 +781,7 @@ impl State {
             work_ticks: 0,
             transcript: Vec::new(),
             scroll: Scroll::Follow,
+            viewport: crate::scroll::Viewport::default(),
             editor: Editor::new(vim_mode),
             vim_mode,
             model,
@@ -850,7 +850,8 @@ impl State {
             selection: None,
             copy_notice: None,
             selected_agent: None,
-            agent_scroll: None,
+            agent_scroll: Scroll::Follow,
+            agent_viewport: crate::scroll::Viewport::default(),
             band_cursor: None,
         }
     }
@@ -2928,8 +2929,8 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     // `page_keys_scroll_the_transcript_without_vim_mode`.
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let intent = match key.code {
-        KeyCode::PageUp => Some(crate::scroll::Intent::Up(crate::scroll::PAGE)),
-        KeyCode::PageDown => Some(crate::scroll::Intent::Down(crate::scroll::PAGE)),
+        KeyCode::PageUp => Some(crate::scroll::Intent::PageUp),
+        KeyCode::PageDown => Some(crate::scroll::Intent::PageDown),
         KeyCode::Home if ctrl => Some(crate::scroll::Intent::Top),
         KeyCode::End if ctrl => Some(crate::scroll::Intent::Bottom),
         _ => None,
@@ -2946,7 +2947,7 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     if key.code == KeyCode::Esc && esc_at_top_level(state) {
         if state.selected_agent.is_some() {
             state.selected_agent = None;
-            state.agent_scroll = None;
+            state.agent_scroll = Scroll::Follow;
             band_tidy(state);
             return Vec::new();
         }
@@ -3043,7 +3044,7 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 BandRow::Spawn(id) => Some(id),
                 BandRow::Main => None,
             };
-            state.agent_scroll = None;
+            state.agent_scroll = Scroll::Follow;
             band_tidy(state);
             return Vec::new();
         }
@@ -3102,9 +3103,6 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             }
         }
         EditorEvent::OpenExternal(text) => vec![Cmd::OpenEditor(text)],
-        // Vim j/k (0043 D4): the agent band's cursor while the band shows,
-        // else one item of whichever stream is shown. The wheel and page
-        // keys keep calling `scroll_route` — they never touch the band.
         EditorEvent::ScrollUp => {
             if state.band_spawns().is_empty() {
                 scroll_route(state, crate::scroll::Intent::Up(1));
@@ -3229,35 +3227,10 @@ fn band_tidy(state: &mut State) {
 /// when one is selected, the transcript otherwise.
 fn scroll_route(state: &mut State, intent: crate::scroll::Intent) {
     if state.selected_agent.is_none() {
-        crate::scroll::apply(state, intent);
-        return;
+        state.scroll = crate::scroll::apply(state.scroll, state.viewport, intent);
+    } else {
+        state.agent_scroll = crate::scroll::apply(state.agent_scroll, state.agent_viewport, intent);
     }
-    // Line-indexed over the drill-in's rows; the view clamps again at render,
-    // so an over-estimate here only costs a keypress at the boundary.
-    let len = state
-        .selected_agent
-        .as_deref()
-        .and_then(|want| {
-            state.transcript.iter().find_map(|i| match i {
-                TranscriptItem::Tool { id, children, .. } if id == want => Some(children.len() + 2),
-                _ => None,
-            })
-        })
-        .unwrap_or(0);
-    let cur = state.agent_scroll.unwrap_or(len);
-    state.agent_scroll = match intent {
-        crate::scroll::Intent::Top => Some(0),
-        crate::scroll::Intent::Bottom => None,
-        crate::scroll::Intent::Up(n) => Some(cur.saturating_sub(n)),
-        crate::scroll::Intent::Down(n) => {
-            let next = cur.saturating_add(n);
-            if next >= len {
-                None
-            } else {
-                Some(next)
-            }
-        }
-    };
 }
 
 /// The Esc ladder: the first press asks the engine to cancel; the second
@@ -3979,7 +3952,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             // 0039/0043: neither a selection id nor a band row may dangle
             // into the next transcript.
             state.selected_agent = None;
-            state.agent_scroll = None;
+            state.agent_scroll = Scroll::Follow;
             state.band_cursor = None;
             notice(
                 state,
@@ -6423,10 +6396,14 @@ mod tests {
         // unreachable.
         let mut s = State::new(false, "m".into());
         s.transcript = notices(30);
+        s.viewport = crate::scroll::Viewport {
+            total_rows: 30,
+            height: 10,
+        };
         press(&mut s, KeyCode::PageUp);
-        assert_eq!(s.scroll, Scroll::At(20));
+        assert_eq!(s.scroll, Scroll::Row(11));
         press_mod(&mut s, KeyCode::Home, KeyModifiers::CONTROL);
-        assert_eq!(s.scroll, Scroll::At(0));
+        assert_eq!(s.scroll, Scroll::Row(0));
         press_mod(&mut s, KeyCode::End, KeyModifiers::CONTROL);
         assert_eq!(s.scroll, Scroll::Follow);
         press(&mut s, KeyCode::PageDown);
@@ -7277,15 +7254,17 @@ mod tests {
         assert_eq!(s.band_cursor, Some(BandRow::Spawn("s1".into())));
     }
 
-    /// 0043 D4: with no band, j/k fall back to their pre-0042 meaning — one
-    /// transcript item per press.
     #[test]
     fn jk_scroll_the_transcript_with_no_band() {
         let mut s = State::test_default();
         s.transcript = notices(30);
+        s.viewport = crate::scroll::Viewport {
+            total_rows: 30,
+            height: 10,
+        };
         press(&mut s, KeyCode::Esc);
         press(&mut s, KeyCode::Char('k'));
-        assert_eq!(s.scroll, Scroll::At(29));
+        assert_eq!(s.scroll, Scroll::Row(19));
         assert_eq!(s.band_cursor, None);
     }
 
@@ -7300,7 +7279,7 @@ mod tests {
         let cmds = press(&mut s, KeyCode::Enter);
         assert!(cmds.is_empty(), "{cmds:?}");
         assert_eq!(s.selected_agent.as_deref(), Some("s1"));
-        assert_eq!(s.agent_scroll, None);
+        assert_eq!(s.agent_scroll, Scroll::Follow);
         assert_eq!(s.band_cursor, Some(BandRow::Spawn("s1".into())));
         press(&mut s, KeyCode::Up);
         let cmds = press(&mut s, KeyCode::Enter);
@@ -7361,11 +7340,11 @@ mod tests {
         start_spawn(&mut s, "s1");
         s.phase = Phase::Idle;
         s.selected_agent = Some("s1".into());
-        s.agent_scroll = Some(1);
+        s.agent_scroll = Scroll::Row(1);
         s.band_cursor = Some(BandRow::Main);
         type_and_submit(&mut s, "/clear");
         assert_eq!(s.selected_agent, None);
-        assert_eq!(s.agent_scroll, None);
+        assert_eq!(s.agent_scroll, Scroll::Follow);
         assert_eq!(s.band_cursor, None);
     }
 
@@ -7414,11 +7393,23 @@ mod tests {
             );
         }
         s.selected_agent = Some("s1".into());
+        s.agent_viewport = crate::scroll::Viewport {
+            total_rows: 14,
+            height: 5,
+        };
         press(&mut s, KeyCode::PageUp);
-        assert!(s.agent_scroll.is_some(), "pgup scrolls the child stream");
+        assert_eq!(
+            s.agent_scroll,
+            Scroll::Row(5),
+            "pgup scrolls the child stream"
+        );
         assert_eq!(s.scroll, Scroll::Follow, "the transcript never moved");
         press(&mut s, KeyCode::PageDown);
-        assert_eq!(s.agent_scroll, None, "pgdn returns to follow-tail");
+        assert_eq!(
+            s.agent_scroll,
+            Scroll::Follow,
+            "pgdn returns to follow-tail"
+        );
     }
 
     /// vim_mode = false stays byte-identical (0042): empty-editor esc still

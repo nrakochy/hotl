@@ -1,99 +1,114 @@
-//! Transcript scroll intent. Keys, the mouse wheel, and vim's `j`/`k` all
-//! produce an `Intent`; `apply` is the single place `State::scroll` moves.
-//! Indices are transcript-*item* indices, matching `view::render_transcript`'s
-//! slicing — a page is ten items, not ten rows.
-
-use crate::app::{Scroll, State};
-
-/// One page, in transcript items.
-pub const PAGE: usize = 10;
+use crate::app::Scroll;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
     Up(usize),
     Down(usize),
+    PageUp,
+    PageDown,
     Top,
     Bottom,
 }
 
-// INVARIANT: `Scroll::Follow` is the only state that tracks new items, and
-// scrolling to the newest item always lands back in `Follow` (never `At(len)`),
-// so a subsequent append stays visible. Enforced by
-// `scrolling_down_past_the_end_returns_to_follow`.
-pub fn apply(state: &mut State, intent: Intent) {
-    let len = state.transcript.len();
-    let cur = match state.scroll {
-        Scroll::Follow => len,
-        Scroll::At(i) => i,
-    };
-    state.scroll = match intent {
-        Intent::Top => Scroll::At(0),
-        Intent::Bottom => Scroll::Follow,
-        Intent::Up(n) => Scroll::At(cur.saturating_sub(n)),
-        Intent::Down(n) => {
-            let next = cur.saturating_add(n);
-            if next >= len {
-                Scroll::Follow
-            } else {
-                Scroll::At(next)
-            }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Viewport {
+    pub total_rows: usize,
+    pub height: usize,
+}
+
+impl Viewport {
+    pub fn max_top(self) -> usize {
+        self.total_rows.saturating_sub(self.height)
+    }
+}
+
+pub fn top(scroll: Scroll, viewport: Viewport) -> usize {
+    match scroll {
+        Scroll::Follow => viewport.max_top(),
+        Scroll::Row(row) => row.min(viewport.max_top()),
+    }
+}
+
+pub fn apply(scroll: Scroll, viewport: Viewport, intent: Intent) -> Scroll {
+    let max_top = viewport.max_top();
+    if max_top == 0 {
+        return Scroll::Follow;
+    }
+    let page = viewport.height.saturating_sub(1).max(1);
+    let current = top(scroll, viewport);
+    let down = |n: usize| {
+        if current.saturating_add(n) >= max_top {
+            Scroll::Follow
+        } else {
+            Scroll::Row(current + n)
         }
     };
+    match intent {
+        Intent::Up(n) => Scroll::Row(current.saturating_sub(n)),
+        Intent::PageUp => Scroll::Row(current.saturating_sub(page)),
+        Intent::Down(n) => down(n),
+        Intent::PageDown => down(page),
+        Intent::Top => Scroll::Row(0),
+        Intent::Bottom => Scroll::Follow,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::TranscriptItem;
 
-    fn state_with(n: usize) -> State {
-        let mut s = State::test_default();
-        s.transcript = (0..n)
-            .map(|i| TranscriptItem::Notice {
-                text: i.to_string().into(),
-            })
-            .collect();
-        s
+    fn pane(total_rows: usize, height: usize) -> Viewport {
+        Viewport { total_rows, height }
     }
 
     #[test]
-    fn page_up_from_follow_lands_a_page_above_the_end() {
-        let mut s = state_with(30);
-        apply(&mut s, Intent::Up(PAGE));
-        assert_eq!(s.scroll, Scroll::At(20));
+    fn one_wheel_notch_up_from_the_bottom_moves_three_rows() {
+        let v = pane(40, 10);
+        assert_eq!(apply(Scroll::Follow, v, Intent::Up(3)), Scroll::Row(27));
     }
 
     #[test]
-    fn page_up_saturates_at_the_top_and_never_underflows() {
-        let mut s = state_with(3);
-        apply(&mut s, Intent::Up(PAGE));
-        apply(&mut s, Intent::Up(PAGE));
-        assert_eq!(s.scroll, Scroll::At(0));
+    fn page_up_moves_one_pane_less_a_row() {
+        let v = pane(100, 10);
+        assert_eq!(apply(Scroll::Follow, v, Intent::PageUp), Scroll::Row(81));
+        assert_eq!(apply(Scroll::Row(81), v, Intent::PageDown), Scroll::Follow);
+        assert_eq!(apply(Scroll::Row(50), v, Intent::PageDown), Scroll::Row(59));
+        assert_eq!(
+            apply(Scroll::Row(5), pane(9, 1), Intent::PageUp),
+            Scroll::Row(4)
+        );
     }
 
     #[test]
-    fn scrolling_down_past_the_end_returns_to_follow() {
-        let mut s = state_with(12);
-        apply(&mut s, Intent::Up(PAGE)); // At(2)
-        apply(&mut s, Intent::Down(PAGE));
-        assert_eq!(s.scroll, Scroll::Follow, "must re-follow, never At(len)");
+    fn scrolling_up_never_passes_row_zero() {
+        let v = pane(40, 10);
+        assert_eq!(apply(Scroll::Row(2), v, Intent::Up(3)), Scroll::Row(0));
+        assert_eq!(apply(Scroll::Row(0), v, Intent::PageUp), Scroll::Row(0));
+        assert_eq!(apply(Scroll::Follow, v, Intent::Top), Scroll::Row(0));
     }
 
     #[test]
-    fn top_and_bottom_are_absolute() {
-        let mut s = state_with(30);
-        apply(&mut s, Intent::Top);
-        assert_eq!(s.scroll, Scroll::At(0));
-        apply(&mut s, Intent::Bottom);
-        assert_eq!(s.scroll, Scroll::Follow);
+    fn scrolling_down_to_the_last_pane_returns_to_follow() {
+        let v = pane(40, 10);
+        assert_eq!(apply(Scroll::Row(27), v, Intent::Down(3)), Scroll::Follow);
+        assert_eq!(apply(Scroll::Row(20), v, Intent::Down(3)), Scroll::Row(23));
+        assert_eq!(apply(Scroll::Row(500), v, Intent::Up(3)), Scroll::Row(27));
+        assert_eq!(apply(Scroll::Row(3), v, Intent::Bottom), Scroll::Follow);
     }
 
     #[test]
-    fn scrolling_an_empty_transcript_is_a_no_op() {
-        let mut s = state_with(0);
-        apply(&mut s, Intent::Up(PAGE));
-        assert_eq!(s.scroll, Scroll::At(0));
-        apply(&mut s, Intent::Down(1));
-        assert_eq!(s.scroll, Scroll::Follow);
+    fn a_transcript_shorter_than_the_pane_always_follows() {
+        for v in [pane(0, 10), pane(7, 10), pane(10, 10)] {
+            for intent in [
+                Intent::Up(3),
+                Intent::Down(3),
+                Intent::PageUp,
+                Intent::PageDown,
+                Intent::Top,
+                Intent::Bottom,
+            ] {
+                assert_eq!(apply(Scroll::Row(4), v, intent), Scroll::Follow);
+            }
+        }
     }
 }

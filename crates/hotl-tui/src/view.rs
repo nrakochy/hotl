@@ -13,9 +13,8 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::anim;
-use crate::app::{
-    BandRow, ContextReport, DiffOp, Phase, Scroll, State, ToolStatus, TranscriptItem,
-};
+use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
+use crate::scroll::Viewport;
 use crate::vim::Mode;
 use crate::wrap;
 
@@ -151,9 +150,19 @@ pub struct TranscriptCache {
     items: Vec<CachedItem>,
     rewraps: u64,
     line_wraps: u64,
+    viewport: Viewport,
+    agent_viewport: Viewport,
 }
 
 impl TranscriptCache {
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    pub fn agent_viewport(&self) -> Viewport {
+        self.agent_viewport
+    }
+
     /// How many individual items have been wrapped over this cache's life.
     /// Tests assert on it; nothing in the view reads it.
     pub fn rewraps(&self) -> u64 {
@@ -338,7 +347,7 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     // child stream (the Claude Code client pattern — full swap, no modal).
     // A dangling id falls back to the main transcript.
     match selected_spawn(state) {
-        Some(item) => render_agent_stream(state, item, p, frame, transcript),
+        Some(item) => render_agent_stream(state, item, p, cache, frame, transcript),
         None => render_transcript(state, p, cache, frame, transcript),
     }
     render_strip(state, p, frame, strip);
@@ -378,8 +387,7 @@ fn render_transcript(
     // Wrapping up front (rather than via `Paragraph::wrap`) is what keeps the
     // scroll arithmetic honest: an item that overflows counts as the several
     // rows it really occupies, so Follow still lands on the last one. A
-    // blank-line separator sits *between* items, and each item's start row is
-    // derived from the rows above it for At-scroll.
+    // blank-line separator sits *between* items.
     let geometry = Geometry {
         width: area.width,
         density: state.density,
@@ -495,20 +503,21 @@ fn render_transcript(
     let total: usize = (0..cache.items.len())
         .map(|i| rows_for(i).len() + blank_of(i))
         .sum();
-    // Each item above `idx` contributes its own rows plus the blank run
-    // above it. A hidden item contributes neither, so `Scroll::At` on one
-    // resolves to the row just after its rollup head.
-    let start_of = |idx: usize| -> usize {
-        (0..idx.min(cache.items.len()))
-            .map(|i| rows_for(i).len() + blank_of(i))
-            .sum()
+    cache.viewport = Viewport {
+        total_rows: total,
+        height,
     };
-    let skip = match state.scroll {
-        Scroll::Follow => total.saturating_sub(height),
-        Scroll::At(item) if item < cache.items.len() => start_of(item),
-        Scroll::At(_) => total,
+    let top = crate::scroll::top(state.scroll, cache.viewport);
+    let mut first = 0;
+    let mut above = 0;
+    while first < cache.items.len() {
+        let rows = rows_for(first).len() + blank_of(first);
+        if above + rows > top {
+            break;
+        }
+        above += rows;
+        first += 1;
     }
-    .min(total.saturating_sub(1));
     // Walking to the window beats `Paragraph::scroll`, whose offset is a u16 a
     // long session would overflow. Only the rows actually on screen are
     // cloned, so the per-frame cost is bounded by the terminal, not by the
@@ -516,36 +525,22 @@ fn render_transcript(
     // (0049 T4, LD2): the padding goes above it, so the newest row sits
     // just over the strip from the first prompt on and the first overflow
     // moves nothing that was already on screen.
-    let pad = height.saturating_sub(total);
-    let mut visible: Vec<Line> = (0..pad).map(|_| Line::raw("")).collect();
-    let mut row = 0usize;
-    'rows: for i in 0..cache.items.len() {
-        for _ in 0..blank_of(i) {
-            if visible.len() == height {
-                break 'rows;
-            }
-            if row >= skip {
-                visible.push(Line::raw(""));
-            }
-            row += 1;
-        }
-        let item_rows = rows_for(i);
-        // Items entirely above the window are counted, never cloned.
-        if row + item_rows.len() <= skip {
-            row += item_rows.len();
-            continue;
-        }
-        for line in item_rows {
-            if visible.len() == height {
-                break 'rows;
-            }
-            if row >= skip {
-                visible.push(line.clone());
-            }
-            row += 1;
-        }
-    }
+    let blank = Line::raw("");
+    let rows = (first..cache.items.len())
+        .flat_map(|i| std::iter::repeat_n(&blank, blank_of(i)).chain(rows_for(i)));
+    let visible = window(height, top - above, rows);
     frame.render_widget(Paragraph::new(visible), area);
+}
+
+fn window<'a, 'b: 'a>(
+    height: usize,
+    skip: usize,
+    rows: impl Iterator<Item = &'a Line<'b>>,
+) -> Vec<Line<'b>> {
+    let shown: Vec<Line<'b>> = rows.skip(skip).take(height).cloned().collect();
+    let mut visible: Vec<Line<'b>> = (shown.len()..height).map(|_| Line::raw("")).collect();
+    visible.extend(shown);
+    visible
 }
 
 /// A lone settled card is already one line; folding it would only cost the
@@ -580,11 +575,6 @@ fn foldable(item: &TranscriptItem) -> bool {
 /// only when it is *closed* — something follows it — so the work you are
 /// watching right now never collapses under you; and only at `MIN_FOLD` or
 /// more, because folding one card saves nothing.
-///
-/// Deliberately a view-time pass over the transcript rather than a reducer
-/// item: a `ToolRun` item would force settle-by-id, `on_tick`, `band_spawns`
-/// and `Scroll::At` to descend into runs, and closure depends on the *next*
-/// item, which the reducer does not have when the card lands.
 fn fold_plan(transcript: &[TranscriptItem], expanded: bool) -> Vec<RunFold> {
     let mut plan = vec![RunFold::Show; transcript.len()];
     if expanded {
@@ -2294,6 +2284,7 @@ fn render_agent_stream(
     state: &State,
     item: &TranscriptItem,
     p: &Palette,
+    cache: &mut TranscriptCache,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -2375,17 +2366,13 @@ fn render_agent_stream(
             rows.push(spine.wrap(wl, gutter, first));
         }
     }
-    // Follow the tail unless scrolled back; a stale offset clamps.
-    let height = area.height as usize;
-    let total = rows.len();
-    let skip = match state.agent_scroll {
-        None => total.saturating_sub(height),
-        Some(o) => o.min(total.saturating_sub(1)),
+    cache.agent_viewport = Viewport {
+        total_rows: rows.len(),
+        height: area.height as usize,
     };
+    let top = crate::scroll::top(state.agent_scroll, cache.agent_viewport);
     // Anchored to the strip like the main transcript (0049 T4).
-    let pad = height.saturating_sub(total);
-    let mut visible: Vec<Line> = (0..pad).map(|_| Line::raw("")).collect();
-    visible.extend(rows.into_iter().skip(skip).take(height - pad));
+    let visible = window(area.height as usize, top, rows.iter());
     frame.render_widget(Paragraph::new(visible), area);
 }
 
@@ -3434,6 +3421,7 @@ fn above_input(over: Rect, width: u16, height: u16, gutter: u16) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Scroll;
     use crate::app::State;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use hotl_tools::todo::{Todo, TodoStatus};
@@ -5458,8 +5446,6 @@ mod tests {
         );
     }
 
-    /// 0039 D7: the stream follows its tail while `agent_scroll` is `None`
-    /// and shows the top (header included) when scrolled back.
     #[test]
     fn the_agent_stream_follows_its_tail_and_scrolls_back() {
         let mut s = State::new(true, "m".into());
@@ -5475,7 +5461,7 @@ mod tests {
             !all.contains("read c1.rs "),
             "the oldest scrolled off: {all}"
         );
-        s.agent_scroll = Some(0);
+        s.agent_scroll = Scroll::Row(0);
         let all = draw(&s).join("\n");
         assert!(
             all.contains("spawn survey · 0s · live · esc back"),
@@ -6719,8 +6705,6 @@ mod tests {
         );
     }
 
-    /// A session with a running tool card and more prose than fits on screen
-    /// — long enough that `Scroll::At` and `Follow` land on different rows.
     fn cacheable_state() -> State {
         let mut s = State::new(true, "m".into());
         s.transcript.push(TranscriptItem::User {
@@ -7135,7 +7119,7 @@ mod tests {
         let follow = draw_cached(&s, &mut cache);
         let settled = cache.rewraps();
 
-        s.scroll = Scroll::At(0);
+        s.scroll = Scroll::Row(0);
         let top = draw_cached(&s, &mut cache);
         assert_eq!(cache.rewraps(), settled, "scrolling re-wrapped");
         assert_ne!(top, follow, "…but it did move the window");
@@ -7272,7 +7256,7 @@ mod tests {
                 }
             }
             if step == 20 {
-                s.scroll = Scroll::At(1);
+                s.scroll = Scroll::Row(1);
             }
             // 0061 T24: a queue→promote step, so the walk covers the parked
             // card and the promotion that replaces it. Inserted *before* the
@@ -7769,5 +7753,145 @@ mod tests {
             Some(hotl_tools::user_shell::ShellEnd::Signaled(15)),
         );
         assert!(rows.contains("[killed by SIGTERM]"), "{rows}");
+    }
+
+    fn pane_rows(s: &State, cache: &mut TranscriptCache, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(40, height)).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                match selected_spawn(s) {
+                    Some(item) => render_agent_stream(s, item, &Palette::default(), cache, f, area),
+                    None => render_transcript(s, &Palette::default(), cache, f, area),
+                }
+            })
+            .unwrap();
+        rows_of(terminal.backend().buffer())
+    }
+
+    fn scroll_by(s: &mut State, cache: &TranscriptCache, intent: crate::scroll::Intent) {
+        s.viewport = cache.viewport();
+        s.agent_viewport = cache.agent_viewport();
+        crate::app::update(s, crate::app::Msg::Scroll(intent));
+    }
+
+    fn numbered_notices(n: usize) -> Vec<TranscriptItem> {
+        (0..n)
+            .map(|i| TranscriptItem::Notice {
+                text: format!("row{i:02}").into(),
+            })
+            .collect()
+    }
+
+    fn no_blank_row(rows: &[String]) -> bool {
+        rows.iter().all(|r| !r.trim().is_empty())
+    }
+
+    #[test]
+    fn the_first_scroll_up_keeps_the_pane_full() {
+        let mut s = State::test_default();
+        s.transcript = numbered_notices(40);
+        let mut cache = TranscriptCache::default();
+        pane_rows(&s, &mut cache, 10);
+        scroll_by(&mut s, &cache, crate::scroll::Intent::Up(3));
+        let rows = pane_rows(&s, &mut cache, 10);
+        assert!(no_blank_row(&rows), "{rows:#?}");
+        for (k, row) in rows.iter().enumerate() {
+            assert!(row.contains(&format!("row{}", 27 + k)), "{rows:#?}");
+        }
+    }
+
+    #[test]
+    fn every_row_of_an_item_taller_than_the_pane_can_be_reached() {
+        let mut s = State::test_default();
+        let text: Vec<String> = (0..50).map(|i| format!("line{i:02}")).collect();
+        s.transcript.push(TranscriptItem::Assistant {
+            text: text.join("\n").into(),
+        });
+        let mut cache = TranscriptCache::default();
+        let top_of = |rows: &[String]| -> usize {
+            (0..50)
+                .find(|i| rows[0].contains(&format!("line{i:02}")))
+                .expect("the top row holds a line")
+        };
+        let mut seen = vec![top_of(&pane_rows(&s, &mut cache, 10))];
+        for _ in 0..100 {
+            if s.scroll == Scroll::Row(0) {
+                break;
+            }
+            scroll_by(&mut s, &cache, crate::scroll::Intent::Up(1));
+            let rows = pane_rows(&s, &mut cache, 10);
+            assert!(no_blank_row(&rows), "{rows:#?}");
+            seen.push(top_of(&rows));
+        }
+        assert_eq!(seen, (0..=40).rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_folded_run_costs_no_scroll_steps() {
+        let mut s = State::test_default();
+        s.transcript = numbered_notices(20);
+        for i in 0..30 {
+            s.transcript.push(settled(
+                &format!("r{i}"),
+                "read",
+                &format!("read f{i}.rs"),
+                1,
+            ));
+        }
+        s.transcript.push(TranscriptItem::Notice {
+            text: "after".into(),
+        });
+        let mut cache = TranscriptCache::default();
+        let before = pane_rows(&s, &mut cache, 5);
+        scroll_by(&mut s, &cache, crate::scroll::Intent::Up(1));
+        let after = pane_rows(&s, &mut cache, 5);
+        assert!(no_blank_row(&after), "{after:#?}");
+        assert_eq!(after[1..], before[..4], "{before:#?}\n{after:#?}");
+    }
+
+    #[test]
+    fn a_stale_row_beyond_the_end_clamps_to_the_last_pane() {
+        let mut s = State::test_default();
+        s.transcript = numbered_notices(40);
+        let mut cache = TranscriptCache::default();
+        let follow = pane_rows(&s, &mut cache, 10);
+        s.scroll = Scroll::Row(500);
+        assert_eq!(pane_rows(&s, &mut cache, 10), follow);
+    }
+
+    #[test]
+    fn text_streaming_in_below_does_not_move_a_scrolled_pane() {
+        let mut s = State::test_default();
+        s.transcript = numbered_notices(40);
+        s.transcript.push(TranscriptItem::Assistant {
+            text: "first line\n".into(),
+        });
+        let mut cache = TranscriptCache::default();
+        pane_rows(&s, &mut cache, 10);
+        scroll_by(&mut s, &cache, crate::scroll::Intent::Up(3));
+        let scrolled = pane_rows(&s, &mut cache, 10);
+        if let Some(TranscriptItem::Assistant { text }) = s.transcript.last_mut() {
+            for i in 0..20 {
+                text.push_str(&format!("more {i}\n"));
+            }
+        }
+        assert_eq!(pane_rows(&s, &mut cache, 10), scrolled);
+    }
+
+    #[test]
+    fn the_agent_stream_scrolls_by_row_and_stays_full() {
+        let mut s = State::test_default();
+        s.transcript
+            .push(spawn_with_children(ToolStatus::Running, 30));
+        s.selected_agent = Some("s1".into());
+        let mut cache = TranscriptCache::default();
+        let before = pane_rows(&s, &mut cache, 10);
+        scroll_by(&mut s, &cache, crate::scroll::Intent::Up(3));
+        let after = pane_rows(&s, &mut cache, 10);
+        assert!(no_blank_row(&after), "{after:#?}");
+        assert_eq!(after[3..], before[..7], "{before:#?}\n{after:#?}");
+        s.agent_scroll = Scroll::Row(500);
+        assert_eq!(pane_rows(&s, &mut cache, 10), before);
     }
 }

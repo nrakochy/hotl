@@ -25,6 +25,12 @@ semver promise of their own.
 
 ### Fixed
 
+- The console scrolls by screen rows, not by transcript items. The first
+  wheel notch up from the bottom moves three rows back instead of showing a
+  mostly empty screen, a scrolled-back pane is always full, every row of an
+  answer taller than the screen can be reached, and a run of folded tool
+  cards no longer costs a keypress per hidden card. `PageUp`/`PageDown` move
+  a screen less one row. A sub-agent's stream scrolls the same way.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

@@ -91,7 +91,7 @@ Two knobs, one in each table:
 
 Top to bottom:
 
-1. **Transcript** — every turn carries a marker in the left gutter, so you can see the shape of the conversation by scanning straight down: `❯` your prompts, `●` the assistant (with a `│` bar down a long answer), `✓ ✗ ⊘` tool cards (`✓ bash  cargo test · 2s`), `⤷` steers, `·` dim notices (retries, fallbacks, compaction). In the default `comfortable` density a blank row falls only where the *speaker* changes — you, the model, the harness — so a run of tool cards reads as one block and an answer follows the work it came from without a gap; `spacious` puts one between every item. A session shorter than the screen sits against the strip, so your first prompt appears where the newest row will always be. Inside an assistant answer, headings, bullets, and code get light styling so a long reply is scannable. On a wide terminal prose wraps at `[settings] measure` (110 columns by default) so lines stay readable; cards, code and reports keep the full width. With the input empty and no agent band showing, vim Normal `j`/`k` scroll it one item at a time; it snaps back to following the bottom on your next prompt. When the session refuses something a command asked for (a mode change, `/compact`, `/goal`, a rename, a color), a notice names the request and the reason, for example `` `session/set_mode` was refused: … ``.
+1. **Transcript** — every turn carries a marker in the left gutter, so you can see the shape of the conversation by scanning straight down: `❯` your prompts, `●` the assistant (with a `│` bar down a long answer), `✓ ✗ ⊘` tool cards (`✓ bash  cargo test · 2s`), `⤷` steers, `·` dim notices (retries, fallbacks, compaction). In the default `comfortable` density a blank row falls only where the *speaker* changes — you, the model, the harness — so a run of tool cards reads as one block and an answer follows the work it came from without a gap; `spacious` puts one between every item. A session shorter than the screen sits against the strip, so your first prompt appears where the newest row will always be. Inside an assistant answer, headings, bullets, and code get light styling so a long reply is scannable. On a wide terminal prose wraps at `[settings] measure` (110 columns by default) so lines stay readable; cards, code and reports keep the full width. With the input empty and no agent band showing, vim Normal `j`/`k` scroll it one row at a time; it snaps back to following the bottom on your next prompt. When the session refuses something a command asked for (a mode change, `/compact`, `/goal`, a rename, a color), a notice names the request and the reason, for example `` `session/set_mode` was refused: … ``.
 2. **Activity strip** — one line that tells you what the turn is doing, animated as a loop drawing itself:
 
    | You see | It means |
@@ -167,10 +167,14 @@ and press `Enter`.
 
 | Key | Effect |
 |---|---|
-| `PageUp` / `PageDown` | Scroll the transcript a page (ten items) |
+| `PageUp` / `PageDown` | Scroll the transcript a screen, less one row so you keep your place |
 | `Ctrl-Home` / `Ctrl-End` | Jump to the top / back to following the newest |
-| mouse wheel | Scroll three items a notch |
-| `j` / `k` | Move the agent-band highlight (vim Normal, input empty); scroll the transcript one item when no band is shown |
+| mouse wheel | Scroll three rows a notch |
+| `j` / `k` | Move the agent-band highlight (vim Normal, input empty); scroll the transcript one row when no band is shown |
+
+Scrolling moves by screen rows, so every row of an answer taller than the
+screen can be reached, and a scrolled-back pane is always full. Scrolling down
+to the last screen goes back to following the newest.
 
 `Home` and `End` on their own are line motions in the input, which is why the
 document-level jumps are the `Ctrl` pair.
@@ -193,7 +197,7 @@ returns to the transcript. The highlight stays put after `Enter`, so `●`
 (the stream you are watching) and the highlight (where you are pointing) are
 two independent things that usually coincide. Typing drops the highlight and
 lands in the prompt. The wheel and `PageUp`/`PageDown` scroll whichever
-stream is shown and never touch the band.
+stream is shown, by screen rows, and never touch the band.
 
 A spawn you are viewing or pointing at stays listed after it settles (with
 its `✓`) until you move off it or back out; a spawn settling *above* the
@@ -570,7 +574,7 @@ In headless (`-p`) or JSON mode there is no one to ask, so the question resolves
 | `h l 0 $ w b e` | Motions, with counts (`3w`) |
 | `d c y` + motion | Delete / change / yank; `dd cc yy` for the whole line |
 | `x p u` | Delete char · paste · undo (one level) |
-| `j k` | Move the agent-band highlight when the input is empty (scroll the transcript when no band); move lines otherwise |
+| `j k` | Move the agent-band highlight when the input is empty (scroll the transcript one row when no band); move lines otherwise |
 | `↑ ↓` | Recall prompt history at the buffer's edges (see [History recall](#history-recall)); `Ctrl-R` searches it; move the agent-band highlight from Normal with the input empty |
 | `/` then `↑ ↓` | Pick from the command menu; `Tab` completes, `Enter` runs it, `Esc` dismisses |
 | `Enter` | Submit (either mode) |

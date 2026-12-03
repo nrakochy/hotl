@@ -106,6 +106,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
             eprintln!("hotl: {e}");
             return 1;
         }
+        read_viewports(&mut state, &cache);
         tokio::select! {
             o = &mut open => break o,
             ev = keys.recv() => match ev {
@@ -707,6 +708,7 @@ async fn run_loop(
             guard
                 .terminal
                 .draw(|f| view(&state, &palette, &mut cache, f))?;
+            read_viewports(&mut state, &cache);
             needs_draw = false;
         }
         while let Some(cmd) = queue.pop_front() {
@@ -884,6 +886,7 @@ async fn run_loop(
             guard
                 .terminal
                 .draw(|f| view(&state, &palette, &mut cache, f))?;
+            read_viewports(&mut state, &cache);
         }
         let msg = tokio::select! {
             ev = keys.recv() => match ev {
@@ -1121,8 +1124,12 @@ fn copy_region(
     Ok(text.lines().count())
 }
 
-/// Transcript items per wheel notch — a third of a page (`scroll::PAGE`).
-const WHEEL_LINES: usize = 3;
+const WHEEL_ROWS: usize = 3;
+
+fn read_viewports(state: &mut State, cache: &TranscriptCache) {
+    state.viewport = cache.viewport();
+    state.agent_viewport = cache.agent_viewport();
+}
 
 /// One terminal event → an Elm message, or `None` for events the loop only
 /// needs as a redraw trigger (resize, focus, mouse motion, key release). Pure,
@@ -1143,11 +1150,9 @@ fn terminal_msg(ev: Event, select: bool) -> Option<Msg> {
         // event instead of one `Enter` per line.
         Event::Paste(text) => Some(Msg::Paste(text)),
         Event::Mouse(m) => match m.kind {
-            MouseEventKind::ScrollUp => {
-                Some(Msg::Scroll(hotl_tui::scroll::Intent::Up(WHEEL_LINES)))
-            }
+            MouseEventKind::ScrollUp => Some(Msg::Scroll(hotl_tui::scroll::Intent::Up(WHEEL_ROWS))),
             MouseEventKind::ScrollDown => {
-                Some(Msg::Scroll(hotl_tui::scroll::Intent::Down(WHEEL_LINES)))
+                Some(Msg::Scroll(hotl_tui::scroll::Intent::Down(WHEEL_ROWS)))
             }
             MouseEventKind::Down(MouseButton::Left) if select => Some(Msg::SelectStart {
                 col: m.column,
@@ -2060,7 +2065,7 @@ mod tests {
 
     use super::{
         clipboard_paste, defers_draw, is_paste_key, parse_tui_args, parse_tui_flags, resolve_mouse,
-        resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource, WHEEL_LINES,
+        resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource, WHEEL_ROWS,
     };
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use hotl_tui::app::{update, Msg, State};
@@ -2365,11 +2370,11 @@ mod tests {
         let ev = |kind| mouse_at(kind, 0, 0);
         assert_eq!(
             terminal_msg(ev(MouseEventKind::ScrollUp), true),
-            Some(Msg::Scroll(hotl_tui::scroll::Intent::Up(WHEEL_LINES)))
+            Some(Msg::Scroll(hotl_tui::scroll::Intent::Up(WHEEL_ROWS)))
         );
         assert_eq!(
             terminal_msg(ev(MouseEventKind::ScrollDown), true),
-            Some(Msg::Scroll(hotl_tui::scroll::Intent::Down(WHEEL_LINES)))
+            Some(Msg::Scroll(hotl_tui::scroll::Intent::Down(WHEEL_ROWS)))
         );
         // Button-less motion stays noise even with selection on — mode 1003
         // reports it constantly and it must not wake the update loop.
