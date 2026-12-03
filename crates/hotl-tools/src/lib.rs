@@ -399,12 +399,6 @@ impl Registry {
             .map(|b| b.as_ref())
     }
 
-    /// A child registry containing only the tools of `self` that satisfy
-    /// `keep`, in the same order — cheap (`Arc`-clone per kept tool, no
-    /// rebuild). `spawn` and `workflow` are defensively excluded regardless
-    /// of `keep`: the depth-1 cap is this method's job to preserve, not each
-    /// caller's (see `hotl_tools::agents::filter_registry`, the only current
-    /// caller).
     /// The roster a session in plan mode advertises: every tool except the
     /// ones that edit files. Deliberately **not** built on
     /// [`Registry::filtered`], which also strips `spawn`/`workflow` — a
@@ -435,6 +429,12 @@ impl Registry {
         }
     }
 
+    /// A child registry containing only the tools of `self` that satisfy
+    /// `keep`, in the same order — cheap (`Arc`-clone per kept tool, no
+    /// rebuild). `spawn` and `workflow` are defensively excluded regardless
+    /// of `keep`: the depth-1 cap is this method's job to preserve, not each
+    /// caller's (see `hotl_tools::agents::filter_registry`, the only current
+    /// caller).
     pub fn filtered(&self, keep: impl Fn(&dyn Tool) -> bool) -> Registry {
         Registry {
             tools: self

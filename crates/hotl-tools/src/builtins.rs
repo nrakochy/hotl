@@ -134,16 +134,7 @@ pub(crate) fn hotl_own_dir_reason(path: &str) -> Option<String> {
     if always.is_empty() {
         return None;
     }
-    let literal = std::path::Path::new(path);
-    let absolute = if literal.is_absolute() {
-        lexical_normalize(literal)
-    } else {
-        lexical_normalize(
-            &std::env::current_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                .join(literal),
-        )
-    };
+    let absolute = absolute_lexical(std::path::Path::new(path));
     let candidates = [fsguard::resolve_as_far_as_it_exists(&absolute), absolute];
     let hit = always
         .iter()
@@ -156,6 +147,18 @@ pub(crate) fn hotl_own_dir_reason(path: &str) -> Option<String> {
          for anything you need from it.",
         hit.display()
     ))
+}
+
+fn absolute_lexical(path: &std::path::Path) -> std::path::PathBuf {
+    if path.is_absolute() {
+        lexical_normalize(path)
+    } else {
+        lexical_normalize(
+            &std::env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                .join(path),
+        )
+    }
 }
 
 /// `..`/`.` collapsed without touching the filesystem.
@@ -980,15 +983,7 @@ fn before_plain(path: &std::path::Path, deny: &sandbox::ReadDeny) -> crate::Befo
 }
 
 fn read_carved(target: &std::path::Path, deny: &sandbox::ReadDeny) -> bool {
-    let absolute = if target.is_absolute() {
-        lexical_normalize(target)
-    } else {
-        lexical_normalize(
-            &std::env::current_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                .join(target),
-        )
-    };
+    let absolute = absolute_lexical(target);
     let candidates = [fsguard::resolve_as_far_as_it_exists(&absolute), absolute];
     deny.always
         .iter()
@@ -1153,9 +1148,6 @@ async fn edit_in(
     edit_with_hook(root, extras, input, || {}).await
 }
 
-/// `between` runs after the match and before the write-back — the window an
-/// external writer would land in. Production passes a no-op; the test seam
-/// passes a real mutation.
 /// Show the edited region in its new form (±3 lines, capped) so the model can
 /// verify the splice without a follow-up read — a re-read is a whole sample.
 const SNIPPET_CONTEXT_LINES: usize = 3;
@@ -1203,6 +1195,9 @@ pub(crate) fn not_found(path: &str, content: &str, old: &str) -> String {
     out
 }
 
+/// `between` runs after the match and before the write-back — the window an
+/// external writer would land in. Production passes a no-op; the test seam
+/// passes a real mutation.
 async fn edit_with_hook(
     root: &std::path::Path,
     extras: &[std::path::PathBuf],
