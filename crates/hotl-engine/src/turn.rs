@@ -126,6 +126,9 @@ were complete, so nothing was run. Send the call again in full. If the content i
 it into several smaller calls.";
 
 const AFTER_CUT_OFF_CALL_TEXT: &str = "Not executed (an earlier call in this reply was cut off).";
+
+const UNMATCHED_CUT_OFF_CALL_TEXT: &str = "Not executed (a call in this reply was cut off).";
+
 /// Mid-stream re-samples one sample may spend (0050 T3). Deliberately far
 /// short of the provider's pre-stream `MAX_ATTEMPTS`: a stream that dies
 /// after producing bytes has already cost the output tokens it emitted, and
@@ -1115,18 +1118,24 @@ impl Turn {
                     return TurnEnd::Outcome(Outcome::Error { message: reason });
                 }
             };
-            if !cut_off.is_empty() {
+            if !cut_off.is_empty() && matches!(stop, StopReason::ToolUse | StopReason::MaxTokens) {
                 let end_with = if self.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
                     self.max_tokens_continues += 1;
                     None
                 } else {
-                    Some(Outcome::Error {
-                        message: format!(
-                            "the model's tool call was cut off by the output-token limit {} \
-                             times in a row. Raise the output-token limit or ask for smaller steps.",
-                            MAX_TOKENS_CONTINUE_MAX + 1
-                        ),
-                    })
+                    let times = MAX_TOKENS_CONTINUE_MAX + 1;
+                    let message = if stop == StopReason::MaxTokens {
+                        format!(
+                            "the model's tool call was cut off by the output-token limit {times} \
+                             times in a row. Raise the output-token limit or ask for smaller steps."
+                        )
+                    } else {
+                        format!(
+                            "the model's tool call arrived cut off {times} times in a row. Ask \
+                             for smaller steps, or check the model server."
+                        )
+                    };
+                    Some(Outcome::Error { message })
                 };
                 let outcome = self.run_tool_phase(&blocks, &cut_off, end_with).await;
                 self.ledger.stamp(Phase::BoundaryEnd);
@@ -1134,6 +1143,14 @@ impl Turn {
                     return TurnEnd::Outcome(outcome);
                 }
                 continue;
+            }
+            if !cut_off.is_empty() {
+                let uses = assistant_tool_uses(&blocks);
+                let commit = self.commit_refusals(refused_results(&uses, &cut_off)).await;
+                if !commit.ok() {
+                    self.ledger.stamp(Phase::BoundaryEnd);
+                    return TurnEnd::Outcome(commit.outcome());
+                }
             }
             match stop {
                 StopReason::ToolUse => {
@@ -1505,11 +1522,15 @@ impl Turn {
         end_with: Option<Outcome>,
     ) -> Option<Outcome> {
         let uses = assistant_tool_uses(blocks);
-        let runnable = uses
-            .iter()
-            .position(|tu| cut_off.contains(&tu.id))
-            .unwrap_or(uses.len());
-        self.run_tool_batch(&uses, runnable, end_with).await
+        let runnable = if cut_off.is_empty() {
+            uses.len()
+        } else {
+            uses.iter()
+                .position(|tu| cut_off.contains(&tu.id))
+                .unwrap_or(0)
+        };
+        self.run_tool_batch(&uses, runnable, cut_off, end_with)
+            .await
     }
 
     /// Fold this batch's new call signatures into the trailing window and
@@ -1578,6 +1599,7 @@ impl Turn {
         &mut self,
         all_uses: &[ToolUse],
         runnable: usize,
+        cut_off: &[String],
         end_with: Option<Outcome>,
     ) -> Option<Outcome> {
         let (uses, refused) = all_uses.split_at(runnable);
@@ -1745,14 +1767,7 @@ impl Turn {
         // the next dispatch's doom check can tell repetition from polling.
         backfill_result_hashes(&mut self.call_sigs, &results);
         let nudge_calls = nudge_ledger(uses, &results, &self.shared.registry);
-        if let Some((cut, after)) = refused.split_first() {
-            results.push(pair(cut, CUT_OFF_CALL_TEXT, true));
-            results.extend(
-                after
-                    .iter()
-                    .map(|tu| pair(tu, AFTER_CUT_OFF_CALL_TEXT, true)),
-            );
-        }
+        results.extend(refused_results(refused, cut_off));
         let cancelled = self.cancel.is_cancelled();
         let not_run = results
             .iter()
@@ -2434,6 +2449,10 @@ impl Turn {
     /// Complete protocol pairing for a batch that will not execute.
     async fn abort_batch(&mut self, uses: &[ToolUse], message: &str) -> Commit {
         let results = uses.iter().map(|tu| pair(tu, message, true)).collect();
+        self.commit_refusals(results).await
+    }
+
+    async fn commit_refusals(&mut self, results: Vec<ToolResultItem>) -> Commit {
         // Same reasoning as `run_tool_batch`'s propose (§S1 fix): this is
         // the doom-loop-terminated sample's real final commit, so it must
         // overwrite `sample()`'s earlier stamp via `restamp`.
@@ -3537,6 +3556,24 @@ fn clip(s: &str, max: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn refused_results(refused: &[ToolUse], cut_off: &[String]) -> Vec<ToolResultItem> {
+    let mut seen_cut = false;
+    refused
+        .iter()
+        .map(|tu| {
+            let text = if cut_off.contains(&tu.id) {
+                seen_cut = true;
+                CUT_OFF_CALL_TEXT
+            } else if seen_cut {
+                AFTER_CUT_OFF_CALL_TEXT
+            } else {
+                UNMATCHED_CUT_OFF_CALL_TEXT
+            };
+            pair(tu, text, true)
+        })
+        .collect()
 }
 
 fn pair(tu: &ToolUse, message: &str, is_error: bool) -> ToolResultItem {

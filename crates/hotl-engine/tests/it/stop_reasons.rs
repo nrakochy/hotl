@@ -455,3 +455,128 @@ async fn four_cut_off_calls_in_a_row_end_the_turn() {
         );
     }
 }
+
+const UNMATCHED_CUT_OFF_TEXT: &str = "Not executed (a call in this reply was cut off).";
+
+#[tokio::test]
+async fn a_refusal_with_a_cut_off_call_runs_nothing_and_ends_refused() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let file = s.dir.path().join("f.txt");
+    std::fs::write(&file, "file body").expect("fixture");
+    let read_path = file.to_str().expect("utf8 path").to_string();
+    let target = s.dir.path().join("half.rs");
+    let write_path = target.to_str().expect("utf8 path").to_string();
+    provider.push_script(calls_with_cut_off(
+        &[
+            ("r1", "read", json!({"path": read_path}), false),
+            (
+                "w1",
+                "write",
+                json!({"path": write_path, "content": "fn ma"}),
+                true,
+            ),
+        ],
+        StopReason::Refusal,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("never reached"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(outcome, Outcome::Refused);
+    assert_eq!(provider.request_count(), 1);
+    assert!(!target.exists());
+    let results = results_by_id(&s.log_path);
+    assert_eq!(
+        results.get("r1"),
+        Some(&(UNMATCHED_CUT_OFF_TEXT.to_string(), true))
+    );
+    assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
+}
+
+#[tokio::test]
+async fn an_end_turn_with_a_cut_off_call_runs_nothing_and_ends_the_turn() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let target = s.dir.path().join("half.rs");
+    let path = target.to_str().expect("utf8 path").to_string();
+    provider.push_script(calls_with_cut_off(
+        &[(
+            "w1",
+            "write",
+            json!({"path": path, "content": "fn ma"}),
+            true,
+        )],
+        StopReason::EndTurn,
+    ));
+    provider.push_script(ScriptedProvider::text_reply("never reached"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(outcome, Outcome::Done { text: "".into() });
+    assert_eq!(provider.request_count(), 1);
+    assert!(!target.exists());
+    let results = results_by_id(&s.log_path);
+    assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
+}
+
+#[tokio::test]
+async fn a_cut_off_id_that_matches_no_call_refuses_the_whole_batch() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    let target = s.dir.path().join("whole.rs");
+    let path = target.to_str().expect("utf8 path").to_string();
+    let mut script = calls_with_cut_off(
+        &[("w1", "write", json!({"path": path, "content": "x"}), false)],
+        StopReason::ToolUse,
+    );
+    script.insert(
+        1,
+        Ok(StreamEvent::ToolInputCutOff {
+            id: "nowhere".into(),
+        }),
+    );
+    provider.push_script(script);
+    provider.push_script(ScriptedProvider::text_reply("done"));
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Done {
+            text: "done".into()
+        }
+    );
+    assert!(!target.exists());
+    let results = results_by_id(&s.log_path);
+    assert_eq!(
+        results.get("w1"),
+        Some(&(UNMATCHED_CUT_OFF_TEXT.to_string(), true))
+    );
+}
+
+#[tokio::test]
+async fn four_cut_off_calls_on_a_tool_use_stop_do_not_blame_the_output_token_limit() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(provider.clone(), EngineConfig::default());
+    for i in 1..=4 {
+        provider.push_script(calls_with_cut_off(
+            &[(
+                &format!("w{i}"),
+                "write",
+                json!({"path": "x.rs", "content": "fn ma"}),
+                true,
+            )],
+            StopReason::ToolUse,
+        ));
+    }
+
+    let outcome = run_to_done(&mut s).await;
+
+    assert_eq!(
+        outcome,
+        Outcome::Error {
+            message: "the model's tool call arrived cut off 4 times in a row. Ask for smaller steps, or check the model server.".into()
+        }
+    );
+}

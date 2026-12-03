@@ -13,8 +13,10 @@ semver promise of their own.
   unfinished input and ran it, so a `write` could save half a file and a shell
   command could run with a shortened path. Now that call gets an error result
   that tells the model to send it again in full, calls after it in the same
-  reply are not run, and calls before it run as before. Four cut-off calls in
-  one turn end the turn with a message that names the output-token limit.
+  reply are not run, and calls before it run as before. If the reply was
+  refused or simply ended instead, nothing in it runs and the turn ends as it
+  would have. Four cut-off calls in one turn end the turn with a message that
+  says why.
 - A permission prompt no longer hides the part of a command that comes after
   a broken terminal escape code. Before this, `echo ok` followed by an
   unfinished escape and `; rm -rf ~` was shown as just `echo ok`. Now only the
