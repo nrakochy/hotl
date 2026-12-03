@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- An external agent run as a sub-agent is stopped the same way as an MCP
+  server: after its grace it is asked to stop, then given the grace once
+  more before it and everything it started are stopped. If hotl cannot set
+  up control of the agent's process tree, it now says so instead of staying
+  silent.
 - An MCP server that hotl started is now stopped the way the MCP spec asks:
   hotl closes its input, waits 2 seconds, asks it to stop, waits 2 more
   seconds, then stops it and every program it started. Before this, hotl

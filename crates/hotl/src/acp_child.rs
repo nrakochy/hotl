@@ -35,6 +35,8 @@ use crate::acp_types::client::{
 };
 use crate::acp_types::{ContentBlock, ErrorObject, Implementation, StopReason, ToolCallStatus};
 
+const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
+                               stopping it may leave its own child processes running";
 /// The ACP major version this client speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
 /// Each handshake step's leash.
@@ -106,8 +108,6 @@ impl AcpSpawn {
         Ok(out)
     }
 
-    /// The command that starts the agent: the bash floor (`build_argv_with`,
-    /// so the provider-key scrub applies), detached, cwd = the child's root.
     pub fn command(&self, egress: &EgressState) -> Result<tokio::process::Command, String> {
         let extra = self.extra_write()?;
         let mut cmd = hotl_tools::sandbox::build_argv_with(
@@ -118,11 +118,6 @@ impl AcpSpawn {
             &extra,
         );
         cmd.current_dir(&self.root);
-        hotl_tools::sandbox::detach_session(&mut cmd);
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
         Ok(cmd)
     }
 }
@@ -177,7 +172,7 @@ struct Shared {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Message>>>,
     writer: Mutex<Option<Arc<Writer>>>,
-    stderr: hotl_rpc::StderrTail,
+    stderr: Mutex<hotl_rpc::StderrTail>,
     /// Why the connection died, once it has.
     dead: Mutex<Option<String>>,
     events: mpsc::Sender<EngineEvent>,
@@ -192,7 +187,7 @@ struct Shared {
     denied: Mutex<HashSet<String>>,
     /// The live prompt's cancel, set by `interrupt`.
     turn: Mutex<Option<CancellationToken>>,
-    reaper: Mutex<Option<hotl_platform::process::ActiveReaper>>,
+    child: Mutex<Option<hotl_rpc::ChildStdio>>,
     last_cost: Mutex<Option<String>>,
     reports: AtomicU64,
     root: PathBuf,
@@ -203,7 +198,7 @@ struct Shared {
 
 impl Shared {
     fn stderr_tail(&self) -> String {
-        self.stderr.text()
+        lock(&self.stderr).text()
     }
 
     fn die(&self, reason: String) {
@@ -308,9 +303,8 @@ impl Shared {
     }
 
     fn kill(&self) {
-        use hotl_platform::TreeReaper as _;
-        if let Some(r) = lock(&self.reaper).as_ref() {
-            let _ = r.kill_tree();
+        if let Some(c) = lock(&self.child).as_ref() {
+            c.kill_tree();
         }
         self.die("the agent was stopped".into());
     }
@@ -336,7 +330,6 @@ pub struct AcpChild {
     events: mpsc::Receiver<EngineEvent>,
     /// Pre-supplied streams (tests): no process is started.
     streams: Mutex<Option<Streams>>,
-    process: Option<tokio::process::Child>,
 }
 
 impl AcpChild {
@@ -347,7 +340,7 @@ impl AcpChild {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             writer: Mutex::new(None),
-            stderr: hotl_rpc::StderrTail::new(),
+            stderr: Mutex::new(hotl_rpc::StderrTail::new()),
             dead: Mutex::new(None),
             events: tx,
             session_id: Mutex::new(None),
@@ -356,7 +349,7 @@ impl AcpChild {
             open_tools: Mutex::new(HashMap::new()),
             denied: Mutex::new(HashSet::new()),
             turn: Mutex::new(None),
-            reaper: Mutex::new(None),
+            child: Mutex::new(None),
             last_cost: Mutex::new(None),
             reports: AtomicU64::new(0),
             root: spec.root.clone(),
@@ -369,7 +362,6 @@ impl AcpChild {
             shared,
             events: rx,
             streams: Mutex::new(None),
-            process: None,
         }
     }
 
@@ -400,7 +392,9 @@ impl AcpChild {
     /// The agent's process id, while it runs.
     #[allow(dead_code)] // the process test's seam (tests/acp_subagent.rs)
     pub fn pid(&self) -> Option<u32> {
-        self.process.as_ref().and_then(tokio::process::Child::id)
+        lock(&self.shared.child)
+            .as_ref()
+            .and_then(hotl_rpc::ChildStdio::pid)
     }
 
     /// Run the process (unless streams were supplied), then `initialize` →
@@ -414,25 +408,17 @@ impl AcpChild {
                     Some(e) => e.clone(),
                     None => hotl_tools::net::egress_state().await,
                 };
-                let mut cmd = self.spec.command(&egress)?;
-                let mut process = cmd
-                    .spawn()
-                    .map_err(|e| format!("could not start `{}`: {e}", self.spec.program))?;
-                {
-                    use hotl_platform::{ProcessControl as _, TreeReaper as _};
-                    let reaper = hotl_platform::PROCESS_CONTROL.new_reaper().ok();
-                    if let Some(r) = &reaper {
-                        let _ = r.adopt(&process);
-                    }
-                    *lock(&self.shared.reaper) = reaper;
+                let cmd = self.spec.command(&egress)?;
+                let (child, pipes) = hotl_rpc::ChildStdio::spawn(cmd, self.spec.grace)?;
+                *lock(&self.shared.stderr) = child.stderr();
+                let no_reaper = child.reaper_error().is_some();
+                *lock(&self.shared.child) = Some(child);
+                if no_reaper {
+                    self.shared
+                        .emit(EngineEvent::TextDelta(format!("\n[{NO_TREE_CONTROL}]\n")))
+                        .await;
                 }
-                let stdin = process.stdin.take().ok_or("the agent has no stdin")?;
-                let stdout = process.stdout.take().ok_or("the agent has no stdout")?;
-                if let Some(stderr) = process.stderr.take() {
-                    tokio::spawn(hotl_rpc::drain_stderr(stderr, self.shared.stderr.clone()));
-                }
-                self.process = Some(process);
-                (Box::new(stdout), Box::new(stdin))
+                (Box::new(pipes.stdout), Box::new(pipes.stdin))
             }
         };
         *lock(&self.shared.writer) = Some(Arc::new(tokio::sync::Mutex::new(write)));
@@ -573,15 +559,16 @@ impl AcpChild {
 
     /// Stop the agent: cancel any prompt, give it `grace` to exit, then
     /// kill its process group.
-    pub async fn finish(mut self, grace: Duration) {
+    pub async fn finish(self, grace: Duration) {
         self.interrupt();
         let sid = lock(&self.shared.session_id).clone();
         if let Some(sid) = sid {
             let _ = self.shared.send(&cancel_notice(sid)).await;
         }
         *lock(&self.shared.writer) = None;
-        if let Some(p) = self.process.as_mut() {
-            let _ = tokio::time::timeout(grace, p.wait()).await;
+        let child = lock(&self.shared.child).take();
+        if let Some(c) = child {
+            c.stop(grace).await;
         }
         self.shared.kill();
     }
@@ -1265,7 +1252,7 @@ pub(crate) mod tests {
 
     /// Put a line in the agent's stderr tail, as a dying agent would.
     pub(crate) fn note_stderr(child: &AcpChild, line: &str) {
-        child.shared.stderr.push(line);
+        lock(&child.shared.stderr).push(line);
     }
 
     pub(crate) fn reply(msg: &Value, result: Value) -> Value {
@@ -1654,7 +1641,7 @@ pub(crate) mod tests {
         let handler: Handler = Box::new(|m| handshake(m).unwrap_or_default());
         let (mut c, mut fake, started) = connect(handler, spec(dir.path(), None)).await;
         started.unwrap();
-        c.shared.stderr.push("codex-acp: not logged in");
+        lock(&c.shared.stderr).push("codex-acp: not logged in");
         c.prompt("go".into());
         tokio::time::sleep(Duration::from_millis(50)).await;
         fake.hang_up();
