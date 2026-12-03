@@ -1673,7 +1673,7 @@ pub struct SessionHandle {
     /// The read side of the actor's published head — see
     /// [`SessionHandle::head`].
     head: tokio::sync::watch::Receiver<Arc<ProjectionHead>>,
-    /// The actor task itself. Kept (rather than discarded, as before) so a
+    /// Kept (rather than discarded, as before) so a
     /// one-shot CLI exit path can wait for the actor to fully shut down —
     /// including its now-synchronous `SessionEnd` hook call (Finding 1) —
     /// instead of just dropping the handle and hoping the actor gets another
@@ -2215,17 +2215,18 @@ pub fn spawn_session_with_channels(
     // The actor gets only a weak sender: strong senders are the handle and
     // any in-flight turn task, so dropping the handle lets the command
     // channel close and the actor task exit instead of leaking.
-    let actor = tokio::spawn(actor::run(
+    let watched = tokio::spawn(actor::run(
         deps,
         cmd_rx,
         cmd_tx.downgrade(),
-        event_tx,
+        event_tx.clone(),
         current_turn.clone(),
         notifications.clone(),
         head_tx,
         meter.clone(),
         cancels.clone(),
     ));
+    let actor = tokio::spawn(watch_actor(watched, event_tx));
     SessionHandle {
         meter,
         cancels,
@@ -2237,6 +2238,29 @@ pub fn spawn_session_with_channels(
         actor,
         prices,
     }
+}
+
+async fn watch_actor(actor: tokio::task::JoinHandle<()>, events: mpsc::Sender<EngineEvent>) {
+    let Err(stopped) = actor.await else {
+        return;
+    };
+    let Ok(payload) = stopped.try_into_panic() else {
+        return;
+    };
+    let reason = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string());
+    let message = format!("the session stopped unexpectedly: {reason}");
+    hotl_types::debug_log::note("actor", || message.clone());
+    let _ = events
+        .send(EngineEvent::TurnDone {
+            outcome: Outcome::Error { message },
+            usage: TokenUsage::default(),
+            mispredictions: 0,
+        })
+        .await;
 }
 
 /// The production [`hotl_tools::ask::QuestionSink`] for `ask_user` (tier-1
@@ -2672,6 +2696,81 @@ mod tests {
         assert_eq!(
             notes[0]["detail"],
             "denied \"no-stderr.example.com\" — no answer"
+        );
+    }
+
+    struct PanicsOnPrompt;
+
+    impl hooks::Hooks for PanicsOnPrompt {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a serde_json::Value,
+        ) -> futures_util::future::BoxFuture<'a, hooks::PreToolDecision> {
+            Box::pin(std::future::ready(hooks::PreToolDecision::Continue))
+        }
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+            _truncated: bool,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn on_user_prompt<'a>(
+            &'a self,
+            _actor: &'a str,
+            _prompt: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            panic!("a test hook blew up");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_actor_panic_reaches_the_surface_as_a_final_error() {
+        assert!(hotl_types::debug_log::capture());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log =
+            hotl_store::SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 0)
+                .expect("log");
+        let mut deps = actor::tests::test_deps(dir.path(), log);
+        deps.hooks = Some(Arc::new(PanicsOnPrompt));
+        let mut handle = spawn_session(deps);
+        handle.prompt("hello".into()).await;
+        let mut seen = Vec::new();
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
+                .await
+                .expect("the surface hears about the stopped session");
+            match next {
+                Some(ev) => seen.push(ev),
+                None => break,
+            }
+        }
+        let failed: Vec<_> = seen
+            .iter()
+            .filter(|ev| matches!(ev, EngineEvent::TurnDone { .. }))
+            .collect();
+        assert_eq!(failed.len(), 1, "{seen:?}");
+        assert!(
+            matches!(
+                failed[0],
+                EngineEvent::TurnDone {
+                    outcome: Outcome::Error { message },
+                    ..
+                } if message == "the session stopped unexpectedly: a test hook blew up"
+            ),
+            "{seen:?}"
+        );
+        assert!(matches!(seen.last(), Some(EngineEvent::TurnDone { .. })));
+        let notes = hotl_types::debug_log::captured(hotl_types::debug_log::Kind::Note, "actor");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n["detail"] == "the session stopped unexpectedly: a test hook blew up"),
+            "{notes:?}"
         );
     }
 
