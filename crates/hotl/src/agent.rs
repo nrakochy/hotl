@@ -5536,10 +5536,18 @@ fn initial_items_capped(
 ) -> (Vec<hotl_types::Item>, Vec<String>) {
     let mut items = vec![hotl_context::environment(cwd, model, date)];
     let mut notices = Vec::new();
-    let git = git.unwrap_or_else(|| GitReads::start(cwd).finish());
+    let mut git = git.unwrap_or_else(|| GitReads::start(cwd).finish());
+    let refused = git.refused.take();
     if let Some(orientation) = workspace_orientation_item(cwd, git) {
         items.push(orientation);
     }
+    let in_a_repo = cwd.ancestors().any(|dir| dir.join(".git").exists());
+    notices.extend(refused.filter(|_| in_a_repo).map(|why| {
+        format!(
+            "{why}. The start-up summary has no branch, status or recent commits, and the \
+             project is named by its folder, not its remote."
+        )
+    }));
     // Two memory files, two caps (0069 decision 11): the per-user one as
     // before, then the project's. `off` loads neither.
     let memory_off = memory.is_some_and(|m| m.mode == hotl_engine::MemoryMode::Off);
@@ -5598,18 +5606,26 @@ fn start_git(
     )
 }
 
-fn later_lines(run: hotl_store::capped::Later, deadline: std::time::Instant) -> Vec<String> {
-    run.finish(deadline)
-        .ok()
-        .flatten()
-        .map(|out| {
-            String::from_utf8_lossy(&out)
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+fn later_lines(
+    run: hotl_store::capped::Later,
+    deadline: std::time::Instant,
+    refused: &mut Option<String>,
+) -> Vec<String> {
+    match run.finish(deadline) {
+        Ok(out) => out
+            .map(|out| {
+                String::from_utf8_lossy(&out)
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Err(why) => {
+            refused.get_or_insert(why);
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -5654,6 +5670,7 @@ struct GitLines {
     branch: Option<String>,
     status: Vec<String>,
     commits: Vec<String>,
+    refused: Option<String>,
 }
 
 impl GitReads {
@@ -5682,10 +5699,14 @@ impl GitReads {
     }
 
     fn finish(self) -> GitLines {
+        let mut refused = None;
         GitLines {
-            branch: later_lines(self.branch, self.deadline).into_iter().next(),
-            status: later_lines(self.status, self.deadline),
-            commits: later_lines(self.commits, self.deadline),
+            branch: later_lines(self.branch, self.deadline, &mut refused)
+                .into_iter()
+                .next(),
+            status: later_lines(self.status, self.deadline, &mut refused),
+            commits: later_lines(self.commits, self.deadline, &mut refused),
+            refused,
         }
     }
 }
