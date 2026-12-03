@@ -64,6 +64,7 @@ enum Layer {
         value: String,
     },
     Shell(&'static str),
+    Wrapper(&'static str),
     After {
         before: &'static str,
         op: &'static str,
@@ -83,6 +84,19 @@ fn layer() -> impl Strategy<Value = Layer> {
             "/usr/bin/bash"
         ])
         .prop_map(Layer::Shell),
+        prop::sample::select(vec![
+            "sudo",
+            "nice",
+            "nice -n 5",
+            "nohup",
+            "time",
+            "exec",
+            "timeout 5",
+            "env",
+            "builtin",
+            "ionice -c 3",
+        ])
+        .prop_map(Layer::Wrapper),
         (
             prop::sample::select(vec!["true", "echo hi", "ls -la", "cargo test", "printf ok"]),
             prop::sample::select(vec![";", "&&", "|", " ; ", " && ", " | "]),
@@ -137,10 +151,35 @@ fn wrap(core: &str, layers: &[Layer]) -> String {
                 format!("{sh} -c {quote}{cmd}{quote}")
             }
             Layer::Shell(_) => continue,
+            Layer::Wrapper(w) => format!("{w} {cmd}"),
             Layer::After { before, op } => format!("{before}{op}{cmd}"),
         };
     }
     cmd
+}
+
+fn respell(word: &str, how: u8) -> String {
+    match how % 5 {
+        0 => word.to_string(),
+        1 => format!("'{word}'"),
+        2 => format!("\"{word}\""),
+        3 => {
+            let mut chars = word.chars();
+            let first = chars.next().map(String::from).unwrap_or_default();
+            format!("{first}\\{}", chars.as_str())
+        }
+        _ => {
+            let at = word.len() / 2;
+            format!("{}''{}", &word[..at], &word[at..])
+        }
+    }
+}
+
+fn respell_first(core: &str, how: u8) -> String {
+    match core.split_once(' ') {
+        Some((first, rest)) => format!("{} {rest}", respell(first, how)),
+        None => respell(core, how),
+    }
 }
 
 fn is_deny(verdict: &Verdict) -> bool {
@@ -181,12 +220,20 @@ proptest! {
     fn a_denied_command_stays_denied_when_wrapped(
         core in denied_core(),
         layers in prop::collection::vec(layer(), 0..5),
+        how in 0u8..5,
         bits in 0u8..16,
     ) {
         let rules = rules();
         let bare = json!({"command": core});
         prop_assert!(rules.denied("bash", &bare).is_some(), "the bare command `{}` is not denied", core);
-        let cmd = wrap(&core, &layers);
+        let respelled = respell_first(&core, how);
+        prop_assert!(
+            rules.denied("bash", &json!({"command": respelled})).is_some(),
+            "`{}` is `{}` respelled, but it is not denied",
+            respelled,
+            core
+        );
+        let cmd = wrap(&respelled, &layers);
         let input = json!({"command": cmd});
         prop_assert!(
             rules.denied("bash", &input).is_some(),
