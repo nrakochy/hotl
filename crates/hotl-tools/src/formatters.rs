@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capture::{run_check, CheckOutcome, CHECK_DEADLINE_SECS, CHECK_REPORT_LINES};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Formatters {
     /// extension → shell command
     commands: HashMap<String, String>,

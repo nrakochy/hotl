@@ -1685,10 +1685,7 @@ struct Scaffold {
     /// built once here like `concurrency`, and the limits a plan may lower.
     workflow_gate: Arc<tokio::sync::Semaphore>,
     workflow_limits: hotl_workflow::Limits,
-    /// The parsed `[[retrieval]]` entries (0057 T5). Held rather than built:
-    /// `recall` is per-session, because its built-in `session-log` backend
-    /// indexes the session's own log.
-    retrieval: Vec<hotl_retrieval::config::BackendConfig>,
+    retrieval: Vec<Arc<dyn hotl_retrieval::Retriever>>,
     /// Where every session in this process files its plan artifact (0056 T2)
     /// — one project id per process, computed once at scaffold time.
     plan_files: Option<hotl_engine::PlanFiles>,
@@ -1890,6 +1887,7 @@ async fn scaffold(
         skills,
         warnings: discovery_warnings,
         retrieval,
+        hook_settings,
         skill_paths,
         mcp_servers,
     } = build_registry(
@@ -1930,7 +1928,7 @@ async fn scaffold(
         clock.clone(),
         child_engine_config,
         cwd.clone(),
-        cfg.hooks_toml(),
+        hook_settings,
         hotl_tools::MinifyConfig {
             line_numbers,
             ..minify_config(cfg).0
@@ -2222,18 +2220,12 @@ impl Scaffold {
             return (*self.registry).clone();
         };
         let b = &self.spawn_builder;
-        let diagnostics = b
-            .hooks_toml
-            .as_deref()
-            .map(hotl_tools::diagnostics::Diagnostics::from_toml)
-            .unwrap_or_default();
-        let formatters = b
-            .hooks_toml
-            .as_deref()
-            .map(hotl_tools::formatters::Formatters::from_toml)
-            .unwrap_or_default();
-        self.registry
-            .rerooted(formatters, diagnostics, b.minify.clone(), root.into())
+        self.registry.rerooted(
+            b.hook_settings.formatters.clone(),
+            b.hook_settings.diagnostics.clone(),
+            b.minify.clone(),
+            root.into(),
+        )
     }
 
     /// What every top-level session's `spawn_session_with_todos` call needs
@@ -2279,7 +2271,6 @@ impl Scaffold {
         RecallRegistration {
             sessions_dir: self.sessions_dir.clone(),
             session_id,
-            config_dir: self.config_dir.clone(),
             backends: self.retrieval.clone(),
         }
     }
@@ -3121,11 +3112,60 @@ struct SpawnRegistration {
 struct RecallRegistration {
     sessions_dir: PathBuf,
     session_id: String,
-    config_dir: PathBuf,
-    /// The parsed `[[retrieval]]` entries, rebuilt per session — an
-    /// `McpRetriever` holds a trust store and a connection, neither shareable
-    /// across sessions.
+    backends: Vec<Arc<dyn hotl_retrieval::Retriever>>,
+}
+
+fn recall_tool(recall: RecallRegistration) -> hotl_retrieval::RecallTool {
+    let RecallRegistration {
+        sessions_dir,
+        session_id,
+        backends,
+    } = recall;
+    let mut retrievers: Vec<Box<dyn hotl_retrieval::Retriever>> = vec![Box::new(
+        hotl_retrieval::session_log::SessionLogRetriever::new(sessions_dir, session_id),
+    )];
+    retrievers.extend(
+        backends
+            .into_iter()
+            .map(|b| Box::new(b) as Box<dyn hotl_retrieval::Retriever>),
+    );
+    hotl_retrieval::RecallTool::new(retrievers)
+}
+
+#[cfg(test)]
+thread_local! {
+    static HOOK_SETTINGS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RETRIEVAL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Default)]
+struct HookSettings {
+    formatters: hotl_tools::formatters::Formatters,
+    diagnostics: hotl_tools::diagnostics::Diagnostics,
+}
+
+impl HookSettings {
+    fn parse(hooks_toml: Option<&str>) -> Self {
+        #[cfg(test)]
+        HOOK_SETTINGS_PARSES.with(|n| n.set(n.get() + 1));
+        let Some(text) = hooks_toml else {
+            return Self::default();
+        };
+        Self {
+            formatters: hotl_tools::formatters::Formatters::from_toml(text),
+            diagnostics: hotl_tools::diagnostics::Diagnostics::from_toml(text),
+        }
+    }
+}
+
+fn build_retrievers(
     backends: Vec<hotl_retrieval::config::BackendConfig>,
+    config_dir: &std::path::Path,
+) -> (Vec<Arc<dyn hotl_retrieval::Retriever>>, Vec<String>) {
+    #[cfg(test)]
+    RETRIEVAL_BUILDS.with(|n| n.set(n.get() + 1));
+    let (built, warnings) = hotl_retrieval::config::build(backends, config_dir);
+    (built.into_iter().map(Arc::from).collect(), warnings)
 }
 
 /// A session on a surface that can put a question in front of a human, so it
@@ -3238,20 +3278,8 @@ fn spawn_session_inner(
     // `recall`, always: the `session-log` backend needs no configuration, so
     // the tool is advertised for every session — one schema change at the
     // version boundary, never mid-session.
-    if let Some(RecallRegistration {
-        sessions_dir,
-        session_id,
-        config_dir,
-        backends,
-    }) = recall
-    {
-        let mut retrievers: Vec<Box<dyn hotl_retrieval::Retriever>> = vec![Box::new(
-            hotl_retrieval::session_log::SessionLogRetriever::new(sessions_dir, session_id),
-        )];
-        // Warnings were already surfaced at scaffold time; a bad entry is
-        // skipped here for the same reason it was skipped there.
-        retrievers.extend(hotl_retrieval::config::build(backends, &config_dir).0);
-        registry.register(Box::new(hotl_retrieval::RecallTool::new(retrievers)));
+    if let Some(recall) = recall {
+        registry.register(Box::new(recall_tool(recall)));
     }
     if let Some(SpawnRegistration {
         builder,
@@ -3498,7 +3526,8 @@ struct BuiltRegistry {
     /// `(name, description)` for `/`-dispatch and the ACP `skills` roster.
     skills: Vec<(String, String)>,
     warnings: Vec<String>,
-    retrieval: Vec<hotl_retrieval::config::BackendConfig>,
+    retrieval: Vec<Arc<dyn hotl_retrieval::Retriever>>,
+    hook_settings: HookSettings,
     /// Skills with `paths:` (0068 D3), for the session config.
     skill_paths: Vec<hotl_tools::skills::SkillPathRule>,
     mcp_servers: Vec<hotl_mcp::config::ServerConfig>,
@@ -3514,21 +3543,17 @@ fn build_registry(
 ) -> BuiltRegistry {
     let mut discovery_warnings: Vec<String> = Vec::new();
     // Everything is config.toml: [diagnostics] and [[mcp]] sections.
-    let hooks_toml = cfg.hooks_toml();
-    let diagnostics = hooks_toml
-        .as_deref()
-        .map(hotl_tools::diagnostics::Diagnostics::from_toml)
-        .unwrap_or_default();
-    let formatters = hooks_toml
-        .as_deref()
-        .map(hotl_tools::formatters::Formatters::from_toml)
-        .unwrap_or_default();
-    discovery_warnings.extend(formatters.warnings().iter().cloned());
-    discovery_warnings.extend(diagnostics.warnings().iter().cloned());
+    let hook_settings = HookSettings::parse(cfg.hooks_toml().as_deref());
+    discovery_warnings.extend(hook_settings.formatters.warnings().iter().cloned());
+    discovery_warnings.extend(hook_settings.diagnostics.warnings().iter().cloned());
     let (mut minify, minify_warning) = minify_config(cfg);
     minify.line_numbers = line_numbers;
     discovery_warnings.extend(minify_warning);
-    let mut registry = Registry::builtin_with(formatters, diagnostics, minify);
+    let mut registry = Registry::builtin_with(
+        hook_settings.formatters.clone(),
+        hook_settings.diagnostics.clone(),
+        minify,
+    );
     // Agent Plugins (0032): loaded once, feeding both the MCP roster and
     // the skill tier below — one discovery walk, one warnings channel.
     let (plugins, plugin_warnings) = cfg.plugins.load(config_dir, &data_dir());
@@ -3581,13 +3606,16 @@ fn build_registry(
     // built-in `session-log` backend indexes *this* session's own log, and no
     // session exists yet. Configured `[[retrieval]]` entries are parsed once,
     // here, so a bad entry warns at startup rather than at first search.
-    let retrieval = cfg
+    let retrieval_entries = cfg
         .retrieval_toml()
         .and_then(|t| toml::from_str::<hotl_retrieval::config::RetrievalConfig>(&t).ok())
         .map(|c| c.backends)
         .unwrap_or_default();
-    if !retrieval.is_empty() {
-        discovery_warnings.extend(hotl_retrieval::config::build(retrieval.clone(), config_dir).1);
+    let mut retrieval = Vec::new();
+    if !retrieval_entries.is_empty() {
+        let (built, warnings) = build_retrievers(retrieval_entries, config_dir);
+        retrieval = built;
+        discovery_warnings.extend(warnings);
     }
     // `web_fetch` needs no backend — always registered, gated by the human
     // (Permission::Ask) and by the process-wide [network] egress policy.
@@ -3636,6 +3664,7 @@ fn build_registry(
         skills: skills_catalog,
         warnings: discovery_warnings,
         retrieval,
+        hook_settings,
         skill_paths,
         mcp_servers: servers,
     }
@@ -3660,9 +3689,7 @@ struct HotlChildBuilder {
     clock: Arc<dyn Clock>,
     config: EngineConfig,
     cwd: PathBuf,
-    /// The parent's config.toml `[diagnostics]` (as a hooks.toml-shaped
-    /// string), captured at construction — children don't re-read the file.
-    hooks_toml: Option<String>,
+    hook_settings: HookSettings,
     /// The parent's `[minify]`, captured the same way and for the same reason.
     minify: hotl_tools::MinifyConfig,
     system: String,
@@ -3844,20 +3871,12 @@ impl HotlChildBuilder {
         root: &std::path::Path,
         report: Option<&std::path::Path>,
     ) -> Registry {
-        let diagnostics = self
-            .hooks_toml
-            .as_deref()
-            .map(hotl_tools::diagnostics::Diagnostics::from_toml)
-            .unwrap_or_default();
-        // Formatters ride the same captured slice: a child formats what it
-        // edits the way its parent does.
-        let formatters = self
-            .hooks_toml
-            .as_deref()
-            .map(hotl_tools::formatters::Formatters::from_toml)
-            .unwrap_or_default();
-        let full =
-            Registry::builtin_with_root(formatters, diagnostics, self.minify.clone(), root.into());
+        let full = Registry::builtin_with_root(
+            self.hook_settings.formatters.clone(),
+            self.hook_settings.diagnostics.clone(),
+            self.minify.clone(),
+            root.into(),
+        );
         let mut registry =
             hotl_tools::agents::filter_registry_under(def, &self.parent_scope, &full);
         // Registered *after* the def's filter, not through it: `report_result`
@@ -4267,7 +4286,7 @@ fn child_builder(
     clock: Arc<dyn Clock>,
     config: EngineConfig,
     cwd: PathBuf,
-    hooks_toml: Option<String>,
+    hook_settings: HookSettings,
     minify: hotl_tools::MinifyConfig,
     system: String,
     model: String,
@@ -4293,7 +4312,7 @@ fn child_builder(
         clock,
         config,
         cwd,
-        hooks_toml,
+        hook_settings,
         minify,
         system,
         model,
@@ -7857,7 +7876,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             config: EngineConfig::default(),
             cwd: store.path().to_path_buf(),
-            hooks_toml: None,
+            hook_settings: HookSettings::default(),
             system: "parent system prompt".into(),
             model: "parent-model".into(),
             sandbox_enforced: false,
@@ -8333,13 +8352,12 @@ mod tests {
         assert!(reg.get("spawn").is_none(), "children never recurse");
     }
 
-    /// 0071 T3: a child formats what it edits the way its parent does — the
-    /// `[formatters]` table rides the captured `hooks_toml` slice.
     #[tokio::test]
     async fn a_child_registry_inherits_the_parent_formatters() {
         let (mut cb, _store) = test_child_builder();
         let dir = tempfile::tempdir().unwrap();
-        cb.hooks_toml = Some("[formatters]\nfoo = \"printf fmt > $FILE\"\n".into());
+        cb.hook_settings =
+            HookSettings::parse(Some("[formatters]\nfoo = \"printf fmt > $FILE\"\n"));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let reg = cb.child_registry(&general, dir.path(), None);
         let path = dir.path().join("x.foo");
@@ -10850,6 +10868,54 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {mark} mark:\n{text}"))
         };
         assert!(at("registry") < at("key_helper"), "{text}");
+    }
+
+    async fn counted_scaffold(toml: &str) -> Scaffold {
+        let cfg = config_from_toml(toml);
+        let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        let (provider, model, key_source, warnings) = select_provider(&cfg, &secrets).unwrap();
+        scaffold(provider, model, &secrets, &cfg, key_source, warnings)
+            .await
+            .expect("the scaffold builds")
+    }
+
+    #[tokio::test]
+    async fn hook_settings_are_parsed_once_per_scaffold() {
+        let built =
+            counted_scaffold("[diagnostics]\nrs = \"true\"\n[formatters]\nfoo = \"true\"\n").await;
+        let root = tempfile::tempdir().unwrap();
+        let general = hotl_tools::agents::builtin("general-purpose").unwrap();
+        for _ in 0..2 {
+            let _ = built.registry_rooted(None);
+            let _ = built.registry_rooted(Some(root.path()));
+            let _ = built
+                .spawn_builder
+                .child_registry(&general, root.path(), None);
+        }
+        assert_eq!(HOOK_SETTINGS_PARSES.with(std::cell::Cell::get), 1);
+    }
+
+    #[tokio::test]
+    async fn retrieval_backends_are_built_once_per_scaffold() {
+        let built = counted_scaffold(
+            "[[retrieval]]\nname = \"notes\"\nkind = \"mcp\"\ncommand = \"/bin/true\"\n\
+             description = \"my notes\"\n\n[[retrieval]]\nname = \"later\"\nkind = \"lexical\"\n",
+        )
+        .await;
+        assert!(
+            built.warnings.iter().any(|w| w.contains("`later` skipped")),
+            "{:?}",
+            built.warnings
+        );
+        for id in ["first", "second"] {
+            let tool = recall_tool(built.recall_registration(id.into()));
+            assert!(
+                hotl_tools::Tool::description(&tool).contains("`notes` (my notes)"),
+                "{}",
+                hotl_tools::Tool::description(&tool)
+            );
+        }
+        assert_eq!(RETRIEVAL_BUILDS.with(std::cell::Cell::get), 1);
     }
 
     #[cfg(unix)]

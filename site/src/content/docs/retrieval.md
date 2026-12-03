@@ -60,6 +60,10 @@ description = "personal notes search"
 The server's tool is called with `{"query": "...", "purpose": "...", "k": 8}`
 and its text reply is returned to the model as the search result.
 
+hotl sets up each backend once, when it starts. The backend's program starts
+at its first search, and every session in that hotl run uses the same one.
+`/reload` sets the backends up again from `config.toml`.
+
 ## Trust and safety
 
 - The first use of a backend raises the protected ask with the server

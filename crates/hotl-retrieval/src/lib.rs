@@ -109,6 +109,28 @@ pub trait Retriever: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Hit>, String>>;
 }
 
+impl<T: Retriever + ?Sized> Retriever for std::sync::Arc<T> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn description(&self) -> &str {
+        (**self).description()
+    }
+    fn permission(&self, query: &str) -> Permission {
+        (**self).permission(query)
+    }
+    fn clause(&self) -> Option<&str> {
+        (**self).clause()
+    }
+    fn search<'a>(
+        &'a self,
+        query: &'a Query,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<Hit>, String>> {
+        (**self).search(query, cancel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +183,51 @@ mod tests {
             .expect("hits");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].excerpt, "alpha");
+    }
+
+    #[tokio::test]
+    async fn a_shared_backend_keeps_its_permission_clause_and_hits() {
+        struct Asking;
+        impl Retriever for Asking {
+            fn name(&self) -> &str {
+                "asking"
+            }
+            fn description(&self) -> &str {
+                "asks first"
+            }
+            fn permission(&self, query: &str) -> Permission {
+                Permission::Ask {
+                    summary: format!("recall: asking \"{query}\""),
+                }
+            }
+            fn clause(&self) -> Option<&str> {
+                Some("from a program")
+            }
+            fn search<'a>(
+                &'a self,
+                _query: &'a Query,
+                _cancel: CancellationToken,
+            ) -> BoxFuture<'a, Result<Vec<Hit>, String>> {
+                Box::pin(async { Err("no index".into()) })
+            }
+        }
+        let shared: std::sync::Arc<dyn Retriever> = std::sync::Arc::new(Asking);
+        let boxed: Box<dyn Retriever> = Box::new(shared.clone());
+        assert_eq!(boxed.name(), "asking");
+        assert_eq!(boxed.description(), "asks first");
+        assert_eq!(
+            boxed.permission("q"),
+            Permission::Ask {
+                summary: "recall: asking \"q\"".into()
+            }
+        );
+        assert_eq!(boxed.clause(), Some("from a program"));
+        let q = Query {
+            text: "q".into(),
+            purpose: None,
+            k: DEFAULT_K,
+        };
+        let out = boxed.search(&q, CancellationToken::new()).await;
+        assert_eq!(out.unwrap_err(), "no index");
     }
 }

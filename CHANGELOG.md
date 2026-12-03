@@ -98,6 +98,12 @@ semver promise of their own.
   `<data dir>/housekeeping.json`. `hotl doctor` still checks every log each
   time it runs.
 
+- A `[[retrieval]]` backend is set up once when hotl starts, and every
+  session in that run shares it, the way `[[mcp]]` servers already were.
+  Before, each new session started its own copy of the backend's program.
+  The `[diagnostics]` and `[formatters]` tables are also read once at
+  start, not again for each session and sub-agent.
+
 ### Fixed
 
 - The console scrolls by screen rows, not by transcript items. The first
