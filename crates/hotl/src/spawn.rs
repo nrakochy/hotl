@@ -58,9 +58,6 @@ pub struct Child {
     /// What the child samples with — its bill is priced at this (0072 D11).
     pub model: String,
     pub worktree: Option<hotl_store::worktree::Worktree>,
-    /// Set when isolation was asked for and could not be arranged (no git, not
-    /// a git worktree, `worktree add` failed). The child still ran, sharing the
-    /// parent's tree — the caller says so rather than letting it look isolated.
     pub isolation_unavailable: Option<String>,
     /// Where this child's `report_result` writes, when the builder wired that
     /// tool (0058 T1). `None` means the child was never given the tool, so the
@@ -247,7 +244,13 @@ impl ChildSession for Erased {
 /// answer against a per-phase JSON schema instead, and two competing return
 /// contracts in one roster would just be a way to lose the reply.
 pub trait ChildBuilder: Send + Sync {
-    fn build(&self, def: &AgentDef, brief: &str, report: Option<&Path>) -> Result<Child, String>;
+    fn build(
+        &self,
+        def: &AgentDef,
+        brief: &str,
+        report: Option<&Path>,
+        isolation: Isolation,
+    ) -> Result<Child, String>;
     /// `fork`: seed the child with the parent's own history instead of a
     /// fresh context. `seed` is the parent's projection at the moment of the
     /// call plus the lineage that projection came from (see
@@ -260,12 +263,92 @@ pub trait ChildBuilder: Send + Sync {
         brief: &str,
         report: Option<&Path>,
         seed: ForkSeed,
+        isolation: Isolation,
     ) -> Result<Child, String>;
     /// Whether `build` would give this def its own worktree (0072 D8): a
     /// background child that could write and would share the tree is refused
     /// before anything is built.
     fn isolates(&self, _def: &AgentDef) -> bool {
         false
+    }
+    fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
+        Ok(Isolation::Shared)
+    }
+}
+
+pub enum Isolation {
+    Shared,
+    Unavailable(String),
+    Worktree(hotl_store::worktree::Worktree),
+}
+
+impl Isolation {
+    pub fn asked(
+        created: Result<Result<hotl_store::worktree::Worktree, String>, String>,
+    ) -> Result<Self, String> {
+        match created? {
+            Ok(wt) => Ok(Self::Worktree(wt)),
+            Err(why) => Ok(Self::Unavailable(why)),
+        }
+    }
+
+    pub fn split(self) -> (Option<hotl_store::worktree::Worktree>, Option<String>) {
+        match self {
+            Self::Shared => (None, None),
+            Self::Unavailable(why) => (None, Some(why)),
+            Self::Worktree(wt) => (Some(wt), None),
+        }
+    }
+}
+
+pub(crate) enum Prepared {
+    Ready(Isolation),
+    Failed(String),
+    Cancelled,
+}
+
+pub(crate) async fn prepare_isolation(
+    builder: &Arc<dyn ChildBuilder>,
+    def: &AgentDef,
+    cancel: &CancellationToken,
+) -> Prepared {
+    if !builder.isolates(def) {
+        return Prepared::Ready(Isolation::Shared);
+    }
+    let (builder, def) = (builder.clone(), def.clone());
+    let mut task = tokio::task::spawn_blocking(move || builder.isolation_for(&def));
+    tokio::select! {
+        joined = &mut task => match joined {
+            Ok(Ok(isolation)) => Prepared::Ready(isolation),
+            Ok(Err(e)) => Prepared::Failed(e),
+            Err(e) => Prepared::Failed(format!("the worktree setup stopped: {e}")),
+        },
+        _ = cancel.cancelled() => {
+            tokio::spawn(async move {
+                if let Ok(Ok(Isolation::Worktree(wt))) = task.await {
+                    remove_worktree(wt).await;
+                }
+            });
+            Prepared::Cancelled
+        }
+    }
+}
+
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+pub(crate) async fn remove_worktree(wt: hotl_store::worktree::Worktree) {
+    off_thread(move || wt.remove()).await
+}
+
+pub(crate) fn remove_worktree_later(wt: hotl_store::worktree::Worktree) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(move || wt.remove())),
+        Err(_) => wt.remove(),
     }
 }
 
@@ -760,7 +843,7 @@ impl SpawnTool {
             }
         };
 
-        let build_result = if fork {
+        let seed = if fork {
             let Some(snapshot) = &self.snapshot else {
                 abandon("fork needs a parent session");
                 return ToolOutcome::err(
@@ -769,7 +852,7 @@ impl SpawnTool {
                 );
             };
             match (snapshot)().await {
-                Some(seed) => self.builder.build_fork(&def, &brief, Some(&scratch), seed),
+                Some(seed) => Some(seed),
                 None => {
                     abandon("the parent is closing");
                     return ToolOutcome::err(
@@ -779,7 +862,26 @@ impl SpawnTool {
                 }
             }
         } else {
-            self.builder.build(&def, &brief, Some(&scratch))
+            None
+        };
+        let isolation = match prepare_isolation(&self.builder, &def, &cancel).await {
+            Prepared::Ready(isolation) => isolation,
+            Prepared::Failed(e) => {
+                let why = format!("Could not start sub-agent: {e}");
+                abandon(&why);
+                return ToolOutcome::err(why);
+            }
+            Prepared::Cancelled => {
+                let why = "The sub-agent was cancelled.";
+                abandon(why);
+                return ToolOutcome::err(why);
+            }
+        };
+        let build_result = match seed {
+            Some(seed) => self
+                .builder
+                .build_fork(&def, &brief, Some(&scratch), seed, isolation),
+            None => self.builder.build(&def, &brief, Some(&scratch), isolation),
         };
         let mut built = match build_result {
             Ok(c) => c,
@@ -803,7 +905,7 @@ impl SpawnTool {
             let why = format!("Could not start sub-agent: {e}");
             abandon(&why);
             if let Some(wt) = built.worktree.take() {
-                wt.remove();
+                remove_worktree(wt).await;
             }
             return ToolOutcome::err(why);
         }
@@ -1425,7 +1527,7 @@ async fn finish_child(
         (other, wt) => (Err(format!("The sub-agent did not finish: {other:?}")), wt),
     };
     if let Some(wt) = worktree {
-        wt.remove();
+        remove_worktree(wt).await;
     }
 
     // hotl's own word about the check, outside the envelope — the same
@@ -1836,15 +1938,18 @@ pub(crate) enum MergeBack {
 pub(crate) async fn merge_back(
     wt: hotl_store::worktree::Worktree,
 ) -> (MergeBack, Option<hotl_store::worktree::Worktree>) {
-    let applied = {
+    let (applied, wt) = {
         let _apply = parent_tree_lock().lock().await;
-        wt.apply_to_workspace()
+        off_thread(move || (wt.apply_to_workspace(), wt)).await
     };
     match applied {
         Ok(n) => (MergeBack::Applied(n), Some(wt)),
         Err(msg) => {
-            wt.mark_kept();
-            let diff = wt.diff().unwrap_or_default();
+            let (diff, wt) = off_thread(move || {
+                wt.mark_kept();
+                (wt.diff().unwrap_or_default(), wt)
+            })
+            .await;
             let path = wt.path().to_path_buf();
             (MergeBack::Kept { msg, path, diff }, None)
         }
@@ -2105,6 +2210,7 @@ pub(crate) mod tests {
             def: &AgentDef,
             _brief: &str,
             _report: Option<&Path>,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             self.seen.lock().unwrap().push(def.clone());
             let dir = tempfile::tempdir().unwrap();
@@ -2128,6 +2234,7 @@ pub(crate) mod tests {
             brief: &str,
             _report: Option<&Path>,
             seed: ForkSeed,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             self.seen.lock().unwrap().push(def.clone());
             self.fork_history.lock().unwrap().push(seed.history);
@@ -2368,6 +2475,7 @@ pub(crate) mod tests {
             _def: &AgentDef,
             brief: &str,
             report: Option<&Path>,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             self.spawn(brief, report, Vec::new())
         }
@@ -2379,6 +2487,7 @@ pub(crate) mod tests {
             brief: &str,
             report: Option<&Path>,
             _seed: ForkSeed,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             self.spawn(
                 brief,
@@ -2948,6 +3057,8 @@ pub(crate) mod tests {
                     delay_ms: 3000,
                     isolate_in: None,
                     rendezvous: None,
+                    git: hotl_store::worktree::Git::system(),
+                    built: Default::default(),
                 }),
                 tempfile::tempdir().unwrap().keep(),
                 tempfile::tempdir().unwrap().keep(),
@@ -3179,7 +3290,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn drain_child_reports_usage() {
         let def = hotl_tools::agents::builtin("general-purpose").unwrap();
-        let mut child = ScriptedChild::new().build(&def, "go", None).unwrap().handle;
+        let mut child = ScriptedChild::new()
+            .build(&def, "go", None, Isolation::Shared)
+            .unwrap()
+            .handle;
         child.prompt("go".into()).await;
         let drained = drain_child(
             &mut *child,
@@ -3206,6 +3320,7 @@ pub(crate) mod tests {
             _def: &AgentDef,
             _brief: &str,
             _report: Option<&Path>,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             let dir = tempfile::tempdir().unwrap();
             let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 0).unwrap();
@@ -3243,6 +3358,7 @@ pub(crate) mod tests {
             _brief: &str,
             _report: Option<&Path>,
             _seed: ForkSeed,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             Err("unused in this test".into())
         }
@@ -3543,18 +3659,33 @@ pub(crate) mod tests {
         /// The number of children whose overlap the test asserts; see
         /// `ConcurrencyProbe::rendezvous`.
         pub(crate) rendezvous: Option<usize>,
+        pub(crate) git: hotl_store::worktree::Git,
+        pub(crate) built: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl ChildBuilder for ProbeChild {
         fn isolates(&self, _def: &AgentDef) -> bool {
             self.isolate_in.is_some()
         }
+        fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
+            match &self.isolate_in {
+                Some(ws) => Isolation::asked(hotl_store::worktree::Worktree::create_with(
+                    &self.git,
+                    ws,
+                    &hotl_types::new_ulid(),
+                    "01JPARENT",
+                )),
+                None => Ok(Isolation::Shared),
+            }
+        }
         fn build(
             &self,
             _def: &AgentDef,
             _brief: &str,
             _report: Option<&Path>,
+            isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
+            self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let dir = tempfile::tempdir().unwrap();
             let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 0).unwrap();
             std::mem::forget(dir);
@@ -3569,10 +3700,7 @@ pub(crate) mod tests {
                 delay_ms: self.delay_ms,
                 rendezvous: self.rendezvous,
             }));
-            let worktree = self.isolate_in.as_ref().and_then(|ws| {
-                hotl_store::worktree::Worktree::create(ws, &hotl_types::new_ulid(), "01JPARENT")
-                    .ok()
-            });
+            let (worktree, _) = isolation.split();
             let mut deps = hotl_testkit::session_deps(provider, log);
             deps.registry = Arc::new(registry);
             deps.rules =
@@ -3598,8 +3726,9 @@ pub(crate) mod tests {
             brief: &str,
             report: Option<&Path>,
             _seed: ForkSeed,
+            isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
-            self.build(def, brief, report)
+            self.build(def, brief, report, isolation)
         }
     }
 
@@ -3630,17 +3759,26 @@ pub(crate) mod tests {
     }
 
     impl ChildBuilder for WorktreeChild {
+        fn isolates(&self, _def: &AgentDef) -> bool {
+            true
+        }
+        fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
+            Isolation::asked(hotl_store::worktree::Worktree::create(
+                &self.workspace,
+                &hotl_types::new_ulid(),
+                "01JPARENT",
+            ))
+        }
         fn build(
             &self,
             _def: &AgentDef,
             _brief: &str,
             _report: Option<&Path>,
+            isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
-            let worktree = hotl_store::worktree::Worktree::create(
-                &self.workspace,
-                &hotl_types::new_ulid(),
-                "01JPARENT",
-            )?;
+            let (Some(worktree), _) = isolation.split() else {
+                return Err("no worktree".into());
+            };
             std::fs::write(worktree.path().join(&self.writes.0), &self.writes.1).unwrap();
             if let Some((name, content)) = &self.parent_writes_after_seed {
                 std::fs::write(self.workspace.join(name), content).unwrap();
@@ -3677,8 +3815,9 @@ pub(crate) mod tests {
             brief: &str,
             report: Option<&Path>,
             _seed: ForkSeed,
+            isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
-            self.build(def, brief, report)
+            self.build(def, brief, report, isolation)
         }
     }
 
@@ -3781,6 +3920,8 @@ pub(crate) mod tests {
                 delay_ms: 0,
                 isolate_in: Some(repo.path().to_path_buf()),
                 rendezvous: Some(2),
+                git: hotl_store::worktree::Git::system(),
+                built: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -3809,6 +3950,164 @@ pub(crate) mod tests {
         assert_eq!(worktree_count(repo.path()), 1, "a worktree leaked");
     }
 
+    #[cfg(unix)]
+    pub(crate) fn fake_git(dir: &Path, on_add: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-git");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nif [ \"$3 $4\" = \"worktree add\" ]; then\n{on_add}\nfi\nexec git \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn slow_probe(
+        repo: &Path,
+        fake: &Path,
+        limits: hotl_store::worktree::Limits,
+    ) -> Arc<ProbeChild> {
+        Arc::new(ProbeChild {
+            running: Default::default(),
+            max_seen: Default::default(),
+            delay_ms: 0,
+            isolate_in: Some(repo.to_path_buf()),
+            rendezvous: None,
+            git: hotl_store::worktree::Git::at(fake, limits),
+            built: Default::default(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn probe_tool(builder: Arc<ProbeChild>) -> SpawnTool {
+        SpawnTool::new(
+            builder,
+            tempfile::tempdir().unwrap().keep(),
+            tempfile::tempdir().unwrap().keep(),
+            false,
+            test_concurrency(),
+        )
+        .with_prefix_stagger(std::time::Duration::ZERO)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_isolated_spawn_stays_live_while_git_is_slow() {
+        let Some(repo) = scratch_repo() else { return };
+        let bin = tempfile::tempdir().unwrap();
+        let fake = fake_git(bin.path(), "git \"$@\"\nstatus=$?\nsleep 1\nexit $status");
+        let builder = slow_probe(repo.path(), &fake, Default::default());
+        let tool = probe_tool(builder.clone());
+        let out = Mutex::new(None);
+        let started = std::time::Instant::now();
+        let gap = hotl_testkit::stays_live(async {
+            let ran = tool
+                .run(
+                    json!({"agent_type": "general-purpose", "task": "t"}),
+                    CancellationToken::new(),
+                )
+                .await;
+            *out.lock().unwrap() = Some(ran);
+        });
+        let out = out.into_inner().unwrap().unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(gap < std::time::Duration::from_millis(100), "{gap:?}");
+        assert_eq!(builder.built.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(worktree_count(repo.path()), 1, "a worktree leaked");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_worktree_fails_the_spawn_and_does_not_share_the_tree() {
+        let Some(repo) = scratch_repo() else { return };
+        let bin = tempfile::tempdir().unwrap();
+        let fake = fake_git(bin.path(), "git \"$@\"\nexec sleep 30");
+        let builder = slow_probe(
+            repo.path(),
+            &fake,
+            hotl_store::worktree::Limits {
+                add: std::time::Duration::from_secs(1),
+                ..Default::default()
+            },
+        );
+        let out = probe_tool(builder.clone())
+            .run(
+                json!({"agent_type": "general-purpose", "task": "t"}),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(out.is_error);
+        assert_eq!(
+            out.content,
+            "Could not start sub-agent: git worktree add did not finish in 1 s"
+        );
+        assert_eq!(
+            builder.built.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the child was built in the shared tree"
+        );
+        assert_eq!(
+            builder.max_seen.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(worktree_count(repo.path()), 1, "a worktree leaked");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn esc_during_worktree_creation_cancels_the_spawn() {
+        let Some(repo) = scratch_repo() else { return };
+        let bin = tempfile::tempdir().unwrap();
+        let added = bin.path().join("added");
+        let fake = fake_git(
+            bin.path(),
+            &format!(
+                "git \"$@\"\nstatus=$?\nsleep 2\ntouch '{}'\nexit $status",
+                added.display()
+            ),
+        );
+        let builder = slow_probe(repo.path(), &fake, Default::default());
+        let tool = probe_tool(builder.clone());
+        let cancel = CancellationToken::new();
+        let esc = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            esc.cancel();
+        });
+        let started = std::time::Instant::now();
+        let out = tool
+            .run(
+                json!({"agent_type": "general-purpose", "task": "t"}),
+                cancel,
+            )
+            .await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(out.is_error);
+        assert_eq!(out.content, "The sub-agent was cancelled.");
+        assert_eq!(builder.built.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !(added.exists() && worktree_count(repo.path()) == 1)
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(added.exists(), "git worktree add never finished");
+        assert_eq!(
+            worktree_count(repo.path()),
+            1,
+            "the late worktree was not removed"
+        );
+    }
+
     /// The other half of the same narrowing: a mutating child *without* a
     /// worktree still takes the lifetime lock, so the pre-0024 guarantee is
     /// unchanged for anyone who has not opted in (or whose host has no git).
@@ -3824,6 +4123,8 @@ pub(crate) mod tests {
                 delay_ms: 40,
                 isolate_in: None,
                 rendezvous: None,
+                git: hotl_store::worktree::Git::system(),
+                built: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -3860,6 +4161,8 @@ pub(crate) mod tests {
                 delay_ms: 5_000,
                 isolate_in: Some(repo.path().to_path_buf()),
                 rendezvous: None,
+                git: hotl_store::worktree::Git::system(),
+                built: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -3903,6 +4206,8 @@ pub(crate) mod tests {
             delay_ms: 40,
             isolate_in: None,
             rendezvous: None,
+            git: hotl_store::worktree::Git::system(),
+            built: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 1,
@@ -3954,6 +4259,8 @@ pub(crate) mod tests {
             delay_ms: 50,
             isolate_in: None,
             rendezvous: None,
+            git: hotl_store::worktree::Git::system(),
+            built: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 4, // plenty of budget — the mutex, not the semaphore, must gate this
@@ -4003,6 +4310,8 @@ pub(crate) mod tests {
             delay_ms: 0,
             isolate_in: None,
             rendezvous: Some(2),
+            git: hotl_store::worktree::Git::system(),
+            built: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 4,
@@ -4355,6 +4664,8 @@ mod background_tests {
                 delay_ms: 0,
                 isolate_in: Some(repo.path().to_path_buf()),
                 rendezvous: None,
+                git: hotl_store::worktree::Git::system(),
+                built: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -4644,20 +4955,30 @@ mod acp_tests {
     }
 
     impl ChildBuilder for AcpFixture {
+        fn isolates(&self, _def: &AgentDef) -> bool {
+            self.workspace.is_some()
+        }
+        fn isolation_for(&self, _def: &AgentDef) -> Result<crate::spawn::Isolation, String> {
+            match &self.workspace {
+                Some(ws) => crate::spawn::Isolation::asked(hotl_store::worktree::Worktree::create(
+                    ws,
+                    &hotl_types::new_ulid(),
+                    "01JPARENT",
+                )),
+                None => Ok(crate::spawn::Isolation::Shared),
+            }
+        }
         fn build(
             &self,
             _def: &AgentDef,
             _brief: &str,
             report: Option<&Path>,
+            isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
-            let worktree = match &self.workspace {
-                Some(ws) => Some(hotl_store::worktree::Worktree::create(
-                    ws,
-                    &hotl_types::new_ulid(),
-                    "01JPARENT",
-                )?),
-                None => None,
-            };
+            let (worktree, _) = isolation.split();
+            if self.workspace.is_some() && worktree.is_none() {
+                return Err("no worktree".into());
+            }
             if let (Some(wt), Some((name, body))) = (&worktree, &self.writes) {
                 std::fs::write(wt.path().join(name), body).unwrap();
             }
@@ -4686,6 +5007,7 @@ mod acp_tests {
             _: &str,
             _: Option<&Path>,
             _: ForkSeed,
+            _isolation: crate::spawn::Isolation,
         ) -> Result<Child, String> {
             Err("an external agent cannot inherit your context".into())
         }

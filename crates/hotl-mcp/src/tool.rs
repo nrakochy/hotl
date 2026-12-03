@@ -322,13 +322,15 @@ impl McpTool {
                     hotl_types::debug_log::record(
                         hotl_types::debug_log::Kind::Retry,
                         "mcp.restart",
-                        || hotl_types::debug_log::Fields {
+                        || {
+                            hotl_types::debug_log::Fields {
                             detail: Some(format!(
                                 "`{}` stopped ({}); starting it again, restart {n} of {MAX_RECONNECTS}",
                                 cfg.name,
                                 dead.last_error().unwrap_or_else(|| "no reason given".into())
                             )),
                             ..Default::default()
+                        }
                         },
                     );
                 }

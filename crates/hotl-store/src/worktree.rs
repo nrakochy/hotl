@@ -22,19 +22,292 @@
 //! on an ambient `GIT_DIR`/`GIT_WORK_TREE` — a repo convention, earned when a
 //! test escaped its tempdir through an inherited `GIT_DIR`.
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-/// Whether the git CLI is on PATH. Worktree isolation (and anything else
-/// that shells out to git) degrades to shared-cwd when it isn't.
+use hotl_types::debug_log;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    pub add: Duration,
+    pub apply: Duration,
+    pub remove: Duration,
+    pub quick: Duration,
+}
+
+const ADD: Duration = Duration::from_secs(120);
+const APPLY: Duration = Duration::from_secs(60);
+const REMOVE: Duration = Duration::from_secs(30);
+const QUICK: Duration = Duration::from_secs(5);
+const EXIT_GRACE: Duration = Duration::from_millis(100);
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            add: ADD,
+            apply: APPLY,
+            remove: REMOVE,
+            quick: QUICK,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Git {
+    program: PathBuf,
+    limits: Limits,
+}
+
+impl Git {
+    pub fn system() -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            limits: Limits::default(),
+        }
+    }
+
+    pub fn at(program: impl Into<PathBuf>, limits: Limits) -> Self {
+        Self {
+            program: program.into(),
+            limits,
+        }
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub fn available(&self) -> bool {
+        self.probe().unwrap_or(false)
+    }
+
+    pub fn probe(&self) -> Result<bool, String> {
+        static SEEN: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+        let seen = || {
+            SEEN.get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        };
+        if let Some(known) = seen().get(&self.program) {
+            return Ok(*known);
+        }
+        let found = match run_logged(
+            &self.program,
+            Path::new("."),
+            &["--version"],
+            None,
+            self.limits.quick,
+        ) {
+            Ok(out) => out.status.success(),
+            Err(Failed { missing: true, .. }) => false,
+            Err(Failed { message, .. }) => return Err(message),
+        };
+        seen().insert(self.program.clone(), found);
+        Ok(found)
+    }
+
+    pub fn run(&self, dir: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
+        run_git(&self.program, dir, args, None, limit)
+    }
+
+    fn ok(&self, dir: &Path, args: &[&str], limit: Duration) -> Option<Output> {
+        self.run(dir, args, limit)
+            .ok()
+            .filter(|o| o.status.success())
+    }
+
+    fn checked(&self, dir: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
+        let out = self.run(dir, args, limit)?;
+        if out.status.success() {
+            Ok(out)
+        } else {
+            Err(git_reason(&out.stderr))
+        }
+    }
+}
+
 pub fn git_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+    Git::system().available()
+}
+
+struct Failed {
+    missing: bool,
+    message: String,
+}
+
+fn run_git(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, String> {
+    run_logged(program, dir, args, stdin, limit).map_err(|f| f.message)
+}
+
+fn run_logged(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, Failed> {
+    let started = debug_log::clock();
+    let result = run_bounded(program, dir, args, stdin, limit);
+    debug_log::waited(
+        "git",
+        started,
+        matches!(&result, Ok(o) if o.status.success()),
+        || match &result {
+            Ok(o) => format!("{}, exit {}", shown(dir, args), exit_code(o)),
+            Err(e) => format!("{}, {}", shown(dir, args), e.message),
+        },
+    );
+    result
+}
+
+fn shown(dir: &Path, args: &[&str]) -> String {
+    format!("git -C {} {}", dir.display(), args.join(" "))
+}
+
+fn exit_code(out: &Output) -> String {
+    out.status
+        .code()
+        .map_or_else(|| "none".to_string(), |c| c.to_string())
+}
+
+#[allow(clippy::disallowed_methods)]
+fn run_bounded(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, Failed> {
+    let mut child = Command::new(program)
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(match stdin {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Failed {
+            missing: e.kind() == std::io::ErrorKind::NotFound,
+            message: format!("could not run git: {e}"),
+        })?;
+    debug_log::spawned("git", Some(child.id()), || shown(dir, args));
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + limit;
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Failed {
+                        missing: false,
+                        message: timed_out(args, limit),
+                    });
+                }
+                std::thread::sleep(pause.min(deadline - now));
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(Failed {
+                    missing: false,
+                    message: format!("could not run git: {e}"),
+                });
+            }
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.finish(deadline),
+        stderr: stderr.finish(deadline),
     })
+}
+
+struct Drained {
+    bytes: std::sync::Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drained {
+    #[allow(clippy::disallowed_methods)]
+    fn finish(self, deadline: Instant) -> Vec<u8> {
+        let deadline = deadline.max(Instant::now() + EXIT_GRACE);
+        let mut pause = Duration::from_millis(1);
+        while !self.thread.is_finished() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(pause.min(deadline - now));
+            pause = (pause * 2).min(Duration::from_millis(20));
+        }
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Drained {
+    let bytes = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let sink = bytes.clone();
+    let thread = std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Drained { bytes, thread }
+}
+
+fn timed_out(args: &[&str], limit: Duration) -> String {
+    let sub = match args {
+        ["worktree", second, ..] => format!("worktree {second}"),
+        [first, ..] => (*first).to_string(),
+        [] => String::new(),
+    };
+    let ms = limit.as_millis();
+    let limit = if ms.is_multiple_of(1000) {
+        format!("{} s", ms / 1000)
+    } else {
+        format!("{ms} ms")
+    };
+    format!("git {sub} did not finish in {limit}")
 }
 
 /// Where child worktrees live, relative to the workspace root.
@@ -44,32 +317,57 @@ const WORKTREE_SUBDIR: &str = "hotl-worktrees";
 
 /// `rev-parse --show-toplevel`, canonical. `None` outside a git worktree.
 fn toplevel(dir: &Path) -> Option<PathBuf> {
-    let top = git_ok(dir, &["rev-parse", "--show-toplevel"])?;
-    let top = PathBuf::from(String::from_utf8(top.stdout).ok()?.trim());
-    dunce::canonicalize(&top).ok().or(Some(top))
+    toplevel_with(&Git::system(), dir).ok().flatten()
+}
+
+fn toplevel_with(git: &Git, dir: &Path) -> Result<Option<PathBuf>, String> {
+    let out = git.run(dir, &["rev-parse", "--show-toplevel"], git.limits.quick)?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let Ok(text) = String::from_utf8(out.stdout) else {
+        return Ok(None);
+    };
+    let top = PathBuf::from(text.trim());
+    Ok(Some(dunce::canonicalize(&top).unwrap_or(top)))
 }
 
 /// The repository's one `.git` directory, absolute — the main checkout's even
 /// when `dir` is a linked worktree. `--git-common-dir` is relative unless
 /// `--path-format=absolute` (git ≥ 2.31), so both spellings are handled.
 fn git_common_dir(toplevel: &Path) -> Option<PathBuf> {
-    let out = git_ok(
+    git_common_dir_with(&Git::system(), toplevel).ok()
+}
+
+fn git_common_dir_with(git: &Git, toplevel: &Path) -> Result<PathBuf, String> {
+    let quick = git.limits.quick;
+    let first = git.run(
         toplevel,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .or_else(|| git_ok(toplevel, &["rev-parse", "--git-common-dir"]))?;
-    let raw = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+        quick,
+    )?;
+    let out = if first.status.success() {
+        first
+    } else {
+        git.checked(toplevel, &["rev-parse", "--git-common-dir"], quick)?
+    };
+    let raw = PathBuf::from(
+        String::from_utf8(out.stdout)
+            .map_err(|_| "git rev-parse printed a path that is not UTF-8".to_string())?
+            .trim(),
+    );
     let abs = if raw.is_absolute() {
         raw
     } else {
         toplevel.join(raw)
     };
-    dunce::canonicalize(&abs).ok().or(Some(abs))
+    Ok(dunce::canonicalize(&abs).unwrap_or(abs))
 }
 
 pub struct Worktree {
     path: PathBuf,
     workspace: PathBuf,
+    git: Git,
     /// Tree OID of the seeded state. The child's diff is taken against this,
     /// never against `HEAD` — see [`Worktree::create`] step 5.
     baseline: String,
@@ -84,93 +382,128 @@ pub struct Worktree {
 impl Worktree {
     /// Creates the worktree **and seeds it with the parent's live working
     /// tree**.
-    pub fn create(workspace: &Path, id: &str, parent_session: &str) -> Result<Self, String> {
-        if !git_available() {
-            return Err("git is not on PATH".into());
+    pub fn create(
+        workspace: &Path,
+        id: &str,
+        parent_session: &str,
+    ) -> Result<Result<Self, String>, String> {
+        Self::create_with(&Git::system(), workspace, id, parent_session)
+    }
+
+    pub fn create_with(
+        git: &Git,
+        workspace: &Path,
+        id: &str,
+        parent_session: &str,
+    ) -> Result<Result<Self, String>, String> {
+        if !git.probe()? {
+            return Ok(Err("git is not on PATH".into()));
         }
         // Not inside a git worktree ⇒ nothing to isolate against.
-        let top = toplevel(workspace)
-            .ok_or_else(|| format!("{} is not inside a git repository", workspace.display()))?;
+        let Some(top) = toplevel_with(git, workspace)? else {
+            return Ok(Err(format!(
+                "{} is not inside a git repository",
+                workspace.display()
+            )));
+        };
         // From below the toplevel the child would land outside the kernel
         // floor (the process cwd): degrade to shared-cwd (0065 T2).
-        let here = dunce::canonicalize(workspace).map_err(|e| {
-            format!(
-                "the working directory {} could not be read: {e}",
-                workspace.display()
-            )
-        })?;
+        let here = match dunce::canonicalize(workspace) {
+            Ok(here) => here,
+            Err(e) => {
+                return Ok(Err(format!(
+                    "the working directory {} could not be read: {e}",
+                    workspace.display()
+                )))
+            }
+        };
         if here != top {
-            return Err(format!(
+            return Ok(Err(format!(
                 "hotl was started below the repository root {}",
                 top.display()
-            ));
+            )));
         }
         let workspace = top;
         // Under the **common** git dir, not `<toplevel>/.git`: inside a linked
         // worktree (a 0065 session) `.git` is a file, and the common dir is
         // the main repo's — still under the floor (0065 T2).
-        let path = git_common_dir(&workspace)
-            .ok_or("the repository's .git folder could not be found")?
+        let path = git_common_dir_with(git, &workspace)
+            .map_err(|e| format!("the repository's .git folder could not be found: {e}"))?
             .join(WORKTREE_SUBDIR)
             .join(id);
         let path_s = path.display().to_string();
-        // `--detach`: no branch is created, so the user's ref namespace stays
-        // clean. The id is a fresh ULID per child — `worktree add` refuses an
-        // existing path and reuse is never attempted.
-        let added = git(
-            &workspace,
-            &["worktree", "add", "--detach", &path_s, "HEAD"],
-        )
-        .ok_or("git could not be run")?;
-        if !added.status.success() {
-            return Err(format!(
-                "git worktree add failed: {}",
-                git_reason(&added.stderr)
-            ));
-        }
-
         let wt = Self {
             path,
             workspace,
+            git: git.clone(),
             baseline: String::new(),
             skipped: Vec::new(),
             owner: parent_session.to_string(),
         };
+        // `--detach`: no branch is created, so the user's ref namespace stays
+        // clean. The id is a fresh ULID per child — `worktree add` refuses an
+        // existing path and reuse is never attempted.
+        let added = git.run(
+            &wt.workspace,
+            &["worktree", "add", "--detach", &path_s, "HEAD"],
+            git.limits.add,
+        );
+        let added = match added {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => Err(format!(
+                "git worktree add failed: {}",
+                git_reason(&out.stderr)
+            )),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = added {
+            wt.remove();
+            return Err(e);
+        }
         let reason = child_lock_reason(parent_session, std::process::id());
-        let locked = git(
+        let locked = git.run(
             &wt.workspace,
             &["worktree", "lock", "--reason", &reason, &path_s],
-        )
-        .ok_or("git could not be run")?;
-        if !locked.status.success() {
-            let why = git_reason(&locked.stderr);
+            git.limits.quick,
+        );
+        let locked = match locked {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => Err(git_reason(&out.stderr)),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = locked {
             wt.remove();
-            return Err(format!("the new worktree could not be locked: {why}"));
+            return Err(format!("the new worktree could not be locked: {e}"));
         }
         match wt.seed() {
-            Some((baseline, skipped)) => Ok(Self {
+            Ok((baseline, skipped)) => Ok(Ok(Self {
                 baseline,
                 skipped,
                 ..wt
-            }),
-            None => {
+            })),
+            Err(e) => {
                 wt.remove();
-                Err("your uncommitted changes could not be copied into the worktree".into())
+                Err(format!(
+                    "your uncommitted changes could not be copied into the worktree: {e}"
+                ))
             }
         }
     }
 
     /// Steps 3–5 of `create`: carry the parent's uncommitted state across, then
     /// record what the child started from.
-    fn seed(&self) -> Option<(String, Vec<String>)> {
+    fn seed(&self) -> Result<(String, Vec<String>), String> {
+        let limit = self.git.limits.apply;
         // 3. Tracked changes — modifications, deletions, and mode changes, all
         //    in one patch. `--binary` is not optional: without it a dirty
         //    binary file fails to seed and the child silently sees the `HEAD`
         //    version. The patch moves over **stdin**; `git -C <dir> apply
         //    p.patch` would resolve `p.patch` inside `<dir>`.
-        let tracked = git_ok(&self.workspace, &["diff", "HEAD", "--binary"])?;
+        let tracked = self
+            .git
+            .checked(&self.workspace, &["diff", "HEAD", "--binary"], limit)?;
         if !tracked.stdout.is_empty() {
-            apply_patch(&self.path, &tracked.stdout).ok()?;
+            apply_patch(&self.git, &self.path, &tracked.stdout)?;
         }
 
         // 4. Untracked-but-not-ignored files. Ignored files are deliberately
@@ -178,16 +511,27 @@ impl Worktree {
         //    free. The cost is real and documented: a child cannot read
         //    `.env` either.
         //    `-z` because a filename may contain a newline.
-        let others = git_ok(
+        let others = self.git.checked(
             &self.workspace,
             &["ls-files", "--others", "--exclude-standard", "-z"],
+            limit,
         )?;
         let mut skipped = Vec::new();
         for name in others.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-            let rel = Path::new(std::str::from_utf8(name).ok()?);
-            match copy_preserving_symlinks(&self.workspace.join(rel), &self.path.join(rel))? {
-                Seeded::Copied => {}
-                Seeded::Skipped(why) => skipped.push(why),
+            let rel = Path::new(
+                std::str::from_utf8(name)
+                    .map_err(|_| "an untracked file name is not UTF-8".to_string())?,
+            );
+            let from = self.workspace.join(rel);
+            match copy_preserving_symlinks(&from, &self.path.join(rel)) {
+                Some(Seeded::Copied) => {}
+                Some(Seeded::Skipped(why)) => skipped.push(why),
+                None => {
+                    return Err(format!(
+                        "could not copy {} into the sub-agent's worktree",
+                        from.display()
+                    ))
+                }
             }
         }
         // The worktree lives under `.git/`, which `ls-files --others` never
@@ -202,12 +546,11 @@ impl Worktree {
         //    Without this the child's diff would replay the seeded parent
         //    changes back into the parent: `diff --cached` against `HEAD`
         //    cannot tell the child's edits from the seed.
-        git_ok(&self.path, &["add", "-A"])?;
-        let tree = git_ok(&self.path, &["write-tree"])?;
-        Some((
-            String::from_utf8(tree.stdout).ok()?.trim().to_string(),
-            skipped,
-        ))
+        self.git.checked(&self.path, &["add", "-A"], limit)?;
+        let tree = self.git.checked(&self.path, &["write-tree"], limit)?;
+        let tree = String::from_utf8(tree.stdout)
+            .map_err(|_| "git write-tree printed a name that is not UTF-8".to_string())?;
+        Ok((tree.trim().to_string(), skipped))
     }
 
     pub fn path(&self) -> &Path {
@@ -223,13 +566,20 @@ impl Worktree {
     /// created appear; taken against `baseline`, so the seeded parent state
     /// does not. `None` = the child changed nothing.
     pub fn diff(&self) -> Option<String> {
-        git_ok(&self.path, &["add", "-A"])?;
-        let out = git_ok(
+        self.patch().ok().flatten()
+    }
+
+    fn patch(&self) -> Result<Option<String>, String> {
+        let limit = self.git.limits.apply;
+        self.git.checked(&self.path, &["add", "-A"], limit)?;
+        let out = self.git.checked(
             &self.path,
             &["diff-index", "-p", "--binary", "--cached", &self.baseline],
+            limit,
         )?;
-        let patch = String::from_utf8(out.stdout).ok()?;
-        (!patch.trim().is_empty()).then_some(patch)
+        let patch = String::from_utf8(out.stdout)
+            .map_err(|_| "the sub-agent's diff is not UTF-8".to_string())?;
+        Ok((!patch.trim().is_empty()).then_some(patch))
     }
 
     /// Applies the child's diff to the parent's working tree.
@@ -244,7 +594,7 @@ impl Worktree {
     /// `apply_to_workspace_on_conflict_leaves_the_parent_untouched` and
     /// `apply_to_workspace_stages_nothing_on_success`.
     pub fn apply_to_workspace(&self) -> Result<usize, String> {
-        let Some(patch) = self.diff() else {
+        let Some(patch) = self.patch()? else {
             return Ok(0);
         };
         let bytes = patch.as_bytes();
@@ -253,13 +603,11 @@ impl Worktree {
             .filter(|l| l.starts_with("diff --git "))
             .count();
 
-        let check = apply_patch_args(&self.workspace, bytes, &["--check"])
-            .map_err(|e| format!("could not run git apply: {e}"))?;
+        let check = apply_patch_args(&self.git, &self.workspace, bytes, &["--check"])?;
         if !check.status.success() {
             return Err(apply_reason(&check.stderr));
         }
-        let out = apply_patch_args(&self.workspace, bytes, &[])
-            .map_err(|e| format!("could not run git apply: {e}"))?;
+        let out = apply_patch_args(&self.git, &self.workspace, bytes, &[])?;
         if !out.status.success() {
             return Err(apply_reason(&out.stderr));
         }
@@ -270,17 +618,27 @@ impl Worktree {
     /// caller's view: a leaked worktree is a wart, not a failure worth
     /// propagating into a sub-agent's result.
     pub fn remove(self) {
+        let limit = self.git.limits.remove;
         let path_s = self.path.display().to_string();
-        let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
-        let _ = git_ok(&self.workspace, &["worktree", "remove", "--force", &path_s]);
+        let _ = self
+            .git
+            .run(&self.workspace, &["worktree", "unlock", &path_s], limit);
+        let _ = self.git.run(
+            &self.workspace,
+            &["worktree", "remove", "--force", "--force", &path_s],
+            limit,
+        );
         let _ = std::fs::remove_dir_all(&self.path);
-        let _ = git_ok(&self.workspace, &["worktree", "prune"]);
+        let _ = self.git.run(&self.workspace, &["worktree", "prune"], limit);
     }
 
     pub fn mark_kept(&self) {
+        let limit = self.git.limits.remove;
         let path_s = self.path.display().to_string();
-        let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
-        let _ = git_ok(
+        let _ = self
+            .git
+            .run(&self.workspace, &["worktree", "unlock", &path_s], limit);
+        let _ = self.git.run(
             &self.workspace,
             &[
                 "worktree",
@@ -289,6 +647,7 @@ impl Worktree {
                 &kept_lock_reason(&self.owner),
                 &path_s,
             ],
+            limit,
         );
     }
 }
@@ -402,7 +761,7 @@ impl SessionWorktree {
             ));
         }
         if let Some(branch) = branch {
-            if git_ok(&top, &["check-ref-format", "--branch", branch]).is_none() {
+            if git_ok(&top, &["check-ref-format", "--branch", branch], QUICK).is_none() {
                 return Err(format!("`{branch}` is not a valid git branch name"));
             }
         }
@@ -433,10 +792,14 @@ impl SessionWorktree {
     /// toplevel, a bad branch name, the path taken, or the branch checked out
     /// elsewhere.
     pub fn open(workspace: &Path, branch: &str) -> Result<Self, String> {
-        if !git_available() {
+        Self::open_with(&Git::system(), workspace, branch)
+    }
+
+    pub fn open_with(git: &Git, workspace: &Path, branch: &str) -> Result<Self, String> {
+        if !git.probe()? {
             return Err("git is not on PATH, so a worktree cannot be made".into());
         }
-        let top = toplevel(workspace)
+        let top = toplevel_with(git, workspace)?
             .ok_or_else(|| format!("{} is not inside a git repository", workspace.display()))?;
         let here = dunce::canonicalize(workspace).map_err(|e| e.to_string())?;
         if here != top {
@@ -445,7 +808,14 @@ impl SessionWorktree {
                 top.display()
             ));
         }
-        if git_ok(&top, &["check-ref-format", "--branch", branch]).is_none() {
+        if git
+            .ok(
+                &top,
+                &["check-ref-format", "--branch", branch],
+                git.limits.quick,
+            )
+            .is_none()
+        {
             return Err(format!("`{branch}` is not a valid git branch name"));
         }
         let path = session_path(&top, branch);
@@ -458,11 +828,42 @@ impl SessionWorktree {
         let path_s = path.display().to_string();
         // A fresh branch first; an existing one is reused if nothing has it
         // checked out. git's own stderr becomes the sentence either way.
-        let fresh = git(&top, &["worktree", "add", "-b", branch, &path_s, "HEAD"])
-            .ok_or("could not run git")?;
+        let had_branch = git
+            .run(
+                &top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+                git.limits.quick,
+            )
+            .map_or(true, |o| o.status.success());
+        let abandon = |made_branch: bool| {
+            let limit = git.limits.remove;
+            let _ = git.run(
+                &top,
+                &["worktree", "remove", "--force", "--force", &path_s],
+                limit,
+            );
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = git.run(&top, &["worktree", "prune"], limit);
+            if made_branch {
+                let _ = git.run(&top, &["branch", "-D", branch], limit);
+            }
+        };
+        let fresh = git
+            .run(
+                &top,
+                &["worktree", "add", "-b", branch, &path_s, "HEAD"],
+                git.limits.add,
+            )
+            .inspect_err(|_| abandon(!had_branch))?;
         if !fresh.status.success() {
-            let reuse =
-                git(&top, &["worktree", "add", &path_s, branch]).ok_or("could not run git")?;
+            let reuse = git
+                .run(&top, &["worktree", "add", &path_s, branch], git.limits.add)
+                .inspect_err(|_| abandon(false))?;
             if !reuse.status.success() {
                 let why = first_line(&reuse.stderr)
                     .or_else(|| first_line(&fresh.stderr))
@@ -507,6 +908,7 @@ impl SessionWorktree {
                 "--quiet",
                 &format!("refs/heads/{branch}"),
             ],
+            QUICK,
         )
         .is_none()
         {
@@ -514,12 +916,12 @@ impl SessionWorktree {
         }
         // The lock reason outlives the directory; `prune` clears the stale
         // registration or `worktree add` reports the path as taken.
-        let _ = git_ok(&top, &["worktree", "prune"]);
+        let _ = git_ok(&top, &["worktree", "prune"], REMOVE);
         let out = git(
             &top,
             &["worktree", "add", &path.display().to_string(), branch],
-        )
-        .ok_or("could not run git")?;
+            ADD,
+        )?;
         if !out.status.success() {
             return Err(format!(
                 "could not recreate the worktree on `{branch}`: {}",
@@ -560,7 +962,7 @@ impl SessionWorktree {
                 if (lock.kind != LockKind::Kept && !lock_is_live(&lock))
                     || previous.is_some_and(|p| self.is_mine(&lock, p)) =>
             {
-                let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s]);
+                let _ = git_ok(&self.workspace, &["worktree", "unlock", &path_s], REMOVE);
             }
             other => return Err(self.refusal(other)),
         }
@@ -573,8 +975,8 @@ impl SessionWorktree {
                 &lock_reason(session_id, me),
                 &path_s,
             ],
-        )
-        .ok_or("git could not be run")?;
+            REMOVE,
+        )?;
         if out.status.success() {
             return Ok(());
         }
@@ -595,6 +997,7 @@ impl SessionWorktree {
                 let _ = git_ok(
                     &self.workspace,
                     &["worktree", "unlock", &self.path.display().to_string()],
+                    REMOVE,
                 );
             }
         }
@@ -607,7 +1010,7 @@ impl SessionWorktree {
     }
 
     fn held(&self) -> Held {
-        let Some(out) = git_ok(&self.workspace, &["worktree", "list", "--porcelain"]) else {
+        let Some(out) = git_ok(&self.workspace, &["worktree", "list", "--porcelain"], QUICK) else {
             return Held::Free;
         };
         let canon = dunce::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
@@ -702,7 +1105,7 @@ pub fn list_session_worktrees(workspace: &Path) -> Vec<Listed> {
         return Vec::new();
     };
     let under = common.join(WORKTREE_SUBDIR);
-    let Some(out) = git_ok(&top, &["worktree", "list", "--porcelain"]) else {
+    let Some(out) = git_ok(&top, &["worktree", "list", "--porcelain"], QUICK) else {
         return Vec::new();
     };
     parse_worktree_list(&String::from_utf8_lossy(&out.stdout), &under)
@@ -750,28 +1153,18 @@ fn worktree_blocks(text: &str) -> Vec<(PathBuf, Option<String>, Option<String>)>
     out
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        // Never an ambient repo: a test once escaped its tempdir this way.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
-        .output()
-        .ok()
+fn git(dir: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
+    Git::system().run(dir, args, limit)
 }
 
 /// `git`, but a non-zero exit is a failure too. `git` alone only reports
 /// whether the process spawned — the distinction that made T2-15b silent.
-fn git_ok(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    git(dir, args).filter(|o| o.status.success())
+fn git_ok(dir: &Path, args: &[&str], limit: Duration) -> Option<Output> {
+    Git::system().ok(dir, args, limit)
 }
 
-fn apply_patch(dir: &Path, patch: &[u8]) -> Result<(), String> {
-    let out = apply_patch_args(dir, patch, &[]).map_err(|e| e.to_string())?;
+fn apply_patch(git: &Git, dir: &Path, patch: &[u8]) -> Result<(), String> {
+    let out = apply_patch_args(git, dir, patch, &[])?;
     if out.status.success() {
         Ok(())
     } else {
@@ -783,31 +1176,11 @@ fn apply_patch(dir: &Path, patch: &[u8]) -> Result<(), String> {
 /// apply p.patch` resolves `p.patch` relative to `<dir>`, which reads the
 /// wrong file (or none) — loudly in a test, silently in a repo that happens
 /// to contain a matching name.
-fn apply_patch_args(
-    dir: &Path,
-    patch: &[u8],
-    extra: &[&str],
-) -> std::io::Result<std::process::Output> {
-    use std::io::Write;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .arg("apply")
-        .arg("--binary")
-        .args(extra)
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let written = child
-        .stdin
-        .take()
-        .expect("stdin was piped")
-        .write_all(patch);
-    let out = child.wait_with_output();
-    written?;
-    out
+fn apply_patch_args(git: &Git, dir: &Path, patch: &[u8], extra: &[&str]) -> Result<Output, String> {
+    let mut args = vec!["apply", "--binary"];
+    args.extend_from_slice(extra);
+    args.push("-");
+    run_git(&git.program, dir, &args, Some(patch), git.limits.apply)
 }
 
 /// What became of one seeded entry, when the outcome is survivable.
@@ -908,6 +1281,10 @@ fn apply_reason(stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn git_ok(dir: &Path, args: &[&str]) -> Option<Output> {
+        super::git_ok(dir, args, APPLY)
+    }
+
     fn repo() -> Option<tempfile::TempDir> {
         let tmp = hotl_platform::testing::git::scratch_repo()?;
         let dir = tmp.path();
@@ -941,7 +1318,9 @@ mod tests {
         let tmp = repo_or_skip!();
         let root = tmp.path();
         assert_eq!(worktree_count(root), 1);
-        let wt = Worktree::create(root, "01JTESTA", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTA", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert!(wt.path().is_dir());
         assert_eq!(worktree_count(root), 2);
         let path = wt.path().to_path_buf();
@@ -961,7 +1340,9 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("a.txt"), "a1\nPARENT EDIT\na3\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTB", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTB", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(wt.path().join("a.txt")).unwrap(),
             "a1\nPARENT EDIT\na3\n",
@@ -984,7 +1365,9 @@ mod tests {
         std::fs::remove_file(root.join("b.txt")).unwrap();
         std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTC", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTC", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert!(!wt.path().join("b.txt").exists(), "deletion did not seed");
         assert_eq!(
             std::fs::read(wt.path().join("blob.bin")).unwrap(),
@@ -1005,7 +1388,9 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("ignored.txt"), "secret\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTD", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTD", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert!(
             !wt.path().join("ignored.txt").exists(),
             "an ignored file was copied into the child"
@@ -1022,7 +1407,9 @@ mod tests {
         let root = tmp.path();
         std::fs::write(root.join("a.txt"), "a1\nPARENT\na3\n").unwrap();
 
-        let wt = Worktree::create(root, "01JTESTE", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTE", "01JPARENT")
+            .unwrap()
+            .unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
 
         let patch = wt.diff().expect("the child changed b.txt");
@@ -1038,7 +1425,9 @@ mod tests {
     fn diff_includes_new_and_modified_files() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTF", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTF", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert!(wt.diff().is_none(), "an untouched child has no diff");
 
         std::fs::write(wt.path().join("a.txt"), "a1\nCHILD\na3\n").unwrap();
@@ -1058,7 +1447,9 @@ mod tests {
     fn apply_to_workspace_lands_the_childs_edit_in_a_dirty_parent() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTG", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTG", "01JPARENT")
+            .unwrap()
+            .unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
         // The parent edits an unrelated file after the child was seeded.
         std::fs::write(root.join("a.txt"), "a1\nPARENT LATER\na3\n").unwrap();
@@ -1080,7 +1471,9 @@ mod tests {
     fn apply_to_workspace_on_conflict_leaves_the_parent_untouched() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTH", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTH", "01JPARENT")
+            .unwrap()
+            .unwrap();
         std::fs::write(wt.path().join("a.txt"), "a1\nCHILD\na3\n").unwrap();
         // The parent moves the same line out from under the child.
         std::fs::write(root.join("a.txt"), "a1\nPARENT\na3\n").unwrap();
@@ -1106,7 +1499,9 @@ mod tests {
     fn apply_to_workspace_stages_nothing_on_success() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
-        let wt = Worktree::create(root, "01JTESTI", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JTESTI", "01JPARENT")
+            .unwrap()
+            .unwrap();
         std::fs::write(wt.path().join("b.txt"), "b1\nCHILD\n").unwrap();
 
         assert_eq!(wt.apply_to_workspace(), Ok(1));
@@ -1120,7 +1515,9 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        assert!(Worktree::create(tmp.path(), "01JTESTJ", "01JPARENT").is_err());
+        assert!(Worktree::create(tmp.path(), "01JTESTJ", "01JPARENT")
+            .unwrap()
+            .is_err());
     }
 
     /// A half-seeded worktree must never be handed to a child: its files look
@@ -1177,12 +1574,114 @@ mod tests {
             .open(path)
             .ok()
     }
+
+    #[cfg(unix)]
+    fn fake_git(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-git");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_call_past_its_limit_is_killed_and_reported() {
+        hotl_types::debug_log::capture();
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let fake = fake_git(
+            tmp.path(),
+            &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
+        );
+        let git = Git::at(&fake, Limits::default());
+        let started = Instant::now();
+        let err = git
+            .run(
+                tmp.path(),
+                &["worktree", "add", "slow-one"],
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(err, "git worktree add did not finish in 1 s");
+        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+            let alive = Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!alive.success(), "the slow git is still running");
+        }
+        let waits = hotl_types::debug_log::captured(hotl_types::debug_log::Kind::Wait, "git");
+        let ours: Vec<_> = waits
+            .iter()
+            .filter(|r| r["detail"].as_str().is_some_and(|d| d.contains("slow-one")))
+            .collect();
+        assert_eq!(ours.len(), 1, "{waits:?}");
+        assert_eq!(ours[0]["ok"], false);
+        assert!(ours[0]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("did not finish in 1 s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_available_is_asked_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let count = tmp.path().join("count");
+        let fake = fake_git(tmp.path(), &format!("echo x >> '{}'", count.display()));
+        let git = Git::at(&fake, Limits::default());
+        assert!(git.available());
+        assert!(git.available());
+        assert!(Git::at(&fake, Limits::default()).available());
+        let asked = std::fs::read_to_string(&count).unwrap();
+        assert_eq!(asked.lines().count(), 1, "{asked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_create_leaves_no_worktree_behind() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let bin = tempfile::tempdir().unwrap();
+        let fake = fake_git(
+            bin.path(),
+            "if [ \"$3 $4\" = \"worktree add\" ]; then git \"$@\"; exec sleep 30; fi\nexec git \"$@\"",
+        );
+        let git = Git::at(
+            &fake,
+            Limits {
+                add: Duration::from_secs(1),
+                ..Limits::default()
+            },
+        );
+        let err = Worktree::create_with(&git, root, "01JSLOW", "01JPARENT")
+            .err()
+            .unwrap();
+        assert_eq!(err, "git worktree add did not finish in 1 s");
+        assert_eq!(worktree_count(root), 1, "a timed-out worktree leaked");
+        assert!(!root.join(WORKTREE_DIR).join("01JSLOW").exists());
+    }
 }
 
 /// 0065 T1/T2 — the session worktree and the common-dir child path.
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> Option<Output> {
+        super::git(dir, args, APPLY).ok()
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> Option<Output> {
+        super::git_ok(dir, args, APPLY)
+    }
 
     fn repo() -> Option<tempfile::TempDir> {
         let tmp = hotl_platform::testing::git::scratch_repo()?;
@@ -1421,6 +1920,7 @@ mod session_tests {
         let root = tmp.path();
         let session = SessionWorktree::open(root, "fix-auth").unwrap();
         let child = Worktree::create(session.path(), "01JCHILD", "01JPARENT")
+            .unwrap()
             .expect("a child inside a session");
         let main_dir = dunce::canonicalize(root.join(".git/hotl-worktrees")).unwrap();
         assert!(
@@ -1445,8 +1945,12 @@ mod session_tests {
         let root = tmp.path();
         let sub = root.join("crates/hotl");
         std::fs::create_dir_all(&sub).unwrap();
-        assert!(Worktree::create(&sub, "01JSUB", "01JPARENT").is_err());
-        assert!(Worktree::create(root, "01JTOP", "01JPARENT").is_ok());
+        assert!(Worktree::create(&sub, "01JSUB", "01JPARENT")
+            .unwrap()
+            .is_err());
+        assert!(Worktree::create(root, "01JTOP", "01JPARENT")
+            .unwrap()
+            .is_ok());
     }
 
     #[test]
@@ -1458,7 +1962,9 @@ mod session_tests {
         git_ok(&inner, &["init", "-q", "-b", "main"]).unwrap();
         std::fs::write(inner.join("x.txt"), "x\n").unwrap();
 
-        let wt = Worktree::create(root, "01JNESTED", "01JPARENT").unwrap();
+        let wt = Worktree::create(root, "01JNESTED", "01JPARENT")
+            .unwrap()
+            .unwrap();
         let skipped = wt.skipped().to_vec();
         wt.remove();
         assert_eq!(skipped.len(), 1, "{skipped:?}");
@@ -1502,7 +2008,7 @@ mod session_tests {
         git_ok(root, &["commit", "-qm", "add sub"]).unwrap();
         std::fs::write(root.join("sub/s.txt"), "changed\n").unwrap();
 
-        let wt = Worktree::create(root, "01JSUBMOD", "01JPARENT");
+        let wt = Worktree::create(root, "01JSUBMOD", "01JPARENT").unwrap();
         assert!(wt.is_ok(), "{:?}", wt.as_ref().err());
         wt.unwrap().remove();
     }
@@ -1680,8 +2186,8 @@ pub fn bin_worktree(
             )),
         },
     }
-    let dirty =
-        git_ok(&listed.path, &["status", "--porcelain"]).is_none_or(|o| !o.stdout.is_empty());
+    let dirty = git_ok(&listed.path, &["status", "--porcelain"], APPLY)
+        .is_none_or(|o| !o.stdout.is_empty());
     if dirty {
         reasons.push("dirty".to_string());
     }
@@ -1690,7 +2196,7 @@ pub fn bin_worktree(
         Some(b) => commits_not_on_head(workspace, b),
     };
     if ahead > 0 {
-        let head = git_ok(workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
+        let head = git_ok(workspace, &["rev-parse", "--abbrev-ref", "HEAD"], QUICK)
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_else(|| "HEAD".into());
         reasons.push(format!(
@@ -1713,6 +2219,7 @@ fn commits_not_on_head(workspace: &Path, branch: &str) -> u64 {
     git_ok(
         workspace,
         &["rev-list", "--count", &format!("HEAD..{branch}")],
+        APPLY,
     )
     .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
     .unwrap_or(1)
@@ -1723,17 +2230,16 @@ fn commits_not_on_head(workspace: &Path, branch: &str) -> u64 {
 /// session's lock would otherwise refuse the remove.
 pub fn remove_session_worktree(workspace: &Path, listed: &Listed) -> Result<(), String> {
     let path = listed.path.display().to_string();
-    let _ = git_ok(workspace, &["worktree", "unlock", &path]);
-    let out =
-        git(workspace, &["worktree", "remove", "--force", &path]).ok_or("could not run git")?;
+    let _ = git_ok(workspace, &["worktree", "unlock", &path], REMOVE);
+    let out = git(workspace, &["worktree", "remove", "--force", &path], REMOVE)?;
     if !out.status.success() && listed.path.exists() {
         return Err(git_reason(&out.stderr));
     }
     let _ = std::fs::remove_dir_all(&listed.path);
-    let _ = git_ok(workspace, &["worktree", "prune"]);
+    let _ = git_ok(workspace, &["worktree", "prune"], REMOVE);
     if let Some(b) = &listed.branch {
         if commits_not_on_head(workspace, b) == 0 {
-            let _ = git_ok(workspace, &["branch", "-d", b]);
+            let _ = git_ok(workspace, &["branch", "-d", b], REMOVE);
         }
     }
     Ok(())
@@ -1808,6 +2314,10 @@ pub fn sweep_worktrees(
 #[cfg(test)]
 mod sweep_tests {
     use super::*;
+
+    fn git_ok(dir: &Path, args: &[&str]) -> Option<Output> {
+        super::git_ok(dir, args, APPLY)
+    }
 
     fn repo() -> Option<tempfile::TempDir> {
         let tmp = hotl_platform::testing::git::scratch_repo()?;
@@ -1987,6 +2497,10 @@ mod sweep_tests {
 mod owner_tests {
     use super::*;
 
+    fn git_ok(dir: &Path, args: &[&str]) -> Option<Output> {
+        super::git_ok(dir, args, APPLY)
+    }
+
     fn repo() -> Option<tempfile::TempDir> {
         if !git_available() {
             return None;
@@ -2124,7 +2638,9 @@ mod owner_tests {
     fn a_child_worktree_records_its_parent_session() {
         let Some(tmp) = repo() else { return };
         let root = tmp.path();
-        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             raw_reason(root, child.path()),
             Some(format!("hotl-child 01JPARENT pid {}", std::process::id()))
@@ -2150,7 +2666,9 @@ mod owner_tests {
     fn a_locked_child_worktree_is_fully_removed() {
         let Some(tmp) = repo() else { return };
         let root = tmp.path();
-        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT")
+            .unwrap()
+            .unwrap();
         let path = child.path().to_path_buf();
         child.remove();
         let out = git_ok(root, &["worktree", "list", "--porcelain"]).unwrap();
@@ -2164,7 +2682,9 @@ mod owner_tests {
         let Some(tmp) = repo() else { return };
         let root = tmp.path();
         let sessions = tempfile::tempdir().unwrap();
-        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT")
+            .unwrap()
+            .unwrap();
         let sweep = sweep_worktrees(
             root,
             sessions.path(),
@@ -2233,7 +2753,9 @@ mod owner_tests {
         let Some(tmp) = repo() else { return };
         let root = tmp.path();
         let sessions = tempfile::tempdir().unwrap();
-        let child = Worktree::create(root, "01JKID", "01JPARENT").unwrap();
+        let child = Worktree::create(root, "01JKID", "01JPARENT")
+            .unwrap()
+            .unwrap();
         child.mark_kept();
         let mut seen = Vec::new();
         let sweep = sweep_worktrees(root, sessions.path(), false, &|_| true, &mut |_, r| {

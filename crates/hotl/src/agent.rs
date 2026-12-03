@@ -3815,29 +3815,38 @@ impl HotlChildBuilder {
         initial_items: Vec<hotl_types::Item>,
         lineage: Option<(hotl_store::ParentRef, usize)>,
         report: Option<&std::path::Path>,
+        isolation: crate::spawn::Isolation,
     ) -> Result<crate::spawn::Child, String> {
+        let (worktree, isolation_unavailable) = isolation.split();
         let inherited = lineage.as_ref().map(|(_, n)| *n);
-        let mut log = SessionLog::create(
+        let discard = |worktree: Option<hotl_store::worktree::Worktree>| {
+            if let Some(wt) = worktree {
+                crate::spawn::remove_worktree_later(wt);
+            }
+        };
+        let mut log = match SessionLog::create(
             &self.sessions_dir,
             &self.model,
             lineage.map(|(parent, _)| parent),
             self.masker(),
             self.clock.now_ms(),
-        )
-        .map_err(|e| format!("child session log: {e}"))?;
+        ) {
+            Ok(log) => log,
+            Err(e) => {
+                discard(worktree);
+                return Err(format!("child session log: {e}"));
+            }
+        };
         // The seed rides `initial_items` (in memory) and is never appended to
         // this log, so without the `BranchMove` the child's own replay would
         // reconstruct the parent's *whole* log — including everything the
         // parent, which is live by definition here, logs after this point.
         if let Some(n) = inherited {
-            record_fork_point(&mut log, n, self.clock.now_ms())?;
+            if let Err(e) = record_fork_point(&mut log, n, self.clock.now_ms()) {
+                discard(worktree);
+                return Err(e);
+            }
         }
-        // Isolation degrades quietly to shared-cwd — same posture as
-        // `Shadow::create` returning `None` — but the spawn tool says so in
-        // the result rather than letting the child look isolated.
-        let isolate = self.wants_isolation(def);
-        let (worktree, isolation_unavailable) =
-            self.child_worktree(isolate, &hotl_types::new_ulid());
         let root = worktree
             .as_ref()
             .map_or(self.cwd.as_path(), hotl_store::worktree::Worktree::path)
@@ -3915,20 +3924,6 @@ impl HotlChildBuilder {
 }
 
 impl HotlChildBuilder {
-    fn child_worktree(
-        &self,
-        isolate: bool,
-        id: &str,
-    ) -> (Option<hotl_store::worktree::Worktree>, Option<String>) {
-        if !isolate {
-            return (None, None);
-        }
-        match hotl_store::worktree::Worktree::create(&self.cwd, id, &self.parent_session) {
-            Ok(wt) => (Some(wt), None),
-            Err(why) => (None, Some(why)),
-        }
-    }
-
     /// What an external (`backend: acp`) child is started with (0077 D5):
     /// the child's rules and hooks as a native child gets them, the program
     /// resolved on `PATH` now so a missing one is a start failure.
@@ -3970,18 +3965,16 @@ impl HotlChildBuilder {
         })
     }
 
-    /// An external child: the worktree exactly as `spawn_child` makes it,
-    /// then an unstarted `AcpChild` (the spawn tool runs its handshake).
     /// It has no hotl actor and no `SessionLog`: the parent's log records the
     /// spawn call and its enveloped result, and nothing new is written.
     fn spawn_acp(
         &self,
         def: &hotl_tools::agents::AgentDef,
         report: Option<&std::path::Path>,
+        isolation: crate::spawn::Isolation,
     ) -> Result<crate::spawn::Child, String> {
         let ulid = hotl_types::new_ulid();
-        let isolate = self.wants_isolation(def);
-        let (worktree, isolation_unavailable) = self.child_worktree(isolate, &ulid);
+        let (worktree, isolation_unavailable) = isolation.split();
         let root = worktree
             .as_ref()
             .map_or(self.cwd.as_path(), hotl_store::worktree::Worktree::path)
@@ -3991,7 +3984,7 @@ impl HotlChildBuilder {
             Ok(s) => s,
             Err(e) => {
                 if let Some(wt) = worktree {
-                    wt.remove();
+                    crate::spawn::remove_worktree_later(wt);
                 }
                 return Err(e);
             }
@@ -4011,16 +4004,31 @@ impl crate::spawn::ChildBuilder for HotlChildBuilder {
         self.wants_isolation(def)
     }
 
+    fn isolation_for(
+        &self,
+        def: &hotl_tools::agents::AgentDef,
+    ) -> Result<crate::spawn::Isolation, String> {
+        if !self.wants_isolation(def) {
+            return Ok(crate::spawn::Isolation::Shared);
+        }
+        crate::spawn::Isolation::asked(hotl_store::worktree::Worktree::create(
+            &self.cwd,
+            &hotl_types::new_ulid(),
+            &self.parent_session,
+        ))
+    }
+
     fn build(
         &self,
         def: &hotl_tools::agents::AgentDef,
         _brief: &str,
         report: Option<&std::path::Path>,
+        isolation: crate::spawn::Isolation,
     ) -> Result<crate::spawn::Child, String> {
         if def.backend == hotl_tools::agents::Backend::Acp {
-            return self.spawn_acp(def, report);
+            return self.spawn_acp(def, report, isolation);
         }
-        self.spawn_child(def, Vec::new(), None, report)
+        self.spawn_child(def, Vec::new(), None, report, isolation)
     }
 
     fn build_fork(
@@ -4029,8 +4037,12 @@ impl crate::spawn::ChildBuilder for HotlChildBuilder {
         brief: &str,
         report: Option<&std::path::Path>,
         seed: crate::spawn::ForkSeed,
+        isolation: crate::spawn::Isolation,
     ) -> Result<crate::spawn::Child, String> {
         if def.backend == hotl_tools::agents::Backend::Acp {
+            if let (Some(wt), _) = isolation.split() {
+                crate::spawn::remove_worktree_later(wt);
+            }
             return Err("an external agent cannot inherit your context".into());
         }
         let crate::spawn::ForkSeed {
@@ -4051,6 +4063,7 @@ impl crate::spawn::ChildBuilder for HotlChildBuilder {
                 inherited,
             )),
             report,
+            isolation,
         )
     }
 }
@@ -7034,6 +7047,7 @@ mod fork_tests {
                 parent_session_id: parent_id.clone(),
                 parent_tip_entry_id: Some(tip.clone()),
             },
+            crate::spawn::Isolation::Shared,
         )
         .expect("child spawns");
         let child_path = child_of(&dir, &parent_id).expect("the forked child records its parent");
@@ -7067,8 +7081,14 @@ mod fork_tests {
         // A plain (non-fork) subagent shares no transcript, so it stays
         // lineage-free: giving it one would make GC over-retain a history it
         // never had.
-        let plain = crate::spawn::ChildBuilder::build(&cb, &def, "unrelated subtask", None)
-            .expect("child spawns");
+        let plain = crate::spawn::ChildBuilder::build(
+            &cb,
+            &def,
+            "unrelated subtask",
+            None,
+            crate::spawn::Isolation::Shared,
+        )
+        .expect("child spawns");
         assert!(
             child_of(&dir, &parent_id)
                 .map(|p| p == child_path)
@@ -7639,7 +7659,9 @@ mod tests {
             .await;
         assert_eq!(*actors.0.lock().unwrap(), vec!["child:ULID1".to_string()]);
 
-        let child = cb.build(&def, "brief", None).expect("built unstarted");
+        let child = cb
+            .build(&def, "brief", None, crate::spawn::Isolation::Shared)
+            .expect("built unstarted");
         assert_eq!(child.model, "external");
         assert!(child.report_path.is_none());
         let seed = crate::spawn::ForkSeed {
@@ -7647,11 +7669,16 @@ mod tests {
             parent_session_id: "p".into(),
             parent_tip_entry_id: None,
         };
-        assert!(cb.build_fork(&def, "b", None, seed).is_err());
+        assert!(cb
+            .build_fork(&def, "b", None, seed, crate::spawn::Isolation::Shared)
+            .is_err());
 
         let mut missing = def.clone();
         missing.command = vec!["hotl-no-such-agent".into()];
-        let err = cb.build(&missing, "b", None).err().unwrap();
+        let err = cb
+            .build(&missing, "b", None, crate::spawn::Isolation::Shared)
+            .err()
+            .unwrap();
         assert!(err.contains("not on PATH"), "{err}");
     }
 
@@ -7733,8 +7760,9 @@ mod tests {
         ]));
 
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
+        let isolation = crate::spawn::ChildBuilder::isolation_for(&cb, &general).unwrap();
         let child = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(&general, Vec::new(), None, None, isolation)
             .expect("child spawns");
         let worktree = child.worktree.expect("the child was isolated");
         // Canonicalized: `Worktree::create` re-resolves the workspace through
@@ -7787,7 +7815,13 @@ mod tests {
         ]));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -7821,7 +7855,13 @@ mod tests {
         ]));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -7870,7 +7910,13 @@ mod tests {
 
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -7908,7 +7954,7 @@ mod tests {
         cb.provider = provider.clone();
         cb.config.effort = parent_effort;
         let mut handle = cb
-            .spawn_child(def, Vec::new(), None, None)
+            .spawn_child(def, Vec::new(), None, None, crate::spawn::Isolation::Shared)
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -8057,7 +8103,13 @@ mod tests {
         ]));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -8103,7 +8155,13 @@ mod tests {
         cb.provider = provider.clone();
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -8265,7 +8323,13 @@ mod tests {
         ]));
         let general = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut handle = cb
-            .spawn_child(&general, Vec::new(), None, None)
+            .spawn_child(
+                &general,
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .expect("child spawns")
             .handle;
         handle.prompt("go".into()).await;
@@ -11677,7 +11741,9 @@ mod depth_tests {
             hotl_provider::ScriptedProvider::text_reply("ok"),
         ]));
         cb.provider = provider.clone();
-        let mut child = cb.spawn_child(def, Vec::new(), None, None).unwrap();
+        let mut child = cb
+            .spawn_child(def, Vec::new(), None, None, crate::spawn::Isolation::Shared)
+            .unwrap();
         child.handle.prompt("go".into()).await;
         loop {
             match child.handle.events().recv().await {
@@ -11892,7 +11958,13 @@ mod depth_tests {
         ]));
         cb.provider = provider.clone();
         let mut child = cb
-            .spawn_child(&builtin("general-purpose").unwrap(), Vec::new(), None, None)
+            .spawn_child(
+                &builtin("general-purpose").unwrap(),
+                Vec::new(),
+                None,
+                None,
+                crate::spawn::Isolation::Shared,
+            )
             .unwrap();
         child.handle.prompt("go".into()).await;
         loop {

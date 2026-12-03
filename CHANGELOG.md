@@ -133,6 +133,18 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- hotl no longer stops responding while it makes, merges back or removes a
+  sub-agent's or workflow agent's git worktree: that work now runs beside
+  the console, and Esc cancels a `spawn` that is still waiting for its
+  worktree. Each of hotl's own `git` calls has a time limit (120 s to make a
+  worktree, 60 s to copy changes in or apply them back, 30 s to remove one,
+  5 s for quick checks) and is stopped when it runs past it. A worktree
+  that cannot be made, in time or at all, now fails the `spawn` call with
+  `Could not start sub-agent:` and the reason, for example `git worktree
+  add did not finish in 120 s`, instead of quietly running the child in
+  your working directory. `git --version` is now asked once per run, and
+  the debug log records each `git` call with its arguments, time and
+  exit code.
 - hotl no longer prints over the console. Warnings found while starting,
   on `/reload` and on `/model` (a bad `agents/*.md` file, an unknown
   effort level or `[agents] isolation` value, a non-loopback `http://`

@@ -233,6 +233,9 @@ worktree, seeded from your tree when it starts, merged back with `git apply`
 when it finishes. Merge-back is in completion order with no retry, so
 isolated agents in one phase should edit **disjoint files**; an overlapping
 hunk is kept as a worktree whose path is in the result and in `/workflows`.
+If the worktree cannot be made (see [agents.md](../agents/#worktree-isolation)
+for the time limits), that agent fails with `could not start the agent:` and
+the reason; it never runs in your directory instead.
 Agents' own tool calls are not forwarded — the band shows one row per agent.
 
 ## Watching it

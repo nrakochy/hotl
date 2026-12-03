@@ -390,6 +390,18 @@ merge conflict in session <id>`. The answer defaults to no.
 worktree — the child runs in your working directory as usual and the
 `spawn` result says so, with the reason the worktree could not be made.
 
+**When git is slow or fails.** hotl gives each of its own `git` calls a
+time limit: 120 seconds to make the worktree, 60 seconds to copy your
+changes in or to apply the child's work back, 30 seconds to remove it, and
+5 seconds for quick questions such as `git --version`. A call that runs past
+its limit is stopped. If the worktree cannot be made in time, or `git`
+fails while making it, the `spawn` call ends with `Could not start
+sub-agent:` and the reason, for example `git worktree add did not finish in
+120 s`. The child never falls back to working in your directory in that
+case. hotl keeps responding while the worktree is being made, and Esc
+cancels the `spawn` straight away; a worktree that finishes after that is
+removed.
+
 ## External agents over ACP (`backend: acp`)
 
 A def can hand its subtask to another agent you already run, instead of to
