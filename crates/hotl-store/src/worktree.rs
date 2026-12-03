@@ -1876,6 +1876,37 @@ mod session_tests {
         assert_eq!(worktree_lines(root), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_open_keeps_a_branch_whose_check_did_not_finish() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        git_ok(root, &["branch", "slow-check"]).unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let fake = bin.path().join("fake-git");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nif [ \"$3\" = \"rev-parse\" ]; then exec sleep 30; fi\nif [ \"$3 $4\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::at(
+            &fake,
+            Limits {
+                add: Duration::from_secs(1),
+                quick: Duration::from_secs(1),
+                ..Limits::default()
+            },
+        );
+        let err = SessionWorktree::open_with(&git, root, "slow-check").unwrap_err();
+        assert_eq!(err, "git worktree add did not finish in 1 s");
+        assert!(
+            has_branch(root, "slow-check"),
+            "the user's branch was deleted"
+        );
+    }
+
     #[test]
     fn open_reuses_an_existing_free_branch_and_refuses_one_checked_out_elsewhere() {
         let tmp = repo_or_skip!();
