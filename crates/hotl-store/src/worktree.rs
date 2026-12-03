@@ -1586,6 +1586,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_program_git_left_holding_its_output_does_not_hold_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = fake_git(tmp.path(), "sleep 6 &\necho out\nexit 0");
+        let git = Git::at(&fake, Limits::default());
+        let started = Instant::now();
+        let out = git
+            .run(tmp.path(), &["status"], Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "out\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
     #[allow(clippy::disallowed_methods)]
     fn a_git_call_past_its_limit_is_killed_and_reported() {
         hotl_types::debug_log::capture();
