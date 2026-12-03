@@ -579,9 +579,10 @@ semver promise of their own.
   `$el`) no longer make a minified read fall back to the plain view. The view
   keeps the space in `return $0`, which it used to drop.
 - A minified edit no longer says "the file's formatting was preserved". It
-  now says `new_string` was written as given, which is what happens: no
-  formatter runs, so new code lands in whatever style the model typed. The
-  `edit` description says the same.
+  now says `new_string` was written as given, which is what happens: hotl
+  does not tidy it, so new code lands in whatever style the model typed. A
+  `[formatters]` command, if you set one, runs as after any edit. The `edit`
+  description says the same.
 
 ### Changed
 

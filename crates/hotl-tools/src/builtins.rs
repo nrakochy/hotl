@@ -1094,7 +1094,7 @@ impl Tool for EditTool {
         if crate::minified::available() && self.minify.enable {
             schema["properties"]["minified"] = json!({
                 "type": "boolean",
-                "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file, which keeps all its formatting. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one. Write `new_string` in normal formatting; it is written to the file exactly as given."
+                "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file; the rest of the file is not touched. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one. Write `new_string` in normal formatting; it is written to the file exactly as given."
             });
         }
         schema
