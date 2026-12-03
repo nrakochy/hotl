@@ -1189,7 +1189,8 @@ semver promise of their own.
   repo) ran with no sandbox the next time hotl called git. Filters in your own
   `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff calls
   skip submodules, so a filter set in a submodule's own config does not run
-  either, and a filter whose name holds `=` is turned off like any other.
+  either, and a filter whose name holds `=` is turned off like any other on
+  git 2.31 or newer (older git cannot be told about such a name).
   hotl's git calls never stop to ask for a password, so `hotl plugins add` and
   `hotl skills add` of a private HTTPS repo now fail unless a git credential
   helper answers for it; use an SSH URL or set up a helper.

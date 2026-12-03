@@ -44,6 +44,9 @@ pub fn local_command(dir: &Path) -> Command {
             ("process", ""),
             ("required", "false"),
         ] {
+            if !name.contains('=') {
+                cmd.arg("-c").arg(format!("filter.{name}.{part}={value}"));
+            }
             cmd.env(
                 format!("GIT_CONFIG_KEY_{next}"),
                 format!("filter.{name}.{part}"),
@@ -288,6 +291,24 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        assert!(!repo.marker("clean").exists());
+    }
+
+    #[test]
+    fn a_repo_local_filter_does_not_run_on_a_git_that_ignores_the_environment_entries() {
+        let repo = Repo::new();
+        repo.plain(&["config", "filter.x.clean", &repo.touch_command("clean")]);
+        repo.plain(&["config", "filter.x.required", "true"]);
+        repo.dirty_the_tracked_file();
+        let mut cmd = isolated(local_command(&repo.root), &repo.global);
+        cmd.env_remove("GIT_CONFIG_COUNT");
+        let out = cmd.args(["status", "--porcelain"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("a.txt"));
         assert!(!repo.marker("clean").exists());
     }
 
