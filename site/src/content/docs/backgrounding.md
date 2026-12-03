@@ -29,9 +29,32 @@ The key property: when the agent needs a permission decision **while you're deta
 hotl bg "refactor the parser and run the tests"
 ```
 
-Prints a session id and the attach command. To reopen a stored session in
-the background instead of starting a new one, pass its full id:
-`hotl bg --resume <session-id> [prompt]` (not together with `-w`). If the
+`hotl bg` waits until the background session is up (at most 10 seconds)
+and then prints what to type next:
+
+```
+started background session bg-k3x9q2
+  session: 01JDX3Q8M2K7T9V4B6N1C5R0FZ
+  attach:  hotl attach bg-k3x9q2
+  answer:  hotl approve bg-k3x9q2
+  stop:    type /stop while attached
+  log:     /Users/you/.local/share/hotl/run/bg-k3x9q2.log
+```
+
+The first id (`bg-` and six random letters and digits) names the running
+process; `session:` is the stored session it writes to, the id `hotl resume`
+takes later. If the session fails to start, for example because no API key
+is set or the `--resume` session does not exist, `hotl bg` says so, prints
+the last 20 lines of the log and exits with the failed process's exit code
+(1 when that code is 0 or above 125). If it is still starting after 10
+seconds, `hotl bg` says so, names the log and exits 0. Each background
+session writes its own log in the `run` folder under hotl's data folder, and
+an existing log is added to, never emptied.
+
+To reopen a stored session in the background instead of starting a new one,
+name it the way `hotl -p --resume` does: an id or the start of one, a
+session name, or `@last` for the newest session:
+`hotl bg --resume <session> [prompt]` (not together with `-w`). If the
 stored session stopped in the middle of a task, it carries on with it. The opening prompt is optional — `hotl bg` alone starts an idle session you prompt after attaching. The background session inherits the provider env (`HOTL_MODEL` + key) from the shell you run `hotl bg` in — run it where `hotl doctor` passes.
 
 A background session is opened the way a console session is. One started
@@ -43,7 +66,7 @@ note under the worktree's project, not the main checkout's.
 
 ```
 hotl attach            # list live backgrounded sessions
-hotl attach bg-12345   # connect to one (an id prefix works)
+hotl attach bg-k3x9q2  # connect to one (an id prefix works)
 hotl attach --json     # one JSON line per live session, for scripts
 ```
 

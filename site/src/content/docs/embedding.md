@@ -119,7 +119,7 @@ with code 0.
 One line looks like this (the values are an example):
 
 ```json
-{"runId":"bg-48211","sessionId":"01JDX3Q8M2K7T9V4B6N1C5R0FZ","pid":48214,"cwd":"/Users/you/work/app","name":null,"version":"0.32.0","startedAtMs":1763740800000,"state":"idle"}
+{"runId":"bg-k3x9q2","sessionId":"01JDX3Q8M2K7T9V4B6N1C5R0FZ","pid":48214,"cwd":"/Users/you/work/app","name":null,"version":"0.32.0","startedAtMs":1763740800000,"state":"idle"}
 ```
 
 | Field | Meaning |
@@ -170,8 +170,8 @@ connection with no reply. Then send `session/resume` with the run id as the
 session id.
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}},"elicitation":{"form":{}},"_meta":{"hotl.dev/extensions":1}},"_meta":{"hotl.dev/socketToken":"<contents of bg-48211.token>"}}}
-{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"bg-48211","cwd":"/Users/you/work/app"}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}},"elicitation":{"form":{}},"_meta":{"hotl.dev/extensions":1}},"_meta":{"hotl.dev/socketToken":"<contents of bg-k3x9q2.token>"}}}
+{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"bg-k3x9q2","cwd":"/Users/you/work/app"}}
 ```
 
 The reply carries the current permission mode and settings. Anything the

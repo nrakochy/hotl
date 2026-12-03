@@ -407,6 +407,12 @@ fn main() {
                 eprintln!("hotl bg: {msg}");
                 std::process::exit(code);
             }
+            let resume = resume.map(|asked| {
+                bg_resume(&asked, &agent::sessions_dir()).unwrap_or_else(|msg| {
+                    eprintln!("hotl bg: {msg}");
+                    std::process::exit(2)
+                })
+            });
             std::process::exit(bg::bg_main(
                 prompt.as_deref(),
                 name.as_deref(),
@@ -607,6 +613,10 @@ fn resume_id(next: Option<&String>) -> Result<String, String> {
         Some(id) if !id.starts_with('-') => Ok(id.clone()),
         _ => Err("--resume needs a session id".to_string()),
     }
+}
+
+fn bg_resume(asked: &str, sessions_dir: &std::path::Path) -> Result<String, String> {
+    agent::resolve_session_ref(asked, &agent::sessions_newest_first(sessions_dir))
 }
 
 fn resume_conflict(
@@ -1112,6 +1122,50 @@ mod tests {
             None,
         );
         assert!(!fresh.get_args().any(|a| a == "--resume"));
+    }
+
+    #[test]
+    fn bg_resume_accepts_a_name_and_at_last() {
+        use hotl_store::{Masker, SessionLog};
+        use hotl_types::EntryPayload;
+        let dir = tempfile::tempdir().unwrap();
+        let open = |text: &str| {
+            let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+            log.append(
+                &EntryPayload::Item {
+                    item: hotl_types::Item::User {
+                        text: text.into(),
+                        synthetic: None,
+                        images: Vec::new(),
+                    },
+                },
+                2,
+            )
+            .unwrap();
+            log
+        };
+        let mut older = open("first");
+        older
+            .append(
+                &EntryPayload::Rename {
+                    name: "nightly".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let older_id = older.session_id.clone();
+        drop(older);
+        let newest_id = open("second").session_id.clone();
+
+        assert_eq!(super::bg_resume("nightly", dir.path()).unwrap(), older_id);
+        assert_eq!(super::bg_resume("@last", dir.path()).unwrap(), newest_id);
+        assert_eq!(
+            super::bg_resume(&older_id[..20], dir.path()).unwrap(),
+            older_id
+        );
+        assert!(super::bg_resume("nope", dir.path())
+            .unwrap_err()
+            .contains("no session matches"));
     }
 
     #[test]
