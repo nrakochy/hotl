@@ -97,8 +97,10 @@ where
 async fn wait_for_done(handle: &mut SessionHandle) -> Result<(String, TokenUsage), String> {
     while let Some(event) = handle.events.recv().await {
         match event {
-            EngineEvent::Ask { reply, .. } => {
-                let _ = reply.send(hotl_engine::AskReply::Deny { message: None });
+            EngineEvent::Ask { summary, reply, .. } => {
+                let message =
+                    crate::agent::headless_bash_denial(&summary, &hotl_tools::sandbox::probe());
+                let _ = reply.send(hotl_engine::AskReply::Deny { message });
             }
             // Headless never installs the egress sink, so this should be
             // unreachable — answered explicitly anyway, because "unreachable

@@ -30,10 +30,10 @@ pub struct ShellTrace {
 pub fn read_and_remove(path: &Path, cap: usize) -> Result<ShellTrace, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("{} not readable: {e}", path.display()))?;
-    // Deleted whatever the parse says: the file holds terminal output and has
-    // done its one job.
+    let trace = parse(&text, cap)
+        .map_err(|_| format!("{} is not a shell trace (left in place)", path.display()))?;
     let _ = std::fs::remove_file(path);
-    parse(&text, cap)
+    Ok(trace)
 }
 
 fn parse(text: &str, cap: usize) -> Result<ShellTrace, String> {
@@ -191,6 +191,24 @@ mod tests {
         let p = write(dir.path(), FILE);
         read_and_remove(&p, SHELL_TRACE_CAP).unwrap();
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_trace_is_left_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), "my notes\nnothing here\n");
+        let err = read_and_remove(&p, SHELL_TRACE_CAP).unwrap_err();
+        assert_eq!(
+            err,
+            format!("{} is not a shell trace (left in place)", p.display())
+        );
+        assert!(p.exists());
+        let prompt = append_trace("why".into(), Some(&p), &Masker::empty());
+        assert!(
+            prompt.ends_with("is not a shell trace (left in place))"),
+            "{prompt}"
+        );
+        assert!(p.exists());
     }
 
     #[test]

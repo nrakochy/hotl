@@ -259,6 +259,20 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- Headless output and exit. `hotl -p` ends its answer with a newline when
+  the model's last words have none. When stdout closes early
+  (`hotl -p … | head -1`), the run stops the turn, prints nothing more, runs
+  `SessionEnd` hooks and exits 141 instead of crashing. `SIGTERM` and `SIGHUP`
+  stop the turn, wait up to 2 s for it, run `SessionEnd` hooks and exit 143. A
+  second `Ctrl-C` now exits at once rather than waiting up to 20 s for hooks.
+  `--json` runs send the model the same "do not retry bash" text a text run
+  does, and `--json-schema` runs now do too. The first denied ask in a run
+  says how to allow it, and the denial-spiral stop names the last denied call
+  and the permission mode. A prompt that starts with `-` goes after `--`
+  (`hotl -p -- "- [ ] finish the list"`), and one read as a flag says so.
+  `--shell-trace` leaves a file that is not a shell trace in place instead of
+  deleting it. A runtime that cannot start prints `hotl: could not start:` and
+  exits 1 instead of crashing.
 - `hotl -p --plan` no longer exits 3 because files were already changed or
   untracked before the run. It notes what `git status` lists before the
   prompt and blames the run only for files that are new to that list or

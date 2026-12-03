@@ -643,14 +643,22 @@ async fn structured_main(
         .finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
         .await;
     match result {
-        Ok(value) => {
-            println!("{value}");
-            0
-        }
+        Ok(value) => write_stdout(&format!("{value}\n")),
         Err(e) => {
             eprintln!("hotl: {e}");
             1
         }
+    }
+}
+
+fn write_stdout(text: &str) -> i32 {
+    write_to(&mut std::io::stdout(), text)
+}
+
+fn write_to(out: &mut dyn std::io::Write, text: &str) -> i32 {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => EXIT_OUTPUT_CLOSED,
+        _ => 0,
     }
 }
 
@@ -1646,7 +1654,10 @@ fn headless_sandbox_warning(status: &sandbox::SandboxStatus) -> Vec<String> {
     )]
 }
 
-fn headless_bash_denial(summary: &str, status: &sandbox::SandboxStatus) -> Option<String> {
+pub(crate) fn headless_bash_denial(
+    summary: &str,
+    status: &sandbox::SandboxStatus,
+) -> Option<String> {
     (summary.starts_with("bash") && unsandboxed(status)).then(|| {
         "shell commands are unavailable in this run: there is no kernel sandbox on this host \
          and nobody to approve them. Do not retry bash. Use the file tools, or stop and say \
@@ -2350,6 +2361,7 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
         handle,
         lease: _lease,
         plan,
+        mode,
         ..
     } = opened.session;
     let running_bare = opened
@@ -2357,12 +2369,18 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
         .split_once('/')
         .map_or(opened.running_model.as_str(), |(_, m)| m)
         .to_string();
-    let mut surface = Surface::new(
+    let mut surface = match Surface::new(
         handle,
         args.json_events,
         scaffold.config.max_turns,
         running_bare,
-    );
+    ) {
+        Ok(surface) => surface.with_mode(mode),
+        Err(e) => {
+            eprintln!("hotl: could not start: {e}");
+            return 1;
+        }
+    };
     if plan {
         let workspace = opened.root.unwrap_or_else(|| scaffold.cwd.clone());
         let mirror = plan_mirror_at(scaffold.plan_repo_dir.as_deref(), &workspace);
@@ -2387,10 +2405,7 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     // safe and lets `finish` consume it: drain in-flight notifications, then
     // await the actor's shutdown (which now runs `SessionEnd` synchronously)
     // before returning.
-    let Surface { handle, .. } = surface;
-    handle
-        .finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
-        .await;
+    surface.finish().await;
     code
 }
 
@@ -4248,14 +4263,84 @@ struct Surface {
     /// `--json` stream (Task 5). A fallback model used mid-turn is priced as
     /// this one anyway; see `wire::UsageFrame::of`.
     model: String,
-    /// One interrupt stream for the surface's lifetime — registered once,
-    /// not per select iteration.
-    sigint: crate::signals::Interrupt,
+    stops: Stops,
+    interrupt_pending: bool,
+    out: Box<dyn std::io::Write + Send>,
+    out_closed: bool,
+    quiet: bool,
+    open_line: bool,
+    finish_grace: std::time::Duration,
+    probe: fn() -> sandbox::SandboxStatus,
+    mode: String,
+    last_denied: Option<(String, String)>,
+    denial_hinted: bool,
     plan_check: Option<PlanCheck>,
     /// The last goal verdict seen, so a `--goal` run's exit code can say
     /// how the goal ended, not just that the turn did.
     last_goal_verdict: Option<hotl_engine::GoalVerdictKind>,
 }
+
+enum Stop {
+    Interrupt,
+    Terminate,
+}
+
+enum Stops {
+    Os {
+        sigint: crate::signals::Interrupt,
+        shutdown: crate::signals::Shutdown,
+    },
+    #[cfg(test)]
+    Fed(tokio::sync::mpsc::UnboundedReceiver<Stop>),
+}
+
+impl Stops {
+    fn os() -> std::io::Result<Self> {
+        Ok(Self::Os {
+            sigint: crate::signals::Interrupt::new()?,
+            shutdown: crate::signals::Shutdown::new()?,
+        })
+    }
+
+    async fn recv(&mut self) -> Stop {
+        match self {
+            Self::Os { sigint, shutdown } => tokio::select! {
+                Some(()) = sigint.recv() => Stop::Interrupt,
+                Some(()) = shutdown.recv() => Stop::Terminate,
+                else => std::future::pending().await,
+            },
+            #[cfg(test)]
+            Self::Fed(rx) => match rx.recv().await {
+                Some(stop) => stop,
+                None => std::future::pending().await,
+            },
+        }
+    }
+}
+
+const EXIT_OUTPUT_CLOSED: i32 = 141;
+const EXIT_TERMINATED: i32 = 143;
+const FORCE_QUIT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+const WIND_DOWN: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn denial_spiral_message(
+    consecutive: u32,
+    total: u32,
+    last_denied: Option<&str>,
+    mode: &str,
+) -> String {
+    let last = last_denied
+        .map(|s| format!(" Last denied: {s}."))
+        .unwrap_or_default();
+    format!(
+        "hotl: stopped — {consecutive} calls denied in a row ({total} this turn, exit \
+         {EXIT_BRAKE}).{last} Permission mode is {mode}: add an [[allow]] rule for that call, or \
+         change [permissions] mode."
+    )
+}
+
+const FIRST_DENIAL_HINT: &str = "hotl: nobody is here to approve — add an [[allow]] rule for this \
+     call in config.toml, or set HOTL_PERMISSIONS=bypass for this run";
 
 /// Exit 4: a cap you set stopped the run (`max_turns`, `max_tool_calls`,
 /// `max_cost_usd`).
@@ -4280,7 +4365,30 @@ fn goal_exit_code(code: i32, verdict: Option<hotl_engine::GoalVerdictKind>) -> i
 }
 
 impl Surface {
-    fn new(handle: SessionHandle, json: bool, max_turns: i64, model: String) -> Self {
+    fn new(
+        handle: SessionHandle,
+        json: bool,
+        max_turns: i64,
+        model: String,
+    ) -> std::io::Result<Self> {
+        Ok(Self::with_parts(
+            handle,
+            json,
+            max_turns,
+            model,
+            Stops::os()?,
+            Box::new(std::io::stdout()),
+        ))
+    }
+
+    fn with_parts(
+        handle: SessionHandle,
+        json: bool,
+        max_turns: i64,
+        model: String,
+        stops: Stops,
+        out: Box<dyn std::io::Write + Send>,
+    ) -> Self {
         Self {
             handle,
             json,
@@ -4288,9 +4396,106 @@ impl Surface {
             saw_text: false,
             max_turns,
             model,
-            sigint: crate::signals::Interrupt::new().expect("interrupt handler"),
+            stops,
+            interrupt_pending: false,
+            out,
+            out_closed: false,
+            quiet: false,
+            open_line: false,
+            finish_grace: hotl_engine::hooks::NOTIFICATION_TIMEOUT,
+            probe: sandbox::probe,
+            mode: String::new(),
+            last_denied: None,
+            denial_hinted: false,
             plan_check: None,
             last_goal_verdict: None,
+        }
+    }
+
+    fn with_mode(mut self, mode: String) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    fn emit(&mut self, text: &str) {
+        if self.out_closed {
+            return;
+        }
+        let wrote = self
+            .out
+            .write_all(text.as_bytes())
+            .and_then(|()| self.out.flush());
+        if let Err(e) = wrote {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                self.out_closed = true;
+            }
+        }
+    }
+
+    async fn finish(self) {
+        let Surface {
+            handle,
+            finish_grace,
+            ..
+        } = self;
+        handle.finish(finish_grace).await;
+    }
+
+    async fn wind_down(&mut self, code: i32) -> i32 {
+        self.handle.interrupt();
+        let _ = tokio::time::timeout(WIND_DOWN, async {
+            while let Some(event) = self.handle.events.recv().await {
+                let done = matches!(event, EngineEvent::TurnDone { .. });
+                self.render(event).await;
+                if done {
+                    break;
+                }
+            }
+        })
+        .await;
+        code
+    }
+
+    fn deny_ask(&mut self, call_id: &str, summary: &str) -> Option<String> {
+        self.last_denied = Some((call_id.to_string(), summary.to_string()));
+        let message = headless_bash_denial(summary, &(self.probe)());
+        if message.is_none() && !self.denial_hinted {
+            self.denial_hinted = true;
+            eprintln!("{FIRST_DENIAL_HINT}");
+        }
+        message
+    }
+
+    fn note_denied(&mut self, id: &str, name: &str) {
+        if self
+            .last_denied
+            .as_ref()
+            .is_some_and(|(seen, _)| seen == id)
+        {
+            return;
+        }
+        self.last_denied = Some((id.to_string(), name.to_string()));
+    }
+
+    fn answer_silently(&mut self, event: EngineEvent) {
+        match event {
+            EngineEvent::Ask {
+                call_id,
+                summary,
+                reply,
+                ..
+            } => {
+                self.last_denied = Some((call_id, summary));
+                let _ = reply.send(hotl_engine::AskReply::Deny { message: None });
+            }
+            EngineEvent::EgressAsk { reply, .. } => {
+                let _ = reply.send(hotl_tools::net::EgressDecision::NoAnswer);
+            }
+            EngineEvent::Question { reply, .. } => {
+                let _ = reply.send(hotl_engine::QuestionAnswer::NoHuman);
+            }
+            EngineEvent::TurnDone { .. } => self.turn_running = false,
+            _ => {}
         }
     }
 
@@ -4303,7 +4508,6 @@ impl Surface {
     /// Headless: drain events until the (single) turn completes.
     async fn run_until_idle(&mut self) -> i32 {
         self.turn_running = true;
-        let mut interrupt_pending = false;
         loop {
             tokio::select! {
                 maybe_event = self.handle.events.recv() => {
@@ -4326,6 +4530,13 @@ impl Surface {
                         None
                     };
                     self.render(event).await;
+                    if self.out_closed {
+                        self.quiet = true;
+                        if done_code.is_some() {
+                            return EXIT_OUTPUT_CLOSED;
+                        }
+                        return self.wind_down(EXIT_OUTPUT_CLOSED).await;
+                    }
                     if let Some(code) = done_code {
                         return match self.plan_check.take() {
                             // A clean exit that changed files is not a clean
@@ -4339,20 +4550,69 @@ impl Surface {
                         };
                     }
                 }
-                _ = self.sigint.recv() => {
-                    if let Some(code) = sigint_escalation(interrupt_pending) {
-                        eprintln!("\nhotl: force quit — not waiting on the interrupted turn");
-                        return code;
+                stop = self.stops.recv() => match stop {
+                    Stop::Interrupt => {
+                        if let Some(code) = sigint_escalation(self.interrupt_pending) {
+                            eprintln!("\nhotl: force quit — not waiting on the interrupted turn");
+                            self.finish_grace = FORCE_QUIT_GRACE;
+                            return code;
+                        }
+                        self.interrupt_pending = true;
+                        eprintln!("\n(interrupting — ctrl-c again force-quits)");
+                        self.handle.interrupt();
                     }
-                    interrupt_pending = true;
-                    eprintln!("\n(interrupting — ctrl-c again force-quits)");
-                    self.handle.interrupt();
+                    Stop::Terminate => {
+                        eprintln!("\nhotl: terminated — stopping the turn");
+                        return self.wind_down(EXIT_TERMINATED).await;
+                    }
                 }
             }
         }
     }
 
     async fn render(&mut self, event: EngineEvent) {
+        if self.quiet {
+            self.answer_silently(event);
+            return;
+        }
+        let event = match event {
+            EngineEvent::Ask {
+                summary,
+                protected_why,
+                call_id,
+                tool,
+                input,
+                origin,
+                reply,
+            } => {
+                if !self.json {
+                    eprintln!("hotl: denied (headless): {summary}");
+                }
+                let message = self.deny_ask(&call_id, &summary);
+                let _ = reply.send(hotl_engine::AskReply::Deny { message });
+                let (dead, _) = tokio::sync::oneshot::channel();
+                EngineEvent::Ask {
+                    summary,
+                    protected_why,
+                    call_id,
+                    tool,
+                    input,
+                    origin,
+                    reply: dead,
+                }
+            }
+            other => other,
+        };
+        match &event {
+            EngineEvent::ToolDenied { id, name } => self.note_denied(id, name),
+            EngineEvent::ToolFlagged {
+                id,
+                summary,
+                denied: true,
+                ..
+            } => self.last_denied = Some((id.clone(), summary.clone())),
+            _ => {}
+        }
         if self.json {
             self.render_json(event);
             return;
@@ -4360,14 +4620,15 @@ impl Surface {
         match event {
             EngineEvent::TextDelta(t) => {
                 self.saw_text = true;
-                print!("{t}");
-                let _ = std::io::stdout().flush();
+                self.open_line = !t.ends_with('\n');
+                self.emit(&t);
             }
             EngineEvent::ThinkingDelta(_) => {}
             EngineEvent::ToolStart { summary, .. } => {
                 if self.saw_text {
-                    println!();
+                    self.emit("\n");
                     self.saw_text = false;
+                    self.open_line = false;
                 }
                 eprintln!("· {summary}");
             }
@@ -4476,13 +4737,7 @@ impl Surface {
             EngineEvent::Cleared { count } => {
                 eprintln!("(cleared {count} old tool results — recall fetches any of them back)")
             }
-            EngineEvent::Ask { summary, reply, .. } => {
-                // Headless asks default-deny; the record goes to stderr.
-                eprintln!("hotl: denied (headless): {summary}");
-                let _ = reply.send(hotl_engine::AskReply::Deny {
-                    message: headless_bash_denial(&summary, &sandbox::probe()),
-                });
-            }
+            EngineEvent::Ask { .. } => {}
             EngineEvent::EgressAsk { host, reply } => {
                 // Same posture as `Ask`, stated explicitly rather than left to
                 // a catch-all: dropping the reply would also deny, but only by
@@ -4511,14 +4766,13 @@ impl Surface {
                 nodes,
                 path,
             } => {
-                println!("{summary}\n");
+                self.emit(&format!("{summary}\n\n"));
                 for (i, n) in nodes.iter().enumerate() {
-                    println!("{}. {}", i + 1, plan_line(n));
+                    self.emit(&format!("{}. {}\n", i + 1, plan_line(n)));
                 }
                 if let Some(p) = path {
                     eprintln!("· plan written to {p}");
                 }
-                let _ = std::io::stdout().flush();
             }
             EngineEvent::TodosChanged { items } => {
                 let done = items
@@ -4606,6 +4860,10 @@ impl Surface {
         mispredictions: u32,
     ) {
         self.turn_running = false;
+        if self.saw_text && self.open_line {
+            self.emit("\n");
+            self.open_line = false;
+        }
         match &outcome {
             Outcome::Done { .. } => {}
             Outcome::Cancelled => eprintln!("\n(interrupted)"),
@@ -4627,9 +4885,13 @@ impl Surface {
                 )
             }
             Outcome::DenialSpiral { consecutive, total } => eprintln!(
-                "\nhotl: stopped — {consecutive} calls denied in a row ({total} this turn, exit \
-                 {EXIT_BRAKE}). Change what you are asking it to do, or relax the rule that is \
-                 denying it."
+                "\n{}",
+                denial_spiral_message(
+                    *consecutive,
+                    *total,
+                    self.last_denied.as_ref().map(|(_, s)| s.as_str()),
+                    &self.mode,
+                )
             ),
             Outcome::Budget { kind, used, cap } => {
                 eprintln!(
@@ -4673,27 +4935,6 @@ impl Surface {
         // on by value; taking them out of the borrowed event first leaves a
         // `&EngineEvent` for the renderer without cloning a sender.
         let event = match event {
-            EngineEvent::Ask {
-                summary,
-                protected_why,
-                call_id,
-                tool,
-                input,
-                origin,
-                reply,
-            } => {
-                let (dead, _) = tokio::sync::oneshot::channel();
-                let _ = reply.send(hotl_engine::AskReply::Deny { message: None });
-                EngineEvent::Ask {
-                    summary,
-                    protected_why,
-                    call_id,
-                    tool,
-                    input,
-                    origin,
-                    reply: dead,
-                }
-            }
             EngineEvent::Question {
                 id,
                 question,
@@ -4719,10 +4960,12 @@ impl Surface {
             EngineEvent::TurnStarted { .. } => return,
             other => other,
         };
-        println!(
-            "{}",
+        let frame = format!(
+            "{}
+",
             crate::wire::json_frame(&event, &self.model, &self.handle.prices())
         );
+        self.emit(&frame);
     }
 }
 
@@ -4798,6 +5041,17 @@ struct Args {
     sandbox: Option<String>,
 }
 
+fn read_as_flag(who: &str, arg: &str) -> String {
+    let mut shown: String = arg.chars().take(40).collect();
+    if shown.len() < arg.len() {
+        shown.push('…');
+    }
+    format!(
+        "{who}: \"{shown}\" was read as a flag. A prompt that starts with - goes after --: \
+         hotl -p -- \"…\""
+    )
+}
+
 fn parse_args(args: Vec<String>) -> Result<Args, i32> {
     parse_args_as("hotl", args)
 }
@@ -4864,12 +5118,24 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
                 Some(v) if !v.starts_with('-') => resume = Some(v),
                 _ => {
                     eprintln!(
-                        "{who}: {arg} needs a session: a list number only means something in the \
-                         console; use an id, a name, or @last"
+                        "{who}: {arg} needs a session when used with -p: an id, a name, or @last \
+                         (hotl sessions lists them)"
                     );
                     return Err(2);
                 }
             },
+            "--" => {
+                let rest: Vec<String> = iter.by_ref().collect();
+                match (rest.as_slice(), &prompt) {
+                    ([text], Some(Prompt::Stdin)) => prompt = Some(Prompt::Text(text.clone())),
+                    _ => {
+                        eprintln!(
+                            "{who}: -- takes one prompt after -p: hotl -p -- \"- [ ] finish the list\""
+                        );
+                        return Err(2);
+                    }
+                }
+            }
             "--json-schema" | "--shell-trace" => {
                 let Some(v) = iter.next() else {
                     eprintln!("{who}: {arg} needs a value");
@@ -4921,6 +5187,10 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
                     return Err(2);
                 }
             },
+            other if other.contains(' ') => {
+                eprintln!("{}", read_as_flag(who, other));
+                return Err(2);
+            }
             other => {
                 if who == "hotl" {
                     eprintln!("{who}: unknown argument `{other}` (try --help)");
@@ -11551,7 +11821,8 @@ mod tests {
                 true,
                 EngineConfig::default().max_turns,
                 EngineConfig::default().model,
-            );
+            )
+            .unwrap();
             surface.handle.prompt("go".into()).await;
             let code = surface.run_until_idle().await;
             // The exact same "exit-time drain" `run_session` performs
@@ -12925,5 +13196,363 @@ mod timing_tests {
             assert_eq!(lines, 1, "{mark}:\n{text}");
         }
         assert_eq!(config_loads(&text), 1, "{text}");
+    }
+}
+
+#[cfg(test)]
+mod headless_output_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct ClosedPipe;
+
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    struct SessionEnd {
+        ran: Arc<AtomicBool>,
+        hang: bool,
+    }
+
+    impl hotl_engine::hooks::Hooks for SessionEnd {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a serde_json::Value,
+        ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+            Box::pin(async { hotl_engine::hooks::PreToolDecision::Continue })
+        }
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+            _truncated: bool,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+        fn on_session_end<'a>(
+            &'a self,
+            _actor: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, ()> {
+            let ran = self.ran.clone();
+            let hang = self.hang;
+            Box::pin(async move {
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                ran.store(true, Ordering::SeqCst);
+            })
+        }
+    }
+
+    fn handle(
+        dir: &std::path::Path,
+        scripts: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+        hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
+    ) -> SessionHandle {
+        let config = EngineConfig::default();
+        let log = SessionLog::create(dir, &config.model, None, Masker::empty(), 0).unwrap();
+        let provider = Arc::new(hotl_provider::ScriptedProvider::new(scripts));
+        let cwd = dir.to_path_buf();
+        let deps_hooks = hooks.clone();
+        spawn_session_with_todos(
+            Registry::builtin(),
+            None,
+            None,
+            hooks,
+            None,
+            false,
+            move |registry| SessionDeps {
+                concurrency: Default::default(),
+                provider,
+                registry,
+                rules: Arc::new(hotl_tools::rules::Rules::default()),
+                sandbox_enforced: false,
+                clock: Arc::new(SystemClock),
+                log,
+                system: "sys".into(),
+                cwd,
+                hooks: deps_hooks,
+                initial_items: Vec::new(),
+                initial_todos: Vec::new(),
+                initial_decisions: Vec::new(),
+                plan_files: None,
+                initial_goal: None,
+                config,
+            },
+        )
+    }
+
+    fn surface(
+        handle: SessionHandle,
+        json: bool,
+        out: Box<dyn std::io::Write + Send>,
+    ) -> (Surface, tokio::sync::mpsc::UnboundedSender<Stop>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let surface = Surface::with_parts(
+            handle,
+            json,
+            EngineConfig::default().max_turns,
+            EngineConfig::default().model,
+            Stops::Fed(rx),
+            out,
+        );
+        (surface, tx)
+    }
+
+    fn hanging() -> Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>> {
+        hotl_provider::ScriptedProvider::hang_after(hotl_provider::ScriptedProvider::partial_text(
+            "hello",
+        ))
+    }
+
+    async fn run_text(answer: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let h = handle(
+            dir.path(),
+            vec![hotl_provider::ScriptedProvider::text_reply(answer)],
+            None,
+        );
+        let out = Captured::default();
+        let (mut surface, _tx) = surface(h, false, Box::new(out.clone()));
+        surface.handle.prompt("go".into()).await;
+        let code = tokio::time::timeout(Duration::from_secs(10), surface.run_until_idle())
+            .await
+            .unwrap();
+        assert_eq!(code, 0);
+        surface.finish().await;
+        out.text()
+    }
+
+    #[tokio::test]
+    async fn text_mode_ends_the_answer_with_one_newline() {
+        assert_eq!(run_text("all done").await, "all done\n");
+    }
+
+    #[tokio::test]
+    async fn text_mode_adds_none_when_the_answer_has_one() {
+        assert_eq!(run_text("all done\n").await, "all done\n");
+    }
+
+    #[tokio::test]
+    async fn json_mode_sends_the_no_shell_denial_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = handle(dir.path(), Vec::new(), None);
+        let out = Captured::default();
+        let (mut surface, _tx) = surface(h, true, Box::new(out.clone()));
+        surface.probe = || sandbox::SandboxStatus::Disabled;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        surface
+            .render(EngineEvent::Ask {
+                summary: "bash: cargo test".into(),
+                protected_why: None,
+                call_id: "c1".into(),
+                tool: "bash".into(),
+                input: serde_json::json!({"command": "cargo test"}),
+                origin: hotl_engine::AskOrigin::Tool,
+                reply,
+            })
+            .await;
+        let hotl_engine::AskReply::Deny { message } = answer.await.unwrap() else {
+            panic!("a headless ask must be denied");
+        };
+        let message = message.expect("the no-shell text rides the denial");
+        assert!(message.contains("Do not retry bash"), "{message}");
+        assert!(out.text().contains("bash: cargo test"), "{}", out.text());
+    }
+
+    #[tokio::test]
+    async fn a_closed_stdout_interrupts_the_turn_and_exits_141() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let hooks: Arc<dyn hotl_engine::hooks::Hooks> = Arc::new(SessionEnd {
+            ran: ran.clone(),
+            hang: false,
+        });
+        let h = handle(dir.path(), vec![hanging()], Some(hooks));
+        let (mut surface, _tx) = surface(h, false, Box::new(ClosedPipe));
+        surface.handle.prompt("go".into()).await;
+        let code = tokio::time::timeout(Duration::from_secs(10), surface.run_until_idle())
+            .await
+            .expect("a closed stdout ends the run instead of waiting on the stalled turn");
+        assert_eq!(code, EXIT_OUTPUT_CLOSED);
+        assert!(!surface.turn_running, "the turn was interrupted and ended");
+        tokio::time::timeout(Duration::from_secs(10), surface.finish())
+            .await
+            .unwrap();
+        assert!(ran.load(Ordering::SeqCst), "session end ran");
+    }
+
+    #[test]
+    fn a_closed_stdout_on_a_structured_answer_exits_141() {
+        assert_eq!(write_to(&mut ClosedPipe, "{}\n"), EXIT_OUTPUT_CLOSED);
+        assert_eq!(write_to(&mut Captured::default(), "{}\n"), 0);
+    }
+
+    #[tokio::test]
+    async fn force_quit_does_not_wait_for_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooks: Arc<dyn hotl_engine::hooks::Hooks> = Arc::new(SessionEnd {
+            ran: Arc::new(AtomicBool::new(false)),
+            hang: true,
+        });
+        let h = handle(dir.path(), vec![hanging()], Some(hooks));
+        let (mut surface, tx) = surface(h, false, Box::new(Captured::default()));
+        surface.handle.prompt("go".into()).await;
+        surface.interrupt_pending = true;
+        tx.send(Stop::Interrupt).unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(10), surface.run_until_idle())
+            .await
+            .unwrap();
+        assert_eq!(code, 130);
+        let started = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(30), surface.finish())
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "force quit waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigterm_stops_a_headless_turn_and_runs_session_end() {
+        if !runs_in_its_own_process(
+            module_path!(),
+            "sigterm_stops_a_headless_turn_and_runs_session_end",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let code = runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let hooks: Arc<dyn hotl_engine::hooks::Hooks> = Arc::new(SessionEnd {
+                ran: ran.clone(),
+                hang: false,
+            });
+            let h = handle(dir.path(), vec![hanging()], Some(hooks));
+            let mut surface = Surface::new(
+                h,
+                false,
+                EngineConfig::default().max_turns,
+                EngineConfig::default().model,
+            )
+            .unwrap();
+            surface.out = Box::new(Captured::default());
+            surface.handle.prompt("go".into()).await;
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                unsafe {
+                    libc::kill(libc::getpid(), libc::SIGTERM);
+                }
+            });
+            let code = tokio::time::timeout(Duration::from_secs(10), surface.run_until_idle())
+                .await
+                .unwrap();
+            assert!(!surface.turn_running, "the turn ended before exit");
+            tokio::time::timeout(Duration::from_secs(15), surface.finish())
+                .await
+                .unwrap();
+            code
+        });
+        assert_eq!(code, EXIT_TERMINATED);
+        assert!(ran.load(Ordering::SeqCst), "session end ran");
+    }
+
+    #[test]
+    fn parse_args_takes_a_dash_prompt_after_double_dash() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = parse_args(v(&["-p", "--", "- [ ] finish the list"])).unwrap();
+        assert_eq!(
+            parsed.prompt,
+            Some(Prompt::Text("- [ ] finish the list".into()))
+        );
+        let parsed = parse_args(v(&["--json", "-p", "--", "-x"])).unwrap();
+        assert!(parsed.json_events);
+        assert_eq!(parsed.prompt, Some(Prompt::Text("-x".into())));
+        assert_eq!(parse_args(v(&["-p", "--", "a", "b"])).unwrap_err(), 2);
+    }
+
+    #[test]
+    fn parse_args_explains_a_prompt_read_as_a_flag() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args(v(&["-p", "- [ ] finish the list"])).unwrap_err(),
+            2
+        );
+        assert_eq!(
+            read_as_flag("hotl", "- [ ] finish the list"),
+            "hotl: \"- [ ] finish the list\" was read as a flag. A prompt that starts with - \
+             goes after --: hotl -p -- \"…\""
+        );
+        let long = format!("- {}", "x".repeat(60));
+        let shown: String = long.chars().take(40).collect();
+        assert!(read_as_flag("hotl", &long).starts_with(&format!("hotl: \"{shown}…\" was read")));
+    }
+
+    #[test]
+    fn the_denial_spiral_message_names_the_last_denied_call_and_the_mode() {
+        assert_eq!(
+            denial_spiral_message(3, 4, Some("bash: rm -rf build"), "ask"),
+            "hotl: stopped — 3 calls denied in a row (4 this turn, exit 5). Last denied: bash: rm \
+             -rf build. Permission mode is ask: add an [[allow]] rule for that call, or change \
+             [permissions] mode."
+        );
+    }
+
+    #[tokio::test]
+    async fn the_surface_remembers_the_last_denied_call_and_hints_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = handle(dir.path(), Vec::new(), None);
+        let (mut surface, _tx) = surface(h, false, Box::new(Captured::default()));
+        surface.probe = || sandbox::SandboxStatus::Disabled;
+        assert!(surface.deny_ask("c0", "bash: ls").is_some());
+        assert!(!surface.denial_hinted, "the no-shell case gives no hint");
+        assert!(surface.deny_ask("c1", "edit README.md").is_none());
+        assert!(surface.denial_hinted);
+        surface.note_denied("c1", "edit");
+        assert_eq!(
+            surface.last_denied.as_ref().map(|(_, s)| s.as_str()),
+            Some("edit README.md")
+        );
+        surface.note_denied("c2", "write");
+        assert_eq!(
+            surface.last_denied.as_ref().map(|(_, s)| s.as_str()),
+            Some("write")
+        );
     }
 }

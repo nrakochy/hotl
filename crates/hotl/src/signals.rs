@@ -38,3 +38,41 @@ impl Interrupt {
         self.inner.recv().await
     }
 }
+
+pub(crate) struct Shutdown {
+    #[cfg(unix)]
+    term: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    hup: tokio::signal::unix::Signal,
+}
+
+impl Shutdown {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            Ok(Self {
+                term: signal(SignalKind::terminate())?,
+                hup: signal(SignalKind::hangup())?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self {})
+        }
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<()> {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                got = self.term.recv() => got,
+                got = self.hup.recv() => got,
+            }
+        }
+        #[cfg(windows)]
+        {
+            std::future::pending().await
+        }
+    }
+}

@@ -678,7 +678,13 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
     if let Some(n) = blocking_threads {
         builder.max_blocking_threads(n);
     }
-    let runtime = builder.build().expect("tokio runtime");
+    let runtime = match builder.build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("hotl: could not start: {e}");
+            return 1;
+        }
+    };
     timing::mark("runtime");
     let code = runtime.block_on(async {
         if hotl_types::debug_log::enabled() {

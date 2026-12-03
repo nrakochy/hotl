@@ -12,7 +12,7 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl [id-prefix\|--resume]` | The full-screen console: streaming transcript, activity strip, modal asks, vim input. Needs a terminal (no TTY → exit 2, use `-p`). `hotl -r --search <text>` lists only the sessions whose transcript mentions the text, with an excerpt, before you pick. See [tui.md](../tui/). |
 | `hotl -p "PROMPT"` | Headless one-shot: run PROMPT to completion, print the answer, exit. See [Headless](#headless--p----json). |
 | `hotl -p "PROMPT" --json` | Headless with a JSONL event stream on stdout instead of prose. |
-| `hotl -p "PROMPT" --shell-trace FILE` | Headless with the zsh plugin's record of the last shell command appended to the prompt (read once and deleted, masked, marked untrusted). The `: ` prefix writes this for you; see [shell.md](../shell/#what-the-colon-prefix-attaches). |
+| `hotl -p "PROMPT" --shell-trace FILE` | Headless with the zsh plugin's record of the last shell command appended to the prompt (read once, masked, marked untrusted, and deleted after it is read; a file that is not a shell trace is left in place and the prompt says `<file> is not a shell trace (left in place)`). The `: ` prefix writes this for you; see [shell.md](../shell/#what-the-colon-prefix-attaches). |
 | `hotl resume [id-prefix]` | Continue an earlier session in the console (bare: pick from a numbered list). The seeded session replays the earlier one's full context from its log and ancestry. With `-p` it is the headless resume (see [Headless](#headless--p----json)). |
 | `hotl --fork-from <n\|id\|name\|@last>` | Start a **new** session seeded with another's history, pinned to that session's state at fork time (the original can keep running). `--keep-turns <n>` / `--keep <items>` fork at a prefix instead of the head; `@last` is the newest session. Works headless too (`hotl -p "…" --fork-from …`). See [sessions.md](../sessions/). |
 | `hotl bg [prompt]` | Background a session as a detached socket server; `hotl attach` to reach it. See [backgrounding.md](../backgrounding/). |
@@ -837,7 +837,7 @@ A permission ask raised while no client is attached (`hotl bg`, `hotl serve`) is
 
 ### Denial spirals
 
-Three denied calls in a row, or twenty in one turn, end the turn with a `denial_spiral` outcome. A denial is a human (or a rule) saying no; asking again is spending samples on an answer that is not going to change. The message names both counts, and the fix is either to change what the agent is being asked to do or to relax the rule doing the denying. This is separate from the per-tool failure budget: a denial is a decision, never a malfunction, and it has never drawn that budget down.
+Three denied calls in a row, or twenty in one turn, end the turn with a `denial_spiral` outcome. A denial is a human (or a rule) saying no; asking again is spending samples on an answer that is not going to change. The message names both counts, the last call that was denied and the permission mode: `hotl: stopped — <N> calls denied in a row (<T> this turn, exit 5). Last denied: <call>. Permission mode is <mode>: add an [[allow]] rule for that call, or change [permissions] mode.` This is separate from the per-tool failure budget: a denial is a decision, never a malfunction, and it has never drawn that budget down.
 
 ### Concurrency (`[concurrency]`)
 
@@ -1016,6 +1016,35 @@ If you need non-interactive provisioning, register servers with a pasted `[[mcp]
 `-p` with something piped in does the same. A terminal with no prompt is still
 a usage error rather than a silent wait.
 
+A prompt that starts with `-` goes after `--`: `hotl -p -- "- [ ] finish the
+list"`. Without the `--`, hotl reads it as a flag; when that flag has a space
+in it, the error says so: `hotl: "- [ ] finish the list" was read as a flag. A
+prompt that starts with - goes after --: hotl -p -- "…"`, exit `2`. `--resume`
+with no session after it says `hotl: --resume needs a session when used with
+-p: an id, a name, or @last (hotl sessions lists them)`.
+
+The answer goes to stdout and ends with a newline: when the model's last words
+do not end in one, hotl adds it. Everything else (tool lines, notes, the token
+line) goes to stderr.
+
+When an ask is denied because nobody is present, the first one in a run also
+prints `hotl: nobody is here to approve — add an [[allow]] rule for this call
+in config.toml, or set HOTL_PERMISSIONS=bypass for this run` on stderr. On a
+host with no kernel sandbox, a denied shell command tells the model not to
+retry it and to use the file tools; `--json` runs send the model that same
+text.
+
+Stopping a run:
+
+- The first `Ctrl-C` interrupts the turn; the run ends when the turn does,
+  with exit `130`. A second `Ctrl-C` exits at once: `SessionEnd` hooks get
+  200 ms instead of their usual time.
+- `SIGTERM` (as `kill <pid>` sends) or `SIGHUP` prints `hotl: terminated —
+  stopping the turn`, interrupts the turn, waits up to 2 s for it to end,
+  runs the `SessionEnd` hooks and exits `143`. Windows has no such signal.
+- When stdout closes early (`hotl -p … | head -1`), hotl stops the turn,
+  prints nothing more, runs the `SessionEnd` hooks and exits `141`.
+
 **`--resume <id|name|@last>`** continues a session from a script the way `-r`
 does from the console (`hotl resume <s> -p "…"` is the same thing): the
 chain's name, mode, plan, effort, model, todos and goal carry over, an explicit `-n`
@@ -1109,6 +1138,8 @@ anything.
 | `4` | Stopped by a **cap you set**: `max_turns`, `max_tool_calls`, `max_cost_usd`. | `turn_limit`, `budget` |
 | `5` | Stopped by a **brake the harness pulled**: doom loop, tool-failure budget, denial spiral; a `--goal` run whose last verdict was `stalled`. | `doom_loop`, `tool_failure_budget`, `denial_spiral` |
 | `130` | Interrupted (`Ctrl-C` / cancelled). | `cancelled` |
+| `141` | stdout closed before the run ended (`… \| head -1`). The turn was stopped. | — |
+| `143` | Stopped by `SIGTERM` or `SIGHUP`. | — |
 
 The stderr sentence for a cap or a brake names its exit code, so a cron log
 explains its own status.
