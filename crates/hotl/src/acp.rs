@@ -446,7 +446,7 @@ fn answer_refused(
             b.ids.remove(&tag)
         };
         if let Some(id) = id {
-            reply_err(&writer, id, codes::INTERNAL, &reason).await;
+            reply_err(&writer, id, codes::NOT_QUEUED, &reason).await;
         }
     }
 }
@@ -3818,7 +3818,7 @@ mod drain_tests {
         read.read_to_string(&mut buf).await.unwrap();
         let reply: Value = serde_json::from_str(buf.trim()).unwrap();
         assert_eq!(reply["id"], json!(9));
-        assert_eq!(reply["error"]["code"], json!(codes::INTERNAL));
+        assert_eq!(reply["error"]["code"], json!(-32004));
         assert_eq!(reply["error"]["message"], json!(reason));
         let b = lock_prompts(&book);
         assert!(!b.ids.contains_key(&3));

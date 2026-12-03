@@ -230,6 +230,12 @@ bad parameters, or a queued one dropped by a cancel, which gets
 error instead, at `error.data._meta["hotl.dev/turn"]`. The `-32003` error
 above carries it there too.
 
+A prompt sent while 128 prompts are already waiting behind the running task
+may not be queued at all. It is then answered at once with error `-32004`,
+whose message reads `prompt not queued: 128 prompts are already waiting. Wait
+for the current turn, or press Esc to stop it.` Nothing was sent to the model:
+wait for the running task to finish, or cancel it, and send the prompt again.
+
 Models measure text in tokens, roughly three-quarters of a word.
 
 | Part | What it holds |

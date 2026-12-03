@@ -23,7 +23,8 @@ semver promise of their own.
   waiting, a prompt that cannot join the last one is not queued, and hotl
   shows `prompt not queued: 128 prompts are already waiting. Wait for the
   current turn, or press Esc to stop it.` An ACP client gets that text back
-  as the error answer to its `session/prompt` instead of waiting forever.
+  as the error answer to its `session/prompt`, with the new code `-32004`,
+  instead of waiting forever.
 - A message you send while a turn runs is no longer lost without a word
   when the session log can no longer be written. Before this, the message
   was held until the next step and then quietly dropped. Now hotl shows

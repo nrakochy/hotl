@@ -5,6 +5,7 @@ pub mod codes {
     pub const AUTH_REQUIRED: i64 = -32000;
     pub const NOT_FOUND: i64 = -32002;
     pub const OUTPUT_INVALID: i64 = -32003;
+    pub const NOT_QUEUED: i64 = -32004;
 }
 
 pub const EXT_PREFIX: &str = "_hotl/";
