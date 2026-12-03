@@ -40,7 +40,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       # The tag's tree already had its suite run by ci.yml's `nix` job on
       # master, so this builds the package output (tests off) rather than
       # checks. What it uniquely proves is that the *tag ref* resolves and
