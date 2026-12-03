@@ -795,7 +795,7 @@ mod tests {
         let took = start.elapsed();
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(
-            gap < std::time::Duration::from_millis(250),
+            gap < std::time::Duration::from_millis(100),
             "held for {gap:?} of {took:?}"
         );
     }

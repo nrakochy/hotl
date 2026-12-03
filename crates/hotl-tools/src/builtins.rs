@@ -4276,7 +4276,7 @@ mod tests {
             );
         });
         assert!(
-            gap < std::time::Duration::from_millis(250),
+            gap < std::time::Duration::from_millis(100),
             "held for {gap:?}"
         );
         let Some(Err(out)) = out else {
@@ -4347,7 +4347,7 @@ mod tests {
         });
         let out = out.unwrap();
         assert!(
-            gap < std::time::Duration::from_millis(250),
+            gap < std::time::Duration::from_millis(100),
             "held for {gap:?}"
         );
         assert!(!out.is_error, "{}", out.content);
@@ -4376,7 +4376,7 @@ mod tests {
         });
         let out = out.unwrap();
         assert!(
-            gap < std::time::Duration::from_millis(250),
+            gap < std::time::Duration::from_millis(100),
             "held for {gap:?}"
         );
         assert!(!out.is_error, "{}", out.content);
