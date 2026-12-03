@@ -19,12 +19,11 @@ security-enforced = []
 # A build-footprint flag, not a security contract: the grammars compile C, and
 # `--no-default-features` restores the pure-Rust build (Decision D1). With it
 # off, `minified: true` is a prompt-shaped error and the schema omits the arg.
-minify = ["dep:hotl-minify", "dep:hotl-context"]
+minify = ["dep:hotl-minify"]
 
 [dependencies]
 dunce = { workspace = true }
 hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
-hotl-context = { path = "../hotl-context", version = "0.36.0", optional = true }
 hotl-minify = { path = "../hotl-minify", version = "0.36.0", optional = true }
 hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
 hotl-types = { path = "../hotl-types", version = "0.36.0" }

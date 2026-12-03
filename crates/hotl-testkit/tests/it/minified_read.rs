@@ -1,16 +1,3 @@
-//! The savings claim, measured end-to-end through the real engine.
-//!
-//! Every other minified-read test asserts a property of the view. This one
-//! asserts the reason the feature exists: the tool result the model receives
-//! estimates smaller than the file it describes, on the same estimator the
-//! engine budgets context with (`hotl_context::tokens::estimate_text`).
-//!
-//! It lives here because `Harness` consumers do — nothing outside hotl-testkit
-//! depends on hotl-testkit.
-//!
-//! The threshold is deliberately loose. This pins "savings are real and
-//! measured", not an exact ratio that drifts with every separator tweak.
-
 #![cfg(feature = "minify")]
 
 use hotl_engine::{EngineConfig, Outcome};
@@ -95,26 +82,17 @@ async fn served_by_read(minified: bool) -> (Harness, String) {
 }
 
 #[tokio::test]
-async fn a_minified_read_saves_tokens_end_to_end_and_lands_in_the_transcript() {
+async fn a_minified_read_reaches_the_model_and_lands_in_the_transcript() {
     let (h, served) = served_by_read(true).await;
-
-    // The trailer reaches the model, so the saving is visible, not just real.
     assert!(
-        served.contains("[minified view"),
-        "trailer visible to the model: {}",
+        served.starts_with("[minified view of "),
+        "header visible to the model: {}",
         &served[..served.len().min(200)]
     );
+    assert!(!served.contains("tokens saved"));
     assert!(
         h.transcript().contains("minified view"),
         "and it is journalled"
-    );
-
-    // The measurable claim, on the engine's own estimator.
-    let raw = hotl_context::tokens::estimate_text(&generated_rust());
-    let after = hotl_context::tokens::estimate_text(&served);
-    assert!(
-        after < raw * 4 / 5,
-        "expected >20% estimator savings; raw={raw} served={after}"
     );
 }
 

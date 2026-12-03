@@ -466,7 +466,7 @@ impl Tool for ReadTool {
         if crate::minified::available() && self.minify.enable {
             schema["properties"]["minified"] = json!({
                 "type": "boolean",
-                "description": "Serve a token-stream view of source code (formatting whitespace removed, structure intact; ~10-40% smaller). Whole-file only — `offset`/`limit` do not apply. Supported: .rs, .go, .py, .js/.mjs/.cjs/.jsx, .ts/.mts/.cts, .tsx; anything else falls back to the plain view with a note. Text quoted from this view matches `edit` with minified:true, not a plain edit."
+                "description": "Serve source code with formatting whitespace removed (one long line for most languages, no line numbers). Whole-file only: `offset`/`limit` do not apply, so use it only when you need the whole file. Supported: .rs, .go, .py, .js/.mjs/.cjs/.jsx, .ts/.mts/.cts, .tsx; anything else falls back to the plain view with a note. Text copied from this view matches `edit` with minified:true, not a plain edit."
             });
         }
         schema
@@ -2536,6 +2536,32 @@ mod tests {
             .build()
             .unwrap()
             .block_on(tool.run(input, CancellationToken::new()))
+    }
+
+    #[cfg(feature = "minify")]
+    #[test]
+    fn the_minified_schema_text_quotes_no_percentage() {
+        let on = crate::MinifyConfig {
+            enable: true,
+            keep_comments: true,
+        };
+        let read = ReadTool {
+            minify: on.clone(),
+            ..Default::default()
+        }
+        .schema();
+        let edit = EditTool {
+            minify: on,
+            ..Default::default()
+        }
+        .schema();
+        for schema in [read, edit] {
+            let text = schema["properties"]["minified"]["description"]
+                .as_str()
+                .expect("minified is offered when turned on")
+                .to_string();
+            assert!(!text.contains('%'), "{text}");
+        }
     }
 
     /// Run a bash call with a progress sink in scope, returning the frames

@@ -126,8 +126,6 @@ mod enabled {
         }
     }
 
-    /// The served text: a header the model can act on, the view, and what it
-    /// saved.
     fn minified_view(path: &str, source: &str, cfg: &MinifyConfig) -> Result<String, String> {
         let lang = gate(path, cfg)?;
         let m = minify(lang, source, cfg.keep_comments).map_err(|e| e.to_string())?;
@@ -139,21 +137,15 @@ mod enabled {
                 builtins::READ_MAX_BYTES
             ));
         }
-        let saved = hotl_context::tokens::estimate_text(source)
-            .saturating_sub(hotl_context::tokens::estimate_text(&m.text));
         let comments = if cfg.keep_comments {
             "kept"
         } else {
             "stripped"
         };
         Ok(format!(
-            "[minified view of {path}: formatting whitespace removed, structure intact; \
-             line numbers unavailable — pass minified:true to edit, or use a plain read for \
-             offset/limit]\n{}\n[minified view: {} -> {} bytes (~{saved} estimated tokens \
-             saved); comments {comments}]",
-            m.text,
-            source.len(),
-            m.text.len()
+            "[minified view of {path}: formatting whitespace removed, comments {comments}; no \
+             line numbers — edit with minified:true, or use a plain read for offset/limit]\n{}",
+            m.text
         ))
     }
 
@@ -320,13 +312,10 @@ mod enabled {
         }
 
         #[tokio::test]
-        async fn a_minified_read_returns_the_token_stream_with_a_savings_trailer() {
+        async fn a_minified_read_is_one_header_line_then_the_view_with_no_savings_figure() {
             let (_o, root, _home) = fsguard::tests::fixture();
-            write(
-                &root,
-                "src/big.rs",
-                "fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n",
-            );
+            let source = "fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+            write(&root, "src/big.rs", source);
             let out = read_minified_in(
                 &root,
                 &json!({"path": "src/big.rs", "minified": true}),
@@ -335,13 +324,21 @@ mod enabled {
             )
             .await
             .unwrap();
+            let view = minify(Lang::Rust, source, true).unwrap().text;
+            assert_eq!(
+                out.content,
+                format!(
+                    "[minified view of src/big.rs: formatting whitespace removed, comments kept; \
+                     no line numbers — edit with minified:true, or use a plain read for \
+                     offset/limit]\n{view}"
+                )
+            );
+            assert!(out.content.starts_with("[minified view of src/"));
+            assert!(out.content.ends_with(view.as_str()));
+            assert!(!out.content.contains("tokens saved"), "{}", out.content);
+            assert!(!out.content.contains("bytes"), "{}", out.content);
             assert!(out.content.contains("fn add"));
             assert!(!out.content.contains("\n    "), "indentation must be gone");
-            assert!(
-                out.content.contains("[minified view"),
-                "trailer present: {}",
-                out.content
-            );
             assert!(
                 !out.content.contains("     1\t"),
                 "no line-number prefixes: {}",
