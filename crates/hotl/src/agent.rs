@@ -2263,7 +2263,7 @@ pub(crate) fn model_profile(
     let mut max_tokens = env_number(secrets, "HOTL_MAX_TOKENS", &mut warnings)
         .or(cfg.provider.max_tokens)
         .unwrap_or(EngineConfig::default().max_tokens);
-    if spend_cap(secrets, cfg).is_ok_and(|cap| cap > 0.0) {
+    if spend_cap(secrets, cfg).map_or(true, |cap| cap > 0.0) {
         warnings.extend(no_price_warning(model));
     }
     // Never ask a model for more output than its catalog says it can emit.
@@ -5216,7 +5216,7 @@ fn engine_config(
         ..Default::default()
     };
     let max_turns = match secrets.get("HOTL_MAX_TURNS") {
-        Some(raw) => Some(raw.trim().parse::<i64>().map_err(|_| {
+        Some(raw) => Some(raw.parse::<i64>().map_err(|_| {
             format!(
                 "HOTL_MAX_TURNS=`{raw}` is not a whole number (-1 removes the cap), so hotl \
                  did not start: the step cap would be off."
@@ -5225,7 +5225,7 @@ fn engine_config(
         None => cfg.behavior.max_turns,
     };
     let max_tool_calls = match secrets.get("HOTL_MAX_TOOL_CALLS") {
-        Some(raw) => Some(raw.trim().parse::<u64>().map_err(|_| {
+        Some(raw) => Some(raw.parse::<u64>().map_err(|_| {
             format!(
                 "HOTL_MAX_TOOL_CALLS=`{raw}` is not a whole number, so hotl did not start: \
                  the tool-call cap would be off."
@@ -5357,7 +5357,7 @@ fn env_number<T: std::str::FromStr>(
     warnings: &mut Vec<String>,
 ) -> Option<T> {
     let raw = secrets.get(name)?;
-    match raw.trim().parse() {
+    match raw.parse() {
         Ok(n) => Some(n),
         Err(_) => {
             warnings.push(format!("{name}=`{raw}` is not a number — ignored"));
@@ -5371,7 +5371,7 @@ fn spend_cap(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Result<f
                         the spend cap would be off.";
     let usable = |n: f64| n.is_finite() && n >= 0.0;
     if let Some(raw) = secrets.get("HOTL_MAX_COST_USD") {
-        return match raw.trim().parse::<f64>() {
+        return match raw.parse::<f64>() {
             Ok(n) if usable(n) => Ok(n),
             _ => Err(format!("HOTL_MAX_COST_USD=`{raw}` {RULE}")),
         };
@@ -8534,6 +8534,48 @@ mod tests {
         let secrets = MapSecrets::from([("HOTL_MAX_TURNS", "-1")]);
         let (config, _) = engine_config("m", &secrets, &config_from_toml("")).unwrap();
         assert_eq!(config.max_turns, -1);
+    }
+
+    #[test]
+    fn a_padded_cap_refuses_start() {
+        for (name, value) in [
+            ("HOTL_MAX_TURNS", " -1 "),
+            ("HOTL_MAX_TOOL_CALLS", " 40"),
+            ("HOTL_MAX_COST_USD", "5 "),
+        ] {
+            let secrets = MapSecrets::from([(name, value)]);
+            let err = engine_config("m", &secrets, &config_from_toml("")).unwrap_err();
+            assert!(
+                err.starts_with(&format!("{name}=`{value}` is not")),
+                "{err}"
+            );
+            assert!(err.contains("did not start"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_padded_concurrency_value_warns_and_is_ignored() {
+        let cfg = config_from_toml("");
+        let secrets = MapSecrets::from([("HOTL_CONCURRENCY_AGENTS", " 9")]);
+        let mut warnings = Vec::new();
+        let limits = concurrency_limits(&secrets, &cfg, &mut warnings);
+        assert_eq!(
+            limits.agents,
+            hotl_tools::concurrency::ConcurrencyLimits::default().agents
+        );
+        assert_eq!(
+            warnings,
+            vec!["HOTL_CONCURRENCY_AGENTS=` 9` is not a number — ignored".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_bad_spend_cap_in_config_still_shows_the_no_price_notice_on_switch() {
+        let mut cfg = config_from_toml("[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n");
+        cfg.behavior.max_cost_usd = Some(f64::NAN);
+        let (_, warnings) =
+            resolve_switch(&cfg, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
+        assert!(warnings.iter().any(|w| w == NO_PRICE), "{warnings:?}");
     }
 
     #[test]

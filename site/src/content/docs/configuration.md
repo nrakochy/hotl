@@ -313,7 +313,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_OPENAI_BASE_URL` / `HOTL_ANTHROPIC_BASE_URL` | `[provider].base_url` | Legacy vendor-specific aliases for the row above; still honored, and win over the neutral name when both are set. |
 | `HOTL_PROVIDER_AUTH` | `[provider].auth` | `api_key` (default) or `subscription` — see [endpoints that authenticate for you](../gateway/#endpoints-that-authenticate-for-you). |
 | `HOTL_API_KEY_HELPER` | `[provider].api_key_helper` | Overrides the config.toml key of the same name. |
-| `HOTL_API_KEY_HELPER_TTL_SECS` | `[provider].api_key_helper_ttl_secs` | Overrides the config.toml key of the same name. |
+| `HOTL_API_KEY_HELPER_TTL_SECS` | `[provider].api_key_helper_ttl_secs` | Overrides the config.toml key of the same name. A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_CONTEXT_WINDOW` | `[context].window` | Context size in tokens; compaction fires at ~80%. From ~60% the summary is precomputed in the background, so the fold itself doesn't pause the session. Leave unset to get the [per-model window](#context-window-context-window). |
 | `HOTL_FAST_MODEL` | `[provider].fast_model` | Cheap model for compaction summaries. Absent everywhere: catalogued Anthropic sessions digest on `claude-haiku-4-5`; anything else keeps the session model. |
 | `HOTL_UTILITY_MODEL` | `[provider].utility_model` | Model for one-off housekeeping calls — compaction digests and `/goal` evaluations. Resolved `utility_model` → `fast_model` → the session model, so setting neither changes nothing. |
@@ -332,12 +332,12 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_MAX_TURNS` | `[behavior].max_turns` | Model steps per prompt (default 100); `-1` = unlimited. A value that is not a whole number stops hotl before it starts, so a typo never leaves the cap off. |
 | `HOTL_MAX_TOOL_CALLS` | `[behavior].max_tool_calls` | Tool calls one **session** may run before a batch is refused. Absent or `0` = no cap. A value that is not a whole number stops hotl before it starts. |
 | `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap. A value that is not a plain amount (`5`, `2.50`), or is negative, stops hotl before it starts. An uncatalogued model has no price and so no cap (warned at start, on `/model`, and for each fallback model). |
-| `HOTL_MAX_TOKENS` | `[provider].max_tokens` | Per-sample output-token cap, thinking included (default 64000); always clamped to the model's catalogued maximum. |
-| `HOTL_CONCURRENCY_REQUESTS` | `[concurrency].requests` | Concurrent `web_fetch`/`web_search` HTTP requests (default 4). |
-| `HOTL_CONCURRENCY_AGENTS` | `[concurrency].agents` | Concurrent sub-agent (`spawn`) sessions (default 4) — global across the parent and every child. |
-| `HOTL_CONCURRENCY_SUBPROCS` | `[concurrency].subprocs` | Reserved (subprocess batching; no effect yet). |
-| `HOTL_CONCURRENCY_WORKER_THREADS` | `[concurrency].worker_threads` | Reserved (tokio worker-thread pool; parsed but deliberately not wired — see below). |
-| `HOTL_CONCURRENCY_BLOCKING_THREADS` | `[concurrency].blocking_threads` | `spawn_blocking` pool cap (bounds `glob`'s tree walk; default 16). |
+| `HOTL_MAX_TOKENS` | `[provider].max_tokens` | Per-sample output-token cap, thinking included (default 64000); always clamped to the model's catalogued maximum. A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_REQUESTS` | `[concurrency].requests` | Concurrent `web_fetch`/`web_search` HTTP requests (default 4). A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_AGENTS` | `[concurrency].agents` | Concurrent sub-agent (`spawn`) sessions (default 4) — global across the parent and every child. A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_SUBPROCS` | `[concurrency].subprocs` | Reserved (subprocess batching; no effect yet). A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_WORKER_THREADS` | `[concurrency].worker_threads` | Reserved (tokio worker-thread pool; parsed but deliberately not wired — see below). A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_BLOCKING_THREADS` | `[concurrency].blocking_threads` | `spawn_blocking` pool cap (bounds `glob`'s tree walk; default 16). A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_MOUSE` | `[behavior].mouse` | `0` disables console mouse capture, keeping your terminal's own drag-select and middle-click paste. Anything else leaves the wheel scrolling the transcript and drags copying. |
 | `HOTL_THINKING` | *(pending `[behavior].thinking`)* | `0` turns off extended thinking. It is billed whether or not you read it, so this is the switch that matters if you don't. |
 | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` | — | Bases for the config dir and the session store. |
@@ -700,7 +700,7 @@ max_cost_usd = 5.0
 
 Cap those sessions with `max_tool_calls`, which needs no price.
 
-A cap that cannot be read stops hotl before it starts instead of running without it. `HOTL_MAX_COST_USD=$5`, `5,00`, `nan`, `inf` or `-1` (or the same in `max_cost_usd`) is refused with the reason; so is a `HOTL_MAX_TOOL_CALLS` or `HOTL_MAX_TURNS` that is not a whole number. `0` still means no cap. Compaction digests and `/goal` evaluations are billed but do not yet move this meter.
+A cap that cannot be read stops hotl before it starts instead of running without it. `HOTL_MAX_COST_USD=$5`, `5,00`, `nan`, `inf` or `-1` (or the same in `max_cost_usd`) is refused with the reason; so is a `HOTL_MAX_TOOL_CALLS` or `HOTL_MAX_TURNS` that is not a whole number. Spaces around a value make it unreadable too. `0` still means no cap. Compaction digests and `/goal` evaluations are billed but do not yet move this meter.
 
 Crossing 50%, 80% or 100% of the spend budget raises one notice each — a transcript line and the console's strip meter. Either cap ending a turn produces a typed outcome (`budget` on the JSON stream) whose message names the knob to raise.
 
