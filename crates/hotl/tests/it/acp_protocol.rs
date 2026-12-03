@@ -7433,26 +7433,16 @@ fn hooked_factory(ended: Arc<std::sync::atomic::AtomicBool>) -> acp::SessionFact
             worktree: None,
             lease: None,
             color: None,
-            handle: spawn_session(SessionDeps {
-                concurrency: Default::default(),
-                provider: Arc::new(ScriptedProvider::new(vec![stream])),
-                registry: Arc::new(Registry::builtin()),
-                rules: Arc::new(Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: std::env::temp_dir(),
-                hooks: Some(Arc::new(hooks)),
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config: EngineConfig {
+            handle: spawn_session({
+                let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![stream])), log);
+                deps.system = "sys".into();
+                deps.cwd = std::env::temp_dir();
+                deps.hooks = Some(Arc::new(hooks));
+                deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
-                },
+                };
+                deps
             }),
             name: None,
             mode: "ask".into(),
