@@ -1803,6 +1803,77 @@ mod session_tests {
         assert_eq!(wt.path(), session_path(wt.workspace(), "fix-auth"));
     }
 
+    #[cfg(unix)]
+    fn slow_add_git() -> (tempfile::TempDir, Git) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let fake = bin.path().join("fake-git");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nif [ \"$3 $4\" = \"worktree add\" ]; then git \"$@\" || exit $?; exec sleep 30; fi\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::at(
+            &fake,
+            Limits {
+                add: Duration::from_secs(1),
+                ..Limits::default()
+            },
+        );
+        (bin, git)
+    }
+
+    fn has_branch(dir: &Path, branch: &str) -> bool {
+        git_ok(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_some()
+    }
+
+    fn worktree_lines(dir: &Path) -> usize {
+        let out = git_ok(dir, &["worktree", "list"]).unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_open_leaves_no_worktree_or_new_branch_behind() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let (_bin, git) = slow_add_git();
+        let err = SessionWorktree::open_with(&git, root, "slow-new").unwrap_err();
+        assert_eq!(err, "git worktree add did not finish in 1 s");
+        let top = dunce::canonicalize(root).unwrap();
+        assert!(!session_path(&top, "slow-new").exists());
+        assert!(
+            !has_branch(root, "slow-new"),
+            "the new branch was left behind"
+        );
+        assert_eq!(worktree_lines(root), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_open_of_an_existing_branch_keeps_the_branch() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        git_ok(root, &["branch", "slow-old"]).unwrap();
+        let (_bin, git) = slow_add_git();
+        let err = SessionWorktree::open_with(&git, root, "slow-old").unwrap_err();
+        assert_eq!(err, "git worktree add did not finish in 1 s");
+        let top = dunce::canonicalize(root).unwrap();
+        assert!(!session_path(&top, "slow-old").exists());
+        assert!(has_branch(root, "slow-old"));
+        assert_eq!(worktree_lines(root), 1);
+    }
+
     #[test]
     fn open_reuses_an_existing_free_branch_and_refuses_one_checked_out_elsewhere() {
         let tmp = repo_or_skip!();

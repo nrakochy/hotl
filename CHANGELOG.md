@@ -219,7 +219,9 @@ semver promise of their own.
   your working directory. `git --version` is now asked once per run; an
   answer that does not come in 5 s fails that `spawn` the same way and is
   asked again next time, and only a `git` that is missing or answers with
-  an error is remembered as no git. The debug log records each `git` call with its arguments, time and
+  an error is remembered as no git. When `hotl -w` runs past the limit
+  making its worktree, the half-made worktree is removed, and so is the
+  branch if `hotl -w` had just made it. The debug log records each `git` call with its arguments, time and
   exit code.
 - `read`, `write` and `edit` no longer freeze the console while the disk is
   slow, and `recall` no longer freezes it while it searches a long session
