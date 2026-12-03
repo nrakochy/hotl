@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,12 +19,41 @@ use serde_json::Value;
 pub type Wire = Arc<Mutex<Vec<(LineDirection, String)>>>;
 
 fn built(var: &str, name: &str) -> PathBuf {
-    match std::env::var_os(var) {
-        Some(path) => PathBuf::from(path),
-        None => Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug")
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+    locate(
+        var,
+        std::env::var_os(var),
+        std::env::var_os("CARGO_TARGET_DIR"),
+        name,
+    )
+    .unwrap_or_else(|message| panic!("{message}"))
+}
+
+fn locate(
+    var: &str,
+    named: Option<OsString>,
+    target_dir: Option<OsString>,
+    name: &str,
+) -> Result<PathBuf, String> {
+    if let Some(path) = named {
+        return Ok(PathBuf::from(path));
     }
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let default = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let places: Vec<PathBuf> = target_dir
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([default])
+        .map(|dir| dir.join("debug").join(&file))
+        .collect();
+    if let Some(found) = places.iter().find(|path| path.is_file()) {
+        return Ok(found.clone());
+    }
+    let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
+    Err(format!(
+        "{file} was not found in {}. Set {var} to the built binary, or set CARGO_TARGET_DIR \
+         to the target folder it was built into.",
+        looked.join(" or ")
+    ))
 }
 
 pub fn hotl_bin() -> PathBuf {
@@ -296,4 +326,55 @@ pub fn request_id(wire: &Wire, method: &str) -> Option<Value> {
         .filter_map(|(_, line)| serde_json::from_str::<Value>(line).ok())
         .find(|v| v["method"] == method)
         .and_then(|v| v.get("id").cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exe(name: &str) -> String {
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    #[test]
+    fn the_named_variable_wins_over_the_target_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = locate(
+            "HOTL_BIN",
+            Some(OsString::from("/somewhere/hotl")),
+            Some(dir.path().as_os_str().to_owned()),
+            "hotl",
+        );
+        assert_eq!(found, Ok(PathBuf::from("/somewhere/hotl")));
+    }
+
+    #[test]
+    fn cargo_target_dir_is_searched_before_the_default_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("debug")).unwrap();
+        let bin = dir.path().join("debug").join(exe("hotl"));
+        std::fs::write(&bin, "").unwrap();
+        let found = locate(
+            "HOTL_BIN",
+            None,
+            Some(dir.path().as_os_str().to_owned()),
+            "hotl",
+        );
+        assert_eq!(found, Ok(bin));
+    }
+
+    #[test]
+    fn a_missing_binary_names_the_variable_and_cargo_target_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = locate(
+            "HOTL_BIN",
+            None,
+            Some(dir.path().as_os_str().to_owned()),
+            "no-such-binary-for-this-test",
+        )
+        .unwrap_err();
+        assert!(err.contains("HOTL_BIN"), "{err}");
+        assert!(err.contains("CARGO_TARGET_DIR"), "{err}");
+        assert!(err.contains(&dir.path().display().to_string()), "{err}");
+    }
 }
