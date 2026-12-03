@@ -408,6 +408,20 @@ fn render_transcript_clipped<I: std::borrow::Borrow<Item>>(items: &[I], recent: 
             } => {
                 out.push_str(&format!("[user] {text}\n"));
             }
+            Item::User {
+                text,
+                synthetic:
+                    Some(
+                        SyntheticReason::Steer
+                        | SyntheticReason::CompactionSummary
+                        | SyntheticReason::ProjectInstructions
+                        | SyntheticReason::Memory
+                        | SyntheticReason::SubdirInstructions,
+                    ),
+                ..
+            } => {
+                out.push_str(&format!("[user (injected)] {text}\n"));
+            }
             Item::User { text, .. } => {
                 out.push_str(&format!(
                     "[user (injected)] {}\n",
@@ -1061,6 +1075,98 @@ mod tests {
         assert!(wide.contains("… ["), "{wide}");
         let over = "a".repeat(RESULT_CLIP);
         assert!(rendered(&over).ends_with("… [2 more bytes])\n"));
+    }
+
+    fn injected(reason: SyntheticReason, text: &str) -> Item {
+        Item::User {
+            text: text.into(),
+            synthetic: Some(reason),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_earlier_summary_longer_than_2kb_reaches_the_summarizer_whole() {
+        let summary = format!(
+            "GOAL: g\nFILES:\n{}\nNEXT: n",
+            (0..64)
+                .map(|n| format!("- src/module_{n:02}/a_long_file_name.rs — edited"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let digest = digest_item(&summary);
+        let Item::User { text, .. } = &digest else {
+            unreachable!()
+        };
+        assert!(text.len() > RESULT_CLIP_RECENT);
+        let folded = vec![digest.clone(), user("go on"), assistant("ok")];
+        let prompt = summarize_prompt(&folded, None, None);
+        assert!(prompt.contains(&format!("[user (injected)] {text}\n")));
+        assert!(!prompt.contains("more bytes]"));
+    }
+
+    #[test]
+    fn a_steer_longer_than_2kb_reaches_the_summarizer_whole() {
+        let steer = format!("STEER{}", "s".repeat(5_000));
+        let folded = vec![
+            user("go"),
+            injected(SyntheticReason::Steer, &steer),
+            assistant("ok"),
+        ];
+        let prompt = summarize_prompt(&folded, None, None);
+        assert!(prompt.contains(&format!("[user (injected)] {steer}\n")));
+    }
+
+    #[test]
+    fn an_injected_reminder_longer_than_2kb_is_still_clipped() {
+        let reminder = format!("REM{}", "r".repeat(5_000));
+        let folded = vec![
+            user("go"),
+            injected(SyntheticReason::SystemReminder, &reminder),
+        ];
+        let prompt = summarize_prompt(&folded, None, None);
+        let line = prompt
+            .lines()
+            .find(|l| l.starts_with("[user (injected)] REM"))
+            .expect("rendered");
+        let cut = reminder.len() - RESULT_CLIP_RECENT;
+        assert!(line.ends_with(&format!("… [{cut} more bytes]")), "{line}");
+    }
+
+    #[test]
+    fn each_kind_of_injected_item_is_clipped_or_kept_whole_on_purpose() {
+        use SyntheticReason as R;
+        let long = "q".repeat(5_000);
+        let kept_whole = [
+            R::Steer,
+            R::CompactionSummary,
+            R::ProjectInstructions,
+            R::Memory,
+            R::SubdirInstructions,
+        ];
+        let clipped = [
+            R::SystemReminder,
+            R::SubagentResult,
+            R::DoomLoopNudge,
+            R::RetryFeedback,
+            R::Moim,
+            R::Todos,
+            R::Environment,
+            R::GoalGuidance,
+            R::Misprediction,
+            R::SkillHint,
+            R::BackgroundJob,
+            R::ShellCommand,
+            R::Unknown,
+        ];
+        for reason in kept_whole {
+            let prompt = render_transcript(&[injected(reason, &long)]);
+            assert!(!prompt.contains("more bytes]"), "{reason:?} was cut");
+        }
+        for reason in clipped {
+            let prompt = render_transcript(&[injected(reason, &long)]);
+            assert!(prompt.contains("more bytes]"), "{reason:?} was not cut");
+        }
     }
 
     #[test]

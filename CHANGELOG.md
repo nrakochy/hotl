@@ -56,8 +56,10 @@ semver promise of their own.
   context window, and the summary failed. Now each tool call's input is cut
   to the same length as its result (600 bytes, or 2 KB for the most recent
   calls), and each note hotl added to the conversation to 2 KB, with
-  `… [N more bytes]` where text was cut. Your own messages and the model's
-  replies are never cut. The `/goal` check reads the same shortened text.
+  `… [N more bytes]` where text was cut. Your own messages (including ones
+  sent while a turn was running), the model's replies, the summary from an
+  earlier fold, and instruction and memory files are never cut. The `/goal`
+  check reads the same shortened text.
   A fold also no longer keeps a stretch of history that opens on two or
   more of your messages sent while tools were running, which left their
   results with no call in front of them, and a model whose catalog entry
@@ -70,6 +72,9 @@ semver promise of their own.
   Now an answer equal to what the hook was shown changes nothing, and the
   hook's input carries `"result_truncated": true` when it was shown only
   part of the result. Any other answer still replaces the whole result.
+  With several `post_tool` hooks, each answer is compared with what that
+  hook itself was shown, so a later hook cannot undo an earlier hook's
+  replacement by accident.
 - `Esc` now works in every wait a turn can sit in. Before this, `Esc`
   pressed while a `user_prompt` hook ran was lost, and the turn went on to
   ask the model anyway; a `stop` hook and a tool call waiting for a free
