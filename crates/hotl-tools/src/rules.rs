@@ -1378,12 +1378,19 @@ fn ordered_subsequence(hay: &[Token], needles: &[&str]) -> bool {
 /// the deny side and silently fails on the allow side (plan 0025, decision 8).
 fn lexically_contained(path: &str, prefix: &str, home: Option<&Path>) -> Option<String> {
     let resolved = lexical_normalize(path);
+    let hay = components(&resolved);
+    let resolved_absolute = crate::path::is_absolute_str(&resolved);
     let expanded = expand_tilde(prefix, home);
-    for p in [
-        prefix.trim_start_matches("./"),
-        expanded.trim_start_matches("./"),
-    ] {
-        if resolved.starts_with(p) {
+    for p in [prefix, expanded.as_ref()] {
+        let p = crate::path::normalize_separators(p);
+        let pat = components(&p);
+        if pat.is_empty() && p.trim_start_matches("./").is_empty() {
+            return Some(resolved);
+        }
+        if crate::path::is_absolute_str(&p) == resolved_absolute
+            && hay.len() >= pat.len()
+            && hay[..pat.len()] == pat[..]
+        {
             return Some(resolved);
         }
     }
@@ -2106,6 +2113,60 @@ path_prefix = "src/"
                 "read",
                 &json!({"path": "x"}),
                 facts(false, false, true)
+            ),
+            Verdict::Auto { .. }
+        ));
+    }
+
+    #[test]
+    fn an_allow_prefix_does_not_cover_a_sibling_with_a_longer_name() {
+        let r = Rules::from_toml(
+            "[[allow]]\ntool = \"write\"\npath_prefix = \"src\"\n\n[[allow]]\ntool = \"write\"\npath_prefix = \"~/work\"\n",
+        )
+        .unwrap()
+        .with_home(Some(PathBuf::from("/fixture/home")));
+        let verdict = |path: &str| {
+            r.evaluate(
+                r.mode(),
+                false,
+                "write",
+                &json!({ "path": path }),
+                facts(true, false, false),
+            )
+        };
+        for sibling in [
+            "src-private/x",
+            "srcx",
+            "~/work-secrets/x",
+            "/fixture/home/work-secrets/x",
+        ] {
+            assert_eq!(
+                verdict(sibling),
+                Verdict::Ask,
+                "`{sibling}` must not auto-allow"
+            );
+        }
+        for inside in [
+            "src",
+            "src/x",
+            "./src/a/b",
+            "~/work/x",
+            "/fixture/home/work/x",
+        ] {
+            assert!(
+                matches!(verdict(inside), Verdict::Auto { .. }),
+                "`{inside}` must auto-allow"
+            );
+        }
+        let everything =
+            Rules::from_toml("[[allow]]\ntool = \"write\"\npath_prefix = \"\"\n").unwrap();
+        assert!(matches!(
+            everything.evaluate(
+                everything.mode(),
+                false,
+                "write",
+                &json!({ "path": "/etc/hosts" }),
+                facts(true, false, false),
             ),
             Verdict::Auto { .. }
         ));

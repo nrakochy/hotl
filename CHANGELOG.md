@@ -1037,6 +1037,11 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- An `[[allow]]` rule's `path_prefix` now matches whole folder names. Before
+  this, `path_prefix = "src"` also auto-approved writes to `src-private/x`,
+  and `~/work` covered `~/work-secrets/x`, because the prefix was compared as
+  text. Now those ask.
+
 - A shell command that changes `.git/config`, `.git/config.worktree` or a
   file in `.git/hooks` is now pointed out. Before this, on Linux and
   anywhere the sandbox does not deny those files, such a change went by

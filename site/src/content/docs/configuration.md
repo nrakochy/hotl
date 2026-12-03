@@ -404,6 +404,7 @@ Rules that do **not** auto-allow, even with a matching rule (safety carve-outs):
 - A `bash` command containing a shell control operator (`;`, `|`, `&`, `<`, `>`, backtick, `$(`, braces, newline) — it does more than the prefix implies.
 - A `bash` rule at all when the sandbox floor is not enforced, or when a configured `[network]` egress restriction cannot be kernel-enforced on this host.
 - A `write`/`edit` path that resolves outside the prefix after `..` normalization, or is absolute against a relative prefix.
+- A `write`/`edit` path in a folder whose name only starts with the prefix. An allow `path_prefix` matches whole folder names, so `src` covers `src/x` but not `src-private/x`, and `~/work` does not cover `~/work-secrets/x`.
 - Any write to a protected (execute-later) path — never silently auto: it asks under `ask`/`dontask`/plan and runs with a ⚑ notice under `bypass`. See [permissions-and-sandbox.md](../permissions-and-sandbox/#protected-paths).
 
 ### Deny-rules (`[[deny]]`)
