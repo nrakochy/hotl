@@ -1831,7 +1831,7 @@ impl Turn {
             }));
         }
         if let Some((_, fan)) = &deduped {
-            results = fan_results(uses, fan, &results);
+            results = fan_results(uses, fan, results);
         }
         // Results are final: stamp them onto this batch's window entries so
         // the next dispatch's doom check can tell repetition from polling.
@@ -3727,13 +3727,29 @@ fn original_call(fan: Option<&[usize]>, unique_call: usize) -> usize {
 
 /// Expand a deduplicated batch's results back to one `ToolResultItem` per
 /// original call, in source order — the wire requires a result for every id.
-fn fan_results(uses: &[ToolUse], fan: &[usize], unique: &[ToolResultItem]) -> Vec<ToolResultItem> {
+fn fan_results(
+    uses: &[ToolUse],
+    fan: &[usize],
+    mut unique: Vec<ToolResultItem>,
+) -> Vec<ToolResultItem> {
+    let mut left = vec![0usize; unique.len()];
+    for &at in fan {
+        left[at] += 1;
+    }
     uses.iter()
         .zip(fan)
-        .map(|(tu, &at)| ToolResultItem {
-            tool_use_id: tu.id.clone(),
-            content: unique[at].content.clone(),
-            is_error: unique[at].is_error,
+        .map(|(tu, &at)| {
+            left[at] -= 1;
+            let content = if left[at] == 0 {
+                std::mem::take(&mut unique[at].content)
+            } else {
+                unique[at].content.clone()
+            };
+            ToolResultItem {
+                tool_use_id: tu.id.clone(),
+                content,
+                is_error: unique[at].is_error,
+            }
         })
         .collect()
 }
@@ -5004,5 +5020,38 @@ mod tests {
         assert!(matches!(&*item, Item::ToolResults { .. }));
         assert_eq!(turn.projected_tail.len(), 1);
         assert!(Arc::ptr_eq(&item, &turn.projected_tail[0]));
+    }
+
+    #[test]
+    fn fanned_results_give_every_call_its_shared_outcome_in_source_order() {
+        let tu = |id: &str| ToolUse {
+            id: id.into(),
+            name: "read".into(),
+            input: json!({}),
+        };
+        let result = |content: &str, is_error: bool| ToolResultItem {
+            tool_use_id: "unique".into(),
+            content: content.into(),
+            is_error,
+        };
+        let uses = [tu("a"), tu("b"), tu("c"), tu("d")];
+        let fanned = fan_results(
+            &uses,
+            &[0, 1, 0, 0],
+            vec![result("first", false), result("second", true)],
+        );
+        let got: Vec<(&str, &str, bool)> = fanned
+            .iter()
+            .map(|r| (r.tool_use_id.as_str(), r.content.as_str(), r.is_error))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a", "first", false),
+                ("b", "second", true),
+                ("c", "first", false),
+                ("d", "first", false),
+            ]
+        );
     }
 }

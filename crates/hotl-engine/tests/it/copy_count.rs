@@ -183,7 +183,7 @@ fn two_identical_calls_with_a_one_mib_result_without_eviction() {
         ("go".into(), Vec::new()),
     );
     report("two identical calls, eviction off", counts);
-    assert!(counts.large <= 16, "{counts:?}");
+    assert!(counts.large <= 15, "{counts:?}");
 }
 
 #[test]
