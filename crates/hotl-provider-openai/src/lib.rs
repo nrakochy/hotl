@@ -148,8 +148,8 @@ impl Dialect for ChatDialect {
         with_responses_hint(err)
     }
 
-    fn assembler(&self, _request_id: Option<&str>) -> Assembler {
-        Assembler::default()
+    fn assembler(&self, request_id: Option<&str>) -> Assembler {
+        Assembler::with_request_id(request_id)
     }
 }
 
@@ -531,6 +531,27 @@ fn convert_item(
     }
 }
 
+fn in_stream_status(error: &Value) -> u16 {
+    let code = error.get("code");
+    let code_text = code.and_then(Value::as_str);
+    let code_number = code
+        .and_then(Value::as_u64)
+        .or_else(|| code_text.and_then(|c| c.parse().ok()));
+    let kind = error.get("type").and_then(Value::as_str);
+    let named = |name: &str| kind == Some(name) || code_text == Some(name);
+    if code_number == Some(429) || named("rate_limit_exceeded") || named("rate_limit_error") {
+        429
+    } else if let Some(n @ 500..=599) = code_number {
+        n as u16
+    } else if named("overloaded_error") {
+        529
+    } else if named("server_error") {
+        500
+    } else {
+        400
+    }
+}
+
 fn map_finish(reason: &str) -> StopReason {
     match reason {
         "stop" => StopReason::EndTurn,
@@ -541,14 +562,23 @@ fn map_finish(reason: &str) -> StopReason {
     }
 }
 
+fn call_id(slot: usize, id: &str) -> String {
+    if id.is_empty() {
+        format!("call_hotl_{slot}")
+    } else {
+        id.to_owned()
+    }
+}
+
 /// Folds chat-completions stream chunks into canonical blocks.
-/// Text is block 0; tool calls occupy 1 + their wire index.
 #[derive(Default)]
 struct Assembler {
     text: String,
     text_started: bool,
-    /// (id, name, accumulated argument json) per tool-call index.
     tools: Vec<(String, String, String)>,
+    newest_slot_for_index: std::collections::HashMap<usize, usize>,
+    refused: bool,
+    request_id: Option<String>,
     finish: Option<StopReason>,
     usage: TokenUsage,
     got_final: bool,
@@ -559,9 +589,86 @@ struct Assembler {
 }
 
 impl Assembler {
+    fn with_request_id(request_id: Option<&str>) -> Self {
+        Self {
+            request_id: request_id.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    fn in_stream_error(&self, v: &Value, data: &str) -> Option<ProviderError> {
+        let error = v.get("error")?;
+        let status = match error {
+            Value::Object(_) => in_stream_status(error),
+            Value::String(text) if !text.is_empty() => 400,
+            _ => return None,
+        };
+        Some(ProviderError::Http {
+            status,
+            message: format!(
+                "in-stream error: {}",
+                hotl_provider::api_error::detail(None, data)
+            ),
+            retry_after: None,
+            request_id: self.request_id.clone(),
+        })
+    }
+
+    fn open_slot(&mut self, out: &mut Vec<StreamEvent>) -> Result<usize, ProviderError> {
+        let slot = self.tools.len();
+        if slot >= hotl_provider::MAX_BLOCK_INDEX {
+            return Err(ProviderError::Parse(format!(
+                "tool call {slot} exceeds the {} block limit",
+                hotl_provider::MAX_BLOCK_INDEX
+            )));
+        }
+        self.tools
+            .push((String::new(), String::new(), String::new()));
+        out.push(StreamEvent::BlockStart {
+            index: slot + 1,
+            kind: "tool_use".into(),
+        });
+        Ok(slot)
+    }
+
+    fn slot_for(
+        &mut self,
+        call: &Value,
+        out: &mut Vec<StreamEvent>,
+    ) -> Result<usize, ProviderError> {
+        let id = call
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let Some(raw) = call.get("index").and_then(Value::as_u64) else {
+            return match self.tools.last() {
+                Some(last) if id.is_none_or(|id| id == last.0) => Ok(self.tools.len() - 1),
+                _ => self.open_slot(out),
+            };
+        };
+        let index = hotl_provider::bounded_index(Some(raw), "tool_call index")?;
+        let reuse = self
+            .newest_slot_for_index
+            .get(&index)
+            .copied()
+            .filter(|&slot| {
+                let held = &self.tools[slot].0;
+                match id {
+                    Some(id) => held.is_empty() || held == id,
+                    None => true,
+                }
+            });
+        if let Some(slot) = reuse {
+            return Ok(slot);
+        }
+        let slot = self.open_slot(out)?;
+        self.newest_slot_for_index.insert(index, slot);
+        Ok(slot)
+    }
+
     fn report_cut_off_tools(&mut self, length_stop: bool, out: &mut Vec<StreamEvent>) {
-        for (idx, (id, _, args)) in self.tools.iter().enumerate() {
-            if self.cut_off_reported.contains(&idx) {
+        for (slot, (id, _, args)) in self.tools.iter().enumerate() {
+            if self.cut_off_reported.contains(&slot) {
                 continue;
             }
             let cut_off = if args.trim().is_empty() {
@@ -570,8 +677,10 @@ impl Assembler {
                 hotl_provider::repair::parse_args(args).is_some_and(|p| p.cut_off)
             };
             if cut_off {
-                self.cut_off_reported.insert(idx);
-                out.push(StreamEvent::ToolInputCutOff { id: id.clone() });
+                self.cut_off_reported.insert(slot);
+                out.push(StreamEvent::ToolInputCutOff {
+                    id: call_id(slot, id),
+                });
             }
         }
     }
@@ -590,6 +699,9 @@ impl SseAssembler for Assembler {
     fn handle(&mut self, data: &str) -> Result<Vec<StreamEvent>, ProviderError> {
         let v: Value = serde_json::from_str(data)
             .map_err(|e| ProviderError::Parse(format!("bad SSE json: {e}")))?;
+        if let Some(err) = self.in_stream_error(&v, data) {
+            return Err(err);
+        }
         let mut out = Vec::new();
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             // OpenAI counts cached and written tokens INSIDE `prompt_tokens`;
@@ -636,7 +748,15 @@ impl SseAssembler for Assembler {
                     text: text.to_string(),
                 });
             }
-            if let Some(text) = delta.get("content").and_then(Value::as_str) {
+            let refusal = delta
+                .get("refusal")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty());
+            if refusal.is_some() {
+                self.refused = true;
+            }
+            let answer = delta.get("content").and_then(Value::as_str).into_iter();
+            for text in answer.chain(refusal) {
                 if !text.is_empty() {
                     self.close_reasoning(&mut out);
                     if !self.text_started {
@@ -658,30 +778,19 @@ impl SseAssembler for Assembler {
                     self.close_reasoning(&mut out);
                 }
                 for call in calls {
-                    let raw = call.get("index").and_then(Value::as_u64).unwrap_or(0);
-                    let idx = usize::try_from(raw).unwrap_or(usize::MAX);
-                    if idx > hotl_provider::MAX_BLOCK_INDEX {
-                        return Err(ProviderError::Parse(format!(
-                            "tool_call index {raw} exceeds the {} block limit",
-                            hotl_provider::MAX_BLOCK_INDEX
-                        )));
-                    }
-                    while self.tools.len() <= idx {
-                        self.tools
-                            .push((String::new(), String::new(), String::new()));
-                    }
+                    let idx = self.slot_for(call, &mut out)?;
                     let slot = &mut self.tools[idx];
                     if let Some(id) = call.get("id").and_then(Value::as_str) {
                         if slot.0.is_empty() {
                             slot.0 = id.to_string();
-                            out.push(StreamEvent::BlockStart {
-                                index: idx + 1,
-                                kind: "tool_use".into(),
-                            });
                         }
                     }
                     if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
-                        slot.1.push_str(name);
+                        if slot.1.is_empty() {
+                            slot.1 = name.to_string();
+                        } else if slot.1 != name {
+                            slot.1.push_str(name);
+                        }
                     }
                     if let Some(args) = call.pointer("/function/arguments").and_then(Value::as_str)
                     {
@@ -733,7 +842,7 @@ impl SseAssembler for Assembler {
         if !self.text.is_empty() {
             blocks.push(json!({"type": "text", "text": self.text}));
         }
-        for (idx, (id, name, args)) in self.tools.iter().enumerate() {
+        for (slot, (id, name, args)) in self.tools.iter().enumerate() {
             let input: Value = if args.trim().is_empty() {
                 json!({})
             } else {
@@ -741,7 +850,7 @@ impl SseAssembler for Assembler {
                 let parsed = hotl_provider::repair::parse_args(args).ok_or_else(|| {
                     ProviderError::Parse(format!("tool arguments for `{name}` didn't parse"))
                 })?;
-                if parsed.cut_off && !self.cut_off_reported.contains(&idx) {
+                if parsed.cut_off && !self.cut_off_reported.contains(&slot) {
                     return Err(ProviderError::Parse(format!(
                         "tool arguments for `{name}` kept arriving after the stream said it \
                          was finished, and they are cut off"
@@ -749,10 +858,16 @@ impl SseAssembler for Assembler {
                 }
                 parsed.value
             };
+            let id = call_id(slot, id);
             blocks.push(json!({"type": "tool_use", "id": id, "name": name, "input": input}));
         }
+        let stop = if self.refused {
+            StopReason::Refusal
+        } else {
+            self.finish.unwrap_or(StopReason::EndTurn)
+        };
         Ok(StreamEvent::Completed {
-            stop: self.finish.unwrap_or(StopReason::EndTurn),
+            stop,
             usage: self.usage,
             blocks,
         })
@@ -1099,6 +1214,190 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, StreamEvent::ToolInputDelta { .. })));
+    }
+
+    fn run_chunks(chunks: &[&str]) -> (Vec<StreamEvent>, StopReason, Vec<Value>) {
+        let mut a = Assembler::default();
+        let mut events = Vec::new();
+        for c in chunks {
+            events.extend(a.handle(c).unwrap());
+        }
+        let StreamEvent::Completed { stop, blocks, .. } = a.finish().unwrap() else {
+            panic!("wrong terminal")
+        };
+        (events, stop, blocks)
+    }
+
+    fn in_stream_status(chunk: &str) -> (u16, String) {
+        match Assembler::default().handle(chunk) {
+            Err(ProviderError::Http {
+                status, message, ..
+            }) => (status, message),
+            other => panic!("expected an HTTP error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_in_stream_error_object_is_an_http_error_with_its_status() {
+        let cases = [
+            (r#"{"error":{"code":429,"message":"slow down"}}"#, 429),
+            (r#"{"error":{"code":"429","message":"slow down"}}"#, 429),
+            (
+                r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+                429,
+            ),
+            (
+                r#"{"error":{"type":"rate_limit_error","message":"slow down"}}"#,
+                429,
+            ),
+            (r#"{"error":{"code":503,"message":"busy"}}"#, 503),
+            (
+                r#"{"error":{"type":"overloaded_error","message":"busy"}}"#,
+                529,
+            ),
+            (r#"{"error":{"type":"server_error","message":"boom"}}"#, 500),
+            (r#"{"error":{"code":"server_error","message":"boom"}}"#, 500),
+            (
+                r#"{"error":{"type":"invalid_request_error","message":"no"}}"#,
+                400,
+            ),
+            (r#"{"error":{"code":404,"message":"no"}}"#, 400),
+        ];
+        for (chunk, want) in cases {
+            let (status, message) = in_stream_status(chunk);
+            assert_eq!(status, want, "{chunk}");
+            assert!(message.starts_with("in-stream error: "), "{message}");
+        }
+        let (_, message) =
+            in_stream_status(r#"{"choices":[],"error":{"type":"server_error","message":"boom"}}"#);
+        assert_eq!(message, "in-stream error: server_error: boom");
+    }
+
+    #[test]
+    fn an_in_stream_error_string_is_a_400() {
+        let (status, message) = in_stream_status(r#"{"error":"the upstream went away"}"#);
+        assert_eq!(status, 400);
+        assert_eq!(message, "in-stream error: the upstream went away");
+        assert!(Assembler::default()
+            .handle(r#"{"error":"","choices":[{"delta":{"content":"hi"}}]}"#)
+            .is_ok());
+    }
+
+    #[test]
+    fn a_null_error_field_is_ignored() {
+        let (_, stop, blocks) = run_chunks(&[
+            r#"{"error":null,"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"error":null,"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(stop, StopReason::EndTurn);
+        assert_eq!(blocks[0]["text"], "hi");
+    }
+
+    #[test]
+    fn two_whole_calls_without_an_index_stay_two_calls() {
+        let (events, stop, blocks) = run_chunks(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"glob","arguments":"{\"pattern\":\"*\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        assert_eq!(stop, StopReason::ToolUse);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["id"], "a");
+        assert_eq!(blocks[0]["name"], "read");
+        assert_eq!(blocks[0]["input"]["path"], "a");
+        assert_eq!(blocks[1]["id"], "b");
+        assert_eq!(blocks[1]["name"], "glob");
+        assert_eq!(blocks[1]["input"]["pattern"], "*");
+        let starts = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::BlockStart { .. }))
+            .count();
+        assert_eq!(starts, 2);
+    }
+
+    #[test]
+    fn a_reused_index_with_a_new_id_opens_a_new_call() {
+        let (events, _, blocks) = run_chunks(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"glob","arguments":"{\"pattern\":"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"*\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["id"], "a");
+        assert_eq!(blocks[0]["name"], "read");
+        assert_eq!(blocks[0]["input"]["path"], "a");
+        assert_eq!(blocks[1]["id"], "b");
+        assert_eq!(blocks[1]["name"], "glob");
+        assert_eq!(blocks[1]["input"]["pattern"], "*");
+        let starts: Vec<usize> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::BlockStart { index, .. } => Some(*index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_name_repeated_on_every_chunk_is_not_doubled() {
+        let (_, _, blocks) = run_chunks(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"\"a\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["name"], "read");
+        assert_eq!(blocks[0]["input"]["path"], "a");
+        let (_, _, split) = run_chunks(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"re","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ad","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        assert_eq!(split[0]["name"], "read");
+    }
+
+    #[test]
+    fn a_call_with_no_id_gets_a_start_event_and_a_fixed_id() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"glob","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ];
+        let (events, _, blocks) = run_chunks(&chunks);
+        let starts: Vec<usize> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::BlockStart { index, .. } => Some(*index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![1, 2]);
+        assert_eq!(blocks[0]["id"], "call_hotl_0");
+        assert_eq!(blocks[1]["id"], "call_hotl_1");
+        let (_, _, again) = run_chunks(&chunks);
+        assert_eq!(again, blocks, "the same stream gives the same ids");
+    }
+
+    #[test]
+    fn a_refusal_is_shown_and_stops_as_a_refusal() {
+        let (events, stop, blocks) = run_chunks(&[
+            r#"{"choices":[{"delta":{"refusal":"I can't "}}]}"#,
+            r#"{"choices":[{"delta":{"refusal":"help with that."}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(stop, StopReason::Refusal);
+        assert_eq!(blocks[0]["text"], "I can't help with that.");
+        let shown: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, "I can't help with that.");
     }
 
     use std::sync::{Arc, Mutex as StdMutex};

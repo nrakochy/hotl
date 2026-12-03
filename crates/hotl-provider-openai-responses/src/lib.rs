@@ -275,21 +275,6 @@ struct Slot {
     kind: SlotKind,
 }
 
-/// INVARIANT (T2-9 twin): every wire `output_index` is bounded before it
-/// reaches a `Vec`. Enforced by
-/// `an_absurd_output_index_is_a_parse_error_not_an_allocation`.
-fn index_of(v: &Value) -> Result<usize, ProviderError> {
-    let raw = v.get("output_index").and_then(Value::as_u64).unwrap_or(0);
-    let index = usize::try_from(raw).unwrap_or(usize::MAX);
-    if index > hotl_provider::MAX_BLOCK_INDEX {
-        return Err(ProviderError::Parse(format!(
-            "output_index {raw} exceeds the {} block limit",
-            hotl_provider::MAX_BLOCK_INDEX
-        )));
-    }
-    Ok(index)
-}
-
 fn str_at(v: &Value, field: &str) -> String {
     v.get(field)
         .and_then(Value::as_str)
@@ -521,7 +506,10 @@ impl ResponsesAssembler {
     }
 
     fn on_item_added(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
         let item = v.get("item").cloned().unwrap_or(Value::Null);
         let (kind, stream_kind) = match item.get("type").and_then(Value::as_str).unwrap_or("") {
             "message" => (
@@ -572,7 +560,10 @@ impl ResponsesAssembler {
         v: &Value,
         refusal: bool,
     ) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
         let delta = str_at(v, "delta");
         if refusal {
             self.refused = true;
@@ -594,7 +585,10 @@ impl ResponsesAssembler {
     }
 
     fn on_args_delta(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
         let delta = str_at(v, "delta");
         let slot = self.slot_mut(index)?;
         let SlotKind::FunctionCall { args, .. } = &mut slot.kind else {
@@ -611,7 +605,10 @@ impl ResponsesAssembler {
     }
 
     fn on_summary_delta(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
         let delta = str_at(v, "delta");
         let slot = self.slot_mut(index)?;
         let SlotKind::Reasoning { .. } = &slot.kind else {
@@ -629,7 +626,10 @@ impl ResponsesAssembler {
     }
 
     fn on_item_done(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index = hotl_provider::bounded_index(
+            v.get("output_index").and_then(Value::as_u64),
+            "output_index",
+        )?;
         let item = v.get("item").cloned().unwrap_or(Value::Null);
         let slot = self.slot_mut(index)?;
         if slot.closed {

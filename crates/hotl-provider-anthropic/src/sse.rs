@@ -21,20 +21,6 @@ pub(crate) struct Assembler {
     request_id: Option<String>,
 }
 
-/// INVARIANT (T2-9): every wire index is bounded before it reaches a `Vec`.
-/// Enforced by `an_absurd_wire_index_is_a_parse_error_not_an_allocation`.
-fn index_of(v: &Value) -> Result<usize, ProviderError> {
-    let raw = v.get("index").and_then(Value::as_u64).unwrap_or(0);
-    let index = usize::try_from(raw).unwrap_or(usize::MAX);
-    if index > hotl_provider::MAX_BLOCK_INDEX {
-        return Err(ProviderError::Parse(format!(
-            "block index {raw} exceeds the {} block limit",
-            hotl_provider::MAX_BLOCK_INDEX
-        )));
-    }
-    Ok(index)
-}
-
 impl SseAssembler for Assembler {
     /// Dispatch one wire event; unknown kinds (ping, future events) are ignored.
     fn handle(&mut self, data: &str) -> Result<Vec<StreamEvent>, ProviderError> {
@@ -103,7 +89,8 @@ impl Assembler {
     }
 
     fn on_block_start(&mut self, v: &Value) -> Result<StreamEvent, ProviderError> {
-        let index = index_of(v)?;
+        let index =
+            hotl_provider::bounded_index(v.get("index").and_then(Value::as_u64), "block index")?;
         let block = v.get("content_block").cloned().unwrap_or(Value::Null);
         let kind = block
             .get("type")
@@ -121,7 +108,8 @@ impl Assembler {
     }
 
     fn on_block_delta(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index =
+            hotl_provider::bounded_index(v.get("index").and_then(Value::as_u64), "block index")?;
         let delta = v.get("delta").cloned().unwrap_or(Value::Null);
         let text_of = |field: &str| {
             delta
@@ -165,7 +153,8 @@ impl Assembler {
 
     /// Seal accumulated tool input into the block's `input`.
     fn on_block_stop(&mut self, v: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
-        let index = index_of(v)?;
+        let index =
+            hotl_provider::bounded_index(v.get("index").and_then(Value::as_u64), "block index")?;
         self.open_tool_blocks.remove(&index);
         let mut out = Vec::new();
         if let Some(partial) = self.partial_json.remove(&index) {

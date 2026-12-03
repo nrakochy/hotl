@@ -1759,6 +1759,16 @@ pub use effort::{Effort, EffortLadder, EffortSchedule, Phase, ALL_EFFORTS};
 /// is a one-field OOM (T2-9). Far above any real response.
 pub const MAX_BLOCK_INDEX: usize = 512;
 
+pub fn bounded_index(raw: Option<u64>, what: &str) -> Result<usize, ProviderError> {
+    let raw = raw.unwrap_or(0);
+    match usize::try_from(raw) {
+        Ok(index) if index <= MAX_BLOCK_INDEX => Ok(index),
+        _ => Err(ProviderError::Parse(format!(
+            "{what} {raw} exceeds the {MAX_BLOCK_INDEX} block limit"
+        ))),
+    }
+}
+
 /// Wire-format folding, implemented per provider: turn one SSE `data:`
 /// payload into events, and produce the terminal `Completed` at end-of-stream.
 pub trait SseAssembler {

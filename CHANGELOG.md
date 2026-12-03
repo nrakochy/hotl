@@ -585,6 +585,24 @@ semver promise of their own.
   compacts the history and tries again, as it already did for a 400 that says so.
 - An error sent inside the stream by the Anthropic or Responses API now
   carries the request id of the reply it came in.
+- An OpenAI-compatible chat endpoint that sends an error inside the reply
+  now ends the sample with that error, `in-stream error: <what the provider said>`,
+  with the status the error names (429 for a rate limit, 529 for an
+  overload, 500 or the 5xx code for a server error, otherwise 400), so a
+  rate limit or overload is re-sent and can move to a fallback model.
+  Before this, the error chunk was skipped and the reply looked cut off.
+- Tool calls from an OpenAI-compatible chat endpoint no longer run
+  together. Two calls sent without an `index`, or a second call that reuses
+  an `index` with a new `id`, now stay two calls; a name sent again on every
+  chunk is no longer doubled (`readread`); and a call that never got an `id`
+  is shown as it starts and is given `call_hotl_<n>`, the same on every
+  later request. Before this, such calls merged into one broken call.
+- A refusal from an OpenAI-compatible chat endpoint is now shown as the
+  answer text and the turn stops as a refusal. Before this, the refusal text
+  was dropped and the turn ended with an empty answer.
+- New: `hotl_provider::bounded_index(raw, what)`, the one check every
+  dialect uses to keep a block number the provider sends under
+  `MAX_BLOCK_INDEX`.
 - `hotl_provider::ProviderError::Auth` is now a struct variant,
   `Auth { status, message, request_id }`: `status` is the HTTP status for a
   refused key and `None` when no key could be found or sent. New variant
