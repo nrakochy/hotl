@@ -20,7 +20,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 futures-util = { workspace = true }
 async-stream = { workspace = true }
-bytes = "1"
+bytes = { workspace = true }
 # Only for the read-idle bound in `drive_sse` (T1-4). `time` alone keeps this
 # crate buildable for wasm32-unknown-unknown.
 tokio = { version = "1", default-features = false, features = ["time"] }
