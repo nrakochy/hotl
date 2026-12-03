@@ -15,6 +15,11 @@ semver promise of their own.
   that tells the model to send it again in full, calls after it in the same
   reply are not run, and calls before it run as before. Four cut-off calls in
   one turn end the turn with a message that names the output-token limit.
+- A permission prompt no longer hides the part of a command that comes after
+  a broken terminal escape code. Before this, `echo ok` followed by an
+  unfinished escape and `; rm -rf ~` was shown as just `echo ok`. Now only the
+  escape's first two characters are taken out, the rest of the text is shown,
+  and the prompt shows `␛` wherever an escape code was removed.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty

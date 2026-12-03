@@ -11,7 +11,7 @@ pub const MAX_SUMMARY_CHARS: usize = 120;
 /// Text safe to render into a human y/N approval prompt: no controls, no Cf,
 /// no newlines, one ellipsis-capped line.
 pub fn safe_summary(s: &str) -> String {
-    let flat: String = strip_control(s)
+    let flat: String = strip(s, Some(ESCAPE_MARK))
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
@@ -28,38 +28,20 @@ pub fn safe_summary(s: &str) -> String {
 /// `\n`/`\t`, and Unicode category Cf — bidi overrides, zero-width
 /// joiners/spaces, the byte-order mark, and the Unicode Tags block (S-3).
 pub fn strip_control(s: &str) -> String {
+    strip(s, None)
+}
+
+const ESCAPE_MARK: char = '\u{241b}';
+
+fn strip(s: &str, mark: Option<char>) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
         if c == '\u{1b}' {
-            match chars.peek() {
-                // CSI: ESC [ ... final byte @–~
-                Some('[') => {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: ESC ] ... BEL or ESC \
-                Some(']') => {
-                    chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\u{07}' {
-                            break;
-                        }
-                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                // Two-byte escapes (ESC c, ESC 7, …)
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
+            rest = skip_escape(rest);
+            if let Some(m) = mark {
+                out.push(m);
             }
             continue;
         }
@@ -69,6 +51,44 @@ pub fn strip_control(s: &str) -> String {
         out.push(c);
     }
     out
+}
+
+fn skip_escape(after_esc: &str) -> &str {
+    let Some(kind) = after_esc.chars().next() else {
+        return after_esc;
+    };
+    let body = &after_esc[kind.len_utf8()..];
+    match kind {
+        '[' => csi_len(body.as_bytes()).map_or(body, |n| &body[n..]),
+        ']' => osc_len(body.as_bytes()).map_or(body, |n| &body[n..]),
+        _ => body,
+    }
+}
+
+fn csi_len(b: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < b.len() && (0x30..=0x3f).contains(&b[i]) {
+        i += 1;
+    }
+    while i < b.len() && (0x20..=0x2f).contains(&b[i]) {
+        i += 1;
+    }
+    match b.get(i) {
+        Some(0x40..=0x7e) => Some(i + 1),
+        _ => None,
+    }
+}
+
+fn osc_len(b: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            0x07 => return Some(i + 1),
+            0x1b if b.get(i + 1) == Some(&b'\\') => return Some(i + 2),
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// Category Cf as of Unicode 15, enumerated rather than pulled from a
@@ -101,5 +121,44 @@ mod tests {
 
         let long = safe_summary(&"x".repeat(MAX_SUMMARY_CHARS * 3));
         assert!(long.chars().count() <= MAX_SUMMARY_CHARS && long.ends_with('…'));
+    }
+
+    #[test]
+    fn an_unterminated_osc_keeps_the_rest_of_the_text() {
+        let s = strip_control("echo ok \u{1b}]; rm -rf ~");
+        assert_eq!(s, "echo ok ; rm -rf ~");
+        assert!(safe_summary("echo ok \u{1b}]; rm -rf ~").contains("rm -rf ~"));
+    }
+
+    #[test]
+    fn a_csi_with_a_bad_byte_keeps_the_rest_of_the_text() {
+        assert_eq!(strip_control("ls \u{1b}[1;\nrm -rf ~"), "ls 1;\nrm -rf ~");
+        assert_eq!(strip_control("ls \u{1b}[\u{e9}x"), "ls \u{e9}x");
+        assert_eq!(strip_control("ls \u{1b}[12"), "ls 12");
+        assert_eq!(strip_control("ls \u{1b}[ 1m"), "ls  1m");
+    }
+
+    #[test]
+    fn a_well_formed_osc_and_csi_are_still_removed_whole() {
+        assert_eq!(strip_control("a\u{1b}[1;31mb\u{1b}[0mc"), "abc");
+        assert_eq!(strip_control("a\u{1b}[?25lb"), "ab");
+        assert_eq!(strip_control("a\u{1b}[1 qb"), "ab");
+        assert_eq!(strip_control("a\u{1b}]0;title\u{07}b"), "ab");
+        assert_eq!(strip_control("a\u{1b}]8;;http://x\u{1b}\\b"), "ab");
+        assert_eq!(strip_control("a\u{1b}cb"), "ab");
+    }
+
+    #[test]
+    fn safe_summary_marks_a_removed_escape() {
+        assert_eq!(safe_summary("a\u{1b}[31mb"), "a␛b");
+        assert_eq!(safe_summary("a\u{1b}]0;t\u{07}b"), "a␛b");
+        assert_eq!(
+            safe_summary("echo ok \u{1b}]; rm -rf ~"),
+            "echo ok ␛; rm -rf ~"
+        );
+        assert_eq!(safe_summary("ls \u{1b}[1;\nrm"), "ls ␛1; rm");
+        assert_eq!(safe_summary("a\u{1b}cb"), "a␛b");
+        assert_eq!(safe_summary("a\u{202e}b"), "ab");
+        assert_eq!(strip_control("a\u{1b}[31mb"), "ab");
     }
 }
