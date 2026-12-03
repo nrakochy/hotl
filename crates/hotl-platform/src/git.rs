@@ -146,7 +146,7 @@ fn filter_name(key: &[u8]) -> Option<Vec<u8>> {
     let rest = key.strip_prefix(b"filter.")?;
     let dot = rest.iter().rposition(|b| *b == b'.')?;
     let (name, part) = (&rest[..dot], &rest[dot + 1..]);
-    (matches!(part, b"clean" | b"smudge" | b"process") && !name.is_empty()).then(|| name.to_vec())
+    matches!(part, b"clean" | b"smudge" | b"process").then(|| name.to_vec())
 }
 
 #[cfg(test)]
@@ -303,6 +303,7 @@ mod tests {
         assert_eq!(filter_name(b"filter.lfs.clean"), Some(b"lfs".to_vec()));
         assert_eq!(filter_name(b"filter.a.b.process"), Some(b"a.b".to_vec()));
         assert_eq!(filter_name(b"filter.x\xff.smudge"), Some(b"x\xff".to_vec()));
+        assert_eq!(filter_name(b"filter..clean"), Some(Vec::new()));
         assert_eq!(filter_name(b"filter.x.required"), None);
         assert_eq!(filter_name(b"core.fsmonitor"), None);
     }
@@ -398,6 +399,25 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!repo.marker("clean").exists());
+    }
+
+    #[test]
+    fn a_repo_filter_with_an_empty_name_does_not_run() {
+        let Some(repo) = Repo::new() else { return };
+        std::fs::write(repo.root.join(".gitattributes"), "*.txt filter=\n").unwrap();
+        repo.plain(&["add", "-A"]);
+        repo.plain(&["commit", "-qm", "attrs"]);
+        repo.plain(&["config", "filter..clean", &repo.touch_command("clean")]);
+        repo.dirty_the_tracked_file();
+        for args in [&["status", "--porcelain"][..], &["add", "-A"][..]] {
+            let out = repo.local(args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!repo.marker("clean").exists(), "{args:?}");
+        }
     }
 
     #[test]
