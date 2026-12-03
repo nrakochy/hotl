@@ -597,7 +597,8 @@ async fn structured_main(
             return 1;
         }
     };
-    let scaffold = match scaffold(
+    let _wire_arm = provider.arm();
+    let mut scaffold = match scaffold(
         provider,
         model,
         &secrets,
@@ -615,71 +616,19 @@ async fn structured_main(
     };
     print_warnings(&scaffold.warnings);
     print_warnings(&headless_sandbox_warning(&sandbox::probe()));
-    let mut log = match SessionLog::create(
-        &sessions_dir(),
-        &scaffold.model,
-        None,
-        scaffold.masker(),
-        scaffold.clock.now_ms(),
-    ) {
-        Ok(l) => l,
+    let store = scaffold.sessions_dir.clone();
+    let base = scaffold.cwd.clone();
+    let spec = session_open::structured_spec(name, &schema, base, &store);
+    let opened = match session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets) {
+        Ok(o) => o,
         Err(e) => {
-            eprintln!("hotl: could not create session log: {e}");
-            return 1;
+            let code = e.exit_code();
+            eprintln!("hotl: {}", String::from(e));
+            return code;
         }
     };
-    if let Some(n) = &name {
-        if let Err(e) = log_or_stop(
-            &mut log,
-            &hotl_types::EntryPayload::Rename { name: n.clone() },
-            scaffold.clock.now_ms(),
-            "the session name",
-        ) {
-            eprintln!("hotl: {e}");
-            return 1;
-        }
-    }
-    let git = scaffold.session_git_off_thread(true, None).await;
-    let (mut items, notices) = initial_items_capped(
-        &scaffold.config_dir,
-        &scaffold.cwd,
-        &scaffold.model,
-        &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
-        scaffold.config.instructions_max_bytes,
-        scaffold.config.memory_files.as_ref(),
-        git,
-    );
-    print_warnings(&notices);
-    items.push(crate::structured::contract_item(&schema));
-    if let Err(e) = record_fresh_seed(&mut log, &items, scaffold.clock.now_ms()) {
-        eprintln!("hotl: {e}");
-        return 1;
-    }
-    let session_id = log.session_id.clone();
-    // Headless never writes memory (0069 decision 6).
-    let mut spawn_reg = scaffold.spawn_registration(session_id.clone(), None);
-    spawn_reg.memory_write = false;
-    let mut handle = spawn_session_with_todos(
-        (*scaffold.registry).clone(),
-        Some(spawn_reg),
-        Some(scaffold.recall_registration(session_id)),
-        scaffold.hooks.clone(),
-        scaffold.plan_artifact_path(),
-        false,
-        |registry| {
-            let mut deps = scaffold.deps(
-                log,
-                items,
-                Inherited::default(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            );
-            deps.registry = registry;
-            clamp_headless_memory(&mut deps.config);
-            deps
-        },
-    );
+    print_warnings(&opened.session.warnings);
+    let mut handle = opened.session.handle;
     let result = crate::structured::run_structured(
         &mut handle,
         &schema,
@@ -1086,23 +1035,22 @@ async fn serve_open(
     ),
     (i32, String),
 > {
-    if let Some(asked) = resume {
-        return serve_resumed(id, name, asked, live, cfg)
-            .await
-            .map(|served| (served, None));
-    }
-    // `-w name` names the session like the console does (0065 T4).
-    let name = name.or_else(|| crate::tui::implied_name(worktree.as_ref()));
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (lineage, worktree) = match resume {
+        Some(asked) => (Some(serve_lineage(asked, live)?), None),
+        None => (None, worktree),
+    };
     if let Some(arg) = &worktree {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        if let Err(e) = hotl_store::worktree::SessionWorktree::precheck(&cwd, arg.name()) {
+        if let Err(e) = hotl_store::worktree::SessionWorktree::precheck(&here, arg.name()) {
             return Err((2, e.to_string()));
         }
     }
+    let resumed = lineage.is_some();
     let secrets = EnvSecrets;
+    let cfg = Arc::new(cfg);
     let (provider, model, key_source, provider_warnings) =
         select_provider(&cfg, &secrets).map_err(|msg| (1, msg))?;
-    let ask_expiry = cfg.behavior.ask_expiry();
+    provider.arm().detach();
     let mut scaffold = scaffold(
         provider,
         model,
@@ -1113,101 +1061,61 @@ async fn serve_open(
     )
     .await
     .map_err(|msg| (1, msg))?;
-    print_warnings(&scaffold.warnings);
-    // §Task 4 (mode-derived 1h TTL): attach-at-any-time is `hotl bg`'s design
-    // center — sessions are long-lived and human-supervised, same rationale
-    // as `acp_factory`. Set AFTER `scaffold()` returns; see that comment for
-    // why children stay unaffected.
-    scaffold.config.cache_ttl = CacheTtl::OneHour;
-    let mut log = SessionLog::create(
-        &sessions_dir(),
-        &scaffold.model,
-        None,
-        scaffold.masker(),
-        scaffold.clock.now_ms(),
-    )
-    .map_err(|e| (1, format!("could not create session log: {e}")))?;
-    if let Some(n) = &name {
-        log_or_stop(
-            &mut log,
-            &hotl_types::EntryPayload::Rename { name: n.clone() },
-            scaffold.clock.now_ms(),
-            "the session name",
-        )
-        .map_err(|e| (1, e))?;
-    }
-    let session_id = log.session_id.clone();
-    // The worktree (0065): held across `serve` so a clean `/stop` unlocks.
-    let opened = match &worktree {
-        Some(arg) => Some(
-            open_worktree(&scaffold.cwd, scaffold.clock.now_ms(), &mut log, arg)
-                .map_err(|e| (1, e))?,
-        ),
-        None => None,
-    };
-    let root = opened.as_ref().map(|o| o.lease.path().to_path_buf());
-    let git = scaffold.session_git_off_thread(true, root.as_deref()).await;
-    let (initial_items, notices) = session_context(
-        &scaffold,
-        &None,
-        scaffold.rules.plan(),
-        root.as_deref(),
-        opened.as_ref().map(|o| o.note.as_str()),
-        git,
-    );
-    print_warnings(&notices);
-    record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()).map_err(|e| (1, e))?;
-    let lease = opened.map(|o| o.lease);
-    let handle = spawn_interactive_session(
-        scaffold.registry_rooted(root.as_deref()),
-        Some(scaffold.spawn_registration(session_id.clone(), root.as_deref())),
-        Some(scaffold.recall_registration(session_id.clone())),
-        scaffold.hooks.clone(),
-        scaffold.plan_artifact_path(),
-        |registry| {
-            let mut deps = scaffold.deps(
-                log,
-                initial_items,
-                Inherited::default(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            );
-            deps.registry = registry;
-            if let Some(r) = &root {
-                deps.cwd = r.clone();
-            }
-            deps
-        },
-    );
-    let mut warnings = Vec::new();
-    let info = acp_server_info(&scaffold, &Arc::new(cfg), true, &mut warnings);
+    let mut warnings = std::mem::take(&mut scaffold.warnings);
+    let info = acp_server_info(&scaffold, &cfg, true, &mut warnings);
     print_warnings(&warnings);
+    let store = scaffold.sessions_dir.clone();
+    let spec = session_open::serve_spec(name, worktree, lineage, here, &store);
+    let opened = session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets)
+        .map_err(|e| (e.exit_code(), String::from(e)))?;
+    print_warnings(&opened.session.warnings);
+    print_warnings(&opened.session.mcp_warnings);
+    let effort = Some(crate::acp_map::effort_wire(&opened.session));
+    let cwd = opened.root.unwrap_or_else(|| scaffold.cwd.clone());
+    let crate::acp::SessionOpen {
+        handle,
+        lease,
+        name,
+        mode,
+        plan,
+        model,
+        session_id,
+        ..
+    } = opened.session;
+    let (open, lease) = if resumed {
+        let open = crate::acp::HostedOpen {
+            mode,
+            plan,
+            model,
+            store_id: session_id.clone(),
+            lease,
+        };
+        (Some(open), None)
+    } else {
+        (None, lease)
+    };
     Ok((
         crate::session_server::Served {
             session_id: id.to_string(),
             stored_session_id: session_id,
             name,
             info,
-            cwd: root.unwrap_or_else(|| scaffold.cwd.clone()),
-            effort: scaffold.config.effort.map(|e| e.as_str().to_string()),
+            cwd,
+            effort,
             handle,
             prompt: None,
-            ask_expiry,
+            ask_expiry: scaffold.config.ask_expiry,
             client_write_timeout: crate::session_server::CLIENT_WRITE_TIMEOUT,
-            open: None,
+            open,
         },
         lease,
     ))
 }
 
-async fn serve_resumed(
-    id: &str,
-    name: Option<String>,
+fn serve_lineage(
     asked: &str,
     live: &[crate::run_status::RunStatus],
-    cfg: crate::config::Config,
-) -> Result<crate::session_server::Served, (i32, String)> {
+) -> Result<Resumed, (i32, String)> {
     let dir = sessions_dir();
     if !crate::acp::stored_session(&dir, asked) {
         return Err((1, format!("no stored session `{asked}`")));
@@ -1219,45 +1127,7 @@ async fn serve_resumed(
             format!("session {asked} is already running as {run_id} — attach to it instead"),
         ));
     }
-    let ask_expiry = cfg.behavior.ask_expiry();
-    let (mut factory, info, warnings) = build_acp_strict(cfg).await.map_err(|e| (1, e))?;
-    print_warnings(&warnings);
-    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let open = factory(crate::acp::SessionSpec::Load {
-        session_id,
-        name,
-        no_worktree: false,
-        cwd: here.clone(),
-        replay: false,
-        mcp: Vec::new(),
-    })
-    .map_err(|e| (1, e))?;
-    print_warnings(&open.warnings);
-    print_warnings(&open.mcp_warnings);
-    let effort = Some(crate::acp_map::effort_wire(&open));
-    let cwd = open
-        .worktree
-        .as_ref()
-        .map_or(here, |(path, _)| PathBuf::from(path));
-    Ok(crate::session_server::Served {
-        session_id: id.to_string(),
-        stored_session_id: open.session_id.clone(),
-        name: open.name,
-        info,
-        cwd,
-        effort,
-        handle: open.handle,
-        prompt: None,
-        ask_expiry,
-        client_write_timeout: crate::session_server::CLIENT_WRITE_TIMEOUT,
-        open: Some(crate::acp::HostedOpen {
-            mode: open.mode,
-            plan: open.plan,
-            model: open.model,
-            store_id: open.session_id,
-            lease: open.lease,
-        }),
-    })
+    load_lineage(&dir, &session_id, KeepSpec::All).map_err(|e| (1, e))
 }
 
 /// The deps every session shares (provider, registry-with-spawn, rules, hooks,
@@ -1832,13 +1702,6 @@ impl Scaffold {
         masker_with_helper(self.initial_helper_key.as_deref())
     }
 
-    /// The plan artifact's human half, for `present_plan`'s reply text.
-    fn plan_artifact_path(&self) -> Option<String> {
-        self.plan_files
-            .as_ref()
-            .map(|f| f.dir.join("current.md").display().to_string())
-    }
-
     /// The shared registry with its file tools rooted at `root` (0065 T5): a
     /// worktree session's `read`/`write`/`edit`/`glob`/`grep`/`bash` resolve
     /// there while MCP, skills and the rest ride along untouched. `None` is
@@ -1903,36 +1766,6 @@ impl Scaffold {
         }
     }
 
-    /// `mode_override` seeds a resumed session's *starting* effective mode
-    /// from its own history (the copy-forward `ModeSet`) instead of the
-    /// process-wide startup default — a per-session `Rules` clone, not a
-    /// mutation of the shared one (every other session in this process must
-    /// keep its own default). `initial_todos` is the same idea for the todo
-    /// checklist (the replayed `Todos` entry) — threaded straight to the
-    /// actor's starting `todos`, not re-logged (see
-    /// `SessionDeps::initial_todos`).
-    fn deps(
-        &self,
-        log: SessionLog,
-        initial_items: Vec<hotl_types::Item>,
-        inherited: Inherited,
-        initial_todos: Vec<hotl_types::Todo>,
-        initial_decisions: Vec<hotl_types::Decision>,
-        initial_goal: Option<String>,
-    ) -> SessionDeps {
-        self.deps_with_model(
-            log,
-            initial_items,
-            inherited,
-            initial_todos,
-            initial_decisions,
-            initial_goal,
-            None,
-        )
-    }
-
-    /// `deps` for a session resuming a `/model` switch (0067): the switched
-    /// provider, model and profile replace the scaffold's.
     #[allow(clippy::too_many_arguments)]
     fn deps_with_model(
         &self,
@@ -2097,8 +1930,8 @@ fn files_for_root(
 /// Headless `-p` never writes memory (0069 decision 6): `/remember` is not
 /// parsed there and every ask is denied, so the tool could only ever fail.
 /// The dial is clamped to `read-only` and the tool stays unregistered.
-fn clamp_headless_memory(config: &mut EngineConfig) {
-    if let Some(files) = config.memory_files.as_mut() {
+fn clamp_headless_memory(memory_files: &mut Option<hotl_engine::MemoryFiles>) {
+    if let Some(files) = memory_files.as_mut() {
         if files.mode == hotl_engine::MemoryMode::ReadWrite {
             files.mode = hotl_engine::MemoryMode::ReadOnly;
         }
@@ -3781,6 +3614,7 @@ fn child_builder(
 /// Starting context for a session. A resumed session inherits the replayed
 /// projection verbatim (it already carries the original memory and
 /// instructions); fresh sessions assemble anew.
+#[cfg(test)]
 fn session_context(
     scaffold: &Scaffold,
     resumed: &Option<Resumed>,
@@ -7220,21 +7054,21 @@ mod tests {
             }),
             ..Default::default()
         };
-        clamp_headless_memory(&mut config);
+        clamp_headless_memory(&mut config.memory_files);
         assert_eq!(
             config.memory_files.as_ref().map(|f| f.mode),
             Some(MemoryMode::ReadOnly)
         );
         // `off` stays off: clamping only ever narrows.
         config.memory_files.as_mut().unwrap().mode = MemoryMode::Off;
-        clamp_headless_memory(&mut config);
+        clamp_headless_memory(&mut config.memory_files);
         assert_eq!(
             config.memory_files.as_ref().map(|f| f.mode),
             Some(MemoryMode::Off)
         );
         // No dial at all is left alone.
         let mut none = EngineConfig::default();
-        clamp_headless_memory(&mut none);
+        clamp_headless_memory(&mut none.memory_files);
         assert!(none.memory_files.is_none());
     }
 

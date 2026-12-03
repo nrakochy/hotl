@@ -89,6 +89,55 @@ pub(crate) fn headless_spec<'a>(
     }
 }
 
+pub(crate) fn serve_spec<'a>(
+    name: Option<String>,
+    worktree: Option<crate::acp::WorktreeArg>,
+    lineage: Option<Resumed>,
+    base: PathBuf,
+    store: &'a std::path::Path,
+) -> OpenSpec<'a> {
+    let name = name.or_else(|| match &lineage {
+        Some(l) => l.inherited_name.clone(),
+        None => crate::tui::implied_name(worktree.as_ref()),
+    });
+    OpenSpec {
+        lineage,
+        is_fork: false,
+        name,
+        worktree,
+        no_worktree: false,
+        base,
+        home: LogHome::Store(store),
+        surface: Surface::Interactive,
+        goal: None,
+        extra_items: Vec::new(),
+        client_mcp: Vec::new(),
+        replay: false,
+    }
+}
+
+pub(crate) fn structured_spec<'a>(
+    name: Option<String>,
+    schema: &serde_json::Value,
+    base: PathBuf,
+    store: &'a std::path::Path,
+) -> OpenSpec<'a> {
+    OpenSpec {
+        lineage: None,
+        is_fork: false,
+        name,
+        worktree: None,
+        no_worktree: false,
+        base,
+        home: LogHome::Store(store),
+        surface: Surface::Headless,
+        goal: None,
+        extra_items: vec![crate::structured::contract_item(schema)],
+        client_mcp: Vec::new(),
+        replay: false,
+    }
+}
+
 pub(crate) fn open_session(
     scaffold: &mut Scaffold,
     spec: OpenSpec<'_>,
@@ -376,9 +425,7 @@ fn open_on_log(
         ),
     };
     if surface == Surface::Headless {
-        if let Some(files) = memory_files.as_mut() {
-            files.mode = hotl_engine::MemoryMode::ReadOnly;
-        }
+        clamp_headless_memory(&mut memory_files);
     }
     let git = session_git(
         scaffold.take_early_git(),
@@ -877,6 +924,151 @@ mod tests {
         );
         assert_eq!(opened.root, None);
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
+    }
+
+    #[tokio::test]
+    async fn a_backgrounded_worktree_session_files_its_plan_under_the_worktree_project() {
+        let Some(repo) = repo() else { return };
+        let (mut scaffold, cfg) = test_scaffold().await;
+        scaffold.cwd = repo.path().to_path_buf();
+        let store = tempfile::tempdir().unwrap();
+        let spec = serve_spec(
+            None,
+            Some(crate::acp::WorktreeArg::Named("fix-auth".into())),
+            None,
+            repo.path().to_path_buf(),
+            store.path(),
+        );
+        let opened = open_session_in(&mut scaffold, spec, &cfg, &Keys).unwrap();
+        let root = opened
+            .root
+            .clone()
+            .expect("the worktree is the session root");
+        assert!(root.ends_with("fix-auth"), "{}", root.display());
+        let project = project_id_for(&root);
+        assert_ne!(project, project_id_for(repo.path()));
+        let plan = opened.plan_files.as_ref().expect("plan files are on");
+        assert_eq!(plan.project, project);
+        let memory = opened.memory_files.as_ref().expect("memory is on");
+        assert_eq!(memory.project, project);
+        assert_eq!(
+            Some(memory.mode),
+            scaffold.config.memory_files.as_ref().map(|m| m.mode),
+            "a background session is not clamped like a headless run"
+        );
+        assert_eq!(opened.session.name.as_deref(), Some("fix-auth"));
+        assert_eq!(scaffold.config.cache_ttl, CacheTtl::OneHour);
+    }
+
+    fn contract_schema() -> serde_json::Value {
+        serde_json::json!({"type":"object","properties":{"ok":{"type":"boolean"}}})
+    }
+
+    fn structured_seed(scaffold: &mut Scaffold, cfg: &crate::config::Config) -> Vec<String> {
+        let store = tempfile::tempdir().unwrap();
+        let base = scaffold.cwd.clone();
+        let spec = structured_spec(Some("typed".into()), &contract_schema(), base, store.path());
+        let opened = open_session_in(scaffold, spec, cfg, &Keys).unwrap();
+        assert_eq!(opened.session.name.as_deref(), Some("typed"));
+        let written =
+            load_lineage(store.path(), &opened.session.session_id, KeepSpec::All).unwrap();
+        written
+            .items
+            .iter()
+            .map(|i| serde_json::to_string(i).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_structured_run_with_plan_on_carries_the_plan_note() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        scaffold.rules = Arc::new(scaffold.rules.as_ref().clone().with_plan(true));
+        let seed = structured_seed(&mut scaffold, &cfg);
+        let note = serde_json::to_string(&hotl_types::Item::User {
+            text: format!(
+                "<system-reminder>{}</system-reminder>",
+                hotl_context::PLAN_ON_REMINDER
+            ),
+            synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
+            images: Vec::new(),
+        })
+        .unwrap();
+        assert!(seed.contains(&note), "{seed:?}");
+        assert_eq!(
+            seed.last().unwrap(),
+            &serde_json::to_string(&crate::structured::contract_item(&contract_schema())).unwrap()
+        );
+        assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
+    }
+
+    #[tokio::test]
+    async fn a_headless_open_leaves_memory_off_when_the_config_turns_it_off() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        let files = scaffold
+            .config
+            .memory_files
+            .as_mut()
+            .expect("memory is on by default");
+        files.mode = hotl_engine::MemoryMode::Off;
+        let config_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config_dir.path().join("memory")).unwrap();
+        std::fs::write(
+            config_dir.path().join("memory/MEMORY.md"),
+            "a note the user turned off\n",
+        )
+        .unwrap();
+        scaffold.config_dir = config_dir.path().to_path_buf();
+        let seed_off = structured_seed(&mut scaffold, &cfg);
+        let store = tempfile::tempdir().unwrap();
+        let opened = headless_open(
+            &mut scaffold,
+            &mut Args::default(),
+            None,
+            store.path(),
+            &cfg,
+            &Keys,
+        )
+        .unwrap();
+        assert_eq!(
+            opened.memory_files.as_ref().map(|m| m.mode),
+            Some(hotl_engine::MemoryMode::Off)
+        );
+        let (mut before, _) = initial_items_capped(
+            &scaffold.config_dir,
+            &scaffold.cwd,
+            &scaffold.model,
+            &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
+            scaffold.config.instructions_max_bytes,
+            scaffold.config.memory_files.as_ref(),
+            session_git(None, true, None, &scaffold.cwd),
+        );
+        before.push(crate::structured::contract_item(&contract_schema()));
+        let before: Vec<String> = before
+            .iter()
+            .map(|i| serde_json::to_string(i).unwrap())
+            .collect();
+        assert_eq!(seed_off, before);
+    }
+
+    #[tokio::test]
+    async fn a_structured_seed_with_plan_off_is_byte_identical_to_before() {
+        let (mut scaffold, cfg) = test_scaffold().await;
+        assert!(!scaffold.rules.plan());
+        let (mut before, _) = initial_items_capped(
+            &scaffold.config_dir,
+            &scaffold.cwd,
+            &scaffold.model,
+            &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
+            scaffold.config.instructions_max_bytes,
+            scaffold.config.memory_files.as_ref(),
+            session_git(None, true, None, &scaffold.cwd),
+        );
+        before.push(crate::structured::contract_item(&contract_schema()));
+        let before: Vec<String> = before
+            .iter()
+            .map(|i| serde_json::to_string(i).unwrap())
+            .collect();
+        assert_eq!(structured_seed(&mut scaffold, &cfg), before);
     }
 
     #[test]

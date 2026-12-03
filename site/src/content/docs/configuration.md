@@ -92,7 +92,8 @@ bell_on_ask = false        # true rings the terminal bell once when the console
                            # starts waiting on you: a permission ask, a
                            # question, or a network prompt
 auto_title = true          # false: never spend a utility-model call naming an
-                           # unnamed console session after its first turn
+                           # unnamed console or `hotl bg` session after its
+                           # first turn
 max_turns = 100            # model steps one prompt may spend (a tool round-trip
                            # costs one). -1 = unlimited: run until the model is
                            # done, the context fills, or you interrupt.
@@ -1047,7 +1048,8 @@ first attempt is byte-for-byte what it was, a schema with `$ref` keeps the
 plain retry, and an endpoint that rejects the field is tried once and left
 alone. Only a 400 that names `output_config` or `json_schema` counts as that
 rejection; any other 400, such as `invalid base64 format`, is shown as it is
-and the field stays on. Other dialects keep the retry loop as it was.
+and the field stays on. Other dialects keep the retry loop as it was. With
+`--plan`, the run starts with the same plan-mode note a `-p --plan` run gets.
 
 `--json` emits one JSON object per line — a machine contract, not a log. Every
 frame carries `"schema_version"` and a `"type"`: `text_delta`,

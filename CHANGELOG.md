@@ -267,6 +267,10 @@ semver promise of their own.
   under the worktree's project, and `--plan -w <name>` checks the worktree for
   changed files instead of the main checkout. A headless run's log now records
   its folder, mode, plan, effort and model the way a console session's does.
+- A `hotl bg` session started with no name now gets a title after its first
+  turn, as a console session does, and `hotl bg -w <name>` files its plan and
+  memory note under the worktree's project instead of the main checkout's.
+  `--json-schema --plan` now starts the run with the plan-mode note.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

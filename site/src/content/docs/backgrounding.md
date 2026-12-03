@@ -34,6 +34,11 @@ the background instead of starting a new one, pass its full id:
 `hotl bg --resume <session-id> [prompt]` (not together with `-w`). If the
 stored session stopped in the middle of a task, it carries on with it. The opening prompt is optional — `hotl bg` alone starts an idle session you prompt after attaching. The background session inherits the provider env (`HOTL_MODEL` + key) from the shell you run `hotl bg` in — run it where `hotl doctor` passes.
 
+A background session is opened the way a console session is. One started
+with no name gets a title after its first turn (unless `[behavior] auto_title`
+is `false`), and one started with `-w <name>` files its plan and its memory
+note under the worktree's project, not the main checkout's.
+
 ## List and attach
 
 ```
