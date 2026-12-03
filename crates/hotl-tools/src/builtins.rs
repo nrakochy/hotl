@@ -2173,79 +2173,6 @@ pub(crate) fn merged_pipe() -> std::io::Result<(
     ))
 }
 
-pub(crate) async fn collect_merged_into(
-    mut child: tokio::process::Child,
-    pipe: std::io::PipeReader,
-    progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
-    buf: Arc<std::sync::Mutex<crate::capture::KeptOutput>>,
-) -> std::io::Result<std::process::ExitStatus> {
-    // TRADE, stated because it is a real one: a dropped future used to close
-    // the read end outright. A blocking read cannot be interrupted, so the
-    // thread now lives until every writer is gone. `kill_group` reaps the whole
-    // process group on the timeout and cancel paths, which is what closes them;
-    // a descendant that escaped the group would strand one blocking-pool
-    // thread. That is the same descendant that already escapes the reaper.
-    let drain = tokio::task::spawn_blocking({
-        let buf = buf.clone();
-        move || drain_capped_blocking(pipe, progress, &buf)
-    });
-    tokio::pin!(drain);
-    let exited = tokio::select! {
-        biased;
-        _ = &mut drain => None,
-        status = child.wait() => Some(status),
-    };
-    let status = match exited {
-        Some(status) => {
-            let _ = tokio::time::timeout(ORPHAN_PIPE_GRACE, &mut drain).await;
-            status?
-        }
-        None => child.wait().await?,
-    };
-    Ok(status)
-}
-
-const ORPHAN_PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn drain_capped_blocking<R: std::io::Read>(
-    mut reader: R,
-    progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
-    out: &std::sync::Mutex<crate::capture::KeptOutput>,
-) {
-    let mut chunk = [0u8; 8192];
-    let mut tailer = Tailer::default();
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                out.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(&chunk[..n]);
-                if let Some((sink, settled)) = &progress {
-                    tailer.feed(&chunk[..n]);
-                    if !settled.load(Ordering::Relaxed) {
-                        if let Some(p) = tailer.due() {
-                            sink(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // One last frame at EOF, past the rate limit: the counts the interval
-    // swallowed are the ones the card would otherwise sit on until
-    // `tool_done` corrects it. Suppressed when nothing changed, and when the
-    // call already settled (a killed group closes the pipe *after* the
-    // timeout arm returned).
-    if let Some((sink, settled)) = &progress {
-        if !settled.load(Ordering::Relaxed) {
-            if let Some(p) = tailer.flush() {
-                sink(p);
-            }
-        }
-    }
-}
-
 /// At most one progress frame per call per this interval — enough for a build
 /// log to look alive without spending a frame per line.
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -2266,7 +2193,7 @@ impl Drop for SettleGuard {
 
 /// Running counts plus the newest complete line, fed one read at a time.
 #[derive(Default)]
-struct Tailer {
+pub(crate) struct Tailer {
     /// Bytes since the last `\n`, capped at [`TAILER_CARRY_CAP`].
     carry: Vec<u8>,
     last_line: Option<String>,
@@ -2279,7 +2206,7 @@ struct Tailer {
 }
 
 impl Tailer {
-    fn feed(&mut self, chunk: &[u8]) {
+    pub(crate) fn feed(&mut self, chunk: &[u8]) {
         self.bytes += chunk.len() as u64;
         self.lines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
         for part in chunk.split_inclusive(|b| *b == b'\n') {
@@ -2299,7 +2226,7 @@ impl Tailer {
 
     /// A frame, if one is due. The unterminated carry counts too — a
     /// progress bar redrawing with `\r` never sends a newline at all.
-    fn due(&mut self) -> Option<crate::Progress> {
+    pub(crate) fn due(&mut self) -> Option<crate::Progress> {
         let now = std::time::Instant::now();
         if self.last_emit.is_some_and(|t| now - t < PROGRESS_INTERVAL) {
             return None;
@@ -2310,7 +2237,7 @@ impl Tailer {
 
     /// The final frame, ignoring the interval; `None` when the last one
     /// already said this.
-    fn flush(&mut self) -> Option<crate::Progress> {
+    pub(crate) fn flush(&mut self) -> Option<crate::Progress> {
         if self.bytes == 0 || self.last_sent == Some((self.lines, self.bytes)) {
             return None;
         }

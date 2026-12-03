@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::builtins::{collect_merged_into, kill_tree, Reaper, BASH_MAX_OUTPUT};
+use crate::builtins::{kill_tree, Reaper, BASH_MAX_OUTPUT};
 
 const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
@@ -190,7 +190,7 @@ pub(crate) async fn run_merged(
     progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
 ) -> MergedRun {
     let buf = Arc::new(Mutex::new(KeptOutput::default()));
-    let wait = collect_merged_into(child, pipe, progress, buf.clone());
+    let wait = wait_while_draining(child, pipe, progress, buf.clone());
     tokio::pin!(wait);
     let end = tokio::select! {
         result = &mut wait => {
@@ -394,6 +394,79 @@ pub(crate) fn signal_name(sig: i32) -> String {
         libc::SIGALRM => "SIGALRM".to_string(),
         libc::SIGTERM => "SIGTERM".to_string(),
         other => format!("signal {other}"),
+    }
+}
+
+async fn wait_while_draining(
+    mut child: tokio::process::Child,
+    pipe: std::io::PipeReader,
+    progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
+    buf: Arc<std::sync::Mutex<KeptOutput>>,
+) -> std::io::Result<std::process::ExitStatus> {
+    // TRADE, stated because it is a real one: a dropped future used to close
+    // the read end outright. A blocking read cannot be interrupted, so the
+    // thread now lives until every writer is gone. `kill_group` reaps the whole
+    // process group on the timeout and cancel paths, which is what closes them;
+    // a descendant that escaped the group would strand one blocking-pool
+    // thread. That is the same descendant that already escapes the reaper.
+    let drain = tokio::task::spawn_blocking({
+        let buf = buf.clone();
+        move || drain_blocking(pipe, progress, &buf)
+    });
+    tokio::pin!(drain);
+    let exited = tokio::select! {
+        biased;
+        _ = &mut drain => None,
+        status = child.wait() => Some(status),
+    };
+    let status = match exited {
+        Some(status) => {
+            let _ = tokio::time::timeout(ORPHAN_PIPE_GRACE, &mut drain).await;
+            status?
+        }
+        None => child.wait().await?,
+    };
+    Ok(status)
+}
+
+const ORPHAN_PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn drain_blocking<R: std::io::Read>(
+    mut reader: R,
+    progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
+    out: &std::sync::Mutex<KeptOutput>,
+) {
+    let mut chunk = [0u8; 8192];
+    let mut tailer = crate::builtins::Tailer::default();
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(&chunk[..n]);
+                if let Some((sink, settled)) = &progress {
+                    tailer.feed(&chunk[..n]);
+                    if !settled.load(Ordering::Relaxed) {
+                        if let Some(p) = tailer.due() {
+                            sink(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // One last frame at EOF, past the rate limit: the counts the interval
+    // swallowed are the ones the card would otherwise sit on until
+    // `tool_done` corrects it. Suppressed when nothing changed, and when the
+    // call already settled (a killed group closes the pipe *after* the
+    // timeout arm returned).
+    if let Some((sink, settled)) = &progress {
+        if !settled.load(Ordering::Relaxed) {
+            if let Some(p) = tailer.flush() {
+                sink(p);
+            }
+        }
     }
 }
 
