@@ -946,6 +946,108 @@ async fn a_full_event_channel_does_not_block_cancel() {
     assert_eq!(outcome, Outcome::Cancelled);
 }
 
+fn deltas_then_a_write(path: &str, deltas: usize) -> Vec<Result<StreamEvent, ProviderError>> {
+    let mut script = vec![
+        Ok(StreamEvent::Started { request_id: None }),
+        Ok(StreamEvent::BlockStart {
+            index: 0,
+            kind: "text".into(),
+        }),
+    ];
+    script.extend((0..deltas).map(|_| {
+        Ok(StreamEvent::TextDelta {
+            index: 0,
+            text: "x".into(),
+        })
+    }));
+    let input = json!({"path": path, "content": "never written"});
+    script.extend([
+        Ok(StreamEvent::BlockEnd { index: 0 }),
+        Ok(StreamEvent::BlockStart {
+            index: 1,
+            kind: "tool_use".into(),
+        }),
+        Ok(StreamEvent::BlockEnd { index: 1 }),
+        Ok(StreamEvent::Completed {
+            stop: hotl_types::StopReason::ToolUse,
+            usage: hotl_types::TokenUsage::default(),
+            blocks: vec![
+                json!({"type": "text", "text": "x".repeat(deltas)}),
+                json!({"type": "tool_use", "id": "w1", "name": "write", "input": input}),
+            ],
+        }),
+    ]);
+    script
+}
+
+fn pending_ask_logged(dir: &std::path::Path) -> bool {
+    let mut texts = String::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                texts.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+            }
+        }
+    }
+    texts
+        .lines()
+        .filter_map(|l| serde_json::from_str::<hotl_types::Entry>(l).ok())
+        .any(|e| matches!(e.payload, hotl_types::EntryPayload::PendingAsk { .. }))
+}
+
+#[tokio::test]
+async fn an_ask_sent_into_a_full_event_channel_then_esc_runs_nothing() {
+    let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let mut s = session(
+        provider.clone(),
+        EngineConfig {
+            ack_mode: hotl_engine::AckMode::Sync,
+            ..EngineConfig::default()
+        },
+    );
+    let target = s.dir.path().join("out.txt");
+    let path = target.to_str().expect("utf8 path").to_string();
+    let events_before_the_ask = 3;
+    let deltas = s.handle.events.capacity() - events_before_the_ask;
+    provider.push_script(deltas_then_a_write(&path, deltas));
+    s.handle.prompt("go".into()).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !pending_ask_logged(s.dir.path()) || s.handle.events.capacity() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the turn never reached the ask with a full event buffer");
+
+    s.handle.interrupt();
+    let mut asks = 0;
+    let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match s.handle.events.recv().await.expect("event channel closed") {
+                EngineEvent::Ask { reply, .. } => {
+                    asks += 1;
+                    let _ = reply.send(AskReply::Allow);
+                }
+                EngineEvent::TurnDone { outcome, .. } => break outcome,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn never ended");
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(
+        asks, 0,
+        "the ask was still waiting for room when Esc came, so it is never shown"
+    );
+    assert!(!target.exists(), "a cancelled ask must not run its call");
+    assert_eq!(provider.request_count(), 1);
+}
+
 #[derive(Default)]
 struct SessionEndCount(std::sync::atomic::AtomicU32);
 
