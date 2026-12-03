@@ -1562,7 +1562,9 @@ semver promise of their own.
   off too where `bash` asks first because the sandbox cannot hold a command
   back: on Linux with a Docker or podman socket open to you, or with a
   `[network]` limit the kernel cannot enforce. Add `run_unsandboxed = true`
-  under `[diagnostics]` or `[formatters]` to run them anyway.
+  under `[diagnostics]` or `[formatters]` to run them anyway. A
+  `run_unsandboxed` that is not `true` or `false` is ignored with a start-up
+  warning.
 
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
