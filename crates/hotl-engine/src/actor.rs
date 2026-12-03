@@ -4086,8 +4086,7 @@ async fn annotate(
 /// Compact the projection (M2): fold `[prefix..kept_from)` into a typed
 /// digest via the fast model, floor to a placeholder if summarize fails, and
 /// re-point the projection with an appended `compaction` entry — the log
-/// keeps everything. A digest the turn speculatively precomputed folds
-/// instantly.
+/// keeps everything.
 #[allow(clippy::too_many_arguments)]
 async fn compact(
     shared: &Arc<SharedDeps>,

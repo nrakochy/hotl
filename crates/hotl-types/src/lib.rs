@@ -1,6 +1,6 @@
 //! L1 — canonical conversation types.
 //!
-//! Pure data + serde. No tokio. Forward-compat serde is policy:
+//! Pure data + serde. Forward-compat serde is policy:
 //! `#[serde(other)] Unknown` on persisted enums, `format_version` in the
 //! session header, optional fields default + skip-when-none.
 //!
