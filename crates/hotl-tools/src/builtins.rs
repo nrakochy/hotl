@@ -2664,6 +2664,14 @@ mod tests {
     /// Nothing listening, nothing changed: the no-sink path is the one every
     /// headless run and every child takes.
     #[test]
+    fn bash_without_a_sink_in_scope_is_unchanged() {
+        let out = run(&BashTool::default(), json!({"command": "echo hi"}));
+        assert!(!out.is_error);
+        assert!(out.content.contains("hi"), "{}", out.content);
+        assert!(crate::progress_sink().is_none());
+    }
+
+    #[test]
     #[cfg(unix)]
     fn bash_output_reaches_the_model_without_escape_codes() {
         let out = run(
@@ -2672,14 +2680,6 @@ mod tests {
         );
         assert!(!out.is_error, "{}", out.content);
         assert_eq!(out.content, "red\n");
-    }
-
-    #[test]
-    fn bash_without_a_sink_in_scope_is_unchanged() {
-        let out = run(&BashTool::default(), json!({"command": "echo hi"}));
-        assert!(!out.is_error);
-        assert!(out.content.contains("hi"), "{}", out.content);
-        assert!(crate::progress_sink().is_none());
     }
 
     /// 0050 T5: the `[exit N]` trailer is the model's; this field is the
