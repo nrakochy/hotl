@@ -161,11 +161,11 @@ mod tests {
         std::sync::Arc<hotl_provider::ScriptedProvider>,
         tempfile::TempDir,
     ) {
-        use hotl_engine::{spawn_session, EngineConfig, SessionDeps};
-        use hotl_platform::SystemClock;
+        use hotl_engine::{spawn_session, EngineConfig};
+
         use hotl_provider::ScriptedProvider;
         use hotl_store::{Masker, SessionLog};
-        use hotl_tools::{rules::Rules, Registry};
+
         use std::sync::Arc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -174,27 +174,14 @@ mod tests {
             ScriptedProvider::text_reply("{}"),
             ScriptedProvider::text_reply(r#"{"name":"ok"}"#),
         ]));
-        let handle = spawn_session(SessionDeps {
-            concurrency: Default::default(),
-            provider: provider.clone(),
-            registry: Arc::new(Registry::builtin()),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: std::env::temp_dir(),
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config: EngineConfig {
-                max_turns: 4,
-                ..Default::default()
-            },
-        });
+        let mut deps = hotl_testkit::session_deps(provider.clone(), log);
+        deps.system = "sys".into();
+        deps.cwd = std::env::temp_dir();
+        deps.config = EngineConfig {
+            max_turns: 4,
+            ..Default::default()
+        };
+        let handle = spawn_session(deps);
         (handle, provider, dir)
     }
 

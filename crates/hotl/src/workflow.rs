@@ -892,8 +892,8 @@ impl Tool for WorkflowTool {
 mod tests {
     use super::*;
     use crate::spawn::ForkSeed;
-    use hotl_engine::{spawn_session, EngineConfig, SessionDeps, SessionHandle};
-    use hotl_platform::SystemClock;
+    use hotl_engine::{spawn_session, EngineConfig, SessionHandle};
+
     use hotl_provider::ScriptedProvider;
     use hotl_store::{Masker, SessionLog};
     use hotl_tools::{rules::Rules, Registry};
@@ -943,27 +943,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 0).unwrap();
         std::mem::forget(dir);
-        spawn_session(SessionDeps {
-            concurrency: Default::default(),
-            provider,
-            registry: Arc::new(registry),
-            rules: Arc::new(Rules::default().with_mode(hotl_tools::rules::PermissionMode::Bypass)),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "child".into(),
-            cwd,
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config: EngineConfig {
-                max_turns: 6,
-                ..Default::default()
-            },
-        })
+        let mut deps = hotl_testkit::session_deps(provider, log);
+        deps.registry = Arc::new(registry);
+        deps.rules =
+            Arc::new(Rules::default().with_mode(hotl_tools::rules::PermissionMode::Bypass));
+        deps.system = "child".into();
+        deps.cwd = cwd;
+        deps.config = EngineConfig {
+            max_turns: 6,
+            ..Default::default()
+        };
+        spawn_session(deps)
     }
 
     impl ChildBuilder for ScriptedBuilder {

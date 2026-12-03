@@ -1274,7 +1274,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_guard_that_always_fails_ends_the_turn_as_a_denial_spiral() {
-        use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome, SessionDeps};
+        use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome};
         use hotl_provider::ScriptedProvider;
         let hooks: Arc<dyn Hooks> = Arc::new(
             load_ok(
@@ -1306,24 +1306,11 @@ mod tests {
             0,
         )
         .unwrap();
-        let mut handle = spawn_session(SessionDeps {
-            concurrency: Default::default(),
-            provider: Arc::new(ScriptedProvider::new(scripts)),
-            registry: Arc::new(hotl_tools::Registry::builtin()),
-            rules: Arc::new(hotl_tools::rules::Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(hotl_platform::SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: dir.path().to_path_buf(),
-            hooks: Some(hooks),
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config,
-        });
+        let mut deps = hotl_testkit::session_deps(Arc::new(ScriptedProvider::new(scripts)), log);
+        deps.system = "sys".into();
+        deps.hooks = Some(hooks);
+        deps.config = config;
+        let mut handle = spawn_session(deps);
         handle.prompt("go".into()).await;
         let mut asked = false;
         let outcome = loop {

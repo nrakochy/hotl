@@ -645,11 +645,10 @@ async fn on_line(msg: Value, connection: &mut Connection) -> ClientAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps};
-    use hotl_platform::SystemClock;
+    use hotl_engine::{spawn_session, EngineConfig, EngineEvent};
+
     use hotl_provider::ScriptedProvider;
     use hotl_store::{Masker, SessionLog};
-    use hotl_tools::{rules::Rules, Registry};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn endpoint_id(tag: &str) -> String {
@@ -675,27 +674,14 @@ mod tests {
             ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
             ScriptedProvider::text_reply("done in the background"),
         ]));
-        let handle = spawn_session(SessionDeps {
-            concurrency: Default::default(),
-            provider,
-            registry: Arc::new(Registry::builtin()),
-            rules: Arc::new(Rules::default()),
-            sandbox_enforced: false,
-            clock: Arc::new(SystemClock),
-            log,
-            system: "sys".into(),
-            cwd: std::env::temp_dir(),
-            hooks: None,
-            initial_items: Vec::new(),
-            initial_todos: Vec::new(),
-            initial_decisions: Vec::new(),
-            plan_files: None,
-            initial_goal: None,
-            config: EngineConfig {
-                max_turns: 6,
-                ..Default::default()
-            },
-        });
+        let mut deps = hotl_testkit::session_deps(provider, log);
+        deps.system = "sys".into();
+        deps.cwd = std::env::temp_dir();
+        deps.config = EngineConfig {
+            max_turns: 6,
+            ..Default::default()
+        };
+        let handle = spawn_session(deps);
         (handle, log_path)
     }
 

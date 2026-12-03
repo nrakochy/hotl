@@ -5,12 +5,11 @@
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hotl_engine::{spawn_session, EngineConfig, SessionDeps};
-use hotl_platform::SystemClock;
+use hotl_engine::{spawn_session, EngineConfig};
 use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
 use hotl_theme::Palette;
-use hotl_tools::{rules::Rules, Registry};
+use hotl_tools::Registry;
 use hotl_tui::app::{update, Cmd, Msg, Phase, State};
 use hotl_tui::client::{
     exec_wire_cmd, read_server_msg, translate, AcpClient, FrameReader, ServerMsg,
@@ -22,6 +21,7 @@ use serde_json::{json, Value};
 use tokio::io::{DuplexStream, ReadHalf};
 
 use crate::acp;
+use hotl_testkit::session_deps;
 
 type Reader = FrameReader<ReadHalf<DuplexStream>>;
 type Client = AcpClient;
@@ -39,23 +39,11 @@ fn memory_factory(mem: std::path::PathBuf) -> acp::SessionFactory {
             worktree: None,
             lease: None,
             color: None,
-            handle: spawn_session(SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry: Arc::new(Registry::builtin()),
-                rules: Arc::new(Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: std::env::temp_dir(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config: EngineConfig {
+            handle: spawn_session({
+                let mut deps = session_deps(provider, log);
+                deps.system = "sys".into();
+                deps.cwd = std::env::temp_dir();
+                deps.config = EngineConfig {
                     max_turns: 6,
                     memory_files: Some(hotl_engine::MemoryFiles {
                         project: "proj".into(),
@@ -63,7 +51,8 @@ fn memory_factory(mem: std::path::PathBuf) -> acp::SessionFactory {
                         mode: hotl_engine::MemoryMode::ReadWrite,
                     }),
                     ..Default::default()
-                },
+                };
+                deps
             }),
             name: None,
             mode: "ask".into(),
@@ -157,26 +146,15 @@ fn provider_factory(provider: Arc<ScriptedProvider>) -> acp::SessionFactory {
             worktree: None,
             lease: None,
             color: None,
-            handle: spawn_session(SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry: Arc::new(Registry::builtin()),
-                rules: Arc::new(Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: std::env::temp_dir(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config: EngineConfig {
+            handle: spawn_session({
+                let mut deps = session_deps(provider, log);
+                deps.system = "sys".into();
+                deps.cwd = std::env::temp_dir();
+                deps.config = EngineConfig {
                     max_turns: 6,
                     ..Default::default()
-                },
+                };
+                deps
             }),
             name: None,
             mode: "ask".into(),
@@ -232,26 +210,16 @@ fn scripted_ask_user_factory() -> acp::SessionFactory {
             lease: None,
             color: None,
             handle: hotl_engine::spawn_session_with_channels(
-                SessionDeps {
-                    concurrency: Default::default(),
-                    provider,
-                    registry: Arc::new(registry),
-                    rules: Arc::new(Rules::default()),
-                    sandbox_enforced: false,
-                    clock: Arc::new(SystemClock),
-                    log,
-                    system: "sys".into(),
-                    cwd: std::env::temp_dir(),
-                    hooks: None,
-                    initial_items: Vec::new(),
-                    initial_todos: Vec::new(),
-                    initial_decisions: Vec::new(),
-                    plan_files: None,
-                    initial_goal: None,
-                    config: EngineConfig {
+                {
+                    let mut deps = session_deps(provider, log);
+                    deps.registry = Arc::new(registry);
+                    deps.system = "sys".into();
+                    deps.cwd = std::env::temp_dir();
+                    deps.config = EngineConfig {
                         max_turns: 6,
                         ..Default::default()
-                    },
+                    };
+                    deps
                 },
                 cmd_tx,
                 cmd_rx,
@@ -710,23 +678,11 @@ fn history_factory(history: Vec<hotl_types::Item>) -> acp::SessionFactory {
             worktree: None,
             lease: None,
             color: None,
-            handle: spawn_session(SessionDeps {
-                concurrency: Default::default(),
-                provider: Arc::new(ScriptedProvider::new(vec![])),
-                registry: Arc::new(Registry::builtin()),
-                rules: Arc::new(Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: std::env::temp_dir(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config: EngineConfig::default(),
+            handle: spawn_session({
+                let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
+                deps.system = "sys".into();
+                deps.cwd = std::env::temp_dir();
+                deps
             }),
             name: None,
             mode: "ask".into(),

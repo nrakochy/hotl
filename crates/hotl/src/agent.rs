@@ -8391,23 +8391,12 @@ mod tests {
             None,
             None,
             false,
-            |registry| SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry,
-                rules: Arc::new(hotl_tools::rules::Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: dir.path().to_path_buf(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config,
+            |registry| {
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.registry = registry;
+                deps.system = "sys".into();
+                deps.config = config;
+                deps
             },
         );
         handle.prompt("go".into()).await;
@@ -8453,32 +8442,23 @@ mod tests {
             None,
             None,
             false,
-            |registry| SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry,
-                rules: Arc::new(hotl_tools::rules::Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: dir.path().to_path_buf(),
-                hooks: None,
-                initial_items: vec![hotl_types::Item::User {
+            |registry| {
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.registry = registry;
+                deps.system = "sys".into();
+                deps.initial_items = vec![hotl_types::Item::User {
                     text: "earlier parent context".into(),
                     synthetic: None,
                     images: Vec::new(),
-                }],
-                initial_todos: vec![hotl_types::Todo {
+                }];
+                deps.initial_todos = vec![hotl_types::Todo {
                     content: "wire the gate".into(),
                     status: hotl_types::TodoStatus::InProgress,
                     active_form: None,
                     ..Default::default()
-                }],
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config,
+                }];
+                deps.config = config;
+                deps
             },
         );
 
@@ -8570,23 +8550,12 @@ mod tests {
             None,
             None,
             false,
-            |registry| SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry,
-                rules: Arc::new(hotl_tools::rules::Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: dir.path().to_path_buf(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config,
+            |registry| {
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.registry = registry;
+                deps.system = "sys".into();
+                deps.config = config;
+                deps
             },
         );
 
@@ -8635,23 +8604,12 @@ mod tests {
             None,
             None,
             false,
-            |registry| SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry,
-                rules: Arc::new(hotl_tools::rules::Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: dir.path().to_path_buf(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config,
+            |registry| {
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.registry = registry;
+                deps.system = "sys".into();
+                deps.config = config;
+                deps
             },
         );
         handle.prompt("go".into()).await;
@@ -8701,23 +8659,12 @@ mod tests {
             None,
             None,
             false,
-            |registry| SessionDeps {
-                concurrency: Default::default(),
-                provider,
-                registry,
-                rules: Arc::new(hotl_tools::rules::Rules::default()),
-                sandbox_enforced: false,
-                clock: Arc::new(SystemClock),
-                log,
-                system: "sys".into(),
-                cwd: dir.path().to_path_buf(),
-                hooks: None,
-                initial_items: Vec::new(),
-                initial_todos: Vec::new(),
-                initial_decisions: Vec::new(),
-                plan_files: None,
-                initial_goal: None,
-                config,
+            |registry| {
+                let mut deps = hotl_testkit::session_deps(provider, log);
+                deps.registry = registry;
+                deps.system = "sys".into();
+                deps.config = config;
+                deps
             },
         );
 
@@ -11445,23 +11392,13 @@ mod tests {
                 Some(hooks.clone()),
                 None,
                 false,
-                move |registry| SessionDeps {
-                    concurrency: Default::default(),
-                    provider,
-                    registry,
-                    rules: Arc::new(hotl_tools::rules::Rules::default()),
-                    sandbox_enforced: false,
-                    clock: Arc::new(SystemClock),
-                    log,
-                    system: "sys".into(),
-                    cwd: session_dir.path().to_path_buf(),
-                    hooks: Some(hooks_for_deps),
-                    initial_items: Vec::new(),
-                    initial_todos: Vec::new(),
-                    initial_decisions: Vec::new(),
-                    plan_files: None,
-                    initial_goal: None,
-                    config,
+                move |registry| {
+                    let mut deps = hotl_testkit::session_deps(provider, log);
+                    deps.registry = registry;
+                    deps.system = "sys".into();
+                    deps.hooks = Some(hooks_for_deps);
+                    deps.config = config;
+                    deps
                 },
             );
             let mut surface = Surface::new(

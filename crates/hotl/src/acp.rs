@@ -5500,30 +5500,19 @@ mod stall_tests {
                 worktree: None,
                 lease: None,
                 color: None,
-                handle: spawn(
-                    gone,
-                    hotl_engine::SessionDeps {
-                        concurrency: Default::default(),
-                        provider: Arc::new(ScriptedProvider::new(vec![long_stream()])),
-                        registry: Arc::new(hotl_tools::Registry::builtin()),
-                        rules: Arc::new(hotl_tools::rules::Rules::default()),
-                        sandbox_enforced: false,
-                        clock: Arc::new(hotl_platform::SystemClock),
+                handle: spawn(gone, {
+                    let mut deps = hotl_testkit::session_deps(
+                        Arc::new(ScriptedProvider::new(vec![long_stream()])),
                         log,
-                        system: "sys".into(),
-                        cwd: std::env::temp_dir(),
-                        hooks: None,
-                        initial_items: Vec::new(),
-                        initial_todos: Vec::new(),
-                        initial_decisions: Vec::new(),
-                        plan_files: None,
-                        initial_goal: None,
-                        config: hotl_engine::EngineConfig {
-                            max_turns: 6,
-                            ..Default::default()
-                        },
-                    },
-                ),
+                    );
+                    deps.system = "sys".into();
+                    deps.cwd = std::env::temp_dir();
+                    deps.config = hotl_engine::EngineConfig {
+                        max_turns: 6,
+                        ..Default::default()
+                    };
+                    deps
+                }),
                 name,
                 mode: "ask".to_string(),
                 plan: false,
