@@ -129,7 +129,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Cmd> {
             state.agents = next;
             state.cursor = selected_id
                 .and_then(|id| state.agents.iter().position(|o| AppState::id(o) == id))
-                .unwrap_or(0);
+                .unwrap_or_else(|| state.cursor.min(state.agents.len().saturating_sub(1)));
             let n = state.agents.len();
             state.status = if warnings.is_empty() {
                 format!("{n} agent{}", if n == 1 { "" } else { "s" })
@@ -330,6 +330,27 @@ mod tests {
         update(&mut s, scanned(vec![obs("%2", Status::Idle)]));
         assert_eq!(s.cursor, 0);
         assert_eq!(AppState::id(s.selected().unwrap()), "tmux:%2");
+    }
+
+    #[test]
+    fn the_cursor_keeps_its_place_when_the_selected_agent_goes_away() {
+        let mut s = AppState::new(true, true);
+        let all: Vec<_> = ["%1", "%2", "%3", "%4", "%5"]
+            .iter()
+            .map(|p| obs(p, Status::Idle))
+            .collect();
+        update(&mut s, scanned(all.clone()));
+        s.cursor = 3;
+        let mut fewer = all.clone();
+        fewer.remove(3);
+        update(&mut s, scanned(fewer));
+        assert_eq!(s.cursor, 3);
+        assert_eq!(AppState::id(s.selected().unwrap()), "tmux:%5");
+        update(&mut s, scanned(all[..2].to_vec()));
+        assert_eq!(s.cursor, 1);
+        update(&mut s, scanned(vec![]));
+        assert_eq!(s.cursor, 0);
+        assert!(s.selected().is_none());
     }
 
     #[test]

@@ -139,8 +139,11 @@ pub fn view(state: &AppState, p: &Palette, frame: &mut Frame) {
             inner,
         );
     } else {
+        let top = (2 * state.cursor + 1).saturating_sub(inner.height as usize);
         let lines: Vec<Line> = rows(&state.agents, state.cursor, state.spinner_tick)
             .iter()
+            .skip(top)
+            .take(inner.height as usize)
             .map(|r| row_line(r, p, inner.width))
             .collect();
         frame.render_widget(Paragraph::new(lines), inner);
@@ -150,7 +153,10 @@ pub fn view(state: &AppState, p: &Palette, frame: &mut Frame) {
         Paragraph::new(Line::from(vec![
             Span::styled(format!(" {}", state.status), Style::default().fg(p.muted)),
             Span::styled(
-                "   j/k move · enter jump · r refresh · q quit",
+                format!(
+                    "   {} move · enter jump · r refresh · q quit",
+                    if state.vim_mode { "j/k" } else { "↑↓" }
+                ),
                 Style::default().fg(p.faint),
             ),
         ])),
@@ -405,6 +411,52 @@ mod tests {
         let rs = rows(&[a], 0, 0);
         assert!(rs.iter().any(|r| matches!(r,
             Row::Agent { subtitle, .. } if subtitle == "claude")));
+    }
+
+    fn screen(state: &AppState, w: u16, h: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| view(state, &Palette::default(), f))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_cursor_row_is_always_drawn() {
+        let mut state = AppState::new(false, false);
+        state.agents = (0..30)
+            .map(|i| obs("s", "w", &format!("/tmp/agent{i:02}"), Status::Idle))
+            .collect();
+        state.cursor = 25;
+        let rows = screen(&state, 60, 14);
+        let pane = &rows[2..12];
+        assert!(pane.iter().any(|r| r.contains("agent25")), "{pane:#?}");
+        assert!(!pane.iter().any(|r| r.contains("agent00")), "{pane:#?}");
+        state.cursor = 0;
+        let rows = screen(&state, 60, 14);
+        assert!(rows[2].contains("agent00"), "{rows:#?}");
+        state.cursor = 29;
+        let rows = screen(&state, 60, 14);
+        assert!(
+            rows[2..12].iter().any(|r| r.contains("agent29")),
+            "{rows:#?}"
+        );
+    }
+
+    #[test]
+    fn the_footer_names_the_keys_that_work() {
+        let mut state = AppState::new(false, false);
+        let footer = screen(&state, 80, 6).pop().unwrap();
+        assert!(footer.contains("↑↓ move"), "{footer}");
+        assert!(!footer.contains("j/k"), "{footer}");
+        state.vim_mode = true;
+        let footer = screen(&state, 80, 6).pop().unwrap();
+        assert!(footer.contains("j/k move"), "{footer}");
+        assert!(!footer.contains("↑↓"), "{footer}");
     }
 
     fn agent_glyph(o: &AgentObservation, tick: u32) -> String {

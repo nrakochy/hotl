@@ -914,6 +914,12 @@ semver promise of their own.
   key at the same moment, such as a sub-agent starting with the main
   session. Before this, each of them ran the helper, which could mean
   several password prompts or several sign-ins at once.
+- `hotl watch` scrolls its list to keep the selected agent on screen. With
+  more agents than the pane has rows, moving down used to leave the
+  highlight below the bottom edge. The footer now names the keys that move
+  the selection: `↑↓` normally and `j/k` with `vim_mode` on. When the
+  selected agent goes away, the selection stays on the same row, or the
+  last one if the list got shorter, instead of jumping to the top.
 
 ### Changed
 
