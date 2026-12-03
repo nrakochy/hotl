@@ -1136,8 +1136,13 @@ fn names_to_scrub(
 }
 
 fn process_vars() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+    vars_from(std::env::vars_os())
+}
+
+fn vars_from(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(String, String)> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
         .collect()
 }
 
@@ -1843,6 +1848,21 @@ fn landlock_argv(program: &str, args: &[String], egress: &EgressState) -> tokio:
 #[cfg(test)]
 mod env_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_looking_variable_whose_value_is_not_text_is_still_hidden() {
+        use std::os::unix::ffi::OsStringExt;
+        let vars = vars_from(
+            [(
+                std::ffi::OsString::from("DEPLOY_TOKEN"),
+                std::ffi::OsString::from_vec(b"abc\xffdefghijkl".to_vec()),
+            )]
+            .into_iter(),
+        );
+        let names = names_to_scrub(&vars, None, true, &[]);
+        assert!(names.iter().any(|n| n == "DEPLOY_TOKEN"), "{names:?}");
+    }
 
     /// The proxy URL a child sees. Since Task 9 it carries the session
     /// credential as userinfo (curl/git/pip/cargo forward that as

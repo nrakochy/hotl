@@ -1560,7 +1560,8 @@ semver promise of their own.
 
 - Secret-looking variables no longer reach shell commands. A variable whose
   name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`
-  or `AUTH`, with a value of 8 or more characters, is now removed from every
+  or `AUTH`, with a value of 8 or more characters (counted the same way
+  when the value is not valid UTF-8), is now removed from every
   command, hook, check and MCP server hotl starts, so `GITHUB_TOKEN` and
   `AWS_SECRET_ACCESS_KEY` are no longer one `env` away. This breaks `gh`,
   `cargo publish` and `npm publish` until you list the name under
