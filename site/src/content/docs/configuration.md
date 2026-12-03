@@ -880,7 +880,7 @@ When you type `--days` or `--keep` at a terminal, `hotl gc` first lists the sess
 
 A session that is open in another hotl process is never deleted, and neither is any session it was resumed from. Each running session holds a lock on its log; when `hotl gc` cannot take that lock, or cannot tell, it keeps the session and says `kept 2 session(s) that are open in another hotl process.` A session is deleted log last: its blobs, its background-job folder and any legacy shadow repo go first, and if one of them cannot be deleted the log stays, so the next run tries again. Such a session is listed as `could not fully delete 1 session(s): <id>: <first error>` and is not counted as pruned.
 
-`hotl gc` also removes folders left behind with no session: `.blobs` and `.jobs` folders in `sessions/` with no log beside them, and `hotl-ephemeral-*` folders in the temp folder (from `--ephemeral` runs) whose session is no longer running. This runs with or without a retention policy; the startup prune does not do it.
+`hotl gc` also removes folders left behind with no session: `.blobs` and `.jobs` folders in `sessions/` with no log beside them, and `hotl-ephemeral-*` folders in the temp folder (from `--ephemeral` runs) whose session is no longer running and whose log has not changed in the last ten seconds. This runs with or without a retention policy; the startup prune does not do it.
 
 Run inside a git repository, `hotl gc` also sweeps the session worktrees under `.git/hotl-worktrees/` (`hotl -w`, see [sessions.md](../sessions/#worktrees)), with or without a retention policy. Each one lands in one of three bins:
 

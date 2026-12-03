@@ -782,10 +782,7 @@ impl SessionLog {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
-        let lock = file
-            .try_clone()
-            .ok()
-            .filter(|handle| matches!(hotl_platform::try_lock_exclusive(handle), Ok(true)));
+        let lock = create_owner_lock(&file);
         let offset = file.metadata()?.len();
         let (tx, rx) = mpsc::channel::<WriterCmd>();
         let sealed = Arc::new(Mutex::new(None));
@@ -1396,6 +1393,25 @@ fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn create_owner_lock(file: &File) -> Option<File> {
+    take_owner_lock(file, 20, std::time::Duration::from_millis(5))
+}
+
+fn take_owner_lock(file: &File, tries: u32, gap: std::time::Duration) -> Option<File> {
+    let handle = file.try_clone().ok()?;
+    for attempt in 0..tries {
+        if attempt > 0 {
+            std::thread::sleep(gap);
+        }
+        match hotl_platform::try_lock_exclusive(&handle) {
+            Ok(true) => return Some(handle),
+            Ok(false) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 #[cfg(unix)]
 fn folder_sync_result(synced: std::io::Result<()>) -> std::io::Result<()> {
     match synced {
@@ -1696,6 +1712,30 @@ pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_log_takes_its_lock_once_a_brief_look_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let file = File::create(&path).unwrap();
+        let looker = File::open(&path).unwrap();
+        assert!(matches!(
+            hotl_platform::try_lock_exclusive(&looker),
+            Ok(true)
+        ));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(looker);
+        });
+        let lock = create_owner_lock(&file);
+        release.join().unwrap();
+        assert!(lock.is_some());
+        let other = File::open(&path).unwrap();
+        assert!(matches!(
+            hotl_platform::try_lock_exclusive(&other),
+            Ok(false)
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_synced_does_not_stop_a_new_log() {

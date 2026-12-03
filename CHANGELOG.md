@@ -378,7 +378,8 @@ semver promise of their own.
   so a delete that fails partway leaves the log for the next run and is
   reported as not fully deleted instead of counted as pruned. `hotl gc` also
   removes `.blobs` and `.jobs` folders that have no session log, and temp
-  folders left behind by `--ephemeral` runs that crashed.
+  folders left behind by `--ephemeral` runs that crashed; a temp folder
+  whose log changed in the last ten seconds is left for a later run.
 - `hotl gc --days N` or `--keep N` typed at a terminal now lists what it would
   delete and asks `delete {n} session(s) ({size})? [y/N]` first; `--yes` (or
   `-y`) skips the question. A policy from `config.toml`, a script or cron line

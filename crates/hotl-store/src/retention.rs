@@ -300,6 +300,20 @@ pub fn sweep_orphan_folders(sessions_dir: &Path, dry_run: bool) -> Vec<PathBuf> 
 }
 
 pub fn sweep_ephemeral_folders(temp_dir: &Path, dry_run: bool) -> Vec<PathBuf> {
+    sweep_ephemeral_folders_older_than(temp_dir, dry_run, std::time::Duration::from_secs(10))
+}
+
+fn modified_within(path: &Path, young: std::time::Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map_or(true, |t| t.elapsed().map_or(true, |age| age < young))
+}
+
+fn sweep_ephemeral_folders_older_than(
+    temp_dir: &Path,
+    dry_run: bool,
+    young: std::time::Duration,
+) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(temp_dir) else {
         return Vec::new();
     };
@@ -317,7 +331,11 @@ pub fn sweep_ephemeral_folders(temp_dir: &Path, dry_run: bool) -> Vec<PathBuf> {
         }
         let path = entry.path();
         let logs = crate::list_sessions(&path.join("sessions"));
-        if logs.is_empty() || logs.iter().any(|(_, log, _)| log_is_open(log)) {
+        if logs.is_empty()
+            || logs
+                .iter()
+                .any(|(_, log, _)| modified_within(log, young) || log_is_open(log))
+        {
             continue;
         }
         if dry_run || remove(&path).is_ok() {
@@ -811,12 +829,24 @@ mod tests {
         let other = tmp.path().join("not-hotl");
         std::fs::create_dir_all(&other).unwrap();
 
-        let removed = sweep_ephemeral_folders(tmp.path(), false);
+        let removed =
+            sweep_ephemeral_folders_older_than(tmp.path(), false, std::time::Duration::ZERO);
         assert_eq!(removed, std::slice::from_ref(&left_dir));
         assert!(!left_dir.exists());
         assert!(live.path().exists());
         assert!(other.exists());
         drop(live);
+    }
+
+    #[test]
+    fn gc_leaves_an_ephemeral_folder_that_was_just_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let just_made = tmp.path().join("hotl-ephemeral-new");
+        drop(
+            SessionLog::create(&just_made.join("sessions"), "m", None, Masker::empty(), 0).unwrap(),
+        );
+        assert!(sweep_ephemeral_folders(tmp.path(), false).is_empty());
+        assert!(just_made.exists());
     }
 
     #[test]
