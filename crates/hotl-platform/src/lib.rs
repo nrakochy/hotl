@@ -73,6 +73,16 @@ pub const PROCESS_CONTROL: ActiveProcessControl = ActiveProcessControl::new();
 pub const IPC: ActiveIpc = ActiveIpc::new();
 pub const CONSOLE: ActiveConsoleControl = ActiveConsoleControl::new();
 
+pub const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_ADMIN_KEY",
+    "OPENAI_API_KEY",
+    "HOTL_API_KEY_HELPER",
+    "HOTL_SCRUB_ENV",
+    "HOTL_SCRUB_ENV_STRICT",
+];
+
 /// Serializes tests that touch process-global env: the paths tests flip
 /// `XDG_DATA_HOME` with `set_var`, and `data()` readers (the ipc socket test)
 /// derive real paths from it mid-run. Without this lock a parallel harness

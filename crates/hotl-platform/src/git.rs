@@ -22,6 +22,9 @@ pub fn command(dir: Option<&Path>) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
+    for name in crate::PROVIDER_CREDENTIAL_VARS {
+        cmd.env_remove(name);
+    }
     cmd
 }
 
@@ -282,6 +285,17 @@ mod tests {
         assert!(envs.contains(&("GIT_TERMINAL_PROMPT".into(), Some("0".into()))));
         assert!(envs.contains(&("GIT_DIR".into(), None)));
         assert!(envs.contains(&("GIT_WORK_TREE".into(), None)));
+    }
+
+    #[test]
+    fn git_does_not_get_the_provider_keys() {
+        let cmd = command(None);
+        for name in crate::PROVIDER_CREDENTIAL_VARS {
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == *name && v.is_none()),
+                "{name} reaches git"
+            );
+        }
     }
 
     #[test]

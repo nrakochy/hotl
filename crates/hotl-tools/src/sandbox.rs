@@ -1084,15 +1084,7 @@ pub fn build_argv_with(
 /// command, `rg`, a diagnostic, an owner hook — has no legitimate need for
 /// any of them, and an auto-approved `bash` can otherwise read them with
 /// `env`.
-const PROVIDER_CREDENTIAL_VARS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_ADMIN_KEY",
-    "OPENAI_API_KEY",
-    "HOTL_API_KEY_HELPER",
-    "HOTL_SCRUB_ENV",
-    "HOTL_SCRUB_ENV_STRICT",
-];
+const PROVIDER_CREDENTIAL_VARS: &[&str] = hotl_platform::PROVIDER_CREDENTIAL_VARS;
 
 const PASSED_BY_DEFAULT: &[&str] = &["SSH_AUTH_SOCK", "XAUTHORITY"];
 
