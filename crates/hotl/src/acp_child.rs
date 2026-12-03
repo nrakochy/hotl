@@ -10,7 +10,7 @@
 //! human ([`gate`]). What the agent does without asking is bounded by the
 //! kernel floor, not by this module.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -45,8 +45,6 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// One JSON-RPC line, bounded like `hotl-mcp`'s.
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
-const STDERR_RING_LINES: usize = 32;
-const STDERR_RING_BYTES: usize = 8 * 1024;
 /// The engine's own event channel width.
 const EVENTS_CAP: usize = 256;
 
@@ -164,26 +162,6 @@ fn is_executable(p: &Path) -> bool {
     p.is_file() || p.with_extension("exe").is_file() || p.with_extension("cmd").is_file()
 }
 
-/// The tail of the agent's stderr, bounded in lines and bytes.
-#[derive(Default)]
-struct StderrRing {
-    lines: VecDeque<String>,
-    bytes: usize,
-}
-
-impl StderrRing {
-    fn push(&mut self, line: String) {
-        self.bytes += line.len();
-        self.lines.push_back(line);
-        while self.lines.len() > STDERR_RING_LINES || self.bytes > STDERR_RING_BYTES {
-            match self.lines.pop_front() {
-                Some(d) => self.bytes -= d.len(),
-                None => break,
-            }
-        }
-    }
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -199,7 +177,7 @@ struct Shared {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Message>>>,
     writer: Mutex<Option<Arc<Writer>>>,
-    stderr: Mutex<StderrRing>,
+    stderr: hotl_rpc::StderrTail,
     /// Why the connection died, once it has.
     dead: Mutex<Option<String>>,
     events: mpsc::Sender<EngineEvent>,
@@ -225,12 +203,7 @@ struct Shared {
 
 impl Shared {
     fn stderr_tail(&self) -> String {
-        lock(&self.stderr)
-            .lines
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.stderr.text()
     }
 
     fn die(&self, reason: String) {
@@ -374,7 +347,7 @@ impl AcpChild {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             writer: Mutex::new(None),
-            stderr: Mutex::new(StderrRing::default()),
+            stderr: hotl_rpc::StderrTail::new(),
             dead: Mutex::new(None),
             events: tx,
             session_id: Mutex::new(None),
@@ -456,7 +429,7 @@ impl AcpChild {
                 let stdin = process.stdin.take().ok_or("the agent has no stdin")?;
                 let stdout = process.stdout.take().ok_or("the agent has no stdout")?;
                 if let Some(stderr) = process.stderr.take() {
-                    tokio::spawn(stderr_task(stderr, Arc::downgrade(&self.shared)));
+                    tokio::spawn(hotl_rpc::drain_stderr(stderr, self.shared.stderr.clone()));
                 }
                 self.process = Some(process);
                 (Box::new(stdout), Box::new(stdin))
@@ -822,19 +795,6 @@ fn write_response(path: &Path, v: &Value) -> std::io::Result<()> {
             .unwrap_or_default()
             .as_bytes(),
     )
-}
-
-async fn stderr_task(read: impl AsyncRead + Send + Unpin, shared: Weak<Shared>) {
-    let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
-        let line = hotl_types::sanitize::safe_summary(&line);
-        if !line.is_empty() {
-            lock(&shared.stderr).push(line);
-        }
-    }
 }
 
 async fn reader_task(read: impl AsyncRead + Send + Unpin, shared: Weak<Shared>) {
@@ -1308,7 +1268,7 @@ pub(crate) mod tests {
 
     /// Put a line in the agent's stderr tail, as a dying agent would.
     pub(crate) fn note_stderr(child: &AcpChild, line: &str) {
-        lock(&child.shared.stderr).push(line.into());
+        child.shared.stderr.push(line);
     }
 
     pub(crate) fn reply(msg: &Value, result: Value) -> Value {
@@ -1697,7 +1657,7 @@ pub(crate) mod tests {
         let handler: Handler = Box::new(|m| handshake(m).unwrap_or_default());
         let (mut c, mut fake, started) = connect(handler, spec(dir.path(), None)).await;
         started.unwrap();
-        lock(&c.shared.stderr).push("codex-acp: not logged in".into());
+        c.shared.stderr.push("codex-acp: not logged in");
         c.prompt("go".into());
         tokio::time::sleep(Duration::from_millis(50)).await;
         fake.hang_up();
@@ -2396,5 +2356,27 @@ pub(crate) mod tests {
         let d = gate::decide(&Rules::default(), None, &ask(r), &root, true).await;
         assert_eq!((d.allowed, d.option_id.clone()), (false, None));
         assert_eq!(answer(&d), json!({"outcome": {"outcome": "cancelled"}}));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_that_writes_invalid_bytes_to_stderr_still_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "printf '\\377\\n' >&2; \
+                      head -c 204800 /dev/zero | tr '\\0' x >&2; \
+                      printf '\\n' >&2; \
+                      read line; \
+                      printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{},\"authMethods\":[]}}\\n'; \
+                      read line; \
+                      printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\"}}\\n'; \
+                      sleep 5";
+        let mut s = spec(dir.path(), None);
+        s.program = "/bin/sh".into();
+        s.args = vec!["-c".into(), script.into()];
+        let mut child = AcpChild::new(s);
+        tokio::time::timeout(Duration::from_secs(10), child.start())
+            .await
+            .expect("the agent answers while its stderr is still being read")
+            .expect("the handshake completes");
     }
 }

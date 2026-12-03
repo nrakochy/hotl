@@ -998,6 +998,7 @@ dependencies = [
  "hotl-provider-openai",
  "hotl-provider-openai-responses",
  "hotl-retrieval",
+ "hotl-rpc",
  "hotl-store",
  "hotl-testkit",
  "hotl-theme",
