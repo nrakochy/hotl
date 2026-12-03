@@ -119,4 +119,8 @@ impl TreeReaper for WindowsReaper {
         }
         Ok(())
     }
+
+    fn terminate_tree(&self) -> io::Result<()> {
+        Ok(())
+    }
 }

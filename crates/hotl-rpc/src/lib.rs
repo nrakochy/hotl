@@ -1,3 +1,4 @@
+mod child;
 mod line;
 mod message;
 mod outbox;
@@ -5,6 +6,7 @@ mod peer;
 mod pending;
 mod stderr;
 
+pub use child::{ChildPipes, ChildStdio};
 pub use line::{Line, LineReader, CLIENT_LINE_MAX, SERVER_LINE_MAX};
 pub use message::{
     decode, encode, ErrorObject, ErrorResponse, Id, Incoming, Malformed, Notification, Request,

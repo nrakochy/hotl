@@ -79,4 +79,15 @@ impl TreeReaper for UnixReaper {
         }
         Ok(())
     }
+
+    fn terminate_tree(&self) -> io::Result<()> {
+        let pid = self.0.load(Ordering::SeqCst);
+        if pid == 0 {
+            return Ok(());
+        }
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        Ok(())
+    }
 }

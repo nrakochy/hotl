@@ -93,6 +93,8 @@ pub trait TreeReaper: Send + Sync {
     /// the Unix caller order its kill before the wait is moot on Windows — a
     /// job handle is a kernel object, not a number that can be recycled.
     fn kill_tree(&self) -> io::Result<()>;
+
+    fn terminate_tree(&self) -> io::Result<()>;
 }
 
 #[cfg(test)]
