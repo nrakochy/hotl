@@ -973,6 +973,7 @@ impl Turn {
         }
         let head = shared.head();
         let started_ms = shared.clock.now_ms();
+        let model_idx = cont.model_idx.min(models.len() - 1);
         Self {
             tool_defs_all: shared.registry.without_plan_tools().defs().into(),
             tool_defs_plan: shared.registry.without_edit_tools().defs().into(),
@@ -987,7 +988,7 @@ impl Turn {
             events,
             cancel,
             models,
-            model_idx: cont.model_idx,
+            model_idx,
             call_sigs: cont.call_sigs,
             nudges: cont.nudges,
             flagged: cont.flagged,
@@ -4817,5 +4818,24 @@ mod tests {
         assert_eq!(t.runs, 3);
         assert_eq!(t.duplicate_paths(), 2, "b.rs and c.rs, each once");
         assert_eq!(t.false_completions, 1);
+    }
+
+    #[tokio::test]
+    async fn a_continuation_clamps_its_model_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::actor::tests::test_shared_deps(dir.path());
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let (events, _events_rx) = mpsc::channel(4);
+        let cont = crate::TurnContinuation {
+            model_idx: 3,
+            ..Default::default()
+        };
+        let turn = Turn::new(shared, cmd_tx, events, CancellationToken::new(), cont);
+        assert_eq!(turn.models.len(), 1);
+        assert_eq!(turn.model_idx, 0);
+        assert_eq!(
+            turn.models[turn.model_idx],
+            crate::EngineConfig::default().model
+        );
     }
 }

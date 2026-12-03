@@ -4465,7 +4465,7 @@ fn respawn_turn(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::COMPACT_SUMMARIZE_TIMEOUT;
     use super::{
         awaiting_tool_results, close_dangling_batches, commit_prepared, compact, fold_images,
@@ -5038,6 +5038,10 @@ mod tests {
             Arc::new(hotl_tools::children::Children::default()),
         );
         (Arc::new(shared), log, head)
+    }
+
+    pub(crate) fn test_shared_deps(dir: &std::path::Path) -> Arc<SharedDeps> {
+        test_shared(dir).0
     }
 
     /// commit-protocol.md §Proposal payloads' rules_epoch guard: "the actor
