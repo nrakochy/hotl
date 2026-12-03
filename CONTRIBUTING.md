@@ -10,14 +10,30 @@ Things deliberately **not** in scope: telemetry, a plugin marketplace, hosted/en
 
 ## The bar for code
 
-Run before you push — CI enforces all of it:
+Run these before you push. CI runs them on every push and reports the result, and a
+release is refused unless the required jobs (listed below) are green on the exact commit
+being tagged.
 
 ```
-cargo test --workspace --locked          # what CI runs
-cargo nextest run --workspace            # the same suite, a couple of minutes locally
+scripts/check.sh                         # all of the below except cargo audit, in order
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo audit          # dependency vulnerabilities
+cargo nextest run --workspace --locked   # the suite; cargo test --workspace --locked runs the same tests, slower
+cargo test --manifest-path conformance/acp/Cargo.toml --locked   # the ACP conformance suite
+cargo audit                              # dependency vulnerabilities
 ```
+
+The conformance suite drives a built `hotl` and the fake Anthropic server, so build them
+first (`cargo build -p hotl --bin hotl` and `cargo build -p hotl-testkit --example
+fake_anthropic`; `scripts/check.sh` does this). It finds them through `HOTL_BIN` and
+`FAKE_ANTHROPIC_BIN` when set, then in `CARGO_TARGET_DIR`, then in `target/debug`.
+
+To run the fmt and clippy checks on every `git push`, opt in once with
+`git config core.hooksPath scripts/hooks`. Nothing in the repo turns this on for you.
+
+**You need:** `rg`, `git`, `tmux`, `perl` or `python3`, `zsh`, `cargo-nextest` and
+`cargo-audit`. To cut a release you also need `gh`, `jq` and Docker. `nix develop` gives
+you all but `perl`, `python3`, `zsh` and Docker.
 
 **Driving the real binary without credentials.** `cargo run -p hotl-testkit --example
 fake_anthropic -- script.jsonl` starts a scripted Anthropic SSE server on loopback and
