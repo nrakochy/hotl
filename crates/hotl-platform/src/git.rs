@@ -6,6 +6,8 @@ const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
+pub const IGNORE_SUBMODULES: &str = "--ignore-submodules=all";
+
 const FILTER_KEYS: &str = r"^filter\..*\.(clean|smudge|process)$";
 
 pub fn command(dir: Option<&Path>) -> Command {
@@ -51,6 +53,17 @@ pub fn local_command(dir: &Path) -> Command {
         }
     }
     cmd.env("GIT_CONFIG_COUNT", next.to_string());
+    cmd
+}
+
+pub fn status(dir: &Path) -> Command {
+    let mut cmd = local_command(dir);
+    cmd.args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        IGNORE_SUBMODULES,
+    ]);
     cmd
 }
 
@@ -302,6 +315,57 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!repo.marker("clean").exists());
+    }
+
+    #[test]
+    fn a_filter_in_a_submodule_does_not_run() {
+        let repo = Repo::new();
+        let inner = Repo::new();
+        repo.plain(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &slashed(&inner.root),
+            "sub",
+        ]);
+        repo.plain(&["commit", "-qm", "sub"]);
+        repo.plain(&["status", "--porcelain"]);
+        let sub = repo.root.join("sub");
+        let out = isolated(command(Some(&sub)), &repo.global)
+            .args(["config", "filter.x.clean", &repo.touch_command("sub-clean")])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        std::fs::write(sub.join("a.txt"), "bbb\n").unwrap();
+        let out = isolated(status(&repo.root), &repo.global).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("sub-clean").exists());
+        let out = isolated(local_command(&repo.root), &repo.global)
+            .args(["diff", "--no-ext-diff", "--no-textconv", IGNORE_SUBMODULES])
+            .args(["HEAD", "--binary"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!repo.marker("sub-clean").exists());
+        let out = isolated(local_command(&repo.root), &repo.global)
+            .args(["--no-optional-locks", "status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(
+            repo.marker("sub-clean").exists(),
+            "without the flag the submodule's filter runs, so the fixture reaches it"
+        );
     }
 
     #[test]

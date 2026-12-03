@@ -384,7 +384,10 @@ containment of a hostile one.
 **Repo hooks do not run.** hotl's own git calls do not run the repo's hooks,
 fsmonitor, pager, external diff or filters defined in `.git/config`. A
 sub-agent's worktree is checked out without `post-checkout`. Filters set in
-your own `~/.gitconfig`, such as Git LFS, still run.
+your own `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff
+calls skip submodules, so a filter in a submodule's own config does not run
+under them, and changes inside a submodule are not carried into a
+sub-agent's worktree.
 
 **Where it lives.** `<workspace>/.git/hotl-worktrees/<id>` — inside `.git/`,
 so it never shows up in `git status`, `glob`, or `grep`.

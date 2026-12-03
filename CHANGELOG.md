@@ -1185,7 +1185,9 @@ semver promise of their own.
   worktree is checked out without `post-checkout`. Before this, a hook or
   filter written into `.git/` (by a shell command, or shipped in an unpacked
   repo) ran with no sandbox the next time hotl called git. Filters in your own
-  `~/.gitconfig`, such as Git LFS, still run.
+  `~/.gitconfig`, such as Git LFS, still run. hotl's status and diff calls
+  skip submodules, so a filter set in a submodule's own config does not run
+  either, and a filter whose name holds `=` is turned off like any other.
 
 - `spawn`'s `validate_cmd` is now checked like a `bash` call before the
   child starts. A `[[deny]] bash` rule, a pre-tool hook that blocks `bash`,

@@ -2167,7 +2167,13 @@ fn plan_tree(workspace: &std::path::Path) -> Option<PlanTree> {
     let top = PathBuf::from(String::from_utf8_lossy(&top).trim_end_matches(['\n', '\r']));
     let raw = plan_git(
         workspace,
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            hotl_platform::git::IGNORE_SUBMODULES,
+        ],
     )?;
     let mut paths = std::collections::BTreeMap::new();
     let mut entries = raw.split(|b| *b == 0).filter(|e| !e.is_empty());
@@ -5602,7 +5608,12 @@ impl GitReads {
             started,
             deadline,
             branch: git(&["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"]),
-            status: git(&["--no-optional-locks", "status", "--porcelain"]),
+            status: git(&[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                hotl_platform::git::IGNORE_SUBMODULES,
+            ]),
             commits: git(&[
                 "--no-optional-locks",
                 "log",

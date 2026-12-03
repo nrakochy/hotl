@@ -519,7 +519,14 @@ impl Worktree {
         //    p.patch` would resolve `p.patch` inside `<dir>`.
         let tracked = self.git.checked(
             &self.workspace,
-            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                hotl_platform::git::IGNORE_SUBMODULES,
+                "HEAD",
+                "--binary",
+            ],
             limit,
         )?;
         if !tracked.stdout.is_empty() {
@@ -598,6 +605,7 @@ impl Worktree {
                 "diff-index",
                 "--no-ext-diff",
                 "--no-textconv",
+                hotl_platform::git::IGNORE_SUBMODULES,
                 "-p",
                 "--binary",
                 "--cached",
@@ -2455,8 +2463,17 @@ pub fn bin_worktree(
             )),
         },
     }
-    let dirty = git_ok(&listed.path, &["status", "--porcelain"], APPLY)
-        .is_none_or(|o| !o.stdout.is_empty());
+    let dirty = git_ok(
+        &listed.path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            hotl_platform::git::IGNORE_SUBMODULES,
+        ],
+        APPLY,
+    )
+    .is_none_or(|o| !o.stdout.is_empty());
     if dirty {
         reasons.push("dirty".to_string());
     }
