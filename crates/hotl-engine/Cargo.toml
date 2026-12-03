@@ -15,7 +15,7 @@ default = ["minify"]
 # Forwarded to hotl-tools (Decision D1). Every internal dependent must forward
 # it, or feature unification re-enables the tree-sitter stack that
 # `--no-default-features` was meant to drop.
-minify = ["hotl-retrieval/minify", "hotl-tools/minify"]
+minify = ["hotl-tools/minify"]
 
 [dependencies]
 schemars = { workspace = true }
@@ -39,8 +39,6 @@ thiserror = { workspace = true }
 [dev-dependencies]
 hotl-store = { path = "../hotl-store", version = "0.36.0", features = ["test-seams"] }
 hotl-provider = { path = "../hotl-provider", version = "0.36.0", features = ["testing"] }
-hotl-retrieval = { path = "../hotl-retrieval", version = "0.36.0", default-features = false }
-hotl-testkit = { path = "../hotl-testkit", default-features = false }
 tempfile = { workspace = true }
 # test-util: paused-clock tests measure summarize/sample overlap deterministically.
 tokio = { workspace = true, features = ["test-util"] }

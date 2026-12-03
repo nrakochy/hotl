@@ -192,11 +192,9 @@
                 "configured_extras_widen_the_floor_and_keep_the_probe_sound"
                 "the_carve_denies_hotls_own_run_dir_through_the_process_global_path"
                 "a_projected_deny_rule_denies_reads_to_a_sandboxed_command"
-                # hotl-engine tests/plan_mode.rs — both assert bash actually
-                # ran (one checks its stdout), so the floor must succeed.
+                # hotl-testkit
                 "plan_plus_ask_prompts_for_bash"
                 "plan_plus_bypass_still_runs_bash"
-                # hotl-testkit
                 "tests::negative_max_turns_never_caps"
               ]
             )
