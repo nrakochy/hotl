@@ -452,7 +452,7 @@ impl Default for ClientOptions {
     fn default() -> Self {
         Self {
             connect: hotl_provider::timeouts::CONNECT,
-            pool_idle: Duration::from_secs(90),
+            pool_idle: Duration::from_secs(600),
         }
     }
 }
@@ -675,7 +675,7 @@ mod tests {
     fn the_default_options_are_todays_values() {
         let options = ClientOptions::default();
         assert_eq!(options.connect, Duration::from_secs(10));
-        assert_eq!(options.pool_idle, Duration::from_secs(90));
+        assert_eq!(options.pool_idle, Duration::from_secs(600));
     }
 
     #[test]
@@ -828,6 +828,118 @@ mod tests {
             assert_eq!(got.len(), 1);
             assert!(check(&got[0]), "{record:?} recorded {:?}", got[0]);
         }
+    }
+
+    async fn keep_alive_double(accepted: Arc<std::sync::atomic::AtomicUsize>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut req: Vec<u8> = Vec::new();
+                    loop {
+                        let head_end = loop {
+                            if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break p + 4;
+                            }
+                            match sock.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => req.extend_from_slice(&buf[..n]),
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&req[..head_end]).to_ascii_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find(|l| l.starts_with("content-length:"))
+                            .and_then(|l| l.split_once(':'))
+                            .and_then(|(_, v)| v.trim().parse().ok())
+                            .unwrap_or(0);
+                        while req.len() < head_end + len {
+                            match sock.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => req.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        req.drain(..head_end + len);
+                        let (reply, late_body) = if head.starts_with("get ") {
+                            (
+                                "HTTP/1.1 404 Not Found\r\ncontent-length: 9\r\n\r\n",
+                                "not found",
+                            )
+                        } else {
+                            ("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok", "")
+                        };
+                        if sock.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if !late_body.is_empty() {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            if sock.write_all(late_body.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    async fn post_ok(client: &reqwest::Client, base: &str) {
+        let resp = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.post(format!("{base}/messages")).body("{}").send(),
+        )
+        .await
+        .expect("the double answers")
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), resp.text())
+                .await
+                .expect("the body arrives")
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    async fn connections_for_two_requests(pool_idle: Duration, gap: Duration) -> usize {
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let base = keep_alive_double(accepted.clone()).await;
+        let client = http_client(&ClientOptions {
+            connect: Duration::from_secs(1),
+            pool_idle,
+        });
+        post_ok(&client, &base).await;
+        tokio::time::sleep(gap).await;
+        post_ok(&client, &base).await;
+        accepted.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_outlives_ninety_seconds_of_quiet() {
+        let gap = Duration::from_millis(400);
+        assert_eq!(
+            connections_for_two_requests(Duration::from_millis(200), gap).await,
+            2,
+            "a pool idle limit shorter than the quiet drops the connection"
+        );
+        assert_eq!(
+            connections_for_two_requests(Duration::from_secs(5), gap).await,
+            1,
+            "a pool idle limit longer than the quiet keeps the connection"
+        );
+    }
+
+    #[test]
+    fn the_default_pool_idle_is_ten_minutes() {
+        assert_eq!(ClientOptions::default().pool_idle, Duration::from_secs(600));
     }
 }
 

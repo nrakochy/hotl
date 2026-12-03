@@ -786,6 +786,10 @@ semver promise of their own.
   endings now writes `\r\n` for them too, as a whitespace-tolerant plain edit
   does. Before, the added lines ended in a bare `\n`, mixing two kinds of line
   ending in one file.
+- A connection to the provider now stays open through ten minutes of quiet
+  instead of ninety seconds. Before this, the first request after a pause of
+  over ninety seconds (reading a reply, thinking about the next prompt) paid
+  for a fresh connection and TLS handshake.
 
 ### Changed
 
