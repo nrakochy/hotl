@@ -342,6 +342,10 @@ What is lost or paid for twice:
   loads and that line and the lines after it are left out, with a warning that
   names the line. If the damaged log belongs to an earlier session this one was
   resumed from, that session and everything older are left out instead.
+- When an earlier session is left out, because its log is missing or damaged
+  or the conversation was resumed more than 32 times, the newer sessions still
+  load with their own summaries and rewinds intact. A tool result whose call
+  was in the left-out session is dropped, with a warning that says how many.
 
 Refusals:
 

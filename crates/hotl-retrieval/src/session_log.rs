@@ -345,6 +345,7 @@ mod tests {
                     session_id: id.into(),
                     parent_session_id: parent.map(str::to_string),
                     parent_tip_entry_id: None,
+                    inherited_items: None,
                     model: "m".into(),
                     created_at_ms: 1,
                 },

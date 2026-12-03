@@ -37,6 +37,7 @@ pub(crate) struct Resumed {
     /// carries it too: a resumed parent is usually dead, but "usually" is not
     /// an invariant.
     pub parent_tip_entry_id: Option<String>,
+    pub inherited_items: usize,
     /// The chain's display name (last `Rename`, child wins). Resume adopts it;
     /// a **fork** deliberately ignores it — see D-A3.
     pub inherited_name: Option<String>,
@@ -204,7 +205,8 @@ pub(crate) fn load_lineage(
         ..
     } = replayed;
     let n = resolve_keep(&items, keep)?;
-    let truncated = n < items.len();
+    let inherited_items = items.len();
+    let truncated = n < inherited_items;
     items.truncate(n);
     Ok(Resumed {
         parent_id: header.session_id,
@@ -213,6 +215,7 @@ pub(crate) fn load_lineage(
         parent_model: model.clone().unwrap_or(header.model),
         model,
         parent_tip_entry_id: tip_entry_id,
+        inherited_items,
         inherited_name: name,
         title,
         items,
@@ -454,6 +457,7 @@ pub(crate) fn create_session_log_in(
     let parent = lineage.map(|r| hotl_store::ParentRef {
         session_id: r.parent_id.clone(),
         tip_entry_id: r.parent_tip_entry_id.clone(),
+        inherited_items: Some(r.inherited_items as u64),
     });
     let mut log = match home {
         LogHome::Store(dir) => SessionLog::create(dir, model, parent, masker, now_ms),
@@ -3829,6 +3833,7 @@ impl crate::spawn::ChildBuilder for HotlChildBuilder {
                 hotl_store::ParentRef {
                     session_id: parent_session_id,
                     tip_entry_id: parent_tip_entry_id,
+                    inherited_items: None,
                 },
                 inherited,
             )),
@@ -6340,6 +6345,31 @@ mod fork_tests {
             replayed.header.parent_tip_entry_id.is_some(),
             "pin persisted"
         );
+    }
+
+    #[test]
+    fn a_resumed_log_records_how_many_items_it_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent_id, _parent) = parent_with_three_turns(dir.path());
+
+        let resumed = load_lineage(dir.path(), &parent_id, KeepSpec::All).unwrap();
+        assert_eq!(resumed.inherited_items, 7);
+        let child =
+            create_session_log(dir.path(), "m", Masker::empty(), 9, Some(&resumed), false).unwrap();
+        let header = hotl_store::replay(child.path()).unwrap().header;
+        assert_eq!(header.inherited_items, Some(7));
+
+        let forked = load_lineage(dir.path(), &parent_id, KeepSpec::Items(5)).unwrap();
+        assert_eq!(forked.items.len(), 5);
+        assert_eq!(forked.inherited_items, 7);
+        let fork =
+            create_session_log(dir.path(), "m", Masker::empty(), 9, Some(&forked), true).unwrap();
+        let header = hotl_store::replay(fork.path()).unwrap().header;
+        assert_eq!(header.inherited_items, Some(7));
+
+        let fresh = create_session_log(dir.path(), "m", Masker::empty(), 9, None, false).unwrap();
+        let raw = std::fs::read_to_string(fresh.path()).unwrap();
+        assert!(!raw.contains("inherited_items"), "{raw}");
     }
 
     #[test]

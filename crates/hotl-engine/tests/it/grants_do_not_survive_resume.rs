@@ -172,6 +172,7 @@ async fn grants_do_not_survive_resume() {
         Some(ParentRef {
             session_id: parent_id,
             tip_entry_id: None,
+            inherited_items: None,
         }),
         AskReply::Allow,
     )

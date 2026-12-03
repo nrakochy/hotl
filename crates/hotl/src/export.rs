@@ -354,6 +354,7 @@ mod tests {
             Some(hotl_store::ParentRef {
                 session_id: parent.session_id.clone(),
                 tip_entry_id: tip,
+                inherited_items: None,
             }),
             Masker::empty(),
             5,

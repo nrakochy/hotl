@@ -300,6 +300,15 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- When an earlier session of a resumed conversation is left out (its log is
+  missing or damaged, its history loops, or the conversation was resumed more
+  than 32 times), the newer sessions now keep the right part of their history.
+  Before this, a summary or rewind in a newer session could keep the wrong
+  messages, and could start with a tool result whose call was gone, so the
+  provider refused the next request. A tool result whose call was in the
+  left-out session is now dropped with a warning that says how many. New
+  session logs record how many messages they inherited; older hotl versions
+  ignore that.
 - A session whose log has a line in the middle that cannot be read now loads
   everything before that line, with a warning that names the line and how many
   lines after it were left out. Before this, that session and every session

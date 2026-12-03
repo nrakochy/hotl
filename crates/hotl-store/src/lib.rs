@@ -643,6 +643,7 @@ pub struct ParentRef {
     pub session_id: String,
     /// The parent's newest entry at fork time. Ancestor replay stops after it.
     pub tip_entry_id: Option<String>,
+    pub inherited_items: Option<u64>,
 }
 
 impl ParentRef {
@@ -655,6 +656,7 @@ impl ParentRef {
         Self {
             session_id: session_id.into(),
             tip_entry_id: None,
+            inherited_items: None,
         }
     }
 }
@@ -767,12 +769,13 @@ impl SessionLog {
             session_id: session_id.clone(),
             _dir: None,
         };
-        let (parent_session_id, parent_tip_entry_id) = match parent {
+        let (parent_session_id, parent_tip_entry_id, inherited_items) = match parent {
             Some(ParentRef {
                 session_id,
                 tip_entry_id,
-            }) => (Some(session_id), tip_entry_id),
-            None => (None, None),
+                inherited_items,
+            }) => (Some(session_id), tip_entry_id, inherited_items),
+            None => (None, None, None),
         };
         log.append(
             &EntryPayload::Header {
@@ -781,6 +784,7 @@ impl SessionLog {
                     session_id,
                     parent_session_id,
                     parent_tip_entry_id,
+                    inherited_items,
                     model: model.to_string(),
                     created_at_ms: now_ms,
                 },
@@ -1786,6 +1790,7 @@ mod tests {
                 parent.map(|p| ParentRef {
                     session_id: p.to_string(),
                     tip_entry_id: None,
+                    inherited_items: None,
                 }),
                 Masker::empty(),
                 1,
@@ -2101,6 +2106,7 @@ mod tests {
             Some(ParentRef {
                 session_id: log.session_id.clone(),
                 tip_entry_id: None,
+                inherited_items: None,
             }),
             Masker::empty(),
             4,

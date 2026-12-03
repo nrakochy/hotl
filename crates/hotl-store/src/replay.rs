@@ -61,7 +61,7 @@ pub struct Replayed {
 
 pub fn replay(path: &Path) -> Result<Replayed, String> {
     let mut state = Projection::default();
-    let applied = apply_log(path, &mut state, None)?;
+    let applied = apply_log(path, &mut state, None, false)?;
     if let Some(damaged) = applied.damaged {
         state.warnings.push(damaged.warning(path));
     }
@@ -95,9 +95,31 @@ fn damaged_ancestor_warning(path: &Path, line: usize) -> String {
     )
 }
 
+static STAND_IN: hotl_types::Item = hotl_types::Item::Unknown;
+
+enum Slot {
+    Real(hotl_types::Item),
+    StandIn,
+}
+
+impl std::borrow::Borrow<hotl_types::Item> for Slot {
+    fn borrow(&self) -> &hotl_types::Item {
+        match self {
+            Slot::Real(item) => item,
+            Slot::StandIn => &STAND_IN,
+        }
+    }
+}
+
+impl From<hotl_types::Item> for Slot {
+    fn from(item: hotl_types::Item) -> Self {
+        Slot::Real(item)
+    }
+}
+
 #[derive(Default)]
 struct Projection {
-    items: Vec<hotl_types::Item>,
+    items: Vec<Slot>,
     warnings: Vec<String>,
     name: Option<String>,
     title: Option<String>,
@@ -113,6 +135,67 @@ struct Projection {
 }
 
 impl Projection {
+    fn real_items(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|slot| matches!(slot, Slot::Real(_)))
+            .count()
+    }
+
+    fn stand_in_front(&mut self, len: usize) {
+        if let Some(missing) = len.checked_sub(self.items.len()) {
+            self.items
+                .splice(0..0, std::iter::repeat_with(|| Slot::StandIn).take(missing));
+        }
+    }
+
+    fn line_up_with(&mut self, inherited_items: u64) {
+        let Ok(inherited_items) = usize::try_from(inherited_items) else {
+            return;
+        };
+        if self.items.len() == inherited_items {
+            return;
+        }
+        if self.real_items() == inherited_items {
+            self.items.retain(|slot| matches!(slot, Slot::Real(_)));
+            return;
+        }
+        self.stand_in_front(inherited_items);
+    }
+
+    fn drop_answers_without_calls(&mut self) {
+        let mut calls = std::collections::HashSet::new();
+        let mut dropped = 0usize;
+        self.items.retain_mut(|slot| {
+            let Slot::Real(item) = slot else {
+                return false;
+            };
+            match item {
+                hotl_types::Item::Assistant { blocks, .. } => {
+                    calls.extend(
+                        hotl_types::assistant_tool_uses(blocks)
+                            .into_iter()
+                            .map(|call| call.id),
+                    );
+                    true
+                }
+                hotl_types::Item::ToolResults { results } => {
+                    let before = results.len();
+                    results.retain(|r| calls.contains(&r.tool_use_id));
+                    dropped += before - results.len();
+                    !results.is_empty()
+                }
+                _ => true,
+            }
+        });
+        if dropped > 0 {
+            self.warnings.push(format!(
+                "{dropped} tool result(s) were left out because the tool calls they answer were \
+                 in a session that is no longer available."
+            ));
+        }
+    }
+
     fn into_replayed(
         self,
         header: hotl_types::SessionHeader,
@@ -120,7 +203,14 @@ impl Projection {
     ) -> Replayed {
         Replayed {
             header,
-            items: self.items,
+            items: self
+                .items
+                .into_iter()
+                .filter_map(|slot| match slot {
+                    Slot::Real(item) => Some(item),
+                    Slot::StandIn => None,
+                })
+                .collect(),
             name: self.name,
             title: self.title,
             mode: self.mode,
@@ -221,6 +311,7 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
     // False only if the walk ran out of depth (as opposed to reaching a root
     // or stopping deliberately).
     let mut terminated = false;
+    let mut stopped_early = false;
     for depth in 0..LINEAGE_DEPTH_CAP {
         if !visited.insert(current.clone()) {
             warnings.push(format!(
@@ -229,6 +320,7 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
                  user refers to something older, ask them to restate it."
             ));
             terminated = true;
+            stopped_early = true;
             break;
         }
         let path = dir.join(format!("{current}.jsonl"));
@@ -245,11 +337,13 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
                      context; ask the user to restate anything older that matters."
                 ));
                 terminated = true;
+                stopped_early = true;
                 break;
             }
             Err(HeaderError::Damaged(_) | HeaderError::NoHeader(_)) => {
                 warnings.push(damaged_ancestor_warning(&path, 1));
                 terminated = true;
+                stopped_early = true;
                 break;
             }
         };
@@ -264,6 +358,7 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
         }
     }
     if !terminated {
+        stopped_early = true;
         warnings.push(format!(
             "this conversation has been resumed more than {LINEAGE_DEPTH_CAP} times; only the \
              newest {LINEAGE_DEPTH_CAP} sessions were replayed, so older history is not in \
@@ -285,11 +380,12 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
             let stop_after = depth
                 .checked_sub(1)
                 .and_then(|child| lineage[child].1.parent_tip_entry_id.as_deref());
-            let applied = apply_log(path, &mut state, stop_after)?;
+            let applied = apply_log(path, &mut state, stop_after, stopped_early)?;
             if let Some(damaged) = applied.damaged {
                 if depth > 0 {
                     warnings = vec![damaged_ancestor_warning(path, damaged.line)];
                     lineage.truncate(depth);
+                    stopped_early = true;
                     continue 'apply;
                 }
                 state.warnings.push(damaged.warning(path));
@@ -297,6 +393,9 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
             if depth == 0 {
                 tip_entry_id = applied.last_entry_id;
             }
+        }
+        if stopped_early {
+            state.drop_answers_without_calls();
         }
         return Ok(state.into_replayed(newest_header, tip_entry_id));
     }
@@ -325,6 +424,7 @@ fn apply_log(
     path: &Path,
     state: &mut Projection,
     stop_after: Option<&str>,
+    line_up: bool,
 ) -> Result<Applied, String> {
     let file = File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut header = None;
@@ -333,6 +433,8 @@ fn apply_log(
     let mut chain_ok = true;
     let mut unknown_kinds = 0usize;
     let mut damaged = None;
+    let mut seen_item = false;
+    let mut counted = false;
     // §2b: an unresolved pending_ask at end-of-log means the session stopped
     // mid-ask — surface it on resume (id → summary).
     let mut pending_asks: std::collections::HashMap<String, String> =
@@ -389,9 +491,18 @@ fn apply_log(
                         h.format_version
                     ));
                 }
+                if line_up {
+                    if let Some(n) = h.inherited_items {
+                        state.line_up_with(n);
+                        counted = true;
+                    }
+                }
                 header = Some(h);
             }
-            EntryPayload::Item { item } => state.items.push(item),
+            EntryPayload::Item { item } => {
+                seen_item = true;
+                state.items.push(Slot::Real(item));
+            }
             EntryPayload::Compaction {
                 digest,
                 prefix_end,
@@ -407,8 +518,8 @@ fn apply_log(
                 // the live head cannot disagree (0057 T3).
                 let pinned = hotl_types::pinned_items(&state.items[prefix_end..], &pinned);
                 state.items.truncate(prefix_end);
-                state.items.extend(digest);
-                state.items.extend(pinned);
+                state.items.extend(digest.into_iter().map(Slot::Real));
+                state.items.extend(pinned.into_iter().map(Slot::Real));
                 state.items.extend(tail);
             }
             // Rewrites result *content* in place, never the item count — so
@@ -419,8 +530,15 @@ fn apply_log(
             }
             // Audit only (0069): the memory file is the state.
             EntryPayload::MemoryAppended { .. } => {}
-            EntryPayload::BranchMove { keep_items } => state.items.truncate(keep_items),
-            EntryPayload::Supersede { digest } => state.items.extend(digest),
+            EntryPayload::BranchMove { keep_items } => {
+                if line_up && !counted && !seen_item {
+                    state.stand_in_front(keep_items);
+                }
+                state.items.truncate(keep_items);
+            }
+            EntryPayload::Supersede { digest } => {
+                state.items.extend(digest.into_iter().map(Slot::Real))
+            }
             EntryPayload::PendingAsk { id, summary, .. } => {
                 pending_asks.insert(id, summary);
             }
@@ -1594,6 +1712,7 @@ mod tests {
             Some(ParentRef {
                 session_id: parent_id,
                 tip_entry_id: Some(tip),
+                inherited_items: None,
             }),
             Masker::empty(),
             4,
@@ -1629,6 +1748,7 @@ mod tests {
             Some(ParentRef {
                 session_id: parent_id,
                 tip_entry_id: tip,
+                inherited_items: None,
             }),
             Masker::empty(),
             10,
@@ -1717,6 +1837,7 @@ mod tests {
             Some(ParentRef {
                 session_id: parent_id,
                 tip_entry_id: Some("01NOTINTHISLOG".into()),
+                inherited_items: None,
             }),
             Masker::empty(),
             3,
@@ -1758,6 +1879,7 @@ mod tests {
             Some(ParentRef {
                 session_id: parent_id,
                 tip_entry_id: parent_tip,
+                inherited_items: None,
             }),
             Masker::empty(),
             3,
@@ -1845,5 +1967,288 @@ mod tests {
         assert!(
             matches!(&r.items[0], Item::Assistant { model: Some(m), .. } if m == "backup-model")
         );
+    }
+
+    const ORPHAN_WARNING: &str = "1 tool result(s) were left out because the tool calls they \
+                                  answer were in a session that is no longer available.";
+
+    fn user(text: &str) -> Item {
+        Item::User {
+            text: text.into(),
+            synthetic: None,
+            images: Vec::new(),
+        }
+    }
+
+    fn calls(id: &str) -> Item {
+        Item::Assistant {
+            blocks: vec![
+                serde_json::json!({"type": "tool_use", "id": id, "name": "bash", "input": {}}),
+            ],
+            model: None,
+        }
+    }
+
+    fn answers(id: &str) -> Item {
+        Item::ToolResults {
+            results: vec![hotl_types::ToolResultItem {
+                tool_use_id: id.into(),
+                content: "out".into(),
+                is_error: false,
+            }],
+        }
+    }
+
+    fn compaction(prefix_end: usize, kept_from: usize, digest: &str) -> EntryPayload {
+        EntryPayload::Compaction {
+            digest: vec![user(digest)],
+            prefix_end,
+            kept_from,
+            degraded: false,
+            pinned: Vec::new(),
+            source_range: None,
+            focus: None,
+        }
+    }
+
+    fn push(log: &mut SessionLog, payload: EntryPayload) {
+        log.append(&payload, 2).unwrap();
+    }
+
+    fn root_with(dir: &Path, items: Vec<Item>) -> SessionLog {
+        let mut log = SessionLog::create(dir, "m", None, Masker::empty(), 1).unwrap();
+        for item in items {
+            push(&mut log, EntryPayload::Item { item });
+        }
+        log
+    }
+
+    fn resumed_from(dir: &Path, parent: &SessionLog, inherited_items: Option<u64>) -> SessionLog {
+        SessionLog::create(
+            dir,
+            "m",
+            Some(ParentRef {
+                session_id: parent.session_id.clone(),
+                tip_entry_id: parent.last_id().map(str::to_string),
+                inherited_items,
+            }),
+            Masker::empty(),
+            3,
+        )
+        .unwrap()
+    }
+
+    fn six_items(dir: &Path) -> SessionLog {
+        root_with(dir, ["p1", "p2", "p3", "p4", "p5", "p6"].map(user).to_vec())
+    }
+
+    fn drop_and_delete(log: SessionLog) {
+        let path = log.path().to_path_buf();
+        drop(log);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn has_tool_results(items: &[Item]) -> bool {
+        items.iter().any(|i| matches!(i, Item::ToolResults { .. }))
+    }
+
+    #[test]
+    fn a_dropped_ancestor_does_not_shift_a_later_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = six_items(dir.path());
+        let mut child = resumed_from(dir.path(), &parent, Some(6));
+        for text in ["c1", "c2", "c3", "c4"] {
+            push_user(&mut child, text, 4);
+        }
+        push(&mut child, compaction(1, 8, "D"));
+        drop_and_delete(parent);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["D", "c3", "c4"]);
+        assert!(
+            replayed.warnings.iter().any(|w| w.contains("missing")),
+            "{:?}",
+            replayed.warnings
+        );
+    }
+
+    #[test]
+    fn a_dropped_ancestor_never_leaves_a_tool_result_without_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = root_with(dir.path(), vec![user("p1"), calls("t1")]);
+        let mut child = resumed_from(dir.path(), &parent, Some(2));
+        push(
+            &mut child,
+            EntryPayload::Item {
+                item: answers("t1"),
+            },
+        );
+        push_user(&mut child, "c1", 4);
+        drop_and_delete(parent);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        assert!(!has_tool_results(&replayed.items), "{:?}", replayed.items);
+        assert_eq!(user_texts(&replayed.items), ["c1"]);
+        assert!(
+            replayed.warnings.iter().any(|w| w == ORPHAN_WARNING),
+            "{:?}",
+            replayed.warnings
+        );
+    }
+
+    #[test]
+    fn a_dropped_ancestor_does_not_shift_a_later_branch_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = six_items(dir.path());
+        let mut child = resumed_from(dir.path(), &parent, Some(6));
+        for text in ["c1", "c2", "c3"] {
+            push_user(&mut child, text, 4);
+        }
+        push(&mut child, EntryPayload::BranchMove { keep_items: 7 });
+        push_user(&mut child, "c4", 5);
+        drop_and_delete(parent);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["c1", "c4"]);
+    }
+
+    #[test]
+    fn an_old_fork_log_with_no_count_uses_its_fork_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = six_items(dir.path());
+        let mut child = resumed_from(dir.path(), &parent, None);
+        push(&mut child, EntryPayload::BranchMove { keep_items: 5 });
+        push_user(&mut child, "c1", 4);
+        push_user(&mut child, "c2", 4);
+        push(&mut child, compaction(2, 6, "D"));
+        let raw = std::fs::read_to_string(child.path()).unwrap();
+        assert!(!raw.contains("inherited_items"), "{raw}");
+        drop_and_delete(parent);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["D", "c2"]);
+    }
+
+    #[test]
+    fn an_old_resumed_log_with_no_count_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = root_with(dir.path(), vec![user("p1"), calls("t1")]);
+        let mut child = resumed_from(dir.path(), &parent, None);
+        push(
+            &mut child,
+            EntryPayload::Item {
+                item: answers("t1"),
+            },
+        );
+        push_user(&mut child, "c1", 4);
+        push_user(&mut child, "c2", 4);
+        push(&mut child, compaction(1, 3, "D"));
+        drop_and_delete(parent);
+
+        let replayed = replay_chain(dir.path(), &child.session_id).expect("an old log loads");
+        assert!(!has_tool_results(&replayed.items), "{:?}", replayed.items);
+        assert_eq!(user_texts(&replayed.items), ["D"]);
+        assert!(
+            replayed.warnings.iter().any(|w| w == ORPHAN_WARNING),
+            "{:?}",
+            replayed.warnings
+        );
+    }
+
+    #[test]
+    fn a_session_resumed_after_its_ancestor_was_lost_keeps_its_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let grandparent = root_with(dir.path(), ["g1", "g2", "g3"].map(user).to_vec());
+        let mut parent = resumed_from(dir.path(), &grandparent, Some(3));
+        push_user(&mut parent, "p1", 4);
+        push_user(&mut parent, "p2", 4);
+        drop_and_delete(grandparent);
+        let mut child = resumed_from(dir.path(), &parent, Some(2));
+        push_user(&mut child, "c1", 5);
+        push_user(&mut child, "c2", 5);
+        push(&mut child, compaction(0, 3, "D"));
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["D", "c2"]);
+    }
+
+    #[test]
+    fn a_chain_past_the_depth_cap_keeps_compaction_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut newest = root_with(dir.path(), vec![user("s0")]);
+        for n in 1..(LINEAGE_DEPTH_CAP + 2) {
+            let mut next = resumed_from(dir.path(), &newest, Some(n as u64));
+            push_user(&mut next, &format!("s{n}"), 4);
+            newest = next;
+        }
+        assert_eq!(LINEAGE_DEPTH_CAP + 2, 34);
+        push(&mut newest, compaction(0, 32, "D"));
+
+        let replayed = replay_chain(dir.path(), &newest.session_id).unwrap();
+        assert_eq!(user_texts(&replayed.items), ["D", "s32", "s33"]);
+        assert!(
+            replayed
+                .warnings
+                .iter()
+                .any(|w| w.contains("older history")),
+            "{:?}",
+            replayed.warnings
+        );
+    }
+
+    #[test]
+    fn an_intact_chain_replays_exactly_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = root_with(
+            dir.path(),
+            vec![user("p1"), calls("t1"), answers("t1"), user("p2")],
+        );
+        push(
+            &mut parent,
+            EntryPayload::Compaction {
+                digest: vec![user("D1")],
+                prefix_end: 0,
+                kept_from: 3,
+                degraded: false,
+                pinned: vec!["t1".into()],
+                source_range: None,
+                focus: None,
+            },
+        );
+        let mut child = resumed_from(dir.path(), &parent, Some(3));
+        push_user(&mut child, "c1", 4);
+        push(&mut child, EntryPayload::Item { item: calls("t2") });
+        push(
+            &mut child,
+            EntryPayload::Item {
+                item: answers("t2"),
+            },
+        );
+        push(&mut child, EntryPayload::BranchMove { keep_items: 5 });
+        push(
+            &mut child,
+            EntryPayload::Supersede {
+                digest: vec![user("S")],
+            },
+        );
+        push_user(&mut child, "c3", 5);
+        push(&mut child, compaction(3, 4, "D2"));
+
+        let replayed = replay_chain(dir.path(), &child.session_id).unwrap();
+        let golden = vec![
+            user("D1"),
+            Item::User {
+                text: "<pinned tool_use_id=\"t1\">\nout\n</pinned>".into(),
+                synthetic: Some(hotl_types::SyntheticReason::CompactionSummary),
+                images: Vec::new(),
+            },
+            user("p2"),
+            user("D2"),
+            calls("t2"),
+            user("S"),
+            user("c3"),
+        ];
+        assert_eq!(replayed.items, golden);
+        assert!(replayed.warnings.is_empty(), "{:?}", replayed.warnings);
     }
 }

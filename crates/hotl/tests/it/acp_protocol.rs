@@ -5063,6 +5063,7 @@ fn logged_turn(
             parent.map(|p| hotl_store::ParentRef {
                 session_id: p.to_string(),
                 tip_entry_id: None,
+                inherited_items: None,
             }),
             Masker::empty(),
             0,
@@ -6716,6 +6717,7 @@ async fn list_keeps_a_chain_whose_continuation_names_no_cwd() {
             Some(hotl_store::ParentRef {
                 session_id: s1.clone(),
                 tip_entry_id: None,
+                inherited_items: None,
             }),
             Masker::empty(),
             0,

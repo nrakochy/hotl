@@ -399,6 +399,8 @@ pub struct SessionHeader {
     /// `a_pinned_child_survives_a_post_fork_parent_compaction` (hotl-store).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tip_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_items: Option<u64>,
     pub model: String,
     pub created_at_ms: u64,
 }
