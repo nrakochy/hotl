@@ -55,3 +55,4 @@ mod json_stream_schema;
 mod tui_e2e;
 mod watch_sees_tui_state;
 mod wire_schema;
+mod wire_stall;
