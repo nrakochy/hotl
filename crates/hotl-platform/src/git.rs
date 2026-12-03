@@ -19,6 +19,7 @@ pub fn command(dir: Option<&Path>) -> Command {
         .args(["-c", "core.pager=cat"])
         .args(["-c", "diff.external="])
         .args(["-c", "protocol.ext.allow=never"])
+        .args(["-c", "submodule.recurse=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
@@ -270,6 +271,8 @@ mod tests {
                 "diff.external=",
                 "-c",
                 "protocol.ext.allow=never",
+                "-c",
+                "submodule.recurse=false",
                 "status",
             ]
         );
