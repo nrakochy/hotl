@@ -173,6 +173,13 @@ semver promise of their own.
   are in, or until the model's current reply has finished, and turning plan
   mode on and back off in that time sends no note at all. Turning it on when
   it is already on no longer sends the same note twice.
+- Long `bash` output now keeps its end. Output over 50 KB shows the first
+  10 KB and the last 40 KB, cut at line breaks, with a line in between that
+  says how many bytes were left out. Before this, only the first 50 KB was
+  kept, so the error summary at the end of a long build was lost. Terminal
+  color codes are now removed before the model sees the output, and a line
+  redrawn in place (a progress bar) shows only its last state. A `!` command
+  is cut the same way.
 - A `bash` call that runs past its time limit, or that you cancel, now
   returns what the command printed before it was stopped, followed by the
   reason (`[timed out after 30s; the command and its child processes were

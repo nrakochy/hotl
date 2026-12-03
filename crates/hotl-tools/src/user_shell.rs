@@ -3,11 +3,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::builtins::{
-    adopt, clip_output, merged_pipe, new_reaper, BASH_MAX_OUTPUT, BASH_OUTPUT_SLACK,
-    TRUNCATION_MARKER,
-};
+use crate::builtins::{adopt, merged_pipe, new_reaper};
 use crate::capture::RunEnd;
+
+pub use crate::capture::clean_terminal_text as sanitize;
 
 pub const USER_SHELL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -105,81 +104,6 @@ impl UserShellRun {
     }
 }
 
-pub fn sanitize(raw: &str) -> String {
-    let mut stripped = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            stripped.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                while let Some(&n) = chars.peek() {
-                    match n {
-                        '\u{20}'..='\u{3f}' => {
-                            chars.next();
-                        }
-                        '\u{40}'..='\u{7e}' => {
-                            chars.next();
-                            break;
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(n) = chars.next() {
-                    if n == '\u{7}' {
-                        break;
-                    }
-                    if n == '\n' {
-                        stripped.push('\n');
-                        break;
-                    }
-                    if n == '\u{1b}' {
-                        if chars.peek() == Some(&'\\') {
-                            chars.next();
-                        }
-                        break;
-                    }
-                }
-            }
-            Some('\u{20}'..='\u{2f}') => {
-                while chars
-                    .next_if(|n| ('\u{20}'..='\u{2f}').contains(n))
-                    .is_some()
-                {}
-                if chars.peek().is_some_and(|n| *n != '\n') {
-                    chars.next();
-                }
-            }
-            Some('\n') => stripped.push('\n'),
-            _ => {}
-        }
-    }
-    let mut out = String::with_capacity(stripped.len());
-    for (i, line) in stripped.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        out.push_str(line.rsplit('\r').next().unwrap_or(line));
-    }
-    out
-}
-
-const RAW_CAP: usize = BASH_MAX_OUTPUT + BASH_OUTPUT_SLACK;
-
-fn decode(bytes: &[u8]) -> String {
-    let clean = sanitize(&String::from_utf8_lossy(bytes));
-    let mut text = clip_output(clean.as_bytes());
-    if bytes.len() >= RAW_CAP && clean.len() <= BASH_MAX_OUTPUT {
-        text.push_str(TRUNCATION_MARKER);
-    }
-    text
-}
-
 pub async fn run(
     command: &str,
     cwd: &Path,
@@ -217,7 +141,7 @@ pub async fn run(
         }
     };
     UserShellRun {
-        output: decode(&run.bytes),
+        output: run.output.text(),
         end,
     }
 }
@@ -225,18 +149,19 @@ pub async fn run(
 #[cfg(all(test, unix))]
 mod tests {
     #[test]
-    fn a_capped_run_carries_exactly_one_truncation_marker() {
-        let mut raw = "a".repeat(BASH_MAX_OUTPUT + TRUNCATION_MARKER.len());
-        while raw.len() < RAW_CAP {
-            raw.push_str("\x1b[0m");
+    fn a_capped_run_carries_exactly_one_omission_marker() {
+        let mut output = crate::capture::KeptOutput::default();
+        for _ in 0..20_000 {
+            output.push(b"line\x1b[0m\n");
         }
-        let text = decode(raw.as_bytes());
+        let text = output.text();
         assert_eq!(
-            text.matches(TRUNCATION_MARKER).count(),
+            text.matches("bytes omitted from the middle").count(),
             1,
             "{}",
             &text[text.len() - 200..]
         );
+        assert!(!text.contains('\x1b'));
     }
 
     use super::*;
@@ -373,7 +298,7 @@ mod tests {
             CancellationToken::new(),
         ));
         assert!(r.output.len() < 60_000, "{}", r.output.len());
-        assert!(r.output.contains("[output truncated at 50KB"));
+        assert!(r.output.contains(" bytes omitted from the middle"));
     }
 
     #[test]
@@ -424,25 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_handles_each_sequence_shape() {
-        assert_eq!(sanitize("a\x1b[1;31mb\x1b[0mc"), "abc");
-        assert_eq!(sanitize("a\x1b]0;title\x07b"), "ab");
-        assert_eq!(
-            sanitize("a\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"),
-            "alink"
-        );
-        assert_eq!(sanitize("x\r\ny\r\n"), "x\ny\n");
-        assert_eq!(sanitize("a\rb\rc\nd"), "c\nd");
-        assert_eq!(sanitize("ok\x1b[3"), "ok");
-        assert_eq!(sanitize("ok\x1b"), "ok");
-        assert_eq!(sanitize("ok\x1b]0;tit"), "ok");
-        assert_eq!(sanitize("a\x1b[\nb"), "a\nb");
-        assert_eq!(sanitize("a\x1b(Bb\x1b)0c"), "abc");
-        assert_eq!(sanitize("a\x1b\nb"), "a\nb");
-        assert_eq!(sanitize("a\x1b]0;stray\nb\nc"), "a\nb\nc");
-    }
-
-    #[test]
     fn an_escape_cut_at_the_cap_leaves_no_fragment() {
         let r = block(run(
             "awk 'BEGIN { printf \"aa\"; for (i = 0; i < 20000; i++) printf \"\\033[0m\" }'",
@@ -452,7 +358,7 @@ mod tests {
         ));
         assert!(!r.output.contains('\x1b'), "{:?}", r.output);
         assert!(
-            r.output.starts_with("aa\n[output truncated at 50KB"),
+            r.output.starts_with("aa\n[… ") && r.output.contains(" bytes omitted from the middle"),
             "{:?}",
             r.output
         );
@@ -469,7 +375,7 @@ mod tests {
         assert!(r.output.len() < 20_000, "{}", r.output.len());
         assert!(r.output.starts_with("x\nx\n"), "{:?}", &r.output[..20]);
         assert!(
-            r.output.contains("[output truncated at 50KB"),
+            r.output.contains(" bytes omitted from the middle"),
             "{:?}",
             &r.output[r.output.len() - 60..]
         );

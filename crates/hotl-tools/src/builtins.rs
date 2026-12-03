@@ -20,8 +20,7 @@ const BASH_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const BASH_MIN_TIMEOUT_MS: u64 = 100;
 const BASH_MAX_TIMEOUT_MS: u64 = 600_000;
 pub(crate) const BASH_MAX_OUTPUT: usize = 50 * 1024;
-/// Slack past the truncation point so `combined_output` still sees "over the
-/// cap" and appends its marker exactly as before.
+#[cfg(test)]
 pub(crate) const BASH_OUTPUT_SLACK: usize = 1024;
 
 /// Errors double as results: `Err(ToolOutcome)` is the errors-as-prompts
@@ -1881,8 +1880,7 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     ))
 }
 
-fn stopped_outcome(bytes: &[u8], reason: &str, tree_killed: bool, next: &str) -> ToolOutcome {
-    let text = clip_output(bytes);
+fn stopped_outcome(text: String, reason: &str, tree_killed: bool, next: &str) -> ToolOutcome {
     let text = if text.is_empty() {
         "(no output)".to_string()
     } else {
@@ -1934,15 +1932,11 @@ pub(crate) fn merged_pipe() -> std::io::Result<(
     ))
 }
 
-/// Drain the merged pipe to EOF (capped at `cap` bytes), then reap the child.
-/// Draining first is what keeps a chatty command from blocking on a full pipe
-/// while we wait for it to exit.
 pub(crate) async fn collect_merged_into(
     mut child: tokio::process::Child,
     pipe: std::io::PipeReader,
-    cap: usize,
     progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
-    buf: Arc<std::sync::Mutex<Vec<u8>>>,
+    buf: Arc<std::sync::Mutex<crate::capture::KeptOutput>>,
 ) -> std::io::Result<std::process::ExitStatus> {
     // TRADE, stated because it is a real one: a dropped future used to close
     // the read end outright. A blocking read cannot be interrupted, so the
@@ -1952,7 +1946,7 @@ pub(crate) async fn collect_merged_into(
     // thread. That is the same descendant that already escapes the reaper.
     let drain = tokio::task::spawn_blocking({
         let buf = buf.clone();
-        move || drain_capped_blocking(pipe, cap, progress, &buf)
+        move || drain_capped_blocking(pipe, progress, &buf)
     });
     tokio::pin!(drain);
     let exited = tokio::select! {
@@ -1972,14 +1966,10 @@ pub(crate) async fn collect_merged_into(
 
 const ORPHAN_PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// [`drain_capped`]'s blocking twin, for the one pipe that is not async.
-/// Counts and samples every chunk it reads — including the ones past `cap`,
-/// which the model never sees but the human is still waiting on.
 fn drain_capped_blocking<R: std::io::Read>(
     mut reader: R,
-    cap: usize,
     progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
-    out: &std::sync::Mutex<Vec<u8>>,
+    out: &std::sync::Mutex<crate::capture::KeptOutput>,
 ) {
     let mut chunk = [0u8; 8192];
     let mut tailer = Tailer::default();
@@ -1987,15 +1977,9 @@ fn drain_capped_blocking<R: std::io::Read>(
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                {
-                    let mut buf = out
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if buf.len() < cap {
-                        let take = n.min(cap - buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                    }
-                }
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(&chunk[..n]);
                 if let Some((sink, settled)) = &progress {
                     tailer.feed(&chunk[..n]);
                     if !settled.load(Ordering::Relaxed) {
@@ -2113,49 +2097,12 @@ impl Tailer {
 /// lands on is already clipped by width.
 fn progress_tail(raw: &str) -> String {
     let after_cr = raw.rsplit('\r').next().unwrap_or(raw);
-    let text = strip_ansi(after_cr);
+    let text = crate::capture::strip_escapes(after_cr);
     let text = text.trim();
     match text.char_indices().nth(200) {
         Some((at, _)) => text[..at].to_string(),
         None => text.to_string(),
     }
-}
-
-/// Drop CSI (`ESC [ … 0x40..=0x7E`) and OSC (`ESC ] … BEL | ESC \`) sequences.
-/// Narrow on purpose: this is for reading a build log, not for emulating a
-/// terminal.
-fn strip_ansi(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('\x40'..='\x7e').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' {
-                        break;
-                    }
-                    if c == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            // A lone ESC, or a two-byte escape: drop the pair.
-            _ => {}
-        }
-    }
-    out
 }
 
 /// Incrementally read the child's stdout/stderr (capped at `cap` bytes each)
@@ -2223,7 +2170,7 @@ fn shell_outcome(
     tree_killed: bool,
     sandbox: &SandboxStatus,
 ) -> ToolOutcome {
-    let bytes = run.bytes;
+    let text = run.output.text();
     let status = match run.end {
         crate::capture::RunEnd::Exited(status) => status,
         crate::capture::RunEnd::WaitFailed(e) => {
@@ -2231,17 +2178,16 @@ fn shell_outcome(
         }
         crate::capture::RunEnd::TimedOut => {
             return stopped_outcome(
-                &bytes,
+                text,
                 &format!("timed out after {}", timeout_words(timeout_ms)),
                 tree_killed,
                 "\nRe-run with a larger `timeout_ms` or a narrower command.",
             )
         }
         crate::capture::RunEnd::Cancelled => {
-            return stopped_outcome(&bytes, "cancelled by the user", tree_killed, "")
+            return stopped_outcome(text, "cancelled by the user", tree_killed, "")
         }
     };
-    let text = clip_output(&bytes);
     // The typed half of the `[exit N]` trailer below (0050 T5). The trailer
     // stays — it is what the model reads; this is what the engine checks an
     // `expect` against, so nothing has to parse prose. A killed process left
@@ -2331,22 +2277,6 @@ pub(crate) fn windows_crash_name(code: i32) -> Option<&'static str> {
         _ => None,
     }
 }
-
-pub(crate) fn clip_output(bytes: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(bytes).into_owned();
-    if text.len() > BASH_MAX_OUTPUT {
-        let mut end = BASH_MAX_OUTPUT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str(TRUNCATION_MARKER);
-    }
-    text
-}
-
-pub(crate) const TRUNCATION_MARKER: &str =
-    "\n[output truncated at 50KB — narrow the command (grep/head) to see more]";
 
 /// A reaper for one spawned child and everything it goes on to spawn, plus the
 /// child itself. Shared with the diagnostics runner (H-11).
@@ -2445,14 +2375,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_removes_csi_and_osc_sequences() {
-        assert_eq!(strip_ansi("\x1b[1;31mred\x1b[0m"), "red");
-        assert_eq!(strip_ansi("\x1b]0;a title\x07after"), "after");
-        assert_eq!(strip_ansi("\x1b]0;a title\x1b\\after"), "after");
-        assert_eq!(strip_ansi("plain"), "plain");
-    }
-
-    #[test]
     fn a_burst_split_across_reads_is_one_frame_now_and_one_at_the_end() {
         let mut tailer = Tailer::default();
         tailer.feed(b"a\n");
@@ -2538,6 +2460,17 @@ mod tests {
 
     /// Nothing listening, nothing changed: the no-sink path is the one every
     /// headless run and every child takes.
+    #[test]
+    #[cfg(unix)]
+    fn bash_output_reaches_the_model_without_escape_codes() {
+        let out = run(
+            &BashTool::default(),
+            json!({"command": "printf '\\033[31mred\\033[0m\\n'"}),
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.content, "red\n");
+    }
+
     #[test]
     fn bash_without_a_sink_in_scope_is_unchanged() {
         let out = run(&BashTool::default(), json!({"command": "echo hi"}));

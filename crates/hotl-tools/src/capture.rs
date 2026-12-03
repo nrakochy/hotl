@@ -1,14 +1,171 @@
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::builtins::{collect_merged_into, kill_tree, Reaper, BASH_MAX_OUTPUT, BASH_OUTPUT_SLACK};
+use crate::builtins::{collect_merged_into, kill_tree, Reaper, BASH_MAX_OUTPUT};
 
 const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
-const CAPTURE_CAP: usize = BASH_MAX_OUTPUT + BASH_OUTPUT_SLACK;
+const HEAD_KEEP: usize = 10 * 1024;
+
+const TAIL_KEEP: usize = BASH_MAX_OUTPUT - HEAD_KEEP;
+
+#[derive(Debug, Default)]
+pub(crate) struct KeptOutput {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    total: u64,
+}
+
+impl KeptOutput {
+    pub(crate) fn push(&mut self, chunk: &[u8]) {
+        self.total += chunk.len() as u64;
+        let room = HEAD_KEEP.saturating_sub(self.head.len());
+        let (to_head, rest) = chunk.split_at(room.min(chunk.len()));
+        self.head.extend_from_slice(to_head);
+        let rest = &rest[rest.len().saturating_sub(TAIL_KEEP)..];
+        let overflow = (self.tail.len() + rest.len()).saturating_sub(TAIL_KEEP);
+        self.tail.drain(..overflow);
+        self.tail.extend(rest);
+    }
+
+    pub(crate) fn text(&self) -> String {
+        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        if self.total == (self.head.len() + tail.len()) as u64 {
+            let mut all = self.head.clone();
+            all.extend_from_slice(&tail);
+            return clean_terminal_text(&String::from_utf8_lossy(&all));
+        }
+        let head = &self.head[..head_end(&self.head)];
+        let tail = &tail[tail_start(&tail)..];
+        let omitted = self.total - (head.len() + tail.len()) as u64;
+        let mut out = clean_terminal_text(&String::from_utf8_lossy(head));
+        out.push_str(&omission_marker(omitted));
+        out.push_str(&clean_terminal_text(&String::from_utf8_lossy(tail)));
+        out
+    }
+}
+
+fn omission_marker(omitted: u64) -> String {
+    format!(
+        "\n[… {omitted} bytes omitted from the middle; the first 10KB and last 40KB are shown — pipe through grep/head/tail to see a specific part …]\n"
+    )
+}
+
+fn head_end(head: &[u8]) -> usize {
+    if let Some(at) = head.iter().rposition(|b| *b == b'\n') {
+        return at + 1;
+    }
+    let mut start = head.len();
+    while start > 0 && head.len() - start < 4 && is_continuation(head[start - 1]) {
+        start -= 1;
+    }
+    if start == 0 {
+        return head.len();
+    }
+    let lead = start - 1;
+    if lead + char_width(head[lead]) > head.len() {
+        lead
+    } else {
+        head.len()
+    }
+}
+
+fn tail_start(tail: &[u8]) -> usize {
+    let body = &tail[..tail.len().saturating_sub(1)];
+    if let Some(at) = body.iter().position(|b| *b == b'\n') {
+        return at + 1;
+    }
+    tail.iter()
+        .take(3)
+        .take_while(|b| is_continuation(**b))
+        .count()
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+fn char_width(lead: u8) -> usize {
+    match lead {
+        0xf0..=0xf7 => 4,
+        0xe0..=0xef => 3,
+        0xc0..=0xdf => 2,
+        _ => 1,
+    }
+}
+
+pub(crate) fn strip_escapes(raw: &str) -> String {
+    let mut stripped = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            stripped.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                while let Some(&n) = chars.peek() {
+                    match n {
+                        '\u{20}'..='\u{3f}' => {
+                            chars.next();
+                        }
+                        '\u{40}'..='\u{7e}' => {
+                            chars.next();
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(n) = chars.next() {
+                    if n == '\u{7}' {
+                        break;
+                    }
+                    if n == '\n' {
+                        stripped.push('\n');
+                        break;
+                    }
+                    if n == '\u{1b}' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some('\u{20}'..='\u{2f}') => {
+                while chars
+                    .next_if(|n| ('\u{20}'..='\u{2f}').contains(n))
+                    .is_some()
+                {}
+                if chars.peek().is_some_and(|n| *n != '\n') {
+                    chars.next();
+                }
+            }
+            Some('\n') => stripped.push('\n'),
+            _ => {}
+        }
+    }
+    stripped
+}
+
+pub fn clean_terminal_text(raw: &str) -> String {
+    let stripped = strip_escapes(raw);
+    let mut out = String::with_capacity(stripped.len());
+    for (i, line) in stripped.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        out.push_str(line.rsplit('\r').next().unwrap_or(line));
+    }
+    out
+}
 
 #[derive(Debug)]
 pub(crate) enum RunEnd {
@@ -20,7 +177,7 @@ pub(crate) enum RunEnd {
 
 #[derive(Debug)]
 pub(crate) struct MergedRun {
-    pub bytes: Vec<u8>,
+    pub output: KeptOutput,
     pub end: RunEnd,
 }
 
@@ -32,8 +189,8 @@ pub(crate) async fn run_merged(
     cancel: &CancellationToken,
     progress: Option<(crate::ProgressSink, Arc<AtomicBool>)>,
 ) -> MergedRun {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let wait = collect_merged_into(child, pipe, CAPTURE_CAP, progress, buf.clone());
+    let buf = Arc::new(Mutex::new(KeptOutput::default()));
+    let wait = collect_merged_into(child, pipe, progress, buf.clone());
     tokio::pin!(wait);
     let end = tokio::select! {
         result = &mut wait => {
@@ -41,7 +198,7 @@ pub(crate) async fn run_merged(
                 Ok(status) => RunEnd::Exited(status),
                 Err(e) => RunEnd::WaitFailed(e.to_string()),
             };
-            return MergedRun { bytes: take(&buf), end };
+            return MergedRun { output: take(&buf), end };
         }
         _ = tokio::time::sleep(limit) => RunEnd::TimedOut,
         _ = cancel.cancelled() => RunEnd::Cancelled,
@@ -49,11 +206,97 @@ pub(crate) async fn run_merged(
     kill_tree(reaper);
     let _ = tokio::time::timeout(KILLED_DRAIN_GRACE, &mut wait).await;
     MergedRun {
-        bytes: take(&buf),
+        output: take(&buf),
         end,
     }
 }
 
-fn take(buf: &Mutex<Vec<u8>>) -> Vec<u8> {
+fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
     std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user_shell::sanitize;
+
+    fn kept(raw: &[u8]) -> KeptOutput {
+        let mut output = KeptOutput::default();
+        for chunk in raw.chunks(8192) {
+            output.push(chunk);
+        }
+        output
+    }
+
+    fn omitted_count(text: &str) -> u64 {
+        let start = text.find("[… ").expect("a marker") + "[… ".len();
+        let end = text[start..].find(' ').unwrap() + start;
+        text[start..end].parse().unwrap()
+    }
+
+    #[test]
+    fn output_under_the_cap_is_returned_whole() {
+        let raw: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(kept(raw.as_bytes()).text(), raw);
+        let exact = "x".repeat(BASH_MAX_OUTPUT);
+        assert_eq!(kept(exact.as_bytes()).text(), exact);
+    }
+
+    #[test]
+    fn long_output_keeps_its_first_and_last_lines() {
+        let raw: String = (1..=10_000).map(|i| format!("line {i}\n")).collect();
+        let text = kept(raw.as_bytes()).text();
+        assert!(text.starts_with("line 1\n"), "{}", &text[..40]);
+        assert!(text.ends_with("line 10000\n"));
+        assert_eq!(text.matches("bytes omitted from the middle").count(), 1);
+        let n = omitted_count(&text);
+        let marker = omission_marker(n);
+        let kept_bytes = (text.len() - marker.len()) as u64;
+        assert_eq!(n, raw.len() as u64 - kept_bytes);
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_line_or_a_multibyte_character() {
+        let raw: String = (1..=3000).map(|i| format!("é{i}€ 🦀 line\n")).collect();
+        let text = kept(raw.as_bytes()).text();
+        assert!(!text.contains('\u{fffd}'));
+        let lines: std::collections::HashSet<&str> = raw.lines().collect();
+        for line in text.lines() {
+            assert!(
+                line.is_empty() || line.starts_with("[… ") || lines.contains(line),
+                "a split line: {line:?}"
+            );
+        }
+        let one_line = "é".repeat(40_000);
+        let text = kept(one_line.as_bytes()).text();
+        assert!(!text.contains('\u{fffd}'), "a split character");
+        assert_eq!(text.matches("bytes omitted from the middle").count(), 1);
+    }
+
+    #[test]
+    fn redrawn_progress_lines_collapse_to_their_last_frame() {
+        assert_eq!(
+            clean_terminal_text("10%\r50%\r100%\ndone\n"),
+            "100%\ndone\n"
+        );
+    }
+
+    #[test]
+    fn escape_codes_are_removed() {
+        assert_eq!(sanitize("a\x1b[1;31mb\x1b[0mc"), "abc");
+        assert_eq!(sanitize("a\x1b]0;title\x07b"), "ab");
+        assert_eq!(
+            sanitize("a\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"),
+            "alink"
+        );
+        assert_eq!(sanitize("x\r\ny\r\n"), "x\ny\n");
+        assert_eq!(sanitize("a\rb\rc\nd"), "c\nd");
+        assert_eq!(sanitize("ok\x1b[3"), "ok");
+        assert_eq!(sanitize("ok\x1b"), "ok");
+        assert_eq!(sanitize("ok\x1b]0;tit"), "ok");
+        assert_eq!(sanitize("a\x1b[\nb"), "a\nb");
+        assert_eq!(sanitize("a\x1b(Bb\x1b)0c"), "abc");
+        assert_eq!(sanitize("a\x1b\nb"), "a\nb");
+        assert_eq!(sanitize("a\x1b]0;stray\nb\nc"), "a\nb\nc");
+    }
 }
