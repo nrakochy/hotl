@@ -1,6 +1,6 @@
 [package]
 name = "hotl-rpc"
-description = "Internal component of hotl - no semver promise; pin exact or don't depend. One JSON-RPC peer for ACP and MCP: bounded line reader and stderr tail."
+description = "Internal component of hotl - no semver promise; pin exact or don't depend. One JSON-RPC peer for ACP and MCP: messages, a bounded line reader, an ordered writer, the table of open requests, the peer itself, and a runner that starts a program and stops it with everything it started."
 readme = "../INTERNAL.md"
 version.workspace = true
 edition.workspace = true
