@@ -90,7 +90,7 @@ impl ChildStdio {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(child) = child {
-            wind_down(child, self.reaper.clone(), grace).await;
+            wind_down(child, TreeGuard::armed(self.reaper.clone()), grace).await;
         }
     }
 }
@@ -107,7 +107,11 @@ impl Drop for ChildStdio {
         };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
-                handle.spawn(wind_down(child, self.reaper.clone(), self.grace));
+                handle.spawn(wind_down(
+                    child,
+                    TreeGuard::armed(self.reaper.clone()),
+                    self.grace,
+                ));
             }
             Err(_) => kill(self.reaper.as_deref(), Some(&mut child)),
         }
@@ -119,6 +123,15 @@ struct TreeGuard {
     armed: bool,
 }
 
+impl TreeGuard {
+    fn armed(reaper: Option<Arc<ActiveReaper>>) -> Self {
+        TreeGuard {
+            reaper,
+            armed: true,
+        }
+    }
+}
+
 impl Drop for TreeGuard {
     fn drop(&mut self) {
         if self.armed {
@@ -127,11 +140,8 @@ impl Drop for TreeGuard {
     }
 }
 
-async fn wind_down(mut child: Child, reaper: Option<Arc<ActiveReaper>>, grace: Duration) {
-    let mut guard = TreeGuard {
-        reaper: reaper.clone(),
-        armed: true,
-    };
+async fn wind_down(mut child: Child, mut guard: TreeGuard, grace: Duration) {
+    let reaper = guard.reaper.clone();
     if tokio::time::timeout(grace, child.wait()).await.is_err() {
         if let Some(r) = reaper.as_deref() {
             let _ = r.terminate_tree();
@@ -339,5 +349,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(rt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_handle_dropped_as_the_runtime_shuts_down_kills_the_tree_unix() {
+        use tokio::io::AsyncBufReadExt;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (child, grandchild) = rt.block_on(async {
+            let (child, pipes) =
+                ChildStdio::spawn(shell("sleep 600 & echo $!; wait"), Duration::from_secs(60))
+                    .unwrap();
+            let mut lines = tokio::io::BufReader::new(pipes.stdout).lines();
+            let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+                .await
+                .expect("the child names its grandchild")
+                .unwrap()
+                .unwrap();
+            let grandchild: u32 = line.trim().parse().unwrap();
+            drop(pipes.stdin);
+            drop(lines);
+            (child, grandchild)
+        });
+        let pid = child.pid().unwrap();
+        assert!(running(pid) && running(grandchild));
+        rt.block_on(async move { drop(child) });
+        rt.shutdown_timeout(Duration::from_millis(500));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running(pid) || running(grandchild) {
+            assert!(
+                Instant::now() < deadline,
+                "the child or its grandchild outlived the runtime"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

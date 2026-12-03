@@ -499,7 +499,8 @@ semver promise of their own.
   seconds, then stops it and every program it started. Before this, hotl
   stopped only the server itself, at once, and anything the server had
   started kept running. Each server now runs in its own process group, apart
-  from hotl's terminal.
+  from hotl's terminal. When hotl itself exits it does not wait: each server
+  and every program it started are stopped at once.
 - hotl now checks the MCP version a server answers with when it connects.
   It accepts 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05; any other
   version stops the connect with "`<name>` speaks MCP <version>; hotl speaks
