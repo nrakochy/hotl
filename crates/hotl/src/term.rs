@@ -44,7 +44,16 @@ use ratatui::prelude::{CrosstermBackend, Terminal};
 /// INVARIANT: undoes every mode `TerminalGuard::enter` sets. Enforced by
 /// `restore_bytes_disable_mouse_and_bracketed_paste`.
 const RESTORE: &[u8] =
-    b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1049l\x1b[?25h";
+    b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[23;0t";
+
+const PUSH_TITLE: &[u8] = b"\x1b[22;0t";
+
+const POP_TITLE: &[u8] = b"\x1b[23;0t";
+
+fn write_bytes(out: &mut impl io::Write, bytes: &[u8]) {
+    let _ = out.write_all(bytes);
+    let _ = out.flush();
+}
 
 /// Owns raw mode, the alternate screen, and — when asked — mouse reporting and
 /// bracketed paste, restoring all of it on drop. An early error during setup,
@@ -75,6 +84,7 @@ impl TerminalGuard {
             let _ = disable_raw_mode();
             return Err(e);
         }
+        write_bytes(&mut stdout, PUSH_TITLE);
         if mouse {
             let _ = execute!(stdout, EnableMouseCapture);
         }
@@ -91,6 +101,7 @@ impl TerminalGuard {
                     DisableMouseCapture,
                     LeaveAlternateScreen
                 );
+                write_bytes(&mut io::stdout(), POP_TITLE);
                 let _ = disable_raw_mode();
                 Err(e)
             }
@@ -123,6 +134,7 @@ impl TerminalGuard {
     pub(crate) fn resume(&mut self) {
         let _ = enable_raw_mode();
         let _ = execute!(self.terminal.backend_mut(), EnterAlternateScreen);
+        write_bytes(self.terminal.backend_mut(), PUSH_TITLE);
         if self.mouse {
             let _ = execute!(self.terminal.backend_mut(), EnableMouseCapture);
         }
@@ -140,6 +152,7 @@ impl TerminalGuard {
             let _ = execute!(self.terminal.backend_mut(), DisableMouseCapture);
         }
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        write_bytes(self.terminal.backend_mut(), POP_TITLE);
     }
 }
 
@@ -271,6 +284,18 @@ mod tests {
             "disable button-event mouse tracking"
         );
         assert!(s.contains("\x1b[?2004l"), "disable bracketed paste");
+        assert_eq!(PUSH_TITLE, b"\x1b[22;0t");
+        assert_eq!(POP_TITLE, b"\x1b[23;0t");
+        assert!(
+            RESTORE.windows(POP_TITLE.len()).any(|w| w == POP_TITLE),
+            "put back the title the shell had"
+        );
+        let leave = s.find("\x1b[?1049l").unwrap();
+        let pop = s.find("\x1b[23;0t").unwrap();
+        assert!(
+            pop > leave,
+            "the title comes back after the main screen does"
+        );
     }
 
     /// §7: two near-identical guards, already drifted — `tui.rs`'s grew

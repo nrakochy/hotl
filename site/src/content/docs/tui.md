@@ -31,7 +31,8 @@ Two things, both for the terminal's own chrome:
   `hotl` when idle. The name is the session's `-n`/`/rename` name, else its
   generated title ([sessions.md](../sessions/#resuming)). A `/color` adds
   ` ● <color>` after the name. `hotl watch` reads the name, color and branch
-  from it.
+  from it. On quit hotl puts back the title the window had before it
+  started.
 - **OSC 7501 program status.** `working`, `blocked` (with `kind=permission`
   or `kind=question`), `done`, `error`, `idle`, and `clear` on quit — the
   vocabulary Ghostty's proposal, Pi and Claude Code share, so a terminal that

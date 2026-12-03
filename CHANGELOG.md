@@ -46,6 +46,9 @@ semver promise of their own.
   wrapped used to come back as several lines, a long link cut across rows
   came back broken, Chinese, Japanese and emoji came back with a space after
   each character, and tool-card rows came back with a leading space.
+- Quitting the console puts back the window title it had before hotl
+  started. It used to keep hotl's last title, such as `hotl — waiting on
+  you`, until something else set one.
 - When the status line below the transcript is too narrow and has to be cut,
   it keeps its last character before the `…`. It used to lose one.
 - Paging or arrowing down in a permission ask, a question or the help box
