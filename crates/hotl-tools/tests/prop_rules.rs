@@ -112,6 +112,10 @@ fn layer() -> impl Strategy<Value = Layer> {
             "&>/dev/null ",
             ">>/tmp/log ",
             ">\"/tmp/a b\" ",
+            ">\";\" ",
+            ">'a|b' ",
+            "X=\";\" ",
+            "X='a&b' ",
         ])
         .prop_map(Layer::Redirect),
     ]
