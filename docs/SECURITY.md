@@ -93,6 +93,17 @@ the session root is in-session** in every mode (0036) — "absolute" is not
 "`ln -s ~ link` then `grep --path link`" read of the whole home directory
 under no prompt at all. It does **not** narrow `bash`.
 
+hotl reads its security settings from the environment once, when it starts
+(`HOTL_SANDBOX`, `HOTL_UNIX_SOCKETS`, `HOTL_MACOS_AUTOMATION`,
+`HOTL_PROXY_AUTH`, `HOTL_WEB_ALLOW_METADATA`, `HOTL_SCRUB_ENV`,
+`HOTL_SCRUB_ENV_STRICT`, `HOTL_FSGUARD_FORCE_DESCEND`); `hotl doctor` prints
+them as its `posture` section. It also prints one table of what the sandbox
+does not cover on this system, built from one list in the code: protected
+sub-paths outside macOS, a reachable container socket, UDP without the Linux
+system call filter, any host on the proxy's port under a Linux allowlist, and
+hard links where they are untested. The first `bash` ask of a session repeats
+the list in one line.
+
 ## The permission gate
 
 Every mutating or executing tool call passes one fixed pipeline before it runs:

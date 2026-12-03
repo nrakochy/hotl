@@ -104,6 +104,11 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     let mut checks = vec![provider_check(cfg)];
     checks.extend(sandbox_check(&config_dir, &rules, cfg));
     checks.extend(egress_checks(cfg));
+    checks.push(posture_section(
+        hotl_tools::posture::posture(),
+        hotl_tools::sandbox::pass_env(),
+    ));
+    checks.push(not_covered_section(&host_gaps(cfg)));
     checks.push(config_check(&config_dir, &loaded));
     checks.extend(config_warning_rows(&loaded));
     checks.extend(config_file_access_check(&config_dir.join("config.toml")));
@@ -458,7 +463,8 @@ fn sandbox_check(
             "shell: none — the `bash` tool is absent from the registry. {why}"
         )),
     });
-    if std::env::var("HOTL_SANDBOX").is_ok_and(|v| v == sandbox::CONTAINER_SANDBOX_VALUE) {
+    let request = hotl_tools::posture::posture().sandbox_request.as_deref();
+    if request == Some(sandbox::CONTAINER_SANDBOX_VALUE) {
         checks.push(warn(
             "sandbox: container-sandbox requested — in a bypass session no kernel floor is \
              applied and the container is the only limit; the next row is what this host \
@@ -466,10 +472,7 @@ fn sandbox_check(
                 .into(),
         ));
     }
-    if crate::agent::sandbox_off_by_config(
-        cfg.behavior.sandbox,
-        std::env::var("HOTL_SANDBOX").ok().as_deref(),
-    ) {
+    if crate::agent::sandbox_off_by_config(cfg.behavior.sandbox, request) {
         sandbox::init_disabled_by_config();
     }
     checks.push(sandbox_row(
@@ -502,6 +505,46 @@ fn sandbox_check(
         )));
     }
     checks
+}
+
+fn posture_section(posture: &hotl_tools::posture::Posture, pass_env: &[String]) -> Check {
+    let mut out = String::from("posture · security settings, read once at start");
+    for row in posture.rows(pass_env) {
+        out.push_str(&format!("\n        {row}"));
+    }
+    ok(out)
+}
+
+fn host_gaps(cfg: &crate::config::Config) -> Vec<hotl_tools::posture::Gap> {
+    let (policy, _) = cfg.network.egress_policy();
+    let status = sandbox::probe();
+    let udp = if matches!(policy, hotl_tools::net::EgressPolicy::Open) {
+        Ok(())
+    } else {
+        sandbox::udp_filter_status()
+    };
+    hotl_tools::posture::not_covered(&hotl_tools::posture::HostFacts {
+        os: std::env::consts::OS,
+        status: &status,
+        unix_sockets: hotl_tools::posture::posture().unix_sockets,
+        daemon_socket: sandbox::reachable_daemon_socket(),
+        egress: &policy,
+        udp,
+    })
+}
+
+fn not_covered_section(gaps: &[hotl_tools::posture::Gap]) -> Check {
+    if gaps.is_empty() {
+        return ok(
+            "not covered · nothing known: the sandbox covers every case hotl checks on this system"
+                .into(),
+        );
+    }
+    let mut out = String::from("not covered · what this sandbox does not cover on this system");
+    for gap in gaps {
+        out.push_str(&format!("\n        {}    {}", gap.name, gap.detail));
+    }
+    warn(out)
 }
 
 fn daemon_socket_row(socket: Option<&Path>) -> Check {
@@ -1308,6 +1351,66 @@ mod tests {
         let row = daemon_socket_row(None);
         assert!(matches!(row.status, Status::Ok));
         assert_eq!(row.line, "container socket: none found");
+    }
+
+    #[test]
+    fn doctor_lists_what_the_sandbox_does_not_cover() {
+        let status = sandbox::SandboxStatus::Enforced("landlock");
+        let allow = hotl_tools::net::EgressPolicy::Allowlist(vec!["github.com".into()]);
+        let gaps = hotl_tools::posture::not_covered(&hotl_tools::posture::HostFacts {
+            os: "linux",
+            status: &status,
+            unix_sockets: sandbox::UnixSockets::DenyDaemons,
+            daemon_socket: Some(std::path::Path::new("/var/run/docker.sock")),
+            egress: &allow,
+            udp: Err("no seccomp".into()),
+        });
+        let row = not_covered_section(&gaps);
+        assert!(matches!(row.status, Status::Warn));
+        let mut lines = row.line.lines();
+        assert_eq!(
+            lines.next(),
+            Some("not covered · what this sandbox does not cover on this system")
+        );
+        let names: Vec<&str> = lines
+            .map(|l| l.trim_start().split("    ").next().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "protected sub-paths",
+                "container sockets",
+                "UDP",
+                "proxy-port reach"
+            ]
+        );
+        assert!(row.line.contains(".git/hooks"), "{}", row.line);
+        let none = not_covered_section(&[]);
+        assert!(matches!(none.status, Status::Ok));
+        assert!(none.line.starts_with("not covered · nothing known"));
+    }
+
+    #[test]
+    fn doctor_prints_the_posture() {
+        let posture = hotl_tools::posture::Posture::from_lookup(|name| {
+            (name == "HOTL_UNIX_SOCKETS").then(|| "open".to_string())
+        });
+        let row = posture_section(&posture, &["GITHUB_TOKEN".to_string()]);
+        assert!(matches!(row.status, Status::Ok));
+        assert!(row
+            .line
+            .starts_with("posture · security settings, read once at start"));
+        assert!(
+            row.line.contains("open (HOTL_UNIX_SOCKETS=open)"),
+            "{}",
+            row.line
+        );
+        assert!(
+            row.line
+                .contains("passed by [sandbox] pass_env: GITHUB_TOKEN"),
+            "{}",
+            row.line
+        );
     }
 
     fn lines(checks: &[Check]) -> String {

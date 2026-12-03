@@ -201,6 +201,19 @@ pub enum Excl {
 
 /// Stable identity of an open handle, for the belt-and-braces check that the
 /// handle the guard validated and the path it returns name the same object.
+static FORCE_DESCEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub fn set_force_descend(on: bool) {
+    let _ = FORCE_DESCEND.set(on);
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn force_descend() -> bool {
+    *FORCE_DESCEND.get_or_init(|| {
+        std::env::var("HOTL_FSGUARD_FORCE_DESCEND").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
 pub fn identity_of(file: &File) -> io::Result<NodeId> {
     #[cfg(unix)]
     {

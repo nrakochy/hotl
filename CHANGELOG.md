@@ -1037,6 +1037,14 @@ semver promise of their own.
   over 60 seconds, carry no HTTP `status` field on the JSON stream or ACP;
   the `Retry-After` one names the status in its text.
 
+- `hotl doctor` now prints a `posture` section with every security setting
+  hotl read from the environment at start, and a table of what the sandbox
+  does not cover on this system (protected sub-paths outside macOS, a
+  reachable container socket, UDP without the Linux filter, any host on the
+  proxy's port under a Linux allowlist, hard links where untested). The first
+  `bash` ask of a session shows the same list in one line. These settings are
+  now read once when hotl starts, not each time they are used.
+
 - Start-up now says so when the sandbox is weaker than it looks. On a host
   where the probe finds shell commands can still read credential folders,
   hotl prints `WARNING — this host cannot block reads of credential folders;

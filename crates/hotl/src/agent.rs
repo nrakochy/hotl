@@ -1416,6 +1416,8 @@ async fn scaffold(
         Err(e) => return Err(helper.error_first(e).await),
     };
     config.max_children = cfg.agents.max_children();
+    config.sandbox_gaps =
+        hotl_tools::posture::not_covered_line(hotl_tools::posture::not_covered_here());
     // The one process-wide SessionConcurrency (Layer-B budget): built once
     // here and cloned (shared Arc semaphores, not a fresh pool) into the
     // registry — today `web_fetch` is its only consumer.

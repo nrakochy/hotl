@@ -208,6 +208,7 @@ pub struct EngineConfig {
     /// session that has no name and no title yet. `-p` never does.
     pub auto_title: bool,
     pub network_session: Option<String>,
+    pub sandbox_gaps: Option<String>,
     /// Bytes of a nested `AGENTS.md` the just-in-time load shows the model
     /// (0070 T9) — the same number the root load uses. `usize::MAX` = no cap.
     pub instructions_max_bytes: usize,
@@ -299,6 +300,7 @@ impl Default for EngineConfig {
             thinking_stall: hotl_provider::timeouts::THINKING_STALL,
             auto_title: false,
             network_session: None,
+            sandbox_gaps: None,
             instructions_max_bytes: hotl_context::INSTRUCTIONS_BUDGET_BYTES,
             fast_model: None,
             utility_model: None,

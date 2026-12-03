@@ -24,6 +24,7 @@ pub(crate) mod minified;
 pub mod net;
 pub mod path;
 pub mod plugins;
+pub mod posture;
 #[cfg(test)]
 mod prop_matcher;
 pub mod remember;

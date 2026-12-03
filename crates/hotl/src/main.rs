@@ -354,6 +354,9 @@ fn print_sessions_for_completion() {
 
 fn main() {
     timing::start_from_env();
+    let posture = hotl_tools::posture::Posture::from_env();
+    hotl_platform::openat::set_force_descend(posture.force_descend);
+    hotl_tools::posture::init(posture);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {
         if let Some(text) = usage_of(cmd) {

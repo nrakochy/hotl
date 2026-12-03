@@ -135,7 +135,7 @@ fn proxy_token() -> &'static str {
 /// `HOTL_PROXY_AUTH=off` (for a client that honors the proxy host but drops
 /// proxy credentials).
 fn proxy_credential() -> Option<&'static str> {
-    if std::env::var("HOTL_PROXY_AUTH").is_ok_and(|v| v == "off") {
+    if !crate::posture::posture().proxy_auth {
         return None;
     }
     Some(proxy_token())
@@ -234,7 +234,7 @@ pub fn init(policy: EgressPolicy) {
     let _ = POLICY.set(policy);
 }
 
-fn policy() -> &'static EgressPolicy {
+pub fn policy() -> &'static EgressPolicy {
     POLICY.get().unwrap_or(&EgressPolicy::Open)
 }
 

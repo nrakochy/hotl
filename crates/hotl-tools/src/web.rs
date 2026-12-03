@@ -98,7 +98,7 @@ fn metadata_refused(host: &str) -> bool {
 }
 
 fn metadata_allowed() -> bool {
-    std::env::var("HOTL_WEB_ALLOW_METADATA").is_ok_and(|v| v == "1")
+    crate::posture::posture().allow_metadata
 }
 
 /// `host`: `None` only for a URL with no host (not reachable for the http(s)

@@ -728,6 +728,7 @@ pub(crate) struct SharedDeps {
     /// schedule's phase. An atomic rather than a `TurnContinuation` field:
     /// a compaction respawn is the same turn and must keep the same answer.
     last_batch_verified: AtomicBool,
+    sandbox_gaps_shown: AtomicBool,
     pub sandbox_enforced: bool,
     pub clock: Arc<dyn Clock>,
     pub system: Arc<str>,
@@ -852,6 +853,7 @@ impl SharedDeps {
         let budget_notices = AtomicU8::new(0);
         let keepalive_rejected = Arc::new(AtomicBool::new(false));
         let last_batch_verified = AtomicBool::new(false);
+        let sandbox_gaps_shown = AtomicBool::new(false);
         let hook_mask = deps
             .hooks
             .as_ref()
@@ -904,6 +906,7 @@ impl SharedDeps {
             unpriced_told: std::sync::Mutex::default(),
             keepalive_rejected,
             last_batch_verified,
+            sandbox_gaps_shown,
             sandbox_enforced: deps.sandbox_enforced,
             clock: deps.clock,
             system,
@@ -1165,6 +1168,11 @@ impl SharedDeps {
 
     /// What the last tool batch was: a verify-class command with no edit
     /// alongside it. The turn task's half of the phase derivation (0059 T1).
+    pub(crate) fn first_bash_ask_note(&self) -> Option<&str> {
+        let gaps = self.config.sandbox_gaps.as_deref()?;
+        (!self.sandbox_gaps_shown.swap(true, Ordering::Relaxed)).then_some(gaps)
+    }
+
     pub(crate) fn note_batch_verified(&self, verified: bool) {
         self.last_batch_verified.store(verified, Ordering::Relaxed);
     }

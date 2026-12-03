@@ -91,3 +91,51 @@ async fn the_doom_guard_ask_names_the_loop_as_its_origin() {
         "{asks:?}"
     );
 }
+
+#[tokio::test]
+async fn the_first_bash_ask_names_what_the_sandbox_does_not_cover_once() {
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo one"})),
+        ScriptedProvider::tool_call("t2", "bash", json!({"command": "echo two"})),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig {
+        max_turns: 20,
+        sandbox_gaps: Some("not covered by the sandbox here: UDP".into()),
+        ..EngineConfig::default()
+    };
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let mut deps = session_deps(provider, log);
+    deps.system = "sys".into();
+    deps.cwd = dir.path().to_path_buf();
+    deps.config = config;
+    let mut handle = spawn_session(deps);
+    handle.prompt("go".into()).await;
+    let mut notes = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event channel closed");
+        match ev {
+            EngineEvent::Ask {
+                protected_why,
+                reply,
+                ..
+            } => {
+                notes.push(protected_why);
+                let _ = reply.send(AskReply::Allow);
+            }
+            EngineEvent::TurnDone { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        notes,
+        vec![
+            Some("not covered by the sandbox here: UDP".to_string()),
+            None
+        ]
+    );
+}

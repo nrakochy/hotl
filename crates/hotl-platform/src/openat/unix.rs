@@ -266,7 +266,7 @@ impl DirHandle for UnixDirHandle {
         // descent on Linux too. Without it the fallback — the layer that runs on
         // every pre-5.6 kernel and every seccomp-restricted container — would
         // only ever be tested on macOS runners, and would rot.
-        if std::env::var("HOTL_FSGUARD_FORCE_DESCEND").is_ok_and(|v| !v.is_empty() && v != "0") {
+        if super::force_descend() {
             return Ok(None);
         }
         let c = CString::new(rel.as_os_str().as_bytes())

@@ -171,19 +171,11 @@ pub enum Automation {
 }
 
 fn unix_socket_policy() -> UnixSockets {
-    if std::env::var("HOTL_UNIX_SOCKETS").is_ok_and(|v| v == "open") {
-        UnixSockets::Open
-    } else {
-        UnixSockets::DenyDaemons
-    }
+    crate::posture::posture().unix_sockets
 }
 
 fn automation_policy() -> Automation {
-    if std::env::var("HOTL_MACOS_AUTOMATION").is_ok_and(|v| v == "allow") {
-        Automation::Allow
-    } else {
-        Automation::Deny
-    }
+    crate::posture::posture().automation
 }
 
 /// Whether the credential tier of the read-carve is still denied.
@@ -551,7 +543,7 @@ fn status_with(
 }
 
 fn probe_uncached() -> SandboxStatus {
-    if std::env::var("HOTL_SANDBOX").is_ok_and(|v| v == "off") {
+    if crate::posture::posture().sandbox_off() {
         return SandboxStatus::Disabled;
     }
     let mechanism = match mechanism_available() {
@@ -635,7 +627,7 @@ fn linux_mechanism() -> Result<&'static str, String> {
     if (abi as i32) >= 3 {
         return Ok("landlock");
     }
-    if std::env::var("HOTL_SANDBOX").is_ok_and(|v| v == "best-effort") {
+    if crate::posture::posture().best_effort() {
         return Ok("landlock(partial)");
     }
     Err(format!(
@@ -1068,31 +1060,28 @@ fn names_to_scrub(
     names
 }
 
-fn strict_scrub(value: Option<&str>) -> bool {
-    value != Some("0")
-}
-
 fn process_vars() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
 }
 
-fn pass_env() -> &'static [String] {
+pub fn pass_env() -> &'static [String] {
     EXTRAS.get().map(|e| e.pass_env.as_slice()).unwrap_or(&[])
 }
 
 pub fn scrubbed_env_names() -> Vec<String> {
+    let posture = crate::posture::posture();
     names_to_scrub(
         &process_vars(),
-        std::env::var("HOTL_SCRUB_ENV").ok().as_deref(),
-        strict_scrub(std::env::var("HOTL_SCRUB_ENV_STRICT").ok().as_deref()),
+        posture.scrub_extra.as_deref(),
+        posture.scrub_strict,
         pass_env(),
     )
 }
 
 pub fn hidden_secret_names() -> Vec<String> {
-    if !strict_scrub(std::env::var("HOTL_SCRUB_ENV_STRICT").ok().as_deref()) {
+    if !crate::posture::posture().scrub_strict {
         return Vec::new();
     }
     secret_looking_names(&process_vars(), pass_env())
@@ -2059,9 +2048,17 @@ mod env_tests {
 
     #[test]
     fn secret_looking_variables_are_removed_by_default() {
-        assert!(strict_scrub(None));
-        assert!(strict_scrub(Some("1")));
-        assert!(!strict_scrub(Some("0")));
+        let strict = |v: Option<&str>| {
+            crate::posture::Posture::from_lookup(|name| {
+                (name == "HOTL_SCRUB_ENV_STRICT")
+                    .then(|| v.map(String::from))
+                    .flatten()
+            })
+            .scrub_strict
+        };
+        assert!(strict(None));
+        assert!(strict(Some("1")));
+        assert!(!strict(Some("0")));
         let env = vars(&[
             ("GITHUB_TOKEN", "ghp_abcdefghijkl"),
             ("AWS_SECRET_ACCESS_KEY", "abcdefghijklmnop"),
@@ -2070,14 +2067,14 @@ mod env_tests {
             ("PATH", "/usr/bin:/bin"),
             ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
         ]);
-        let names = names_to_scrub(&env, None, strict_scrub(None), &[]);
+        let names = names_to_scrub(&env, None, strict(None), &[]);
         for hidden in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN"] {
             assert!(names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
         }
         for kept in ["SHORT_KEY", "PATH", "SSH_AUTH_SOCK"] {
             assert!(!names.iter().any(|n| n == kept), "{kept}: {names:?}");
         }
-        let old_default = names_to_scrub(&env, None, strict_scrub(Some("0")), &[]);
+        let old_default = names_to_scrub(&env, None, strict(Some("0")), &[]);
         assert!(!old_default.iter().any(|n| n == "GITHUB_TOKEN"));
         assert!(old_default.iter().any(|n| n == "ANTHROPIC_API_KEY"));
         assert_eq!(

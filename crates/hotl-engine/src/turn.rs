@@ -3578,6 +3578,14 @@ impl Turn {
         // terminal escape or a line-erase into the approval the human acts on.
         let summary = hotl_types::sanitize::safe_summary(&summary);
         let why = why.map(|w| hotl_types::sanitize::safe_summary(&w));
+        let bash = matches!(&call, AskCall::Tool(tu, _) if tu.name == "bash");
+        let why = match bash.then(|| self.shared.first_bash_ask_note()).flatten() {
+            Some(gaps) => Some(match why {
+                Some(w) => format!("{w} · {gaps}"),
+                None => gaps.to_string(),
+            }),
+            None => why,
+        };
         let id = hotl_types::new_ulid();
         // INVARIANT: the ask itself never blocks on the log — a sealed log
         // degrades the audit record, never the human moment. Enforced by
