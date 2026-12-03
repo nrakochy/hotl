@@ -1584,6 +1584,25 @@ mod tests {
         path
     }
 
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn output_still_being_copied_when_git_exits_at_its_limit_is_kept_whole() {
+        struct Late(bool);
+        impl Read for Late {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(30));
+                self.0 = true;
+                buf[..4].copy_from_slice(b"tail");
+                Ok(4)
+            }
+        }
+        let drained = drain(Some(Late(false)));
+        assert_eq!(drained.finish(Instant::now()), b"tail");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_program_git_left_holding_its_output_does_not_hold_the_call() {
