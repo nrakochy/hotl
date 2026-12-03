@@ -1073,18 +1073,18 @@ pub enum GoalVerdictKind {
 ///
 /// Fields are private: `payload` and `item` are two independently-built
 /// views of the same logical entry, and nothing about the types alone
-/// guarantees they agree. [`PreparedEntry::new`] is the only constructor —
-/// it debug-asserts that `item`'s presence matches `payload.kind()`, so a
-/// future call site that passes a mismatched pair (wrong variable, copied
-/// from a different entry) fails loudly in tests/dev builds instead of
-/// silently diverging the projection from the log.
+/// guarantees they agree.
 pub struct PreparedEntry {
     payload: hotl_store::PreparedPayload,
-    item: Option<Item>,
+    item: Option<Arc<Item>>,
 }
 
 impl PreparedEntry {
     pub fn new(payload: hotl_store::PreparedPayload, item: Option<Item>) -> Self {
+        Self::shared(payload, item.map(Arc::new))
+    }
+
+    pub(crate) fn shared(payload: hotl_store::PreparedPayload, item: Option<Arc<Item>>) -> Self {
         debug_assert_eq!(
             item.is_some(),
             matches!(payload.kind(), hotl_store::EntryKind::Item),
@@ -1098,13 +1098,13 @@ impl PreparedEntry {
     }
 
     pub fn item(&self) -> Option<&Item> {
-        self.item.as_ref()
+        self.item.as_deref()
     }
 
     /// Consume the entry: the actor's commit loop needs to move `payload`
     /// into `SessionLog::append_prepared` and, separately, `item` (if any)
     /// into the live projection.
-    pub fn into_parts(self) -> (hotl_store::PreparedPayload, Option<Item>) {
+    pub fn into_parts(self) -> (hotl_store::PreparedPayload, Option<Arc<Item>>) {
         (self.payload, self.item)
     }
 }

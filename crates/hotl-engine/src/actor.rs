@@ -99,7 +99,7 @@ struct PendingAck {
     /// the ack lands, in FIFO order — never on forward. A `Group` applies
     /// whole or not at all, which is what one ack for one writer message
     /// gives.
-    items: Vec<Item>,
+    items: Vec<Arc<Item>>,
     /// Id of this unit's **last** entry — the durable leaf once applied
     /// (§Ordering authority), and what its ticket bears.
     id: String,
@@ -374,9 +374,10 @@ impl Head {
     /// steer released behind it must reach the head as one visible step (see
     /// `release_steers`), or a turn's refresh could observe the commit
     /// without the steer that overtook it.
-    fn apply(&mut self, item: Item) {
+    fn apply(&mut self, item: impl Into<Arc<Item>>) {
+        let item = item.into();
         self.estimated += tokens::estimate_item_with(&item, &self.profile);
-        Arc::make_mut(&mut self.items).push(Arc::new(item));
+        Arc::make_mut(&mut self.items).push(item);
     }
 
     /// Record the durable leaf and epoch an acked unit advanced the head to.
@@ -3781,7 +3782,7 @@ fn into_entries(proposal: crate::EntryProposal) -> Vec<crate::PreparedEntry> {
 fn push_pending(
     pipeline: &mut Pipeline,
     forwarded: hotl_store::Forwarded,
-    items: Vec<Item>,
+    items: Vec<Arc<Item>>,
     seq: u64,
     stage: crate::SampleStage,
 ) -> crate::CommitTicket {
@@ -4423,11 +4424,11 @@ async fn start_turn(
     // still tell a hook one was attached.
     let prompt_for_hooks = prompt.text.clone();
     let output_format = prompt.output_format;
-    let item = Item::User {
+    let item = Arc::new(Item::User {
         text: prompt.text,
         synthetic: prompt.synthetic,
         images: prompt.images,
-    };
+    });
     // The fast path (0033 Task 10): the prompt rides the same ticketed
     // forward every proposal takes, the turn spawns with the ticket plus a
     // predicted snapshot, and the fsync resolves during TLS + TTFB. Any
@@ -4437,7 +4438,7 @@ async fn start_turn(
     // exactly the exposure §Causal groups (b) already accepts, and barrier
     // (a) still guarantees no tool runs first.
     if admission_may_speculate(shared.config.ack_mode, shared.hook_mask(), steers_held) {
-        let payload = EntryPayload::Item { item: item.clone() };
+        let payload = crate::turn::Proposed::Item(Arc::clone(&item));
         if let Ok(entry) =
             crate::turn::prepare_entry(&payload, shared.masker(), shared.rules_epoch()).await
         {
@@ -4448,7 +4449,7 @@ async fn start_turn(
                     let ticket = push_pending(
                         pipeline,
                         forwarded,
-                        vec![item.clone()],
+                        vec![Arc::clone(&item)],
                         seq,
                         crate::SampleStage::AtBoundary,
                     );
@@ -4459,7 +4460,7 @@ async fn start_turn(
                     let mut durable: Vec<Arc<Item>> = (**head.items()).clone();
                     let durable_estimate =
                         head.estimated + tokens::estimate_item_with(&item, &head.profile);
-                    durable.push(Arc::new(item));
+                    durable.push(item);
                     let predicted = Snapshot {
                         durable: Arc::new(durable),
                         durable_estimate,
@@ -4495,7 +4496,9 @@ async fn start_turn(
         // Prepare failed (serialization) — fall through to the awaited path,
         // which will surface the same failure through `append`.
     }
-    let payload = EntryPayload::Item { item };
+    let payload = EntryPayload::Item {
+        item: Arc::unwrap_or_clone(item),
+    };
     if !shared.append(log, pipeline, head, payload).await {
         install_idle_token(current_turn);
         let _ = events

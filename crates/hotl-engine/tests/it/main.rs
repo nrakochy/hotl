@@ -1,6 +1,7 @@
 //! Every hotl-engine integration test, one module per former test binary:
 //! one link instead of one per file.
 
+mod alloc_count;
 mod ask_origin;
 mod ask_user;
 mod auto_title;
@@ -13,6 +14,7 @@ mod clearing;
 mod context_breakdown;
 mod context_estimate;
 mod continuation;
+mod copy_count;
 mod denials;
 mod digest_files;
 mod drop_queued;

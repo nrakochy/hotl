@@ -503,50 +503,103 @@ impl From<serde_json::Error> for PrepareError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum Proposed {
+    Item(Arc<Item>),
+    Other(EntryPayload),
+}
+
+impl From<EntryPayload> for Proposed {
+    fn from(payload: EntryPayload) -> Self {
+        match payload {
+            EntryPayload::Item { item } => Proposed::Item(Arc::new(item)),
+            other => Proposed::Other(other),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ItemPayloadRef<'a> {
+    Item { item: &'a Item },
+}
+
+impl Proposed {
+    pub(crate) fn item(item: Item) -> Self {
+        Proposed::Item(Arc::new(item))
+    }
+
+    fn size_estimate(&self) -> usize {
+        match self {
+            Proposed::Item(item) => item_size_estimate(item),
+            Proposed::Other(payload) => payload_size_estimate(payload),
+        }
+    }
+
+    fn kind(&self) -> hotl_store::EntryKind {
+        match self {
+            Proposed::Item(_) => hotl_store::EntryKind::Item,
+            Proposed::Other(payload) => hotl_store::EntryKind::from(payload),
+        }
+    }
+
+    fn serialize(&self) -> serde_json::Result<String> {
+        match self {
+            Proposed::Item(item) => serde_json::to_string(&ItemPayloadRef::Item { item }),
+            Proposed::Other(payload) => hotl_store::serialize_payload(payload),
+        }
+    }
+
+    fn shared_item(&self) -> Option<Arc<Item>> {
+        match self {
+            Proposed::Item(item) => Some(Arc::clone(item)),
+            Proposed::Other(_) => None,
+        }
+    }
+}
+
+pub(crate) trait Proposable {
+    fn proposed(&self) -> std::borrow::Cow<'_, Proposed>;
+}
+
+impl Proposable for Proposed {
+    fn proposed(&self) -> std::borrow::Cow<'_, Proposed> {
+        std::borrow::Cow::Borrowed(self)
+    }
+}
+
+impl Proposable for EntryPayload {
+    fn proposed(&self) -> std::borrow::Cow<'_, Proposed> {
+        std::borrow::Cow::Owned(Proposed::from(self.clone()))
+    }
+}
+
 /// Build one entry's `PreparedPayload` — the turn-side half of
 /// commit-protocol.md §Proposal payloads. A free function (not `&Turn`), so
 /// it is directly unit-testable (masking correctness, the epoch stamp, the
 /// offload threshold) without spinning up a session.
 pub(crate) async fn prepare_entry(
-    payload: &EntryPayload,
+    payload: &(impl Proposable + ?Sized),
     masker: &Arc<hotl_store::Masker>,
     rules_epoch: u32,
 ) -> Result<crate::PreparedEntry, PrepareError> {
-    // The exact value the turn already built in memory — kept for the
-    // actor's live projection, never re-parsed from the bytes below (that
-    // would just move T3-16's per-entry cost back onto the actor).
-    // Unconditional: every `Item` entry needs its own owned copy for the
-    // projection regardless of size or which branch below runs, so there is
-    // no smaller class of payload this could be deferred for.
-    let item = match payload {
-        EntryPayload::Item { item } => Some(item.clone()),
-        _ => None,
-    };
-    let kind = hotl_store::EntryKind::from(payload);
-    let bytes = if payload_size_estimate(payload) >= PREPARE_OFFLOAD_BYTES {
-        // Large enough that BOTH the serde pass and the masking scan are
-        // worth moving off the turn task's async context — the whole
-        // prepare runs on spawn_blocking, not just masking, so a
-        // >-threshold tool result never blocks the executor for either
-        // step. `payload.clone()` here is the one real cost of this path
-        // (an EntryPayload::Item clone on top of the `item` clone above),
-        // bounded to exactly the payloads already crossing the threshold —
-        // eliminating it would need `item`/`payload` to share ownership
-        // (e.g. an `Arc<Item>`), which is a larger type change than this
-        // fix warrants.
+    let proposed = payload.proposed();
+    let item = proposed.shared_item();
+    let kind = proposed.kind();
+    let bytes = if proposed.size_estimate() >= PREPARE_OFFLOAD_BYTES {
         let masker = Arc::clone(masker);
-        let owned = payload.clone();
+        let owned = proposed.into_owned();
         tokio::task::spawn_blocking(move || -> Result<hotl_store::MaskedBytes, PrepareError> {
-            let json = hotl_store::serialize_payload(&owned)?;
+            let json = owned.serialize()?;
             Ok(hotl_store::mask_json(&masker, json))
         })
         .await
         .map_err(|_| PrepareError::Offload)??
     } else {
-        let json = hotl_store::serialize_payload(payload)?;
+        let json = proposed.serialize()?;
         hotl_store::mask_json(masker, json)
     };
-    Ok(crate::PreparedEntry::new(
+    Ok(crate::PreparedEntry::shared(
         hotl_store::PreparedPayload::new(bytes, kind, rules_epoch),
         item,
     ))
@@ -1321,13 +1374,11 @@ impl Turn {
 
     async fn inject_reminder(&mut self, body: String) -> Commit {
         self.propose_pipelined(
-            vec![EntryPayload::Item {
-                item: Item::User {
-                    text: format!("<system-reminder>{body}</system-reminder>"),
-                    synthetic: Some(SyntheticReason::SystemReminder),
-                    images: Vec::new(),
-                },
-            }],
+            vec![Proposed::item(Item::User {
+                text: format!("<system-reminder>{body}</system-reminder>"),
+                synthetic: Some(SyntheticReason::SystemReminder),
+                images: Vec::new(),
+            })],
             crate::SampleStage::AtBoundary,
         )
         .await
@@ -1474,11 +1525,11 @@ impl Turn {
         // turn walked to. Stamped once here — the projected tail and the
         // committed item are the same value, so speculation's leaf check
         // (`is_structural_prefix`) keeps matching.
-        let assistant = Item::Assistant {
+        let assistant = Arc::new(Item::Assistant {
             blocks: blocks.clone(),
             model: Some(self.models[self.model_idx].clone()),
-        };
-        self.projected_tail.push(Arc::new(assistant.clone()));
+        });
+        self.projected_tail.push(Arc::clone(&assistant));
         self.ledger.stamp(Phase::BatchProposed);
         // The `Completed` boundary is ONE causal event — the assistant item
         // and the usage it was billed at — so it commits as one `Group`:
@@ -1490,8 +1541,8 @@ impl Turn {
         let commit = self
             .propose_pipelined(
                 vec![
-                    EntryPayload::Item { item: assistant },
-                    EntryPayload::Usage { usage, request_id },
+                    Proposed::Item(assistant),
+                    Proposed::Other(EntryPayload::Usage { usage, request_id }),
                 ],
                 // This commit IS what closes the sample: the stream is
                 // drained and the blocks are final.
@@ -1774,10 +1825,10 @@ impl Turn {
                 cost_usd: cost,
             })
             .await;
-            ping_entries.push(EntryPayload::Usage {
+            ping_entries.push(Proposed::Other(EntryPayload::Usage {
                 usage: u,
                 request_id: None,
-            });
+            }));
         }
         if let Some((_, fan)) = &deduped {
             results = fan_results(uses, fan, &results);
@@ -1792,15 +1843,9 @@ impl Turn {
             .iter()
             .filter(|r| r.content.starts_with("Not executed"))
             .count();
-        let mut entries = vec![EntryPayload::Item {
-            item: Item::ToolResults { results },
-        }];
+        let mut entries = vec![Proposed::item(Item::ToolResults { results })];
         entries.extend(ping_entries);
-        entries.extend(
-            self.subdir_hints(uses)
-                .into_iter()
-                .map(|item| EntryPayload::Item { item }),
-        );
+        entries.extend(self.subdir_hints(uses).into_iter().map(Proposed::item));
         // The misprediction reminder rides in the SAME proposal as the
         // results (the `subdir_hints` precedent), not `inject_reminder` —
         // which would be a second proposal after `speculate()` and so a
@@ -1810,42 +1855,35 @@ impl Turn {
                 .get(at.saturating_sub(1))
                 .map(|tu| tu.name.as_str())
                 .unwrap_or("the call");
-            entries.push(EntryPayload::Item {
-                item: Item::User {
-                    text: format!(
-                        "<system-reminder>Call {at} (`{name}`) did not match your \
-                         expectation: {}; observed {}. The remaining {not_run} call(s) in \
-                         this batch were not run. Revise your understanding of why before \
-                         continuing — `recall` (backend session-log) can show you every \
-                         earlier result for this command.</system-reminder>",
-                        m.what(),
-                        m.got(),
-                    ),
-                    synthetic: Some(hotl_types::SyntheticReason::Misprediction),
-                    images: Vec::new(),
-                },
-            });
+            entries.push(Proposed::item(Item::User {
+                text: format!(
+                    "<system-reminder>Call {at} (`{name}`) did not match your \
+                     expectation: {}; observed {}. The remaining {not_run} call(s) in \
+                     this batch were not run. Revise your understanding of why before \
+                     continuing — `recall` (backend session-log) can show you every \
+                     earlier result for this command.</system-reminder>",
+                    m.what(),
+                    m.got(),
+                ),
+                synthetic: Some(hotl_types::SyntheticReason::Misprediction),
+                images: Vec::new(),
+            }));
         }
         // The stagnation nudges (0059 T4). They ride in the SAME proposal as
         // the results, for the misprediction reminder's reason: a second
         // proposal after `speculate()` is a request the speculation never
         // predicted, and so a billed mispredict.
         for body in self.nudges.observe(&nudge_calls) {
-            entries.push(EntryPayload::Item {
-                item: Item::User {
-                    text: format!("<system-reminder>{body}</system-reminder>"),
-                    synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
-                    images: Vec::new(),
-                },
-            });
+            entries.push(Proposed::item(Item::User {
+                text: format!("<system-reminder>{body}</system-reminder>"),
+                synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
+                images: Vec::new(),
+            }));
         }
         // The tail the next head will carry if nothing intervenes — recorded
         // before `entries` moves into the proposal.
         self.projected_tail
-            .extend(entries.iter().filter_map(|e| match e {
-                EntryPayload::Item { item } => Some(Arc::new(item.clone())),
-                _ => None,
-            }));
+            .extend(entries.iter().filter_map(Proposed::shared_item));
         // `restamp`, not `stamp`: this sample already proposed its own
         // assistant+usage entry in `sample()` — the tool-results commit here
         // is the sample's REAL final propose, so it must overwrite that
@@ -2511,9 +2549,7 @@ impl Turn {
         self.ledger.restamp(Phase::BatchProposed);
         let commit = self
             .propose_pipelined(
-                vec![EntryPayload::Item {
-                    item: Item::ToolResults { results },
-                }],
+                vec![Proposed::item(Item::ToolResults { results })],
                 crate::SampleStage::AtBoundary,
             )
             .await;
@@ -3259,7 +3295,7 @@ impl Turn {
     /// single-serialization-site enforcement point (task 8 requirement 4):
     /// this is the ONLY place a `Turn` reaches the log, and it can only
     /// reach it with `PreparedPayload`, never a raw `EntryPayload`.
-    async fn propose(&self, entries: Vec<EntryPayload>, stage: crate::SampleStage) -> Commit {
+    async fn propose(&self, entries: Vec<Proposed>, stage: crate::SampleStage) -> Commit {
         let epoch = self.shared.rules_epoch();
         let commit = self.propose_at_epoch(&entries, epoch, stage).await;
         if commit != Commit::StaleEpoch {
@@ -3277,7 +3313,7 @@ impl Turn {
 
     async fn propose_at_epoch(
         &self,
-        entries: &[EntryPayload],
+        entries: &[Proposed],
         epoch: u32,
         stage: crate::SampleStage,
     ) -> Commit {
@@ -3306,7 +3342,7 @@ impl Turn {
     /// that assertion rather than silently invert a held steer.
     async fn propose_pipelined(
         &mut self,
-        entries: Vec<EntryPayload>,
+        entries: Vec<Proposed>,
         stage: crate::SampleStage,
     ) -> Commit {
         if self.shared.config.ack_mode == crate::AckMode::Sync {
@@ -3323,7 +3359,7 @@ impl Turn {
 
     async fn submit_pipelined(
         &mut self,
-        entries: &[EntryPayload],
+        entries: &[Proposed],
         epoch: u32,
         stage: crate::SampleStage,
     ) -> Commit {
@@ -3341,7 +3377,7 @@ impl Turn {
     /// build or send failure, never the actor's own answer.
     async fn send(
         &self,
-        entries: &[EntryPayload],
+        entries: &[Proposed],
         epoch: u32,
         mode: crate::AckMode,
         stage: crate::SampleStage,
@@ -3395,11 +3431,11 @@ impl Turn {
         // construction (both results are deliberately discarded).
         let _ = self
             .propose(
-                vec![EntryPayload::PendingAsk {
+                vec![Proposed::Other(EntryPayload::PendingAsk {
                     id: id.clone(),
                     summary: summary.clone(),
                     protected_why: why.clone(),
-                }],
+                })],
                 // An ask only ever fires from inside a tool phase, i.e.
                 // after the sample that requested the call has closed.
                 crate::SampleStage::AtBoundary,
@@ -3479,7 +3515,7 @@ impl Turn {
         );
         let _ = self
             .propose(
-                vec![EntryPayload::AskResolved { id, allowed }],
+                vec![Proposed::Other(EntryPayload::AskResolved { id, allowed })],
                 crate::SampleStage::AtBoundary,
             )
             .await;
@@ -4498,7 +4534,7 @@ mod tests {
             !text.contains("sk-super-secret-turntest-1"),
             "secret must be masked before it ever reaches the actor: {text}"
         );
-        assert!(matches!(prepared.item, Some(Item::User { .. })));
+        assert!(matches!(prepared.item.as_deref(), Some(Item::User { .. })));
         std::env::remove_var("HOTL_T8_TURN_TOKEN");
     }
 
@@ -4916,5 +4952,57 @@ mod tests {
             turn.models[turn.model_idx],
             crate::EngineConfig::default().model
         );
+    }
+
+    #[tokio::test]
+    async fn a_tool_result_item_is_shared_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::actor::tests::test_shared_deps(dir.path());
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let (events, _events_rx) = mpsc::channel(256);
+        let mut turn = Turn::new(
+            shared,
+            cmd_tx,
+            events,
+            CancellationToken::new(),
+            Default::default(),
+        );
+        let proposed = tokio::spawn(async move {
+            while let Some(cmd) = cmd_rx.recv().await {
+                if let SessionCmd::ProposePrepared {
+                    proposal, reply, ..
+                } = cmd
+                {
+                    let _ = reply.send(crate::ProposeReply::Committed);
+                    return Some(proposal);
+                }
+            }
+            None
+        });
+        let uses = vec![ToolUse {
+            id: "t1".into(),
+            name: "no_such_tool".into(),
+            input: json!({}),
+        }];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            turn.run_tool_batch(&uses, 1, &[], None),
+        )
+        .await
+        .expect("the batch finishes");
+        let proposal = tokio::time::timeout(std::time::Duration::from_secs(10), proposed)
+            .await
+            .expect("the batch is proposed")
+            .expect("the proposal task")
+            .expect("a proposal");
+        let entries = match proposal {
+            crate::EntryProposal::Single(entry) => vec![entry],
+            crate::EntryProposal::Group(entries) => entries,
+        };
+        let (_, item) = entries.into_iter().next().expect("one entry").into_parts();
+        let item = item.expect("the results item");
+        assert!(matches!(&*item, Item::ToolResults { .. }));
+        assert_eq!(turn.projected_tail.len(), 1);
+        assert!(Arc::ptr_eq(&item, &turn.projected_tail[0]));
     }
 }
