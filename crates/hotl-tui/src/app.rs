@@ -1191,6 +1191,7 @@ pub enum Cmd {
     /// the runtime resolves it against the rendered buffer and writes OSC 52,
     /// then reports back as `Msg::Copied`.
     CopySelection(select::Selection),
+    CopyText(String),
     Quit,
 }
 
@@ -3943,6 +3944,29 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             notice(state, text);
             Vec::new()
         }
+        "copy" => {
+            let last = state.transcript.iter().rev().find_map(|item| match item {
+                TranscriptItem::Assistant { text } if !text.as_str().is_empty() => {
+                    Some(text.as_str().to_string())
+                }
+                _ => None,
+            });
+            let picked = match (arg, last) {
+                ("" | "code", None) => Err("nothing to copy yet"),
+                ("", Some(answer)) => Ok(answer),
+                ("code", Some(answer)) => {
+                    last_code_block(&answer).ok_or("no code block in the last answer")
+                }
+                _ => Err("usage: /copy | /copy code"),
+            };
+            match picked {
+                Ok(text) => vec![Cmd::CopyText(text)],
+                Err(why) => {
+                    notice(state, why.into());
+                    Vec::new()
+                }
+            }
+        }
         // The transcript is a projection, so clearing the *view* is safe and
         // client-side. The notice must say so: a user who thinks this
         // truncated the model's context is worse off than one who never ran it.
@@ -4545,6 +4569,22 @@ fn settle_plan(state: &mut State) {
             p.live = false;
         }
     }
+}
+
+fn last_code_block(answer: &str) -> Option<String> {
+    let mut open: Option<Vec<&str>> = None;
+    let mut last = None;
+    for line in answer.lines() {
+        if line.trim_start().starts_with("```") {
+            match open.take() {
+                Some(body) => last = Some(body.join("\n")),
+                None => open = Some(Vec::new()),
+            }
+        } else if let Some(body) = open.as_mut() {
+            body.push(line);
+        }
+    }
+    last
 }
 
 fn notice(state: &mut State, text: String) {
@@ -8295,7 +8335,7 @@ mod tests {
     fn typing_a_slash_opens_the_popup_and_narrows_as_you_type() {
         let mut s = with_skills(&[("refactor", "refactor a module")]);
         type_str(&mut s, "/");
-        assert_eq!(s.completion.as_ref().map(|c| c.matches.len()), Some(24));
+        assert_eq!(s.completion.as_ref().map(|c| c.matches.len()), Some(25));
         type_str(&mut s, "re");
         assert_eq!(selected(&s), "reload");
         // `reload`, `rename`, `resume`, `review` and `remember` prefix-match,
@@ -11419,6 +11459,76 @@ mod tests {
         drag_to(&mut s, 9, 3);
         update(&mut s, Msg::Copied { lines: 3 });
         assert_eq!(s.copy_notice, Some(3));
+    }
+
+    fn answer(s: &mut State, text: &str) {
+        upd(s, json!({"type": "text_delta", "text": text}));
+    }
+
+    #[test]
+    fn copy_takes_the_last_answer_verbatim() {
+        let mut s = State::test_default();
+        answer(&mut s, "first answer");
+        s.transcript.push(TranscriptItem::User {
+            text: "again".into(),
+        });
+        let last = "  **bold**\tand `code`\n\n```sh\nls -la\n```\ntrailing  ";
+        answer(&mut s, last);
+        notice(&mut s, "a notice after the answer".into());
+        let cmds = type_and_submit(&mut s, "/copy");
+        assert_eq!(cmds, vec![Cmd::CopyText(last.to_string())]);
+    }
+
+    #[test]
+    fn copy_code_takes_the_last_fenced_block_without_fences() {
+        let mut s = State::test_default();
+        answer(
+            &mut s,
+            "Two blocks:\n```rust\nfn first() {}\n```\nand\n  ```go\nfunc main() {\n\tprintln(\"hi\")\n}\n  ```\ndone",
+        );
+        let cmds = type_and_submit(&mut s, "/copy code");
+        assert_eq!(
+            cmds,
+            vec![Cmd::CopyText(
+                "func main() {\n\tprintln(\"hi\")\n}".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn copy_with_no_answer_says_so_and_sends_nothing() {
+        let mut s = State::test_default();
+        let cmds = type_and_submit(&mut s, "/copy");
+        assert!(cmds.is_empty(), "got {cmds:?}");
+        assert_eq!(last_notice(&s), "nothing to copy yet");
+        let cmds = type_and_submit(&mut s, "/copy code");
+        assert!(cmds.is_empty(), "got {cmds:?}");
+        assert_eq!(last_notice(&s), "nothing to copy yet");
+        answer(&mut s, "plain prose, no code");
+        let cmds = type_and_submit(&mut s, "/copy code");
+        assert!(cmds.is_empty(), "got {cmds:?}");
+        assert_eq!(last_notice(&s), "no code block in the last answer");
+        let cmds = type_and_submit(&mut s, "/copy everything");
+        assert!(cmds.is_empty(), "got {cmds:?}");
+        assert_eq!(last_notice(&s), "usage: /copy | /copy code");
+    }
+
+    #[test]
+    fn copy_ignores_a_fence_still_open_in_a_streaming_answer() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        answer(
+            &mut s,
+            "```py\nprint('done')\n```\nnext:\n```py\nprint('half",
+        );
+        let cmds = type_and_submit(&mut s, "/copy code");
+        assert_eq!(cmds, vec![Cmd::CopyText("print('done')".to_string())]);
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        answer(&mut s, "only an open one:\n```py\nprint('half");
+        let cmds = type_and_submit(&mut s, "/copy code");
+        assert!(cmds.is_empty(), "got {cmds:?}");
+        assert_eq!(last_notice(&s), "no code block in the last answer");
     }
 
     // ---- 0072 T7: background sub-agents in the band, `/agents` ----

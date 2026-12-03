@@ -22,6 +22,13 @@ semver promise of their own.
   the end of the system prompt that asks the model to read and edit whole
   source files with `minified: true`. It is off by default and does nothing
   unless `enable` is also true; with it off the system prompt does not change.
+- `/copy` puts the last answer on the clipboard exactly as the model wrote
+  it, and `/copy code` puts that answer's last code block there, without the
+  fence lines. A code block still being written is skipped. It goes by the
+  same routes a drag copy uses, and the hint below the input says how many
+  lines were copied. With no answer yet the notice says `nothing to copy
+  yet`; with no finished code block it says `no code block in the last
+  answer`.
 
 ### Fixed
 

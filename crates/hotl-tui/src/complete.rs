@@ -27,7 +27,7 @@ pub struct Completion {
 
 /// The TUI's own commands, in `slash_command`'s dispatch order. Descriptions
 /// are hand-written here because built-ins have no roster to read them from.
-const BUILTINS: [(&str, &str); 23] = [
+const BUILTINS: [(&str, &str); 24] = [
     ("rename", "name this session"),
     ("color", "set this session's accent color"),
     ("theme", "pick the color palette, or /theme <name>"),
@@ -49,6 +49,10 @@ const BUILTINS: [(&str, &str); 23] = [
     ("jobs", "background jobs; `/jobs stop <id>` kills one"),
     ("agents", "sub-agents; `/agents stop <id>` interrupts one"),
     ("cost", "token and cost breakdown"),
+    (
+        "copy",
+        "copy the last answer; /copy code copies its last code block",
+    ),
     (
         "review",
         "second opinion on a diff, in a fresh read-only agent",
@@ -233,6 +237,13 @@ mod tests {
     }
 
     #[test]
+    fn copy_is_offered_from_slash() {
+        let cmds = builtins();
+        let c = recompute(&cmds, "/cop", (0, 4), false).expect("popup");
+        assert_eq!(names(&cmds, &c), vec!["copy"]);
+    }
+
+    #[test]
     fn effort_is_offered_from_slash() {
         let cmds = builtins();
         let c = recompute(&cmds, "/eff", (0, 4), false).expect("popup");
@@ -248,6 +259,7 @@ mod tests {
             names(&cmds, &c),
             vec![
                 "btw",
+                "copy",
                 "cost",
                 "goal",
                 "help",

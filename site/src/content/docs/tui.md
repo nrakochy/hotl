@@ -231,7 +231,8 @@ characters such as Chinese, Japanese and emoji come back without a space after
 each one, and tool-card rows come back without a leading space.
 
 Selection is a region of the *screen*, not of the conversation, so it cannot
-reach above the top of the window — scroll first, then drag.
+reach above the top of the window — scroll first, then drag. To copy a whole
+answer, however long, type `/copy`; `/copy code` copies its last code block.
 
 The copy travels as an [OSC 52][osc52] escape, which needs no helper process
 and works over SSH. Two caveats worth knowing:
@@ -361,6 +362,7 @@ own.
 | `/agents [stop <id>]` | This session's sub-agents (`spawn`), running and finished: id, agent type, state, elapsed time and brief, one row each; `/agents stop <id>` interrupts a running one or closes a finished one. A background child's row also lives in the agent band until it finishes. See [agents.md](../agents/#background-sub-agents-wait-send-resume). |
 | `/workflows` | Every run of the `workflow` tool this process has started, with per-phase progress, tokens and elapsed time — live, so safe mid-run. See [workflows.md](../workflows/#watching-it). |
 | `/cost` | Session token totals and, when the provider reports one, cost. |
+| `/copy [code]` | Put the last answer on the clipboard exactly as the model wrote it, markdown included. `/copy code` copies that answer's last code block instead, without the ```` ``` ```` lines around it; a block still being written does not count. It uses the same routes as a drag copy (see [Selecting and copying](#selecting-and-copying)), and the hint below the input says how many lines it copied. With no answer yet the notice reads `nothing to copy yet`; with no finished code block in the last answer, `no code block in the last answer`. |
 | `/btw <question>` | A side question the model answers but will not remember: one extra sample, on the model the session is using now, over the same cached prefix the turn uses (cache-read prices for the whole history), the answer as a muted `?` card, nothing in the transcript or the log beyond the spend. Works mid-turn. A tool call the aside wanted is reported, never run. |
 | `/review [target]` | Spawn the built-in read-only reviewer on a file, a diff, a commit range, or (bare) the working tree, and relay its findings. A built-in, so a skill named `review` is shadowed — rename the skill. See [agents.md](../agents/#reviewing-with-review). |
 | `/clear` | Clear the **transcript view**. The session log and the model's context are untouched. |

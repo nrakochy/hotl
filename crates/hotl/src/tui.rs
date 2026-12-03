@@ -747,6 +747,12 @@ async fn run_loop(
                     queue.extend(update(&mut state, Msg::Copied { lines }));
                     needs_draw = true;
                 }
+                Cmd::CopyText(text) => {
+                    crate::clipboard::copy(&mut io::stdout(), &text);
+                    let lines = text.lines().count();
+                    queue.extend(update(&mut state, Msg::Copied { lines }));
+                    needs_draw = true;
+                }
                 Cmd::RunShell { command, cwd } => {
                     let token = tokio_util::sync::CancellationToken::new();
                     shell_gen += 1;
