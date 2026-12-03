@@ -551,7 +551,10 @@ semver promise of their own.
   or end of `old_string` is left out of `new_string` when both have it, and a
   Python edit whose `new_string` would change a line's indentation is refused
   with nothing written. The same applies in every language, so `let a=2`
-  copied from the view no longer becomes `let  a=2`.
+  copied from the view no longer becomes `let  a=2`. Only made-up spaces and
+  line breaks are left out: a `;` the view made up in JavaScript or
+  TypeScript is written when `new_string` has it, so `;(f)()` copied from the
+  view does not join onto the line above.
 - A minified edit no longer deletes a comment the view did not show. With
   `keep_comments = false`, an edit whose match ran across a hidden comment
   replaced the comment along with the code, without a word. Now such an edit

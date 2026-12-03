@@ -618,7 +618,10 @@ range in the file, and only that range is replaced with `new_string`. Spacing
 the view made up is not copied into the file: when `old_string` and
 `new_string` both start (or both end) with the same made-up spacing, such as a
 Python line's one-space indent or the space after `let`, that spacing is left
-out of what is written, and the file keeps its own. Matching is exact and must
+out of what is written, and the file keeps its own. A `;` the view made up in
+JavaScript or TypeScript is not spacing: when `new_string` has it, it is
+written, so a line that starts with `(` or `[` does not join onto the line
+above. Matching is exact and must
 be unique in the view. Five refusals to expect: a file over the 1 MB limit, a
 `new_string` with a line break in a Python file, a `new_string` that would change a Python line's
 indentation, an edit whose match spans a comment the view hid (with

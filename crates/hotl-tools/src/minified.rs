@@ -331,11 +331,15 @@ mod enabled {
         new: &'a str,
     ) -> &'a str {
         let (lead, trail) = m.invented_edges(start, end);
+        let blank = |s: &str| s.chars().all(char::is_whitespace);
         let mut new = new;
-        if let Some(prefix) = old.get(..lead) {
+        if let Some(prefix) = old.get(..lead).filter(|p| blank(p)) {
             new = new.strip_prefix(prefix).unwrap_or(new);
         }
-        if let Some(suffix) = old.get(old.len().saturating_sub(trail)..) {
+        if let Some(suffix) = old
+            .get(old.len().saturating_sub(trail)..)
+            .filter(|s| blank(s))
+        {
             new = new.strip_suffix(suffix).unwrap_or(new);
         }
         new
@@ -1010,6 +1014,32 @@ mod enabled {
             assert_eq!(
                 std::fs::read_to_string(root.join("src/r.rs")).unwrap(),
                 "fn f() -> u32 { let a=2; a }\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_made_up_semicolon_at_the_front_of_both_strings_is_written_so_two_statements_stay_two(
+        ) {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/a.js", "const x = foo\nbar()\n");
+            edit_one(&root, "src/a.js", ";bar()", ";(baz||bar)()")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/a.js")).unwrap(),
+                "const x = foo\n;(baz||bar)()\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_made_up_semicolon_at_the_back_of_both_strings_is_written_so_two_statements_stay_two(
+        ) {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            write(&root, "src/b.js", "let x = a\n++b\n");
+            edit_one(&root, "src/b.js", "x=a;", "x=c;").await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/b.js")).unwrap(),
+                "let x=c;\n++b\n"
             );
         }
 
