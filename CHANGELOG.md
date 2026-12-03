@@ -1194,7 +1194,9 @@ semver promise of their own.
   the filter names as raw bytes from `.git/config`, from `config.worktree`
   when the repo turns that file on, and from the files they include, so a
   name that is not valid UTF-8 is turned off too. When hotl cannot read that
-  list, it does not run the git command and says why.
+  list, it does not run the git command and says why. A filter added to
+  `.git/config` in the moment between hotl reading that list and git
+  starting still runs once; `docs/SECURITY.md` says when that can happen.
   hotl's git calls never stop to ask for a password, so `hotl plugins add` and
   `hotl skills add` of a private HTTPS repo now fail unless a git credential
   helper answers for it; use an SSH URL or set up a helper.
