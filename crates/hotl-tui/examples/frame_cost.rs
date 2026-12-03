@@ -17,9 +17,9 @@ const SIZES: [(u16, u16); 2] = [(80, 24), (200, 60)];
 fn main() {
     println!("case, items, width×height, cold draw ms, warm frame µs (median of 200), resident MB");
     for items in [100, 1_000, 10_000] {
-        let state = session(items);
+        let mut state = session(items);
         for (w, h) in SIZES {
-            let (cold, warm) = cold_and_warm(&state, w, h);
+            let (cold, warm) = cold_and_warm(&mut state, w, h);
             row("transcript", state.transcript.len(), w, h, cold, Some(warm));
         }
     }
@@ -71,15 +71,21 @@ fn terminal(w: u16, h: u16) -> Terminal<TestBackend> {
     Terminal::new(TestBackend::new(w, h)).expect("test backend")
 }
 
-fn draw(term: &mut Terminal<TestBackend>, state: &State, cache: &mut TranscriptCache) -> Duration {
+fn draw(
+    term: &mut Terminal<TestBackend>,
+    state: &mut State,
+    cache: &mut TranscriptCache,
+) -> Duration {
     let palette = Palette::default();
     let start = Instant::now();
     term.draw(|f| view(state, &palette, cache, f))
         .expect("draw");
-    start.elapsed()
+    let took = start.elapsed();
+    state.changed_from = usize::MAX;
+    took
 }
 
-fn cold_and_warm(state: &State, w: u16, h: u16) -> (Duration, Duration) {
+fn cold_and_warm(state: &mut State, w: u16, h: u16) -> (Duration, Duration) {
     let mut term = terminal(w, h);
     let mut cache = TranscriptCache::default();
     let cold = draw(&mut term, state, &mut cache);
@@ -181,7 +187,7 @@ fn streaming() {
     let mut times = Vec::with_capacity(steps);
     for _ in 0..steps {
         frame(&mut state, json!({"type": "text_delta", "text": chunk}));
-        times.push(draw(&mut term, &state, &mut cache));
+        times.push(draw(&mut term, &mut state, &mut cache));
     }
     let cold = times[0];
     let last = times.split_off(times.len() - WARM_FRAMES);
@@ -229,7 +235,7 @@ fn composer() {
     state.editor.set_text(&"word ".repeat(200 * 1024 / 5));
     let mut term = terminal(w, h);
     let mut cache = TranscriptCache::default();
-    let cold = draw(&mut term, &state, &mut cache);
+    let cold = draw(&mut term, &mut state, &mut cache);
     row(
         "composer 200 KB line",
         state.transcript.len(),
@@ -262,7 +268,7 @@ fn agent_stream() {
     state.selected_agent = Some("s1".into());
     let mut term = terminal(w, h);
     let mut cache = TranscriptCache::default();
-    let cold = draw(&mut term, &state, &mut cache);
+    let cold = draw(&mut term, &mut state, &mut cache);
     row(
         "sub-agent stream, 500 child rows",
         state.transcript.len(),
@@ -278,14 +284,14 @@ fn key_events(keys: usize, burst: usize) {
     let mut state = session(1_000);
     let mut term = terminal(w, h);
     let mut cache = TranscriptCache::default();
-    draw(&mut term, &state, &mut cache);
+    draw(&mut term, &mut state, &mut cache);
     let mut frames = 0;
     let start = Instant::now();
     for chunk in (0..keys).collect::<Vec<_>>().chunks(burst) {
         for _ in chunk {
             key(&mut state, KeyCode::Char('x'));
         }
-        draw(&mut term, &state, &mut cache);
+        draw(&mut term, &mut state, &mut cache);
         frames += 1;
     }
     let took = start.elapsed();

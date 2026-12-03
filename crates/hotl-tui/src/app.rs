@@ -551,6 +551,7 @@ pub struct State {
     /// `anim`; the per-phase `ticks` still drive the "· 3s ·" elapsed readouts.
     pub work_ticks: u64,
     pub transcript: Vec<TranscriptItem>,
+    pub changed_from: usize,
     pub scroll: Scroll,
     pub viewport: crate::scroll::Viewport,
     pub editor: Editor,
@@ -784,6 +785,7 @@ impl State {
             phase: Phase::Idle,
             work_ticks: 0,
             transcript: Vec::new(),
+            changed_from: 0,
             scroll: Scroll::Follow,
             viewport: crate::scroll::Viewport::default(),
             editor: Editor::new(vim_mode),
@@ -882,21 +884,42 @@ impl State {
     /// the turn is live, a background child still working (0072 D12), plus
     /// the shown and the highlighted spawn, pinned until left.
     pub fn band_spawns(&self) -> Vec<&TranscriptItem> {
-        let live = self.phase != Phase::Idle;
-        let pinned = |id: &str| {
-            self.selected_agent.as_deref() == Some(id)
-                || matches!(&self.band_cursor, Some(BandRow::Spawn(c)) if c == id)
-        };
         self.transcript
             .iter()
-            .filter(|i| {
-                matches!(i, TranscriptItem::Tool { id, name, status, children, .. }
-                    if is_agent_card(name)
-                        && ((live && matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. }))
-                            || has_live_child(children)
-                            || pinned(id)))
-            })
+            .filter(|i| self.in_band_unpinned(i) || self.pinned_in_band(i))
             .collect()
+    }
+
+    fn in_band_unpinned(&self, item: &TranscriptItem) -> bool {
+        let live = self.phase != Phase::Idle;
+        matches!(item, TranscriptItem::Tool { name, status, children, .. }
+            if is_agent_card(name)
+                && ((live && matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. }))
+                    || has_live_child(children)))
+    }
+
+    fn pinned_in_band(&self, item: &TranscriptItem) -> bool {
+        matches!(item, TranscriptItem::Tool { id, name, .. }
+            if is_agent_card(name)
+                && (self.selected_agent.as_deref() == Some(id.as_str())
+                    || matches!(&self.band_cursor, Some(BandRow::Spawn(c)) if c == id)))
+    }
+
+    fn edit_last_where(
+        &mut self,
+        found: impl Fn(&TranscriptItem) -> bool,
+    ) -> Option<&mut TranscriptItem> {
+        let i = self.transcript.iter().rposition(found)?;
+        self.changed_from = self.changed_from.min(i);
+        self.transcript.get_mut(i)
+    }
+
+    fn edit_each(&mut self, mut edit: impl FnMut(&mut TranscriptItem) -> bool) {
+        for (i, item) in self.transcript.iter_mut().enumerate() {
+            if edit(item) {
+                self.changed_from = self.changed_from.min(i);
+            }
+        }
     }
 
     /// Seed the loadable-skill roster and the completion table from it.
@@ -1613,7 +1636,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 status: prev,
                 ticks,
                 ..
-            }) = state.transcript.iter_mut().rev().find(|i| {
+            }) = state.edit_last_where(|i| {
                 matches!(i, TranscriptItem::Tool { id: card, status, .. }
                     if *card == id && matches!(status, ToolStatus::Queued { .. }))
             }) {
@@ -1695,7 +1718,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 calls,
                 progress,
                 ..
-            }) = state.transcript.iter_mut().rev().find(|i| {
+            }) = state.edit_last_where(|i| {
                 matches!(i, TranscriptItem::Tool { calls, .. }
                         if calls.iter().any(|c| c.id == id && c.ok.is_none()))
             }) {
@@ -1764,7 +1787,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 ticks,
                 progress,
                 ..
-            }) = state.transcript.iter_mut().rev().find(|i| {
+            }) = state.edit_last_where(|i| {
                 matches!(i, TranscriptItem::Tool { calls, .. }
                     if calls.iter().any(|c| c.id == id && c.ok.is_none()))
             }) {
@@ -1843,12 +1866,9 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 children,
                 status,
                 ..
-            }) = state
-                .transcript
-                .iter_mut()
-                .rev()
-                .find(|i| matches!(i, TranscriptItem::Tool { id, .. } if *id == parent_id))
-            {
+            }) = state.edit_last_where(
+                |i| matches!(i, TranscriptItem::Tool { id, .. } if *id == parent_id),
+            ) {
                 let card_running =
                     matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. });
                 let id = text_of("id");
@@ -2388,11 +2408,10 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // 0056 T3. Only one plan is ever live: a second `present_plan`
         // supersedes the first, so the old card loses its keys.
         "plan_presented" => {
-            for item in state.transcript.iter_mut() {
-                if let TranscriptItem::Plan(p) = item {
-                    p.live = false;
-                }
-            }
+            state.edit_each(|item| match item {
+                TranscriptItem::Plan(p) => std::mem::replace(&mut p.live, false),
+                _ => false,
+            });
             let steps = v
                 .get("nodes")
                 .and_then(Value::as_array)
@@ -2710,11 +2729,10 @@ fn on_prompt_result(
     finished_at: Option<String>,
 ) -> Vec<Cmd> {
     state.tool_input = None;
-    for item in state.transcript.iter_mut() {
-        if let TranscriptItem::Steer { queued, .. } = item {
-            *queued = false;
-        }
-    }
+    state.edit_each(|item| match item {
+        TranscriptItem::Steer { queued, .. } => std::mem::replace(queued, false),
+        _ => false,
+    });
     // A turn that streamed nothing still shows its outcome text.
     if turn_chars(&state.transcript) == 0 {
         if let Some(t) = text.as_deref().filter(|t| kind == "done" && !t.is_empty()) {
@@ -3123,11 +3141,12 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     // 0043 D2: the agent band owns ↑/↓ on an empty input — non-vim whenever
     // the band shows, vim from Normal only (Insert keeps history recall).
     // Sits above the editor so `handle_insert`'s recall never sees the key.
+    let band = band_of(state);
     let band_keys = state.editor.is_empty()
-        && !state.band_spawns().is_empty()
+        && !band.is_empty()
         && (!state.vim_mode || state.editor.mode() == crate::vim::Mode::Normal);
     if band_keys && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-        band_move(state, key.code == KeyCode::Up);
+        band_move(state, key.code == KeyCode::Up, &band);
         return Vec::new();
     }
     // 0043 D3: Enter on the highlighted row opens it — a spawn's stream, or
@@ -3139,7 +3158,7 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 BandRow::Main => None,
             };
             state.agent_scroll = Scroll::Follow;
-            band_tidy(state);
+            band_tidy_from(state, &band);
             return Vec::new();
         }
     }
@@ -3198,18 +3217,18 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         }
         EditorEvent::OpenExternal(text) => vec![Cmd::OpenEditor(text)],
         EditorEvent::ScrollUp => {
-            if state.band_spawns().is_empty() {
+            if band.is_empty() {
                 scroll_route(state, crate::scroll::Intent::Up(1));
             } else {
-                band_move(state, true);
+                band_move(state, true, &band);
             }
             Vec::new()
         }
         EditorEvent::ScrollDown => {
-            if state.band_spawns().is_empty() {
+            if band.is_empty() {
                 scroll_route(state, crate::scroll::Intent::Down(1));
             } else {
-                band_move(state, false);
+                band_move(state, false, &band);
             }
             Vec::new()
         }
@@ -3280,12 +3299,9 @@ fn esc_at_top_level(state: &State) -> bool {
 /// The band cursor (0043 D3) over rows `[main, spawn₁..spawnₙ]`, clamped at
 /// both ends. Disengaged, it engages at the shown row and then moves, so ↓
 /// from main lands on spawn₁ in one press. An empty band never engages.
-fn band_move(state: &mut State, up: bool) {
+fn band_move(state: &mut State, up: bool, band: &[BandSpawn]) {
     let mut rows = vec![BandRow::Main];
-    rows.extend(state.band_spawns().into_iter().filter_map(|i| match i {
-        TranscriptItem::Tool { id, .. } => Some(BandRow::Spawn(id.clone())),
-        _ => None,
-    }));
+    rows.extend(band.iter().map(|b| BandRow::Spawn(b.id.clone())));
     if rows.len() == 1 {
         return;
     }
@@ -3306,13 +3322,43 @@ fn band_move(state: &mut State, up: bool) {
         (from + 1).min(rows.len() - 1)
     };
     state.band_cursor = Some(rows[to].clone());
-    band_tidy(state);
+    band_tidy_from(state, band);
 }
 
 /// A cursor has nothing to sit in once the band is gone, and must not
 /// resurface when the next turn spawns.
 fn band_tidy(state: &mut State) {
     if state.band_spawns().is_empty() {
+        state.band_cursor = None;
+    }
+}
+
+struct BandSpawn {
+    id: String,
+    unpinned: bool,
+}
+
+fn band_of(state: &State) -> Vec<BandSpawn> {
+    state
+        .band_spawns()
+        .into_iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Tool { id, .. } => Some(BandSpawn {
+                id: id.clone(),
+                unpinned: state.in_band_unpinned(item),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn band_tidy_from(state: &mut State, band: &[BandSpawn]) {
+    let stays = band.iter().any(|b| {
+        b.unpinned
+            || state.selected_agent.as_deref() == Some(b.id.as_str())
+            || matches!(&state.band_cursor, Some(BandRow::Spawn(c)) if *c == b.id)
+    });
+    if !stays {
         state.band_cursor = None;
     }
 }
@@ -3480,11 +3526,7 @@ fn shell_done(state: &mut State, output: String, end: ShellEnd) -> Vec<Cmd> {
         end: e,
         running,
         ..
-    }) = state
-        .transcript
-        .iter_mut()
-        .rev()
-        .find(|i| matches!(i, TranscriptItem::Shell { running: true, .. }))
+    }) = state.edit_last_where(|i| matches!(i, TranscriptItem::Shell { running: true, .. }))
     {
         *o = output;
         *e = Some(end);
@@ -3526,11 +3568,9 @@ fn hold_prompt(state: &mut State, text: &str, payload: &paste::PromptPayload) ->
     };
     state.held_prompt = Some((text.to_string(), payload.clone()));
     state.held_count += 1;
-    let slot = state
-        .transcript
-        .iter_mut()
-        .rev()
-        .find(|i| matches!(i, TranscriptItem::Notice { text } if text.as_str().starts_with("waiting for !")));
+    let slot = state.edit_last_where(
+        |i| matches!(i, TranscriptItem::Notice { text } if text.as_str().starts_with("waiting for !")),
+    );
     match slot {
         Some(item) if replacing => *item = TranscriptItem::Notice { text: line.into() },
         _ => notice(state, line),
@@ -4067,6 +4107,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
         // truncated the model's context is worse off than one who never ran it.
         "clear" => {
             state.transcript.clear();
+            state.changed_from = 0;
             state.scroll = Scroll::Follow;
             // 0039/0043: neither a selection id nor a band row may dangle
             // into the next transcript.
@@ -4559,6 +4600,7 @@ fn truncate_open_assistant(state: &mut State) {
     }
     if mark == 0 {
         state.transcript.pop();
+        state.changed_from = state.changed_from.min(state.transcript.len());
     } else {
         text.truncate(mark);
     }
@@ -4693,11 +4735,10 @@ fn live_plan(state: &State) -> Option<&PresentedPlan> {
 /// Retire the live plan card. Called by the two answers and by any ordinary
 /// prompt — a human who typed something answered the card by doing so.
 fn settle_plan(state: &mut State) {
-    for item in state.transcript.iter_mut() {
-        if let TranscriptItem::Plan(p) = item {
-            p.live = false;
-        }
-    }
+    state.edit_each(|item| match item {
+        TranscriptItem::Plan(p) => std::mem::replace(&mut p.live, false),
+        _ => false,
+    });
 }
 
 fn last_code_block(answer: &str) -> Option<String> {
@@ -4727,11 +4768,8 @@ fn notice(state: &mut State, text: String) {
 /// the real fix needs an id on `TranscriptItem::Steer` — but until then this
 /// is the one place that decision lives.
 fn clear_newest_queued_steer(state: &mut State) {
-    if let Some(TranscriptItem::Steer { queued, .. }) = state
-        .transcript
-        .iter_mut()
-        .rev()
-        .find(|i| matches!(i, TranscriptItem::Steer { queued: true, .. }))
+    if let Some(TranscriptItem::Steer { queued, .. }) =
+        state.edit_last_where(|i| matches!(i, TranscriptItem::Steer { queued: true, .. }))
     {
         *queued = false;
     }

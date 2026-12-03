@@ -91,6 +91,11 @@ semver promise of their own.
   takes under 1 ms. The input box also wraps its text once per frame
   instead of twice, so a frame with 200 KB in the input box went from about
   25 ms to about 1 ms.
+- A long session no longer makes each frame slower. The console used to
+  look at every item of the session on every frame, so a frame with 10,000
+  items took about 2 ms; it now looks again only at the current turn, at
+  cards still running and at items that changed, and a frame with 10,000
+  items takes about 0.3 ms on a 200×60 screen.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

@@ -65,13 +65,13 @@ const THINKING_COLLAPSED_LINES: usize = 3;
 ///
 /// The input band is inset by the gutter, so the box sits on the grid: its
 /// left edge at the spine column, its text at the transcript's text column.
-fn regions(state: &State, area: Rect, input_rows: usize) -> [Rect; 6] {
+fn regions(state: &State, area: Rect, input_rows: usize, spawns: usize) -> [Rect; 6] {
     let [transcript, strip, gap, mut input, selector, hint] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(1),
         Constraint::Length(u16::from(area.height >= 30)),
         Constraint::Length(input_height(input_rows, area)),
-        Constraint::Length(selector_height(state)),
+        Constraint::Length(selector_height(spawns)),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -86,8 +86,7 @@ const SELECTOR_MAX_SPAWNS: usize = 4;
 
 /// 0 with no spawn cards, else the `main` row + up to `SELECTOR_MAX_SPAWNS`
 /// spawn rows + one overflow line.
-fn selector_height(state: &State) -> u16 {
-    let spawns = state.band_spawns().len();
+fn selector_height(spawns: usize) -> u16 {
     if spawns == 0 {
         return 0;
     }
@@ -107,7 +106,7 @@ pub fn selection_text(
     sel: &crate::select::Selection,
 ) -> String {
     let input_rows = composer(state, buf.area).0.len();
-    let transcript = regions(state, buf.area, input_rows)[0];
+    let transcript = regions(state, buf.area, input_rows, state.band_spawns().len())[0];
     let mut rows = cache.pane_rows.clone();
     rows.resize(
         transcript.height as usize,
@@ -152,8 +151,7 @@ fn highlight(sel: &crate::select::Selection, frame: &mut Frame) {
 /// is always exactly one item changing: the assistant text growing by a delta,
 /// or the running tool card's spinner and elapsed. A whole-transcript key
 /// would be invalidated by that one item and re-wrap the entire session
-/// anyway, which is the same cost it was meant to avoid. Per item, a frame
-/// costs a hash of each item plus a re-wrap of only what moved.
+/// anyway, which is the same cost it was meant to avoid.
 ///
 /// Owned by the caller rather than by `State`: this is render state, and the
 /// Elm model stays a pure description of the session. A fresh cache is always
@@ -162,8 +160,13 @@ fn highlight(sel: &crate::select::Selection, frame: &mut Frame) {
 pub struct TranscriptCache {
     geometry: Option<Geometry>,
     items: Vec<CachedItem>,
+    changed_from: usize,
+    flags: Option<(bool, bool, bool)>,
+    live: Vec<usize>,
     rewraps: u64,
     line_wraps: u64,
+    fingerprints: u64,
+    rollups: u64,
     viewport: Viewport,
     agent_viewport: Viewport,
     modal_rows: usize,
@@ -195,6 +198,14 @@ impl TranscriptCache {
     pub fn line_wraps(&self) -> u64 {
         self.line_wraps
     }
+
+    pub fn fingerprints(&self) -> u64 {
+        self.fingerprints
+    }
+
+    pub fn rollups(&self) -> u64 {
+        self.rollups
+    }
 }
 
 struct CachedItem {
@@ -203,6 +214,24 @@ struct CachedItem {
     /// Streaming state for a growing assistant item — `None` for every other
     /// kind. Dropped with the rows on any geometry change.
     incremental: Option<Incremental>,
+    fold: RunFold,
+    rollup: Option<(u64, usize)>,
+    start: usize,
+    height: usize,
+}
+
+impl CachedItem {
+    fn new(fingerprint: u64, rows: Wrapped<'static>, incremental: Option<Incremental>) -> Self {
+        Self {
+            fingerprint,
+            rows,
+            incremental,
+            fold: RunFold::Show,
+            rollup: None,
+            start: 0,
+            height: 0,
+        }
+    }
 }
 
 /// Where an assistant item's frozen render ends. Rows below `frozen_rows`
@@ -277,7 +306,15 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
             end,
             running,
             ticks,
-        } => (13u8, command, output, end, running, ticks / anim::TICK_HZ).hash(&mut h),
+        } => (
+            13u8,
+            command,
+            output.len(),
+            end,
+            running,
+            ticks / anim::TICK_HZ,
+        )
+            .hash(&mut h),
         TranscriptItem::Assistant { text } => (2u8, text_key(text)).hash(&mut h),
         TranscriptItem::Thinking { text } => (3u8, text_key(text), thinking_expanded).hash(&mut h),
         TranscriptItem::Tool {
@@ -362,9 +399,12 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
 }
 
 pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut Frame) {
+    cache.changed_from = cache.changed_from.min(state.changed_from);
     let area = frame.area();
     let (input_rows, input_cursor) = composer(state, area);
-    let [transcript, strip, _gap, input, selector, hint] = regions(state, area, input_rows.len());
+    let spawns = state.band_spawns();
+    let [transcript, strip, _gap, input, selector, hint] =
+        regions(state, area, input_rows.len(), spawns.len());
     // 0039: a selected spawn swaps the whole region above the strip for its
     // child stream (the Claude Code client pattern — full swap, no modal).
     // A dangling id falls back to the main transcript.
@@ -374,7 +414,7 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     }
     render_strip(state, p, frame, strip);
     render_input(state, p, frame, input, input_rows, input_cursor);
-    render_selector(state, p, frame, selector);
+    render_selector(state, &spawns, p, frame, selector);
     render_hint(state, p, frame, hint);
     render_completion(state, p, frame, transcript);
     cache.modal_rows = 0;
@@ -430,127 +470,74 @@ fn render_transcript(
     let band_keys = state.selected_agent.is_none();
     if cache.geometry.as_ref() != Some(&geometry) {
         cache.items.clear();
+        cache.live.clear();
         cache.geometry = Some(geometry);
     }
     let width = area.width as usize;
     let gutter = state.density.gutter();
-    // Blank rows above each item (0049 T2): one enum match per item per
-    // frame — cheaper than the fingerprint hash the loop below already does.
-    let blanks: Vec<usize> = (0..state.transcript.len())
-        .map(|i| {
-            blank_before(
-                i.checked_sub(1).map(|j| &state.transcript[j]),
-                &state.transcript[i],
-                state.density,
-            )
-        })
-        .collect();
+    let n = state.transcript.len();
+    let old_len = cache.items.len();
+    let flags = (state.thinking_expanded, state.tools_expanded, band_keys);
+    let mut check_from = cache.changed_from.min(old_len);
+    if cache.flags != Some(flags) || old_len > n {
+        check_from = 0;
+    }
+    cache.flags = Some(flags);
+    cache.changed_from = usize::MAX;
+    let turn = state
+        .transcript
+        .iter()
+        .rposition(|i| matches!(i, TranscriptItem::User { .. }))
+        .unwrap_or(0);
+    check_from = check_from.min(turn);
     // A shorter transcript (`/clear`) drops the tail; the survivors keep their
     // rows, and any whose content changed is caught by its fingerprint below.
-    cache.items.truncate(state.transcript.len());
-    for (i, item) in state.transcript.iter().enumerate() {
-        let fingerprint = item_fingerprint(item, state.thinking_expanded, band_keys);
-        if cache
-            .items
-            .get(i)
-            .is_some_and(|c| c.fingerprint == fingerprint)
-        {
-            continue;
-        }
-        // Assistant prose renders incrementally: a growing item keeps its
-        // frozen rows and classifies only what streamed in since the last
-        // frame. Every other kind re-renders whole (small, or rare).
-        let entry = if let TranscriptItem::Assistant { text } = item {
-            let (mut rows, mut inc) = cache
-                .items
-                .get_mut(i)
-                .and_then(|slot| {
-                    // Only the same append-only item, merely grown, may keep
-                    // its frozen prefix; anything else cold-renders.
-                    slot.incremental
-                        .take()
-                        .filter(|inc| inc.seed == text.seed() && text.len() >= inc.consumed)
-                        .map(|inc| (std::mem::take(&mut slot.rows), inc))
-                })
-                .unwrap_or_else(|| (Wrapped::default(), Incremental::new(text.seed())));
-            cache.line_wraps +=
-                assistant_append(&mut rows, &mut inc, text, p, width, gutter, state.measure);
-            CachedItem {
-                fingerprint,
-                rows,
-                incremental: Some(inc),
-            }
-        } else {
-            CachedItem {
-                fingerprint,
-                rows: item_visual_lines(
-                    item,
-                    p,
-                    width,
-                    gutter,
-                    state.thinking_expanded,
-                    state.measure,
-                    band_keys,
-                ),
-                incremental: None,
-            }
-        };
-        match cache.items.get_mut(i) {
-            Some(slot) => *slot = entry,
-            None => cache.items.push(entry),
-        }
-        cache.rewraps += 1;
-    }
-
-    // Closed runs of settled cards collapse to one line each (0061 T6). This
-    // is a row-selection pass over rows already cached, so folding and
-    // unfolding costs nothing — the cached rows are identical either way,
-    // which is why `Geometry` deliberately does not carry `tools_expanded`.
-    let folds = fold_plan(&state.transcript, state.tools_expanded);
-    let rollups: Vec<Option<Wrapped>> = folds
-        .iter()
-        .enumerate()
-        .map(|(i, f)| match *f {
-            RunFold::Head { end } => {
-                Some(rollup_lines(&state.transcript[i..end], p, width, gutter))
-            }
-            _ => None,
-        })
+    cache.items.truncate(n);
+    let mut layout_from = if check_from == 0 { 0 } else { old_len.min(n) };
+    let earlier_live: Vec<usize> = std::mem::take(&mut cache.live)
+        .into_iter()
+        .filter(|&i| i < check_from)
         .collect();
-    let none = Wrapped::default();
-    let rows_for = |i: usize| -> &Wrapped {
-        match folds[i] {
-            RunFold::Hidden => &none,
-            RunFold::Head { .. } => rollups[i].as_ref().unwrap_or(&none),
-            RunFold::Show => &cache.items[i].rows,
+    for i in earlier_live {
+        let item = &state.transcript[i];
+        if refresh_item(cache, state, p, i, width, gutter, band_keys) {
+            layout_from = layout_from.min(i);
         }
-    };
-    let blank_of = |i: usize| -> usize {
-        if matches!(folds[i], RunFold::Hidden) {
-            0
-        } else {
-            blanks[i]
+        if live(item) {
+            cache.live.push(i);
         }
-    };
+    }
+    for (i, item) in state.transcript.iter().enumerate().skip(check_from) {
+        if refresh_item(cache, state, p, i, width, gutter, band_keys) {
+            layout_from = layout_from.min(i);
+        }
+        if live(item) {
+            cache.live.push(i);
+        }
+    }
+    lay_out(cache, state, p, layout_from, width, gutter);
 
     let height = area.height as usize;
-    let total: usize = (0..cache.items.len())
-        .map(|i| rows_for(i).lines.len() + blank_of(i))
-        .sum();
+    let total = cache.items.last().map_or(0, |c| c.start + c.height);
     cache.viewport = Viewport {
         total_rows: total,
         height,
     };
     let top = crate::scroll::top(state.scroll, cache.viewport);
-    let mut first = 0;
-    let mut above = 0;
-    while first < cache.items.len() {
-        let rows = rows_for(first).lines.len() + blank_of(first);
-        if above + rows > top {
-            break;
-        }
-        above += rows;
-        first += 1;
+    let first = cache.items.partition_point(|c| c.start + c.height <= top);
+    let mut last = first;
+    while last < n && cache.items[last].start < top + height {
+        last += 1;
+    }
+    let mut rollups: Vec<Option<Wrapped>> = Vec::with_capacity(last - first);
+    for i in first..last {
+        rollups.push(match cache.items[i].fold {
+            RunFold::Head { end } => {
+                cache.rollups += 1;
+                Some(rollup_lines(&state.transcript[i..end], p, width, gutter))
+            }
+            _ => None,
+        });
     }
     // Walking to the window beats `Paragraph::scroll`, whose offset is a u16 a
     // long session would overflow. Only the rows actually on screen are
@@ -561,11 +548,167 @@ fn render_transcript(
     // moves nothing that was already on screen.
     let blank = Line::raw("");
     let pad = plain_row(gutter);
-    let rows = (first..cache.items.len())
-        .flat_map(|i| std::iter::repeat_n((&blank, pad), blank_of(i)).chain(rows_for(i).iter()));
-    let (visible, info) = window(height, top - above, rows, pad);
+    let none = Wrapped::default();
+    let items = &cache.items;
+    let rows = (first..last).flat_map(|i| {
+        let c = &items[i];
+        let rows = match c.fold {
+            RunFold::Hidden => &none,
+            RunFold::Head { .. } => rollups[i - first].as_ref().unwrap_or(&none),
+            RunFold::Show => &c.rows,
+        };
+        std::iter::repeat_n((&blank, pad), c.height - rows.lines.len()).chain(rows.iter())
+    });
+    let skip = cache.items.get(first).map_or(0, |c| top - c.start);
+    let (visible, info) = window(height, skip, rows, pad);
     cache.pane_rows = info;
     frame.render_widget(Paragraph::new(visible), area);
+}
+
+fn live(item: &TranscriptItem) -> bool {
+    match item {
+        TranscriptItem::Tool {
+            name,
+            status,
+            children,
+            ..
+        } => {
+            matches!(
+                status,
+                ToolStatus::Running | ToolStatus::AutoAllowed { .. } | ToolStatus::Queued { .. }
+            ) || (crate::app::is_agent_card(name) && crate::app::has_live_child(children))
+        }
+        TranscriptItem::Shell { running, .. } => *running,
+        _ => false,
+    }
+}
+
+fn refresh_item(
+    cache: &mut TranscriptCache,
+    state: &State,
+    p: &Palette,
+    i: usize,
+    width: usize,
+    gutter: usize,
+    band_keys: bool,
+) -> bool {
+    let item = &state.transcript[i];
+    cache.fingerprints += 1;
+    let fingerprint = item_fingerprint(item, state.thinking_expanded, band_keys);
+    if cache
+        .items
+        .get(i)
+        .is_some_and(|c| c.fingerprint == fingerprint)
+    {
+        return false;
+    }
+    // Assistant prose renders incrementally: a growing item keeps its
+    // frozen rows and classifies only what streamed in since the last
+    // frame. Every other kind re-renders whole (small, or rare).
+    let entry = if let TranscriptItem::Assistant { text } = item {
+        let (mut rows, mut inc) = cache
+            .items
+            .get_mut(i)
+            .and_then(|slot| {
+                // Only the same append-only item, merely grown, may keep
+                // its frozen prefix; anything else cold-renders.
+                slot.incremental
+                    .take()
+                    .filter(|inc| inc.seed == text.seed() && text.len() >= inc.consumed)
+                    .map(|inc| (std::mem::take(&mut slot.rows), inc))
+            })
+            .unwrap_or_else(|| (Wrapped::default(), Incremental::new(text.seed())));
+        cache.line_wraps +=
+            assistant_append(&mut rows, &mut inc, text, p, width, gutter, state.measure);
+        CachedItem::new(fingerprint, rows, Some(inc))
+    } else {
+        CachedItem::new(
+            fingerprint,
+            item_visual_lines(
+                item,
+                p,
+                width,
+                gutter,
+                state.thinking_expanded,
+                state.measure,
+                band_keys,
+            ),
+            None,
+        )
+    };
+    match cache.items.get_mut(i) {
+        Some(slot) => *slot = entry,
+        None => cache.items.push(entry),
+    }
+    cache.rewraps += 1;
+    true
+}
+
+fn lay_out(
+    cache: &mut TranscriptCache,
+    state: &State,
+    p: &Palette,
+    from: usize,
+    width: usize,
+    gutter: usize,
+) {
+    let transcript = &state.transcript;
+    let n = transcript.len();
+    let mut from = from.min(n);
+    // Closed runs of settled cards collapse to one line each (0061 T6). This
+    // is a row-selection pass over rows already cached, so folding and
+    // unfolding costs nothing — the cached rows are identical either way,
+    // which is why `Geometry` deliberately does not carry `tools_expanded`.
+    while from > 0 && foldable(&transcript[from - 1]) {
+        from -= 1;
+    }
+    for (j, fold) in fold_plan(&transcript[from..], state.tools_expanded)
+        .into_iter()
+        .enumerate()
+    {
+        let i = from + j;
+        cache.items[i].fold = match fold {
+            RunFold::Head { end } => RunFold::Head { end: from + end },
+            other => other,
+        };
+        if let RunFold::Head { end } = cache.items[i].fold {
+            let key = run_key(&cache.items[i..end]);
+            if cache.items[i].rollup.is_none_or(|(k, _)| k != key) {
+                cache.rollups += 1;
+                let rows = rollup_lines(&transcript[i..end], p, width, gutter)
+                    .lines
+                    .len();
+                cache.items[i].rollup = Some((key, rows));
+            }
+        }
+    }
+    let mut start = from
+        .checked_sub(1)
+        .map_or(0, |j| cache.items[j].start + cache.items[j].height);
+    for j in from..n {
+        let blank = blank_before(
+            j.checked_sub(1).map(|k| &transcript[k]),
+            &transcript[j],
+            state.density,
+        );
+        let c = &mut cache.items[j];
+        c.start = start;
+        c.height = match c.fold {
+            RunFold::Hidden => 0,
+            RunFold::Head { .. } => blank + c.rollup.map_or(0, |(_, rows)| rows),
+            RunFold::Show => blank + c.rows.lines.len(),
+        };
+        start += c.height;
+    }
+}
+
+fn run_key(run: &[CachedItem]) -> u64 {
+    let mut h = DefaultHasher::new();
+    run.len().hash(&mut h);
+    for c in run {
+        c.fingerprint.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn window<'a, 'b: 'a>(
@@ -723,8 +866,7 @@ fn fmt_elapsed(secs: u64) -> String {
     }
 }
 
-/// The rows one rollup occupies. Synthesized per frame and never cached: the
-/// cards behind it keep their own cached rows, so a fold costs no re-wrap.
+/// The rows one rollup occupies.
 fn rollup_lines(
     run: &[TranscriptItem],
     p: &Palette,
@@ -2285,11 +2427,16 @@ fn selected_spawn(state: &State) -> Option<&TranscriptItem> {
 /// The agent band (0039, navigable since 0043): a `main` row plus a
 /// windowed row per running spawn. `●` = shown stream, band bg = cursor —
 /// two independent things that usually coincide.
-fn render_selector(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
+fn render_selector(
+    state: &State,
+    spawns: &[&TranscriptItem],
+    p: &Palette,
+    frame: &mut Frame,
+    area: Rect,
+) {
     if area.height == 0 {
         return;
     }
-    let spawns = state.band_spawns();
     let position = |want: &str| {
         spawns
             .iter()
@@ -3601,7 +3748,12 @@ mod tests {
         if overlay {
             return;
         }
-        let region = regions(state, buffer.area, composer(state, buffer.area).0.len())[0];
+        let region = regions(
+            state,
+            buffer.area,
+            composer(state, buffer.area).0.len(),
+            state.band_spawns().len(),
+        )[0];
         let blank = |y: u16| {
             (region.x..region.right())
                 .all(|x| buffer.cell((x, y)).unwrap().symbol().trim().is_empty())
@@ -3924,7 +4076,12 @@ mod tests {
         }];
         let mut cache = TranscriptCache::default();
         let buffer = render_at(&s, &mut cache, 40, 24);
-        let pane = regions(&s, buffer.area, composer(&s, buffer.area).0.len())[0];
+        let pane = regions(
+            &s,
+            buffer.area,
+            composer(&s, buffer.area).0.len(),
+            s.band_spawns().len(),
+        )[0];
         let sel = crate::select::Selection {
             anchor: (pane.x, pane.y),
             head: (pane.right() - 1, pane.bottom() - 1),
@@ -5490,7 +5647,7 @@ mod tests {
         let mut s = State::new(true, "m".into());
         s.transcript
             .push(tool_item("t1", "read", "read x", ToolStatus::Done, 0));
-        assert_eq!(selector_height(&s), 0);
+        assert_eq!(selector_height(s.band_spawns().len()), 0);
         let rows = draw(&s);
         assert!(
             rows[HINT].contains("history"),
@@ -5551,7 +5708,7 @@ mod tests {
             .push(tool_item("s1", "spawn", "spawn a", ToolStatus::Done, 0));
         s.transcript
             .push(tool_item("s2", "spawn", "spawn b", ToolStatus::Failed, 0));
-        assert_eq!(selector_height(&s), 0);
+        assert_eq!(selector_height(s.band_spawns().len()), 0);
         let rows = draw(&s);
         // The running-turn hint, not the band's.
         assert!(rows[HINT].starts_with("esc interrupt"), "{}", rows[HINT]);
@@ -8279,5 +8436,260 @@ mod tests {
         assert_eq!(after[3..], before[..7], "{before:#?}\n{after:#?}");
         s.agent_scroll = Scroll::Row(500);
         assert_eq!(pane_rows(&s, &mut cache, 10), before);
+    }
+
+    fn send(s: &mut State, v: serde_json::Value) {
+        crate::app::update(s, crate::app::Msg::Update(v));
+    }
+
+    fn press(s: &mut State, code: KeyCode, mods: KeyModifiers) {
+        crate::app::update(s, crate::app::Msg::Key(KeyEvent::new(code, mods)));
+    }
+
+    fn ask(s: &mut State, text: &str) {
+        crate::app::update(s, crate::app::Msg::Paste(text.to_string()));
+        press(s, KeyCode::Enter, KeyModifiers::NONE);
+    }
+
+    fn finish_turn(s: &mut State) {
+        crate::app::update(
+            s,
+            crate::app::Msg::PromptResult {
+                outcome_kind: "done".into(),
+                outcome_text: None,
+                usage: serde_json::json!({}),
+                finished_at: None,
+            },
+        );
+    }
+
+    fn read_turn(s: &mut State, n: usize) {
+        ask(s, &format!("question {n}"));
+        send(
+            s,
+            serde_json::json!({"type": "text_delta", "text": format!("answer {n}\nline two\n")}),
+        );
+        for t in 0..3 {
+            let id = format!("r{n}-{t}");
+            send(
+                s,
+                serde_json::json!({"type": "tool_start", "id": id, "name": "read", "summary": format!("read src/f{t}.rs")}),
+            );
+            send(
+                s,
+                serde_json::json!({"type": "tool_done", "id": id, "name": "read", "ok": true, "lines": 10, "bytes": 100}),
+            );
+        }
+        finish_turn(s);
+    }
+
+    fn drawn(s: &mut State, cache: &mut TranscriptCache, w: u16, h: u16) -> Buffer {
+        let frame = render_at(s, cache, w, h);
+        s.changed_from = usize::MAX;
+        frame
+    }
+
+    fn card_status(s: &State, want: &str) -> Option<ToolStatus> {
+        s.transcript.iter().find_map(|i| match i {
+            TranscriptItem::Tool { id, status, .. } if id == want => Some(status.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_warm_cache_draws_the_same_frame_as_a_cold_one() {
+        let mut s = State::new(false, "test-model".into());
+        let mut warm = TranscriptCache::default();
+        let (mut w, h) = (80u16, 24u16);
+        let mut steps = 0;
+        let check = |s: &mut State, warm: &mut TranscriptCache, w: u16, steps: &mut usize| {
+            let cold = render_at(s, &mut TranscriptCache::default(), w, h);
+            let hot = drawn(s, warm, w, h);
+            assert_eq!(hot, cold, "step {steps}");
+            *steps += 1;
+        };
+        ask(&mut s, "start a slow job");
+        send(
+            &mut s,
+            serde_json::json!({"type": "tool_start", "id": "old", "name": "bash", "summary": "bash: sleep 60"}),
+        );
+        send(
+            &mut s,
+            serde_json::json!({"type": "tool_start", "id": "sp", "name": "spawn", "summary": "spawn review"}),
+        );
+        send(
+            &mut s,
+            serde_json::json!({"type": "child_tool", "parent_id": "sp", "id": "a1", "name": "agent", "summary": "explore · look"}),
+        );
+        send(
+            &mut s,
+            serde_json::json!({"type": "tool_done", "id": "sp", "name": "spawn", "ok": true}),
+        );
+        send(
+            &mut s,
+            serde_json::json!({"type": "plan_presented", "summary": "first plan", "nodes": []}),
+        );
+        check(&mut s, &mut warm, w, &mut steps);
+        for n in 0..12 {
+            read_turn(&mut s, n);
+            check(&mut s, &mut warm, w, &mut steps);
+        }
+        for step in 0..260usize {
+            match step {
+                20 => {
+                    assert!(matches!(card_status(&s, "old"), Some(ToolStatus::Running)));
+                    send(
+                        &mut s,
+                        serde_json::json!({"type": "tool_done", "id": "old", "name": "bash", "ok": false}),
+                    );
+                    assert!(matches!(card_status(&s, "old"), Some(ToolStatus::Failed)));
+                }
+                40 => send(
+                    &mut s,
+                    serde_json::json!({"type": "child_tool", "parent_id": "sp", "id": "a1", "name": "agent", "summary": "explore · look", "ok": true}),
+                ),
+                45 => send(
+                    &mut s,
+                    serde_json::json!({"type": "child_tool", "parent_id": "sp", "id": "a2", "name": "agent", "summary": "explore · again"}),
+                ),
+                50 => send(
+                    &mut s,
+                    serde_json::json!({"type": "child_tool", "parent_id": "sp", "id": "a2", "name": "agent", "summary": "explore · again", "ok": true}),
+                ),
+                90 => send(
+                    &mut s,
+                    serde_json::json!({"type": "plan_presented", "summary": "second plan", "nodes": []}),
+                ),
+                60 | 140 => {
+                    let before = s.tools_expanded;
+                    press(&mut s, KeyCode::Char('o'), KeyModifiers::CONTROL);
+                    assert_ne!(s.tools_expanded, before);
+                }
+                80 | 150 => {
+                    let before = s.thinking_expanded;
+                    press(&mut s, KeyCode::Char('t'), KeyModifiers::CONTROL);
+                    assert_ne!(s.thinking_expanded, before);
+                }
+                100 => w = 120,
+                120 => s.scroll = Scroll::Row(7),
+                130 => s.scroll = Scroll::Follow,
+                200 => {
+                    ask(&mut s, "/clear");
+                    assert!(s.transcript.len() <= 1, "{:?}", s.transcript.len());
+                }
+                _ => match step % 5 {
+                    0 => ask(&mut s, &format!("prompt {step}")),
+                    1 => send(
+                        &mut s,
+                        serde_json::json!({"type": "thinking_delta", "text": format!("think {step}\n")}),
+                    ),
+                    2 => send(
+                        &mut s,
+                        serde_json::json!({"type": "text_delta", "text": format!("words {step}\n")}),
+                    ),
+                    3 => {
+                        let id = format!("x{step}");
+                        send(
+                            &mut s,
+                            serde_json::json!({"type": "tool_start", "id": id, "name": "read", "summary": format!("read src/x{step}.rs")}),
+                        );
+                        send(
+                            &mut s,
+                            serde_json::json!({"type": "tool_done", "id": id, "name": "read", "ok": true, "lines": 3, "bytes": 30}),
+                        );
+                    }
+                    _ => finish_turn(&mut s),
+                },
+            }
+            check(&mut s, &mut warm, w, &mut steps);
+        }
+        assert!(steps >= 270, "{steps}");
+    }
+
+    #[test]
+    fn a_frame_with_nothing_changed_fingerprints_only_the_current_turn() {
+        let mut s = State::new(false, "test-model".into());
+        for n in 0..20 {
+            read_turn(&mut s, n);
+        }
+        ask(&mut s, "last question");
+        send(
+            &mut s,
+            serde_json::json!({"type": "text_delta", "text": "partial answer"}),
+        );
+        let mut cache = TranscriptCache::default();
+        drawn(&mut s, &mut cache, 80, 24);
+        let turn = s
+            .transcript
+            .iter()
+            .rposition(|i| matches!(i, TranscriptItem::User { .. }))
+            .unwrap();
+        let before = cache.fingerprints();
+        let frame = drawn(&mut s, &mut cache, 80, 24);
+        assert_eq!(
+            cache.fingerprints() - before,
+            (s.transcript.len() - turn) as u64
+        );
+        assert_eq!(
+            frame,
+            render_at(&s, &mut TranscriptCache::default(), 80, 24)
+        );
+    }
+
+    #[test]
+    fn rollups_off_screen_are_not_built() {
+        let mut s = State::new(false, "test-model".into());
+        for n in 0..30 {
+            read_turn(&mut s, n);
+        }
+        let heads = fold_plan(&s.transcript, false)
+            .iter()
+            .filter(|f| matches!(f, RunFold::Head { .. }))
+            .count();
+        assert_eq!(heads, 30);
+        let mut cache = TranscriptCache::default();
+        drawn(&mut s, &mut cache, 80, 24);
+        let before = cache.rollups();
+        drawn(&mut s, &mut cache, 80, 24);
+        let built = cache.rollups() - before;
+        assert!(built >= 1, "the pane shows at least one rollup");
+        assert!(
+            built <= 4,
+            "built {built} of {heads} rollups for one 24-row frame"
+        );
+    }
+
+    #[test]
+    fn a_shell_card_with_a_megabyte_of_output_is_not_rehashed_each_frame() {
+        let shell = |fill: char| TranscriptItem::Shell {
+            command: "cat big.log".into(),
+            output: std::iter::repeat_n(fill, 1 << 20).collect(),
+            end: Some(hotl_tools::user_shell::ShellEnd::Exited(0)),
+            running: false,
+            ticks: 90,
+        };
+        assert_eq!(
+            item_fingerprint(&shell('a'), false, true),
+            item_fingerprint(&shell('b'), false, true)
+        );
+        let mut s = State::new(false, "test-model".into());
+        s.transcript.push(shell('a'));
+        read_turn(&mut s, 0);
+        let mut cache = TranscriptCache::default();
+        drawn(&mut s, &mut cache, 80, 24);
+        let before = cache.fingerprints();
+        for _ in 0..10 {
+            drawn(&mut s, &mut cache, 80, 24);
+        }
+        let turn = s
+            .transcript
+            .iter()
+            .rposition(|i| matches!(i, TranscriptItem::User { .. }))
+            .unwrap();
+        assert!(turn > 0);
+        assert_eq!(
+            cache.fingerprints() - before,
+            10 * (s.transcript.len() - turn) as u64
+        );
     }
 }
