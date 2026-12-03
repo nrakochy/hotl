@@ -325,9 +325,9 @@ jobs:
               --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)"
             if usable "$green" && git merge-base --is-ancestor "$green" "$sha"; then
               files="$(git diff --name-only "$green" "$sha")"
-              # Rust runs unless every changed file is prose or site content.
               if ! printf '%s\n' "$files" | grep -qvE \
-                '^$|^site/|^docs/|^specs/|^[A-Z]+\.md$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/(docs|release|publish|nix-tag|update-flake-lock)\.yml$'; then
+                '^$|^site/|^docs/|^specs/|^[A-Z]+\.md$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/(docs|release|publish|nix-tag|update-flake-lock)\.yml$' \
+                && ! printf '%s\n' "$files" | grep -q '^site/public/schema/'; then
                 rust=false
               fi
               if ! printf '%s\n' "$files" | grep -qE '^site/|^\.github/workflows/ci\.yml$'; then
