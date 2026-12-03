@@ -614,14 +614,23 @@ async fn structured_main(
         }
     };
     let secrets = EnvSecrets;
-    let (provider, model, key_source) = match select_provider(&cfg, &secrets) {
-        Ok(triple) => triple,
+    let (provider, model, key_source, provider_warnings) = match select_provider(&cfg, &secrets) {
+        Ok(selected) => selected,
         Err(msg) => {
             eprintln!("hotl: {msg}");
             return 1;
         }
     };
-    let scaffold = match scaffold(provider, model, &secrets, cfg, key_source).await {
+    let scaffold = match scaffold(
+        provider,
+        model,
+        &secrets,
+        cfg,
+        key_source,
+        provider_warnings,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(msg) => {
             eprintln!("hotl: {msg}");
@@ -836,17 +845,19 @@ pub(crate) async fn build_acp_with(
     ),
     String,
 > {
-    let (provider, model, key_source, key_available) = match select_provider_typed(&cfg, secrets) {
-        Ok((p, m, s)) => (p, m, s, true),
-        Err(SelectError::MissingKey(_)) => {
-            let (p, m, _) = select_provider_typed(&cfg, &PlaceholderKeys(secrets))?;
-            let validated: Arc<dyn hotl_provider::key::KeySource> =
-                Arc::new(hotl_provider::key::StaticKey(None));
-            (p, m, validated, false)
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let mut scaffold = scaffold(provider, model, secrets, cfg, key_source).await?;
+    let (provider, model, key_source, provider_warnings, key_available) =
+        match select_provider_typed(&cfg, secrets) {
+            Ok((p, m, s, w)) => (p, m, s, w, true),
+            Err(SelectError::MissingKey(_)) => {
+                let (p, m, _, w) = select_provider_typed(&cfg, &PlaceholderKeys(secrets))?;
+                let validated: Arc<dyn hotl_provider::key::KeySource> =
+                    Arc::new(hotl_provider::key::StaticKey(None));
+                (p, m, validated, w, false)
+            }
+            Err(e) => return Err(e.into()),
+        };
+    let mut scaffold =
+        scaffold(provider, model, secrets, cfg, key_source, provider_warnings).await?;
     // §Task 4 (mode-derived 1h TTL): `hotl tui`/`hotl acp` sessions are
     // human-approval-gated and long-lived — pauses > 5 min are the dominant
     // cost pattern, and the stable prefix and rolling anchors are read every
@@ -1420,13 +1431,21 @@ async fn serve_open(
     }
     let secrets = EnvSecrets;
     let cfg = crate::config::Config::load(&config_dir()).map_err(|e| (2, e.to_string()))?;
-    let (provider, model, key_source) = select_provider(&cfg, &secrets).map_err(|msg| (1, msg))?;
+    let (provider, model, key_source, provider_warnings) =
+        select_provider(&cfg, &secrets).map_err(|msg| (1, msg))?;
     // Read before `cfg` moves into the scaffold: a parked ask nobody answers
     // must not hold a detached session open forever (0059 T5).
     let ask_expiry = cfg.behavior.ask_expiry();
-    let mut scaffold = scaffold(provider, model, &secrets, cfg, key_source)
-        .await
-        .map_err(|msg| (1, msg))?;
+    let mut scaffold = scaffold(
+        provider,
+        model,
+        &secrets,
+        cfg,
+        key_source,
+        provider_warnings,
+    )
+    .await
+    .map_err(|msg| (1, msg))?;
     print_warnings(&scaffold.warnings);
     // §Task 4 (mode-derived 1h TTL): attach-at-any-time is `hotl bg`'s design
     // center — sessions are long-lived and human-supervised, same rationale
@@ -1650,6 +1669,7 @@ async fn scaffold(
     secrets: &dyn SecretStore,
     cfg: crate::config::Config,
     key_source: Arc<dyn hotl_provider::key::KeySource>,
+    provider_warnings: Vec<String>,
 ) -> Result<Scaffold, String> {
     let (mut config, config_warnings) = engine_config(&model, secrets, &cfg)?;
     let initial_helper_key = match key_source.get().await {
@@ -1660,7 +1680,8 @@ async fn scaffold(
         crate::timing::add(crate::timing::Count::Subprocesses, 1);
     }
     crate::timing::mark("key_helper");
-    let mut warnings: Vec<String> = cfg.warnings().to_vec();
+    let mut warnings = provider_warnings;
+    warnings.extend(cfg.warnings().iter().cloned());
     warnings.extend(crate::debug_log::take_start_warning());
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
@@ -1775,6 +1796,9 @@ async fn scaffold(
     let hooks = load_hooks(&cfg, concurrency.clone())?;
     let line_numbers = line_numbers_format(secrets.get("HOTL_READ_LINE_NUMBERS").as_deref())?;
     let sessions_dir = sessions_dir();
+    let (agents_isolation, isolation_warnings) = cfg.agents.isolation();
+    warnings.extend(isolation_warnings);
+    warnings.extend(hotl_tools::agents::list(&config_dir, cfg.agents.claude.unwrap_or(true)).1);
     let spawn_builder = child_builder(
         provider.clone(),
         hooks.clone(),
@@ -1791,7 +1815,7 @@ async fn scaffold(
         model.clone(),
         sandbox_enforced,
         initial_helper_key.clone(),
-        cfg.agents.isolation(),
+        agents_isolation,
         sessions_dir.clone(),
         concurrency.clone(),
         cfg.agents.review_model.clone(),
@@ -2475,7 +2499,7 @@ pub(crate) fn resolve_switch(
     let provider = if provider_name == configured_provider {
         None
     } else {
-        let (provider, _source) = match provider_name.as_str() {
+        let (provider, _source, provider_warnings) = match provider_name.as_str() {
             "anthropic" => resolve_anthropic(cfg, secrets, auth)?,
             "openai" => resolve_openai(cfg, secrets, auth)?,
             "openai-responses" => resolve_openai_responses(cfg, secrets, auth)?,
@@ -2486,9 +2510,11 @@ pub(crate) fn resolve_switch(
                 ))
             }
         };
-        Some(provider)
+        Some((provider, provider_warnings))
     };
+    let (provider, provider_warnings) = provider.unzip();
     let (profile, mut warnings) = model_profile(&model, secrets, cfg);
+    warnings.extend(provider_warnings.into_iter().flatten());
     if hotl_provider::catalog::lookup(&configured_model).is_some()
         && hotl_provider::catalog::lookup(&model).is_none()
     {
@@ -2640,8 +2666,8 @@ async fn run_session(
         }
     }
     let secrets = EnvSecrets;
-    let (provider, model, key_source) = match select_provider(&cfg, &secrets) {
-        Ok(triple) => triple,
+    let (provider, model, key_source, provider_warnings) = match select_provider(&cfg, &secrets) {
+        Ok(selected) => selected,
         Err(msg) => {
             eprintln!("hotl: {msg}");
             return 1;
@@ -2656,7 +2682,16 @@ async fn run_session(
     // `scaffold`; harmless to keep alive longer than needed since a
     // finished warm task's guard is a no-op on drop.
     let _wire_arm = provider.arm();
-    let mut scaffold = match scaffold(provider, model, &secrets, cfg, key_source).await {
+    let mut scaffold = match scaffold(
+        provider,
+        model,
+        &secrets,
+        cfg,
+        key_source,
+        provider_warnings,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(msg) => {
             eprintln!("hotl: {msg}");
@@ -2775,7 +2810,7 @@ async fn run_session(
     }
     let _lease = opened.map(|o| o.lease);
     let session_id = log.session_id.clone();
-    spawn_secret_audit(log.path().to_path_buf());
+    let secret_audit = spawn_secret_audit(log.path().to_path_buf());
     let gc_config_dir = scaffold.config_dir.clone();
     std::thread::spawn(move || crate::gc::auto_gc(&gc_config_dir)); // retention, off the hot path
                                                                     // A fork seeds from its inherited projection; memory and project
@@ -2882,6 +2917,9 @@ async fn run_session(
     handle
         .finish(hotl_engine::hooks::NOTIFICATION_TIMEOUT)
         .await;
+    if secret_audit.is_finished() {
+        print_warnings(&secret_audit.join().unwrap_or_default());
+    }
     code
 }
 
@@ -5421,22 +5459,29 @@ fn parse_args_as(who: &str, args: Vec<String>) -> Result<Args, i32> {
 /// Secrets-at-rest audit (M2): warn about earlier logs holding values that
 /// are secrets *now* — append-only logs can't be scrubbed; the remedy is
 /// rotation. Runs off-thread; the current session is masked and excluded.
-fn spawn_secret_audit(current_log: PathBuf) {
-    std::thread::spawn(move || {
-        let masker = Masker::from_env();
-        let hits: Vec<_> = hotl_store::audit_secrets(&sessions_dir(), &masker)
-            .into_iter()
-            .filter(|p| *p != current_log)
-            .collect();
-        if !hits.is_empty() {
-            eprintln!(
-                "hotl: WARNING — {} earlier session log(s) contain values that are now \
-                 secrets (written before masking could apply). Rotate those secrets. First: {}",
-                hits.len(),
-                hits[0].display()
-            );
-        }
-    });
+fn spawn_secret_audit(current_log: PathBuf) -> std::thread::JoinHandle<Vec<String>> {
+    let sessions = sessions_dir();
+    std::thread::spawn(move || secret_audit_warnings(&sessions, &current_log, &Masker::from_env()))
+}
+
+fn secret_audit_warnings(
+    sessions: &std::path::Path,
+    current_log: &std::path::Path,
+    masker: &Masker,
+) -> Vec<String> {
+    let hits: Vec<_> = hotl_store::audit_secrets(sessions, masker)
+        .into_iter()
+        .filter(|p| p != current_log)
+        .collect();
+    match hits.first() {
+        None => Vec::new(),
+        Some(first) => vec![format!(
+            "WARNING — {} earlier session log(s) contain values that are now secrets (written \
+             before masking could apply). Rotate those secrets. First: {}",
+            hits.len(),
+            first.display()
+        )],
+    }
 }
 
 /// Session-start context: environment facts (0030), user memory (M2), then
@@ -5724,9 +5769,9 @@ fn engine_config(
         match raw.trim().parse::<Effort>() {
             Ok(e) => Some(e),
             Err(_) => {
-                eprintln!(
-                    "hotl: effort `{raw}` is not a known level ({EFFORT_LEVELS}) — ignoring."
-                );
+                warnings.push(format!(
+                    "effort `{raw}` is not a known level ({EFFORT_LEVELS}) — ignoring."
+                ));
                 None
             }
         }
@@ -6005,11 +6050,13 @@ impl SecretStore for PlaceholderKeys<'_> {
 type ProviderAndSource = (
     Arc<dyn hotl_provider::Provider>,
     Arc<dyn hotl_provider::key::KeySource>,
+    Vec<String>,
 );
 type SelectedProvider = (
     Arc<dyn hotl_provider::Provider>,
     String,
     Arc<dyn hotl_provider::key::KeySource>,
+    Vec<String>,
 );
 
 /// Provider/model selection. `HOTL_MODEL` accepts `provider/model`:
@@ -6031,7 +6078,7 @@ fn select_provider_typed(
     let (provider_name, model) = selected_model(cfg, secrets);
     let auth = auth_mode(cfg, secrets)?;
     trust_company_root(cfg, secrets)?;
-    let (provider, source) = match provider_name.as_str() {
+    let (provider, source, warnings) = match provider_name.as_str() {
         "anthropic" => resolve_anthropic(cfg, secrets, auth)?,
         "openai" | "oai" => resolve_openai(cfg, secrets, auth)?,
         "openai-responses" => resolve_openai_responses(cfg, secrets, auth)?,
@@ -6044,7 +6091,7 @@ fn select_provider_typed(
             )));
         }
     };
-    Ok((provider, model, source))
+    Ok((provider, model, source, warnings))
 }
 
 fn trust_company_root(
@@ -6164,20 +6211,22 @@ fn subscription_needs_base_url() -> String {
 /// `subscription` there is no credential but prompts and session content still
 /// travel unencrypted. One predicate, two messages — loopback http is the
 /// normal local-endpoint case and is never warned on.
-fn warn_cleartext(base: &str, auth: AuthMode, credential_present: bool) {
+fn warn_cleartext(base: &str, auth: AuthMode, credential_present: bool) -> Vec<String> {
     if !cleartext_nonloopback(base) {
-        return;
+        return Vec::new();
     }
     match auth {
-        AuthMode::Subscription => eprintln!(
-            "hotl: WARNING — [provider] base_url is a non-loopback http:// URL; prompts and \
-             session content will cross the network unencrypted. Use https:// or an SSH tunnel."
-        ),
-        AuthMode::ApiKey if credential_present => eprintln!(
-            "hotl: WARNING — [provider] base_url is a non-loopback http:// URL and an API key \
-             is set; the key will cross the network unencrypted. Use https:// or an SSH tunnel."
-        ),
-        AuthMode::ApiKey => {}
+        AuthMode::Subscription => vec![
+            "WARNING — [provider] base_url is a non-loopback http:// URL; prompts and session \
+             content will cross the network unencrypted. Use https:// or an SSH tunnel."
+                .to_string(),
+        ],
+        AuthMode::ApiKey if credential_present => vec![
+            "WARNING — [provider] base_url is a non-loopback http:// URL and an API key is set; \
+             the key will cross the network unencrypted. Use https:// or an SSH tunnel."
+                .to_string(),
+        ],
+        AuthMode::ApiKey => Vec::new(),
     }
 }
 
@@ -6189,7 +6238,7 @@ fn resolve_anthropic(
     let base = provider_base_url(cfg, secrets, "HOTL_ANTHROPIC_BASE_URL");
     if auth == AuthMode::Subscription {
         let base = base.ok_or_else(subscription_needs_base_url)?;
-        warn_cleartext(&base, auth, false);
+        let warnings = warn_cleartext(&base, auth, false);
         // A keyless source, deliberately: selection refuses to hand the
         // provider a credential, and the provider refuses to consult one.
         // Either half alone would suffice; both means no wiring mistake in
@@ -6204,7 +6253,7 @@ fn resolve_anthropic(
             )
             .with_base_url(&base)
             .subscription();
-        return Ok((Arc::new(provider), source));
+        return Ok((Arc::new(provider), source, warnings));
     }
     let key = secrets.get("ANTHROPIC_API_KEY");
     let source = key_source_for(cfg, secrets, key.clone());
@@ -6224,11 +6273,12 @@ fn resolve_anthropic(
         cfg.provider.headers().0,
         cfg.provider.stream_idle().0,
     );
+    let mut warnings = Vec::new();
     if let Some(base) = &base {
-        warn_cleartext(base, auth, key.is_some() || source.refreshable());
+        warnings = warn_cleartext(base, auth, key.is_some() || source.refreshable());
         provider = provider.with_base_url(base);
     }
-    Ok((Arc::new(provider), source))
+    Ok((Arc::new(provider), source, warnings))
 }
 
 fn resolve_openai(
@@ -6239,12 +6289,13 @@ fn resolve_openai(
     let configured = provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL");
     if auth == AuthMode::Subscription {
         let base = configured.ok_or_else(subscription_needs_base_url)?;
-        warn_cleartext(&base, auth, false);
+        let warnings = warn_cleartext(&base, auth, false);
         let source: Arc<dyn hotl_provider::key::KeySource> =
             Arc::new(hotl_provider::key::StaticKey(None));
         return Ok((
             Arc::new(openai_chat_provider(cfg, base, source.clone())),
             source,
+            warnings,
         ));
     }
     let base = configured.unwrap_or_else(|| hotl_provider_openai::DEFAULT_BASE_URL.to_string());
@@ -6264,10 +6315,11 @@ fn resolve_openai(
     // it); loopback http is the normal local-endpoint case. A helper-sourced
     // key (source.refreshable()) is just as real a bearer credential as the
     // static env key, so it must trip this warning too.
-    warn_cleartext(&base, auth, key.is_some() || source.refreshable());
+    let warnings = warn_cleartext(&base, auth, key.is_some() || source.refreshable());
     Ok((
         Arc::new(openai_chat_provider(cfg, base, source.clone())),
         source,
+        warnings,
     ))
 }
 
@@ -6331,12 +6383,13 @@ fn resolve_openai_responses(
     let configured = provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL");
     if auth == AuthMode::Subscription {
         let base = configured.ok_or_else(subscription_needs_base_url)?;
-        warn_cleartext(&base, auth, false);
+        let warnings = warn_cleartext(&base, auth, false);
         let source: Arc<dyn hotl_provider::key::KeySource> =
             Arc::new(hotl_provider::key::StaticKey(None));
         return Ok((
             Arc::new(openai_responses_provider(cfg, base, source.clone())),
             source,
+            warnings,
         ));
     }
     let base =
@@ -6355,10 +6408,11 @@ fn resolve_openai_responses(
         ));
     }
     // H-09 twin: see resolve_openai for the cleartext-bearer rationale.
-    warn_cleartext(&base, auth, key.is_some() || source.refreshable());
+    let warnings = warn_cleartext(&base, auth, key.is_some() || source.refreshable());
     Ok((
         Arc::new(openai_responses_provider(cfg, base, source.clone())),
         source,
+        warnings,
     ))
 }
 
@@ -6967,7 +7021,9 @@ mod fork_tests {
 
         // Through the real `ChildBuilder` entry point, so the seed-to-lineage
         // wiring is under test and not just `spawn_child`'s signature.
-        let def = hotl_tools::agents::resolve(&cb.cwd, true, "general-purpose").expect("built-in");
+        let def = hotl_tools::agents::resolve(&cb.cwd, true, "general-purpose")
+            .0
+            .expect("built-in");
         let handle = crate::spawn::ChildBuilder::build_fork(
             &cb,
             &def,
@@ -7559,6 +7615,7 @@ mod tests {
             "---\nname: ext\nbackend: acp\ncommand: sh --acp\nmode: ask\n---\n",
             hotl_tools::agents::AgentSource::User,
         )
+        .0
         .unwrap();
         let root = tempfile::tempdir().unwrap();
         let spec = cb
@@ -7633,6 +7690,7 @@ mod tests {
             "---\nname: w\nisolation: worktree\n---\nbody",
             hotl_tools::agents::AgentSource::User,
         )
+        .0
         .unwrap();
 
         // def silent + config off
@@ -7878,6 +7936,7 @@ mod tests {
             "---\nname: kid\nmax_turns: 3\n---\nbe brief\n",
             hotl_tools::agents::AgentSource::User,
         )
+        .0
         .expect("def parses");
         assert_eq!(cb.child_config(&bounded).max_turns, 3);
         let silent = def_with_effort(None);
@@ -7897,6 +7956,7 @@ mod tests {
             &format!("---\nname: kid\n{line}---\nbe brief\n"),
             hotl_tools::agents::AgentSource::User,
         )
+        .0
         .expect("def parses")
     }
 
@@ -8254,6 +8314,7 @@ mod tests {
             "---\nname: narrow\ntools: read\n---\nbody",
             hotl_tools::agents::AgentSource::User,
         )
+        .0
         .unwrap();
         let reg = cb.child_registry(&only_read, &cb.cwd, Some(dir.path()));
         assert!(reg.get("write").is_none());
@@ -10248,6 +10309,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rules_warning_reaches_scaffold_warnings_and_not_stderr() {
+        if let Some(run) = own_process_output(
+            module_path!(),
+            "a_rules_warning_reaches_scaffold_warnings_and_not_stderr",
+        ) {
+            assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+            return;
+        }
+        let cfg = config_from_toml(
+            "[provider]\neffort = \"ultra\"\n\n[agents]\nisolation = \"container\"\n\n\
+             [[allow]]\ntool = \"bash\"\nprefix = 5\n",
+        );
+        let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        let (_, _, warnings) = build_acp_with(cfg, &secrets).await.expect("acp starts");
+        let rules: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.starts_with("config.toml [[allow]] ignored: "))
+            .collect();
+        assert_eq!(rules.len(), 1, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("effort `ultra` is not a known level")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("`[agents] isolation` sets `isolation: container`")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn the_secret_audit_returns_its_warning_instead_of_printing() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.jsonl");
+        let current = dir.path().join("current.jsonl");
+        std::fs::write(&old, "{\"text\":\"sk-audit-value-123\"}\n").unwrap();
+        std::fs::write(&current, "{\"text\":\"sk-audit-value-123\"}\n").unwrap();
+        let masker = Masker::empty().with_value("AUDIT_KEY", "sk-audit-value-123");
+        let warnings = secret_audit_warnings(dir.path(), &current, &masker);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("WARNING — 1 earlier session log(s)"));
+        assert!(warnings[0].ends_with(&old.display().to_string()));
+        assert!(secret_audit_warnings(dir.path(), &old, &Masker::empty()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cleartext_base_url_warns_once_per_start() {
+        if let Some(run) =
+            own_process_output(module_path!(), "a_cleartext_base_url_warns_once_per_start")
+        {
+            assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+            return;
+        }
+        let secrets = MapSecrets::from([
+            ("ANTHROPIC_API_KEY", "sk-ant-x"),
+            ("HOTL_ANTHROPIC_BASE_URL", "http://10.9.8.7:9"),
+            ("OPENAI_API_KEY", "sk-x"),
+            ("HOTL_OPENAI_BASE_URL", "http://10.9.8.7:9/v1"),
+        ]);
+        let cleartext = |warnings: &[String]| {
+            warnings
+                .iter()
+                .filter(|w| w.contains("non-loopback http:// URL"))
+                .count()
+        };
+        let (_, _, warnings) = build_acp_with(config_from_toml(""), &secrets)
+            .await
+            .expect("acp starts");
+        assert_eq!(cleartext(&warnings), 1, "{warnings:?}");
+        let (_, warnings) =
+            resolve_switch(&config_from_toml(""), &secrets, "openai/gpt-x").unwrap();
+        assert_eq!(cleartext(&warnings), 1, "{warnings:?}");
+    }
+
+    #[tokio::test]
     async fn acp_starts_without_a_key_and_asks_for_auth() {
         let calls = [
             serde_json::json!({"method":"initialize","params":{"protocolVersion":1}}),
@@ -10512,7 +10651,7 @@ mod tests {
             select_provider_typed(&cfg, &secrets),
             Err(SelectError::MissingKey(_))
         ));
-        let (provider, model, _) = select_provider_typed(&cfg, &PlaceholderKeys(&secrets))
+        let (provider, model, _, _) = select_provider_typed(&cfg, &PlaceholderKeys(&secrets))
             .ok()
             .unwrap();
         let req = hotl_provider::SamplingRequest {
@@ -10587,7 +10726,7 @@ mod tests {
             ("HOTL_MODEL", "openai/m"),
             ("HOTL_OPENAI_BASE_URL", "http://localhost:1/v1"),
         ]);
-        let (_p, _m, source) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, _m, source, _) = select_provider(&cfg, &secrets).unwrap();
         assert!(
             source.refreshable(),
             "helper must win over the static env key"
@@ -10602,7 +10741,7 @@ mod tests {
             ("HOTL_MODEL", "openai/m"),
             ("HOTL_OPENAI_BASE_URL", "http://localhost:1/v1"),
         ]);
-        let (_p, _m, source) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, _m, source, _) = select_provider(&cfg, &secrets).unwrap();
         assert!(
             !source.refreshable(),
             "empty api_key_helper must not activate the helper"
@@ -10617,7 +10756,7 @@ mod tests {
             ("HOTL_MODEL", "openai/m"),
             ("HOTL_OPENAI_BASE_URL", "http://localhost:1/v1"),
         ]);
-        let (_p, _m, source) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, _m, source, _) = select_provider(&cfg, &secrets).unwrap();
         assert!(source.refreshable());
     }
 
@@ -10655,7 +10794,7 @@ mod tests {
             "[provider]\nauth = \"subscription\"\nbase_url = \"http://127.0.0.1:3456\"\n",
         );
         let secrets = MapSecrets::from([("HOTL_MODEL", "anthropic/m")]);
-        let (_p, m, _s) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, m, _s, _) = select_provider(&cfg, &secrets).unwrap();
         assert_eq!(m, "m");
     }
 
@@ -10671,7 +10810,7 @@ mod tests {
             ("HOTL_MODEL", "anthropic/m"),
             ("ANTHROPIC_API_KEY", "sk-ant-real-secret"),
         ]);
-        let (_p, _m, source) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, _m, source, _) = select_provider(&cfg, &secrets).unwrap();
         assert!(
             !source.refreshable(),
             "subscription mode must not carry a refreshable key source"
@@ -10689,7 +10828,7 @@ mod tests {
             "[provider]\nauth = \"subscription\"\nbase_url = \"http://127.0.0.1:4000/v1\"\n",
         );
         let secrets = MapSecrets::from([("HOTL_MODEL", "openai/m")]);
-        let (_p, _m, source) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, _m, source, _) = select_provider(&cfg, &secrets).unwrap();
         assert_eq!(block_on(source.get()).unwrap(), None);
     }
 
@@ -10849,7 +10988,7 @@ mod tests {
             ("HOTL_MODEL", "openai-responses/gpt-5.6-luna-1"),
             ("HOTL_OPENAI_BASE_URL", "http://localhost:11434/v1"),
         ]);
-        let (_p, m, _s) = select_provider(&cfg, &secrets).unwrap();
+        let (_p, m, _s, _) = select_provider(&cfg, &secrets).unwrap();
         assert_eq!(m, "gpt-5.6-luna-1");
     }
 
@@ -11614,6 +11753,7 @@ mod depth_tests {
             "---\nname: n\ntools: read, spawn\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         let names = roster(&mut cb, &named).await;
         assert!(has_verbs(&names), "{names:?}");
@@ -11622,6 +11762,7 @@ mod depth_tests {
             "---\nname: u\ntools: read, glob\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         let names = roster(&mut cb, &unnamed).await;
         assert!(has_no_verbs(&names), "{names:?}");
@@ -12323,7 +12464,12 @@ mod worktree_session_tests {
 
 #[cfg(test)]
 pub(crate) fn runs_in_its_own_process(module: &str, test: &str) -> bool {
-    hotl_testkit::runs_in_its_own_process_with(module, test, |command| {
+    own_process_output(module, test).is_none()
+}
+
+#[cfg(test)]
+pub(crate) fn own_process_output(module: &str, test: &str) -> Option<std::process::Output> {
+    hotl_testkit::own_process_output_with(module, test, |command| {
         command
             .env("HOTL_MODEL", DEFAULT_MODEL)
             .env("ANTHROPIC_API_KEY", "test-key")

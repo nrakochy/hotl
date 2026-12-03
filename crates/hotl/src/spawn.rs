@@ -25,6 +25,28 @@ use hotl_tools::concurrency::SessionConcurrency;
 use hotl_tools::{Permission, Tool, ToolOutcome};
 use hotl_types::Item;
 use serde_json::{json, Value};
+
+pub(crate) fn resolve_agent(
+    config_dir: &Path,
+    include_claude: bool,
+    name: &str,
+) -> Option<AgentDef> {
+    let (def, warnings) = hotl_tools::agents::resolve(config_dir, include_claude, name);
+    note_agent_warnings(warnings);
+    def
+}
+
+pub(crate) fn agent_names(config_dir: &Path, include_claude: bool) -> Vec<String> {
+    let (names, warnings) = hotl_tools::agents::list(config_dir, include_claude);
+    note_agent_warnings(warnings);
+    names.into_iter().map(|(n, _)| n).collect()
+}
+
+fn note_agent_warnings(warnings: Vec<String>) {
+    for warning in warnings {
+        hotl_types::debug_log::note("agents", || warning);
+    }
+}
 use tokio_util::sync::CancellationToken;
 
 /// A built child: its session, plus the git worktree it was isolated into (if
@@ -593,14 +615,8 @@ impl SpawnTool {
             .get("background")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let Some(def) =
-            hotl_tools::agents::resolve(&self.config_dir, self.include_claude, agent_type)
-        else {
-            let names: Vec<String> =
-                hotl_tools::agents::list(&self.config_dir, self.include_claude)
-                    .into_iter()
-                    .map(|(n, _)| n)
-                    .collect();
+        let Some(def) = resolve_agent(&self.config_dir, self.include_claude, agent_type) else {
+            let names = agent_names(&self.config_dir, self.include_claude);
             return ToolOutcome::err(format!(
                 "Unknown agent_type `{agent_type}`. Available agent types: {}.",
                 names.join(", ")
@@ -737,7 +753,9 @@ impl SpawnTool {
             // A scratch dir we cannot write is not worth failing a subtask
             // over — the child still gets the brief, just not the file.
             Err(e) => {
-                eprintln!("hotl: could not write the sub-agent brief file: {e}");
+                hotl_types::debug_log::note("spawn.brief", || {
+                    format!("could not write the sub-agent brief file: {e}")
+                });
                 task.to_string()
             }
         };
@@ -1740,7 +1758,9 @@ pub(crate) async fn drain_child(
                     // for the same reason: falling through the catch-all below
                     // would deny too (the dropped sender errors the receiver),
                     // but only by accident (0026 Step 4.5, watch-out 9).
-                    eprintln!("sub-agent egress denied: {host}");
+                    hotl_types::debug_log::note("egress", || {
+                        format!("denied \"{host}\" — sub-agent")
+                    });
                     let _ = reply.send(hotl_tools::net::EgressDecision::NoAnswer);
                 }
                 Some(EngineEvent::TextDelta(text)) | Some(EngineEvent::ThinkingDelta(text)) => {
@@ -2012,7 +2032,7 @@ impl Tool for SpawnTool {
             _ => "",
         };
         // D9: an external agent's program is named in the ask, every time.
-        let via = hotl_tools::agents::resolve(&self.config_dir, self.include_claude, agent_type)
+        let via = resolve_agent(&self.config_dir, self.include_claude, agent_type)
             .and_then(|d| d.program().map(|p| format!(" via {p}")))
             .unwrap_or_default();
         Permission::Ask {

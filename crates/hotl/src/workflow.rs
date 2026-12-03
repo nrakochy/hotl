@@ -182,7 +182,7 @@ impl WorkflowTool {
             .flat_map(|p| p.specs())
             .filter(|spec| {
                 let isolated = spec.isolation == Some(hotl_workflow::Isolation::Worktree);
-                let def = hotl_tools::agents::resolve(
+                let def = crate::spawn::resolve_agent(
                     &self.config_dir,
                     self.include_claude,
                     spec.agent.as_deref().unwrap_or("general-purpose"),
@@ -638,13 +638,9 @@ impl ChildRunner {
     fn def_for(&self, req: &AgentRequest) -> Result<AgentDef, String> {
         let agent = req.agent.as_deref().unwrap_or("general-purpose");
         let Some(mut def) =
-            hotl_tools::agents::resolve(&self.config_dir, self.include_claude, agent)
+            crate::spawn::resolve_agent(&self.config_dir, self.include_claude, agent)
         else {
-            let names: Vec<String> =
-                hotl_tools::agents::list(&self.config_dir, self.include_claude)
-                    .into_iter()
-                    .map(|(n, _)| n)
-                    .collect();
+            let names = crate::spawn::agent_names(&self.config_dir, self.include_claude);
             return Err(format!(
                 "unknown agent `{agent}` (available: {})",
                 names.join(", ")

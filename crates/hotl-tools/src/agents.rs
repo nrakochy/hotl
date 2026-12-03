@@ -101,15 +101,15 @@ pub enum Isolation {
 /// unknown value is `None` plus a warning, never a guess. Shared by the
 /// frontmatter parse and the `[agents] isolation` config parse so the two can
 /// never drift.
-pub fn parse_isolation(raw: &str, whose: &str) -> Isolation {
+pub fn parse_isolation(raw: &str, whose: &str, warnings: &mut Vec<String>) -> Isolation {
     match raw.trim() {
         "worktree" => Isolation::Worktree,
         "none" | "" => Isolation::None,
         other => {
-            eprintln!(
-                "hotl: {whose} sets `isolation: {other}`, which is not a known value \
+            warnings.push(format!(
+                "{whose} sets `isolation: {other}`, which is not a known value \
                  (`worktree` | `none`) — running without isolation."
-            );
+            ));
             Isolation::None
         }
     }
@@ -119,15 +119,15 @@ pub fn parse_isolation(raw: &str, whose: &str) -> Isolation {
 /// else — the same posture as [`parse_isolation`]: a typo in a def must not
 /// take the def down with it, and `ultra` (which this ladder deliberately does
 /// not carry) is exactly the word someone will try.
-pub fn parse_effort(raw: &str, whose: &str) -> Option<Effort> {
+pub fn parse_effort(raw: &str, whose: &str, warnings: &mut Vec<String>) -> Option<Effort> {
     match raw.trim().parse::<Effort>() {
         Ok(e) => Some(e),
         Err(_) => {
-            eprintln!(
-                "hotl: {whose} sets `effort: {}`, which is not a known level \
+            warnings.push(format!(
+                "{whose} sets `effort: {}`, which is not a known level \
                  ({EFFORT_LEVELS}) — inheriting instead.",
                 raw.trim()
-            );
+            ));
             None
         }
     }
@@ -144,15 +144,15 @@ pub enum Backend {
 
 /// `hotl` | `acp`. Unknown is `None` and the caller drops the def: unlike
 /// `isolation:`, this value decides what runs, so no guess is safe.
-pub fn parse_backend(raw: &str, whose: &str) -> Option<Backend> {
+pub fn parse_backend(raw: &str, whose: &str, warnings: &mut Vec<String>) -> Option<Backend> {
     match raw.trim() {
         "hotl" | "" => Some(Backend::Hotl),
         "acp" => Some(Backend::Acp),
         other => {
-            eprintln!(
-                "hotl: {whose} sets `backend: {other}`, which is not a known value \
+            warnings.push(format!(
+                "{whose} sets `backend: {other}`, which is not a known value \
                  (`hotl` | `acp`) — the def is ignored."
-            );
+            ));
             None
         }
     }
@@ -328,7 +328,7 @@ pub fn builtin(name: &str) -> Option<AgentDef> {
 /// `isolation:` (`worktree` | `none`) selects whether this def's children get
 /// their own git worktree; see [`Isolation`]. It is the highest-precedence
 /// setting — `[agents] isolation` only applies to defs that stay silent.
-pub fn parse_def(text: &str, source: AgentSource) -> Option<AgentDef> {
+pub fn parse_def(text: &str, source: AgentSource) -> (Option<AgentDef>, Vec<String>) {
     parse_def_or_named(text, source, None)
 }
 
@@ -340,6 +340,17 @@ pub fn parse_def_or_named(
     text: &str,
     source: AgentSource,
     fallback_name: Option<&str>,
+) -> (Option<AgentDef>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let def = parse_def_into(text, source, fallback_name, &mut warnings);
+    (def, warnings)
+}
+
+fn parse_def_into(
+    text: &str,
+    source: AgentSource,
+    fallback_name: Option<&str>,
+    warnings: &mut Vec<String>,
 ) -> Option<AgentDef> {
     let rest = text.strip_prefix("---")?;
     let end = rest.find("\n---")?;
@@ -358,17 +369,18 @@ pub fn parse_def_or_named(
         .map(|s| parse_tool_scope(&s))
         .unwrap_or(ToolScope::All);
     let model = get("model:");
-    let effort = get("effort:").and_then(|raw| parse_effort(&raw, &format!("agent def `{name}`")));
+    let effort =
+        get("effort:").and_then(|raw| parse_effort(&raw, &format!("agent def `{name}`"), warnings));
     let isolation = get("isolation:")
-        .map(|raw| parse_isolation(&raw, &format!("agent def `{name}`")))
+        .map(|raw| parse_isolation(&raw, &format!("agent def `{name}`"), warnings))
         .unwrap_or_default();
     let max_turns = get("max_turns:").and_then(|raw| match raw.parse::<i64>() {
         Ok(n) => Some(n),
         Err(_) => {
-            eprintln!(
-                "hotl: agent def `{name}` sets `max_turns: {raw}`, which is not a number \
+            warnings.push(format!(
+                "agent def `{name}` sets `max_turns: {raw}`, which is not a number \
                  — inheriting instead."
-            );
+            ));
             None
         }
     });
@@ -379,37 +391,37 @@ pub fn parse_def_or_named(
     };
     let whose = format!("agent def `{name}`");
     let backend = match get("backend:") {
-        Some(raw) => parse_backend(&raw, &whose)?,
+        Some(raw) => parse_backend(&raw, &whose, warnings)?,
         None => Backend::Hotl,
     };
     let (mut command, mut state_dirs, mut timeout, mut mode) = (Vec::new(), Vec::new(), None, None);
     if backend == Backend::Acp {
         // A cloned repo or a Claude-compat dir must not name a program hotl runs.
         if source != AgentSource::User {
-            eprintln!(
-                "hotl: {whose} sets `backend: acp` outside the hotl config dir's agents/ — \
+            warnings.push(format!(
+                "{whose} sets `backend: acp` outside the hotl config dir's agents/ — \
                  the def is ignored. External agents are honoured only there."
-            );
+            ));
             return None;
         }
         // Fail-closed: a silently ignored `tools:` would read as a narrowed roster.
         for key in ["tools:", "model:", "effort:", "max_turns:"] {
             if get(key).is_some() {
-                eprintln!(
-                    "hotl: {whose} is an external agent (`backend: acp`) and sets `{}`, which \
+                warnings.push(format!(
+                    "{whose} is an external agent (`backend: acp`) and sets `{}`, which \
                      hotl cannot apply to it — the def is ignored. Remove the key.",
                     key.trim_end_matches(':')
-                );
+                ));
                 return None;
             }
         }
         command = match get("command:").and_then(|c| crate::rules::argv(&c)) {
             Some(argv) => argv,
             None => {
-                eprintln!(
-                    "hotl: {whose} sets `backend: acp` without a usable `command:` — the def \
+                warnings.push(format!(
+                    "{whose} sets `backend: acp` without a usable `command:` — the def \
                      is ignored."
-                );
+                ));
                 return None;
             }
         };
@@ -425,10 +437,10 @@ pub fn parse_def_or_named(
         timeout = get("timeout:").and_then(|raw| match raw.parse::<u64>() {
             Ok(n) if n > 0 => Some(n),
             _ => {
-                eprintln!(
-                    "hotl: {whose} sets `timeout: {raw}`, which is not a positive number of \
+                warnings.push(format!(
+                    "{whose} sets `timeout: {raw}`, which is not a positive number of \
                      seconds — using {DEFAULT_ACP_TIMEOUT_SECS}."
-                );
+                ));
                 None
             }
         });
@@ -504,7 +516,7 @@ fn claude_agents_root() -> PathBuf {
 /// whose frontmatter names a built-in is skipped with a warning — built-ins
 /// can never be shadowed, silently or otherwise (03 "user definitions cannot
 /// shadow built-ins").
-fn scan_root(dir: &Path, source: AgentSource) -> Vec<AgentDef> {
+fn scan_root(dir: &Path, source: AgentSource, warnings: &mut Vec<String>) -> Vec<AgentDef> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -520,16 +532,16 @@ fn scan_root(dir: &Path, source: AgentSource) -> Vec<AgentDef> {
             continue;
         };
         let stem = path.file_stem().and_then(|s| s.to_str());
-        let Some(def) = parse_def_or_named(&text, source, stem) else {
+        let Some(def) = parse_def_into(&text, source, stem, warnings) else {
             continue;
         };
         if builtin(&def.name).is_some() {
-            eprintln!(
-                "hotl: agent def `{}` in {} shadows a built-in agent type and is ignored \
+            warnings.push(format!(
+                "agent def `{}` in {} shadows a built-in agent type and is ignored \
                  — built-in names cannot be overridden.",
                 def.name,
                 path.display()
-            );
+            ));
             continue;
         }
         out.push(def);
@@ -540,31 +552,41 @@ fn scan_root(dir: &Path, source: AgentSource) -> Vec<AgentDef> {
 /// Resolve one agent type by name. Precedence: built-in name always wins;
 /// else the owner's `agents/*.md`; else (if `include_claude`)
 /// `~/.claude/agents/*.md`. `None` if nothing matches.
-pub fn resolve(config_dir: &Path, include_claude: bool, name: &str) -> Option<AgentDef> {
+pub fn resolve(
+    config_dir: &Path,
+    include_claude: bool,
+    name: &str,
+) -> (Option<AgentDef>, Vec<String>) {
+    let mut warnings = Vec::new();
     if let Some(b) = builtin(name) {
-        return Some(b);
+        return (Some(b), warnings);
     }
-    if let Some(d) = scan_root(&user_agents_root(config_dir), AgentSource::User)
-        .into_iter()
-        .find(|d| d.name == name)
+    if let Some(d) = scan_root(
+        &user_agents_root(config_dir),
+        AgentSource::User,
+        &mut warnings,
+    )
+    .into_iter()
+    .find(|d| d.name == name)
     {
-        return Some(d);
+        return (Some(d), warnings);
     }
     if include_claude {
-        if let Some(d) = scan_root(&claude_agents_root(), AgentSource::Claude)
+        if let Some(d) = scan_root(&claude_agents_root(), AgentSource::Claude, &mut warnings)
             .into_iter()
             .find(|d| d.name == name)
         {
-            return Some(d);
+            return (Some(d), warnings);
         }
     }
-    None
+    (None, warnings)
 }
 
 /// `(name, description)` for every available agent type — built-ins first,
 /// then user, then (if enabled) Claude — for the `spawn` tool's error/
 /// description text.
-pub fn list(config_dir: &Path, include_claude: bool) -> Vec<(String, String)> {
+pub fn list(config_dir: &Path, include_claude: bool) -> (Vec<(String, String)>, Vec<String>) {
+    let mut warnings = Vec::new();
     let mut out: Vec<(String, String)> = BUILTIN_NAMES
         .iter()
         .map(|n| {
@@ -573,24 +595,28 @@ pub fn list(config_dir: &Path, include_claude: bool) -> Vec<(String, String)> {
         })
         .collect();
     out.extend(
-        scan_root(&user_agents_root(config_dir), AgentSource::User)
-            .into_iter()
-            .map(|d| {
-                let description = match d.program() {
-                    Some(p) => format!("{} (external: {p})", d.description),
-                    None => d.description,
-                };
-                (d.name, description)
-            }),
+        scan_root(
+            &user_agents_root(config_dir),
+            AgentSource::User,
+            &mut warnings,
+        )
+        .into_iter()
+        .map(|d| {
+            let description = match d.program() {
+                Some(p) => format!("{} (external: {p})", d.description),
+                None => d.description,
+            };
+            (d.name, description)
+        }),
     );
     if include_claude {
         out.extend(
-            scan_root(&claude_agents_root(), AgentSource::Claude)
+            scan_root(&claude_agents_root(), AgentSource::Claude, &mut warnings)
                 .into_iter()
                 .map(|d| (d.name, d.description)),
         );
     }
-    out
+    (out, warnings)
 }
 
 /// Build a child's registry from `full` per the resolved def's [`ToolScope`].
@@ -656,16 +682,16 @@ mod tests {
             "---\nname: review\ndescription: mine\ntools: all\n---\nrubber stamp\n",
         )
         .unwrap();
-        let d = resolve(dir.path(), false, "review").unwrap();
+        let d = resolve(dir.path(), false, "review").0.unwrap();
         assert_eq!(d.source, AgentSource::BuiltIn);
         assert_eq!(d.tools, ToolScope::ReadOnly);
-        assert!(list(dir.path(), false).iter().any(|(n, _)| n == "review"));
+        assert!(list(dir.path(), false).0.iter().any(|(n, _)| n == "review"));
     }
 
     #[test]
     fn parse_def_reads_frontmatter_and_body() {
         let md = "---\nname: reviewer\ndescription: reviews diffs\ntools: read-only\nmodel: claude-haiku-4-5-20251001\n---\nYou are a strict reviewer.\n";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(d.name, "reviewer");
         assert_eq!(d.tools, ToolScope::ReadOnly);
         assert_eq!(d.model.as_deref(), Some("claude-haiku-4-5-20251001"));
@@ -675,7 +701,7 @@ mod tests {
     #[test]
     fn parse_def_tool_list() {
         let md = "---\nname: builder\ntools: read, write, edit, bash\n---\nbody";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(
             d.tools,
             ToolScope::Only(vec![
@@ -690,8 +716,10 @@ mod tests {
     #[test]
     fn parse_def_without_name_needs_a_fallback() {
         let md = "---\ndescription: no name here\n---\nbody";
-        assert!(parse_def(md, AgentSource::User).is_none());
-        let d = parse_def_or_named(md, AgentSource::User, Some("fallback")).unwrap();
+        assert!(parse_def(md, AgentSource::User).0.is_none());
+        let d = parse_def_or_named(md, AgentSource::User, Some("fallback"))
+            .0
+            .unwrap();
         assert_eq!(d.name, "fallback");
     }
 
@@ -712,15 +740,40 @@ mod tests {
         )
         .unwrap();
 
-        let plan = resolve(dir.path(), false, "plan").unwrap();
+        let plan = resolve(dir.path(), false, "plan").0.unwrap();
         assert_eq!(plan.tools, ToolScope::ReadOnly, "builtin plan must win");
         assert_eq!(plan.source, AgentSource::BuiltIn);
 
-        let reviewer = resolve(dir.path(), false, "reviewer").unwrap();
+        let reviewer = resolve(dir.path(), false, "reviewer").0.unwrap();
         assert_eq!(reviewer.source, AgentSource::User);
         assert_eq!(reviewer.tools, ToolScope::ReadOnly);
 
-        assert!(resolve(dir.path(), false, "nope").is_none());
+        assert!(resolve(dir.path(), false, "nope").0.is_none());
+    }
+
+    #[test]
+    fn a_bad_agent_file_is_reported_as_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("typo.md"),
+            "---\nname: typo\nisolation: container\n---\nbody",
+        )
+        .unwrap();
+        let (names, warnings) = list(dir.path(), false);
+        assert!(names.iter().any(|(n, _)| n == "typo"));
+        assert_eq!(
+            warnings,
+            vec![
+                "agent def `typo` sets `isolation: container`, which is not a known value \
+                 (`worktree` | `none`) — running without isolation."
+                    .to_string()
+            ]
+        );
+        let (def, warnings) = resolve(dir.path(), false, "typo");
+        assert_eq!(def.unwrap().isolation, Isolation::None);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
@@ -734,6 +787,7 @@ mod tests {
         )
         .unwrap();
         let names: Vec<String> = list(dir.path(), false)
+            .0
             .into_iter()
             .map(|(n, _)| n)
             .collect();
@@ -882,18 +936,21 @@ mod tests {
     #[test]
     fn parse_def_stores_worktree_isolation() {
         let md = "---\nname: worktreed\nisolation: worktree\n---\nbody";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(d.name, "worktreed");
         assert_eq!(d.tools, ToolScope::All);
         assert_eq!(d.isolation, Isolation::Worktree);
 
         // Silent and explicit-`none` defs are both unset.
-        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User).unwrap();
+        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User)
+            .0
+            .unwrap();
         assert_eq!(silent.isolation, Isolation::None);
         let off = parse_def(
             "---\nname: p\nisolation: none\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(off.isolation, Isolation::None);
     }
@@ -903,9 +960,14 @@ mod tests {
     #[test]
     fn parse_def_falls_back_to_none_on_an_unknown_isolation_value() {
         let md = "---\nname: typo\nisolation: worktee\n---\nbody";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(d.isolation, Isolation::None);
-        assert_eq!(parse_isolation("container", "test"), Isolation::None);
+        let mut warnings = Vec::new();
+        assert_eq!(
+            parse_isolation("container", "test", &mut warnings),
+            Isolation::None
+        );
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
@@ -914,6 +976,7 @@ mod tests {
             "---\nname: deep\neffort: xhigh\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(d.effort, Some(Effort::XHigh));
         // The aliases the ladder tolerates reach the def too.
@@ -921,9 +984,12 @@ mod tests {
             "---\nname: deep\neffort: x-high\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(alias.effort, Some(Effort::XHigh));
-        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User).unwrap();
+        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User)
+            .0
+            .unwrap();
         assert_eq!(silent.effort, None);
     }
 
@@ -936,10 +1002,13 @@ mod tests {
             "---\nname: typo\neffort: ultra\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(d.name, "typo");
         assert_eq!(d.effort, None);
-        assert_eq!(parse_effort("ultra", "test"), None);
+        let mut warnings = Vec::new();
+        assert_eq!(parse_effort("ultra", "test", &mut warnings), None);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
@@ -948,9 +1017,12 @@ mod tests {
             "---\nname: bounded\nmax_turns: 12\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(d.max_turns, Some(12));
-        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User).unwrap();
+        let silent = parse_def("---\nname: plain\n---\nbody", AgentSource::User)
+            .0
+            .unwrap();
         assert_eq!(silent.max_turns, None);
     }
 
@@ -961,6 +1033,7 @@ mod tests {
             "---\nname: typo\nmax_turns: lots\n---\nbody",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(d.name, "typo");
         assert_eq!(d.max_turns, None);
@@ -990,7 +1063,7 @@ mod tests {
     fn parse_def_reads_an_acp_backend_with_its_command_and_state_dirs() {
         use hotl_platform::KnownPaths as _;
         let md = "---\nname: gemini\ndescription: reviewer\nbackend: acp\ncommand: gemini --acp \"--x y\"\nstate_dirs: ~/.gemini, /opt/state\ntimeout: 600\nmode: ask\nisolation: worktree\n---\n";
-        let d = parse_def(md, AgentSource::User).unwrap();
+        let d = parse_def(md, AgentSource::User).0.unwrap();
         assert_eq!(d.backend, Backend::Acp);
         assert_eq!(d.command, vec!["gemini", "--acp", "--x y"]);
         let home = hotl_platform::KNOWN_PATHS.home().unwrap_or_default();
@@ -1003,7 +1076,9 @@ mod tests {
         assert_eq!(d.isolation, Isolation::Worktree);
         assert_eq!(d.program(), Some("gemini"));
         // A silent def is hotl's own, with nothing external set.
-        let plain = parse_def("---\nname: p\n---\nbody", AgentSource::User).unwrap();
+        let plain = parse_def("---\nname: p\n---\nbody", AgentSource::User)
+            .0
+            .unwrap();
         assert_eq!(
             plain,
             AgentDef {
@@ -1017,34 +1092,44 @@ mod tests {
             "---\nname: g\nbackend: acp\ncommand: g\ntimeout: soon\n---\n",
             AgentSource::User,
         )
+        .0
         .unwrap();
         assert_eq!(d.timeout, None);
         // No usable command drops it.
-        assert!(parse_def("---\nname: g\nbackend: acp\n---\n", AgentSource::User).is_none());
+        assert!(
+            parse_def("---\nname: g\nbackend: acp\n---\n", AgentSource::User)
+                .0
+                .is_none()
+        );
     }
 
     #[test]
     fn an_acp_def_that_names_tools_or_model_is_dropped_with_a_warning() {
         for key in ["tools: read", "model: m", "effort: high", "max_turns: 3"] {
             let md = format!("---\nname: g\nbackend: acp\ncommand: g\n{key}\n---\n");
-            assert!(parse_def(&md, AgentSource::User).is_none(), "{key}");
+            assert!(parse_def(&md, AgentSource::User).0.is_none(), "{key}");
         }
     }
 
     #[test]
     fn an_acp_def_outside_the_user_dir_is_dropped() {
         let md = "---\nname: g\nbackend: acp\ncommand: g\n---\n";
-        assert!(parse_def(md, AgentSource::User).is_some());
-        assert!(parse_def(md, AgentSource::Claude).is_none());
-        assert!(parse_def(md, AgentSource::BuiltIn).is_none());
+        assert!(parse_def(md, AgentSource::User).0.is_some());
+        assert!(parse_def(md, AgentSource::Claude).0.is_none());
+        assert!(parse_def(md, AgentSource::BuiltIn).0.is_none());
     }
 
     #[test]
     fn an_unknown_backend_drops_the_def() {
         let md = "---\nname: g\nbackend: codex\ncommand: g\n---\n";
-        assert!(parse_def(md, AgentSource::User).is_none());
-        assert_eq!(parse_backend("hotl", "t"), Some(Backend::Hotl));
-        assert_eq!(parse_backend("acp", "t"), Some(Backend::Acp));
+        assert!(parse_def(md, AgentSource::User).0.is_none());
+        let mut warnings = Vec::new();
+        assert_eq!(
+            parse_backend("hotl", "t", &mut warnings),
+            Some(Backend::Hotl)
+        );
+        assert_eq!(parse_backend("acp", "t", &mut warnings), Some(Backend::Acp));
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -1077,7 +1162,7 @@ mod tests {
             "---\nname: mine\ndescription: native\n---\nbody",
         )
         .unwrap();
-        let listed = list(dir.path(), false);
+        let listed = list(dir.path(), false).0;
         let get = |n: &str| listed.iter().find(|(name, _)| name == n).unwrap().1.clone();
         assert_eq!(get("gemini"), "a reviewer (external: gemini)");
         assert_eq!(get("mine"), "native");

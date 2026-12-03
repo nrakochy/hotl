@@ -673,7 +673,7 @@ pub mod retrieval;
 pub mod session;
 pub mod tmux;
 
-pub use process::{runs_in_its_own_process, runs_in_its_own_process_with};
+pub use process::{own_process_output_with, runs_in_its_own_process, runs_in_its_own_process_with};
 pub use session::{
     entries, event_name, items, kinds, next_event, run_to_done, session_deps, WAIT_LIMIT,
 };

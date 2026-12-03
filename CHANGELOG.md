@@ -133,6 +133,18 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- hotl no longer prints over the console. Warnings found while starting,
+  on `/reload` and on `/model` (a bad `agents/*.md` file, an unknown
+  effort level or `[agents] isolation` value, a non-loopback `http://`
+  `base_url`) are shown once, as console notices or, for `hotl -p`, as
+  `hotl:` lines before the run. The line for each host decision in the
+  network ask (`egress: allowed …`, `egress: denied …`), a hook evicted
+  after three failures, a sub-agent's denied host and an unwritable
+  sub-agent brief file now go to the debug log as `note` records instead
+  of stderr. In `hotl -p`, the warning about earlier session logs that
+  hold secrets is printed when the run ends, if that check has finished by
+  then, and `hotl doctor` shows the cleartext `base_url` warning on its
+  provider row.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

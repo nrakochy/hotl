@@ -525,12 +525,15 @@ impl AgentsCfg {
     /// The configured default, resolved through the one fail-closed parse
     /// `agents.rs` also uses for frontmatter — deliberately not a second match
     /// arm, so the two spellings can never drift apart.
-    pub fn isolation(&self) -> hotl_tools::agents::Isolation {
-        self.isolation
+    pub fn isolation(&self) -> (hotl_tools::agents::Isolation, Vec<String>) {
+        let mut warnings = Vec::new();
+        let isolation = self
+            .isolation
             .as_deref()
             .map_or(hotl_tools::agents::Isolation::None, |raw| {
-                hotl_tools::agents::parse_isolation(raw, "`[agents] isolation`")
-            })
+                hotl_tools::agents::parse_isolation(raw, "`[agents] isolation`", &mut warnings)
+            });
+        (isolation, warnings)
     }
 }
 
@@ -1917,26 +1920,25 @@ mod tests {
     #[test]
     fn agents_isolation_parses_fail_closed() {
         use hotl_tools::agents::Isolation;
-        assert_eq!(cfg_with("").agents.isolation(), Isolation::None);
+        assert_eq!(cfg_with("").agents.isolation(), (Isolation::None, vec![]));
         assert_eq!(
             cfg_with("[agents]\nisolation = \"worktree\"\n")
                 .agents
                 .isolation(),
-            Isolation::Worktree
+            (Isolation::Worktree, vec![])
         );
         assert_eq!(
             cfg_with("[agents]\nisolation = \"none\"\n")
                 .agents
                 .isolation(),
-            Isolation::None
+            (Isolation::None, vec![])
         );
         // A typo must not become the permissive reading.
-        assert_eq!(
-            cfg_with("[agents]\nisolation = \"worktee\"\n")
-                .agents
-                .isolation(),
-            Isolation::None
-        );
+        let (isolation, warnings) = cfg_with("[agents]\nisolation = \"worktee\"\n")
+            .agents
+            .isolation();
+        assert_eq!(isolation, Isolation::None);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

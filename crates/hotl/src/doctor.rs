@@ -212,10 +212,16 @@ fn probe_line(base: &str, result: Result<u16, String>, auth: AuthMode) -> String
 fn provider_check(cfg: &crate::config::Config) -> Check {
     let auth = crate::agent::auth_mode(cfg, &EnvSecrets).unwrap_or(AuthMode::ApiKey);
     match crate::agent::select_provider(cfg, &EnvSecrets) {
-        Ok((_, model, source)) => ok(format!(
-            "provider: {model} selected (auth: {})",
-            source_kind(auth, source.refreshable())
-        )),
+        Ok((_, model, source, warnings)) => {
+            let line = format!(
+                "provider: {model} selected (auth: {})",
+                source_kind(auth, source.refreshable())
+            );
+            match warnings.is_empty() {
+                true => ok(line),
+                false => warn(format!("{line} — {}", warnings.join(" "))),
+            }
+        }
         Err(msg) => fail(format!("provider: {}", msg.lines().next().unwrap_or(&msg))),
     }
 }
@@ -232,7 +238,7 @@ fn key_helper_check(rt: &tokio::runtime::Runtime, cfg: &crate::config::Config) -
     if crate::agent::auth_mode(cfg, &EnvSecrets) == Ok(AuthMode::Subscription) {
         return ok("key helper: configured but unused (auth = \"subscription\")".into());
     }
-    let (_, _, source) = match crate::agent::select_provider(cfg, &EnvSecrets) {
+    let (_, _, source, _) = match crate::agent::select_provider(cfg, &EnvSecrets) {
         Ok(t) => t,
         Err(_) => {
             return warn("key helper: configured, but provider selection failed (see above)".into())
@@ -261,7 +267,7 @@ fn gateway_check(rt: &tokio::runtime::Runtime, cfg: &crate::config::Config) -> C
     } else {
         crate::agent::select_provider(cfg, &EnvSecrets)
             .ok()
-            .and_then(|(_, _, s)| rt.block_on(s.get()).ok().flatten())
+            .and_then(|(_, _, s, _)| rt.block_on(s.get()).ok().flatten())
     };
     let result = gateway_probe(rt, &base, key.as_deref());
     match &result {

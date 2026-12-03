@@ -11,8 +11,16 @@ pub fn runs_in_its_own_process_with(
     test: &str,
     configure: impl FnOnce(&mut Command),
 ) -> bool {
+    own_process_output_with(module, test, configure).is_none()
+}
+
+pub fn own_process_output_with(
+    module: &str,
+    test: &str,
+    configure: impl FnOnce(&mut Command),
+) -> Option<std::process::Output> {
     if std::env::var_os(OWN_PROCESS).is_some() {
-        return true;
+        return None;
     }
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -32,7 +40,7 @@ pub fn runs_in_its_own_process_with(
         "{name} failed in its own process:\n{stdout}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    false
+    Some(run)
 }
 
 #[cfg(test)]

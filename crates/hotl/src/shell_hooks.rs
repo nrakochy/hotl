@@ -430,10 +430,12 @@ impl ShellHook {
     fn strike(&self) {
         let n = self.strikes.fetch_add(1, Ordering::Relaxed) + 1;
         if n == MAX_STRIKES {
-            eprintln!(
-                "hotl: hook `{}` failed {MAX_STRIKES}× — evicted for this session",
-                self.command
-            );
+            hotl_types::debug_log::note("hook.evicted", || {
+                format!(
+                    "hook {} failed {MAX_STRIKES}× — evicted for this session",
+                    self.index
+                )
+            });
         }
     }
 
