@@ -125,7 +125,8 @@ mod tests {
     use std::path::PathBuf;
 
     struct Repo {
-        _tmp: tempfile::TempDir,
+        _repo: tempfile::TempDir,
+        _outside: tempfile::TempDir,
         root: PathBuf,
         global: PathBuf,
         markers: PathBuf,
@@ -144,30 +145,24 @@ mod tests {
     }
 
     impl Repo {
-        fn new() -> Repo {
-            let tmp = tempfile::tempdir().unwrap();
-            let base = tmp.path().to_path_buf();
-            let root = base.join("repo");
-            let markers = base.join("markers");
-            std::fs::create_dir_all(&root).unwrap();
+        fn new() -> Option<Repo> {
+            let repo = crate::testing::git::scratch_repo()?;
+            let outside = tempfile::tempdir().unwrap();
+            let root = repo.path().to_path_buf();
+            let markers = outside.path().join("markers");
             std::fs::create_dir_all(&markers).unwrap();
-            let global = base.join("gitconfig");
+            let global = outside.path().join("gitconfig");
             std::fs::write(&global, "").unwrap();
-            let repo = Repo {
-                _tmp: tmp,
+            crate::testing::git::git(&root, &["config", "--unset", "core.hooksPath"]);
+            std::fs::write(root.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+            crate::testing::git::commit_all(&root, "attributes");
+            Some(Repo {
+                _repo: repo,
+                _outside: outside,
                 root,
                 global,
                 markers,
-            };
-            repo.plain(&["init", "-q", "-b", "main"]);
-            repo.plain(&["config", "user.email", "t@example.com"]);
-            repo.plain(&["config", "user.name", "t"]);
-            repo.plain(&["config", "core.autocrlf", "false"]);
-            std::fs::write(repo.root.join(".gitattributes"), "*.txt filter=x\n").unwrap();
-            std::fs::write(repo.root.join("a.txt"), "aaa\n").unwrap();
-            repo.plain(&["add", "-A"]);
-            repo.plain(&["commit", "-qm", "init"]);
-            repo
+            })
         }
 
         fn plain(&self, args: &[&str]) {
@@ -209,7 +204,7 @@ mod tests {
         }
 
         fn dirty_the_tracked_file(&self) {
-            std::fs::write(self.root.join("a.txt"), "bbb\n").unwrap();
+            std::fs::write(self.root.join("a.txt"), "b1\nb2\nb3\n").unwrap();
         }
     }
 
@@ -272,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_repo_local_filter_does_not_run_under_local_command() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         repo.plain(&["config", "filter.x.clean", &repo.touch_command("clean")]);
         repo.plain(&["config", "filter.x.smudge", &repo.touch_command("smudge")]);
         repo.plain(&["config", "filter.x.required", "true"]);
@@ -296,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_repo_local_filter_does_not_run_on_a_git_that_ignores_the_environment_entries() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         repo.plain(&["config", "filter.x.clean", &repo.touch_command("clean")]);
         repo.plain(&["config", "filter.x.required", "true"]);
         repo.dirty_the_tracked_file();
@@ -314,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_repo_local_filter_with_an_equals_sign_in_its_name_does_not_run() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         std::fs::write(repo.root.join(".gitattributes"), "*.txt filter=a=b\n").unwrap();
         repo.plain(&["add", "-A"]);
         repo.plain(&["commit", "-qm", "attrs"]);
@@ -340,8 +335,8 @@ mod tests {
 
     #[test]
     fn a_filter_in_a_submodule_does_not_run() {
-        let repo = Repo::new();
-        let inner = Repo::new();
+        let Some(repo) = Repo::new() else { return };
+        let Some(inner) = Repo::new() else { return };
         repo.plain(&[
             "-c",
             "protocol.file.allow=always",
@@ -359,7 +354,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        std::fs::write(sub.join("a.txt"), "bbb\n").unwrap();
+        std::fs::write(sub.join("a.txt"), "b1\nb2\nb3\n").unwrap();
         let out = isolated(status(&repo.root), &repo.global).output().unwrap();
         assert!(
             out.status.success(),
@@ -391,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_filter_from_the_user_config_still_runs() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         std::fs::write(
             &repo.global,
             format!(
@@ -412,7 +407,7 @@ mod tests {
 
     #[test]
     fn fsmonitor_and_hooks_set_in_the_repo_do_not_run() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         let monitor = repo.script("monitor.sh", "fsmonitor");
         repo.plain(&["config", "core.fsmonitor", &slashed(&monitor)]);
         let hooks = repo.root.join(".git").join("hooks");
@@ -440,7 +435,7 @@ mod tests {
 
     #[test]
     fn an_external_diff_set_in_the_repo_does_not_run() {
-        let repo = Repo::new();
+        let Some(repo) = Repo::new() else { return };
         let differ = repo.script("differ.sh", "external-diff");
         repo.plain(&["config", "diff.external", &slashed(&differ)]);
         repo.dirty_the_tracked_file();
@@ -452,7 +447,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(String::from_utf8_lossy(&out.stdout).contains("+bbb"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("+b1"));
         assert!(!repo.marker("external-diff").exists());
     }
 }

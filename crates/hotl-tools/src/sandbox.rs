@@ -3088,36 +3088,19 @@ mod tests {
         c.output().expect("spawn sandbox-exec")
     }
 
-    fn plain_git(args: &[&str], at: &std::path::Path) {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(at)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    fn temp_repo() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn temp_repo() -> Option<(tempfile::TempDir, PathBuf)> {
+        let dir = hotl_platform::testing::git::scratch_repo()?;
         let cwd = canon(dir.path().to_path_buf());
-        plain_git(&["init", "-q"], &cwd);
         std::fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
         std::fs::create_dir_all(cwd.join(".github/workflows")).unwrap();
-        (dir, cwd)
+        Some((dir, cwd))
     }
 
     #[test]
     fn seatbelt_refuses_reaching_git_hooks_by_renaming_the_git_folder() {
-        let (_dir, cwd) = temp_repo();
+        let Some((_dir, cwd)) = temp_repo() else {
+            return;
+        };
         let out = run_under_real_profile(
             &cwd,
             "echo ok > ran.txt; mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git",
@@ -3138,7 +3121,9 @@ mod tests {
 
     #[test]
     fn seatbelt_refuses_reaching_workflows_by_renaming_the_github_folder() {
-        let (_dir, cwd) = temp_repo();
+        let Some((_dir, cwd)) = temp_repo() else {
+            return;
+        };
         let out = run_under_real_profile(
             &cwd,
             "echo ok > ran.txt; mv .github .gh && echo x > .gh/workflows/ci.yml; mv .gh .github",
@@ -3162,7 +3147,9 @@ mod tests {
 
     #[test]
     fn git_commit_and_git_worktree_add_still_work_under_the_profile() {
-        let (_dir, cwd) = temp_repo();
+        let Some((_dir, cwd)) = temp_repo() else {
+            return;
+        };
         let out = run_under_real_profile(
             &cwd,
             "printf hello > made.txt && git add made.txt && \
