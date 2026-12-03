@@ -3115,7 +3115,12 @@ mod tests {
         let (_dir, cwd) = temp_repo();
         let out = run_under_real_profile(
             &cwd,
-            "mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git",
+            "echo ok > ran.txt; mv .git .g && echo x > .g/hooks/pre-commit; mv .g .git",
+        );
+        assert!(
+            cwd.join("ran.txt").exists(),
+            "the command did not run under the profile: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
         assert!(
             !cwd.join(".git/hooks/pre-commit").exists()
@@ -3131,7 +3136,12 @@ mod tests {
         let (_dir, cwd) = temp_repo();
         let out = run_under_real_profile(
             &cwd,
-            "mv .github .gh && echo x > .gh/workflows/ci.yml; mv .gh .github",
+            "echo ok > ran.txt; mv .github .gh && echo x > .gh/workflows/ci.yml; mv .gh .github",
+        );
+        assert!(
+            cwd.join("ran.txt").exists(),
+            "the command did not run under the profile: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
         assert!(
             !cwd.join(".github/workflows/ci.yml").exists()
