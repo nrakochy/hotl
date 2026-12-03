@@ -1520,6 +1520,7 @@ impl std::error::Error for ConfigError {}
 
 impl Config {
     pub fn load(config_dir: &Path) -> Result<Self, ConfigError> {
+        crate::timing::add(crate::timing::Count::ConfigLoads, 1);
         let path = config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,

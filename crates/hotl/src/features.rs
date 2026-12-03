@@ -408,6 +408,15 @@ pub const FEATURES: &[Feature] = &[
         "line-number column on `read`: `padded` (default), `compact` or `off`",
     ),
     Feature {
+        name: "start-up timing",
+        stage: Experimental,
+        switch: Switch::Env("HOTL_TIMING"),
+        since: "0.37.0",
+        doc: "troubleshooting/#slow-start",
+        summary: "`1` prints where start-up time went, on stderr, when the run ends",
+        replacement: None,
+    },
+    Feature {
         name: "OpenAI base URL (legacy)",
         stage: Deprecated,
         switch: Switch::Env("HOTL_OPENAI_BASE_URL"),

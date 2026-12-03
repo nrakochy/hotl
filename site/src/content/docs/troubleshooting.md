@@ -25,6 +25,25 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 | `… — gave up after 5 tries; wait a minute and send again, or switch model with /model` | A rate limit, server error or connection failure lasted through all five tries (up to about 15 seconds of waiting in all). The start of the line is the last error. When that error already says what to check, as a network failure does, the line ends with `; gave up after 5 tries` instead. | Wait a minute and send again, or switch model with `/model`. |
 | `WARNING — HOTL_OPENAI_BASE_URL is a non-loopback http:// URL and OPENAI_API_KEY is set` | Your key would cross the network unencrypted. | Use `https://`, an SSH tunnel, or a loopback address. The run proceeds, but the key is exposed. |
 
+## Slow start
+
+If hotl takes long to start, run it once with `HOTL_TIMING=1` set. When the run ends, hotl prints on stderr how many milliseconds after the program started each step finished:
+
+```text
+hotl: start-up timing (ms since process start)
+  args  0.1  (+0.1)
+  config  0.4  (+0.3)
+  runtime  0.6  (+0.2)
+  provider  1.2  (+0.6)
+  ...
+  first_byte  412.5  (+380.0)
+  counts: config loads 3, subprocesses 5, fsyncs 4
+```
+
+The number in brackets is the time since the line above, so the biggest one is the slow step. `key_helper` is your `api_key_helper` command, `sandbox_probe` is the sandbox check, `registry` is reading skills, plugins and MCP settings, `project_id` and `seed_built` run `git` in your folder, and `first_byte` is the first reply from the model. The last line counts how often `config.toml` was read, how many programs hotl started before the first request, and how many times it waited for the session log to reach the disk.
+
+`hotl -p` prints the whole list. The console prints it after you quit and the screen is back, and covers start-up up to the session opening. With the variable unset, nothing is printed.
+
 ## Settings in `config.toml` and the environment
 
 | Message or symptom | Cause | Fix |

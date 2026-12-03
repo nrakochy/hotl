@@ -12,6 +12,11 @@ semver promise of their own.
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the
   standard ACP copy beside it.
+- `HOTL_TIMING=1` prints, on stderr when the run ends, how many milliseconds
+  after start each start-up step finished, and how often `config.toml` was
+  read, programs were started and the session log was synced to disk on the
+  way. `hotl -p` covers everything up to the model's first reply; the
+  console prints it after you quit. Unset, nothing changes.
 - A `notice` event carries a plain message for things hotl must tell you
   that belong to no tool call and no turn end. The console shows it as a
   notice line, `hotl attach` prints `· ` and the message, headless prints it

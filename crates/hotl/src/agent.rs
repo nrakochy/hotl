@@ -514,6 +514,7 @@ pub(crate) fn create_session_log_in(
         LogHome::Ephemeral => SessionLog::create_ephemeral(model, parent, masker, now_ms),
     }
     .map_err(|e| format!("could not create session log: {e}"))?;
+    crate::timing::mark("session_log");
     if let Some(color) = lineage.and_then(|r| r.color.clone()) {
         log.append(
             &hotl_types::EntryPayload::ColorSet { color: Some(color) },
@@ -1147,6 +1148,7 @@ pub(crate) async fn build_acp_with(
             plan_files.as_ref(),
             memory_files.as_ref(),
         );
+        crate::timing::mark("seed_built");
         if let Some(o) = &opened {
             if resumed.is_some() {
                 notices.push(o.note.clone());
@@ -1156,6 +1158,7 @@ pub(crate) async fn build_acp_with(
         if resumed.is_none() {
             record_fresh_seed(&mut log, &initial, scaffold.clock.now_ms())?;
         }
+        crate::timing::mark("seed_logged");
         // What the open reply needs, taken before the engine-spawn closure
         // moves the inherited state (0040): the client seeds its status
         // surface from these, or it lies by omission at open (§5.7). The
@@ -1231,6 +1234,7 @@ pub(crate) async fn build_acp_with(
                 deps
             },
         );
+        crate::timing::mark("actor");
         Ok(crate::acp::SessionOpen {
             handle,
             color: resumed_color,
@@ -1652,6 +1656,10 @@ async fn scaffold(
         Ok(k) => k.filter(|_| key_source.refreshable()),
         Err(e) => return Err(e.to_string()),
     };
+    if key_source.refreshable() {
+        crate::timing::add(crate::timing::Count::Subprocesses, 1);
+    }
+    crate::timing::mark("key_helper");
     let mut warnings: Vec<String> = cfg.warnings().to_vec();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config_dir = config_dir();
@@ -1670,6 +1678,7 @@ async fn scaffold(
     }
     let system = system_prompt(&config_dir, &cfg);
     let (rules, rule_warnings) = load_rules_reporting(&cfg)?;
+    crate::timing::mark("rules");
     warnings.extend(rule_warnings);
     let (sandbox_extras, sandbox_warnings) = cfg.sandbox.resolve(&config_dir, &data_dir(), &rules);
     for w in &sandbox_warnings {
@@ -1709,6 +1718,7 @@ async fn scaffold(
         ));
     }
     let sandbox_status = sandbox::probe();
+    crate::timing::mark("sandbox_probe");
     // [network] egress policy — installed process-wide (set-once) before any
     // command can run; child sessions inherit it via the global, and nothing
     // downstream can re-init it back to Open.
@@ -1815,6 +1825,7 @@ async fn scaffold(
         concurrency.clone(),
         line_numbers,
     );
+    crate::timing::mark("registry");
     warnings.extend(discovery_warnings);
     // The `paths:` rules ride the session config (0068 D3); `child_config`
     // clears them, so a sub-agent is never hinted.
@@ -1831,6 +1842,8 @@ async fn scaffold(
     };
     let workflow_gate = Arc::new(tokio::sync::Semaphore::new(wf_concurrency));
     let project = project_id_for(&cwd);
+    crate::timing::add(crate::timing::Count::Subprocesses, 1);
+    crate::timing::mark("project_id");
     let plan_files = plan_files_at(&project, cfg.plan.repo_dir.as_deref(), &cwd);
     // The memory dial (0069): on the session config, read once here.
     let (memory_files, memory_warning) = memory_files_for(&cfg, project);
@@ -2775,6 +2788,7 @@ async fn run_session(
         root.as_deref(),
         worktree_note.as_deref(),
     );
+    crate::timing::mark("seed_built");
     print_warnings(&notices);
     if lineage.is_none() {
         if let Err(e) = record_fresh_seed(&mut log, &initial_items, scaffold.clock.now_ms()) {
@@ -2782,6 +2796,8 @@ async fn run_session(
             return 1;
         }
     }
+    crate::timing::mark("seed_logged");
+    let startup_fsyncs = log.fsync_count();
     let initial_todos = lineage
         .as_ref()
         .map(|l| l.todos.clone())
@@ -2831,6 +2847,7 @@ async fn run_session(
             deps
         },
     );
+    crate::timing::mark("actor");
 
     let mut surface = Surface::new(
         handle,
@@ -2849,6 +2866,8 @@ async fn run_session(
         &scaffold.masker(),
     );
     surface.handle.prompt(text).await;
+    crate::timing::mark("prompt_sent");
+    crate::timing::add(crate::timing::Count::Fsyncs, startup_fsyncs);
     let code = surface.run_until_idle().await;
     // Finding 1 fix: this is a one-shot CLI exit path — `main.rs::block_on`
     // drops its `current_thread` runtime the instant this function returns,
@@ -4716,6 +4735,15 @@ impl Surface {
             tokio::select! {
                 maybe_event = self.handle.events.recv() => {
                     let Some(event) = maybe_event else { return 1 };
+                    if matches!(
+                        event,
+                        EngineEvent::TextDelta(_)
+                            | EngineEvent::ThinkingDelta(_)
+                            | EngineEvent::ToolInputProgress { .. }
+                            | EngineEvent::ToolStart { .. }
+                    ) {
+                        crate::timing::mark("first_byte");
+                    }
                     if let EngineEvent::GoalVerdict { verdict, .. } = &event {
                         self.last_goal_verdict = Some(*verdict);
                     }
@@ -5495,6 +5523,7 @@ fn run_capped(
         // some other repo entirely (and has corrupted one before).
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
+    crate::timing::add(crate::timing::Count::Subprocesses, 1);
     std::thread::spawn(move || {
         let _ = tx.send(cmd.output());
     });
@@ -6037,7 +6066,9 @@ pub(crate) fn select_provider(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
 ) -> Result<SelectedProvider, String> {
-    select_provider_typed(cfg, secrets).map_err(String::from)
+    let selected = select_provider_typed(cfg, secrets).map_err(String::from);
+    crate::timing::mark("provider");
+    selected
 }
 
 /// How hotl authenticates to the selected provider. Orthogonal to *which*
@@ -12718,5 +12749,68 @@ mod ephemeral_acp_tests {
             "{reply}"
         );
         assert_eq!(stored(), Vec::<String>::new());
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    use hotl_testkit::fake_anthropic::{FakeAnthropic, Script};
+
+    const MARKS: [&str; 15] = [
+        "args",
+        "config",
+        "runtime",
+        "provider",
+        "key_helper",
+        "rules",
+        "sandbox_probe",
+        "registry",
+        "project_id",
+        "session_log",
+        "seed_built",
+        "seed_logged",
+        "actor",
+        "prompt_sent",
+        "first_byte",
+    ];
+
+    fn config_loads(text: &str) -> u64 {
+        let tail = text
+            .split("config loads ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{text}"));
+        tail.split(',').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn a_headless_run_reports_every_startup_mark() {
+        if !runs_in_its_own_process(module_path!(), "a_headless_run_reports_every_startup_mark") {
+            return;
+        }
+        let server = tokio::runtime::Runtime::new().unwrap();
+        let fake = server.block_on(FakeAnthropic::start(Script::default()));
+        std::env::set_var("HOTL_PROVIDER_BASE_URL", fake.base_url());
+        crate::timing::switch_on();
+        let code = crate::block_on(agent_main(vec!["-p".into(), "hello".into()]));
+        assert_eq!(code, 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut text = crate::timing::text().expect("the switch is on");
+        while config_loads(&text) < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            text = crate::timing::text().unwrap();
+        }
+        assert!(
+            text.starts_with("hotl: start-up timing (ms since process start)\n"),
+            "{text}"
+        );
+        for mark in MARKS {
+            let lines = text
+                .lines()
+                .filter(|l| l.starts_with(&format!("  {mark}  ")))
+                .count();
+            assert_eq!(lines, 1, "{mark}:\n{text}");
+        }
+        assert!(config_loads(&text) >= 3, "{text}");
     }
 }

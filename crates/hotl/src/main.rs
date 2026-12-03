@@ -57,6 +57,7 @@ mod term;
 #[cfg(test)]
 mod testsupport;
 mod theme_switch;
+mod timing;
 mod tui;
 mod update;
 mod watch;
@@ -345,6 +346,7 @@ fn print_sessions_for_completion() {
 }
 
 fn main() {
+    timing::start_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {
         if let Some(text) = usage_of(cmd) {
@@ -663,13 +665,25 @@ fn parse_serve_args(rest: &[String]) -> Result<ServeArgs, String> {
 /// and `tui::load_image`'s decode-plus-base64 work. Read once, synchronously,
 /// before the runtime exists — config loading itself needs no async.
 fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
-    std::thread::spawn(hotl_tools::sandbox::probe);
+    timing::mark("args");
+    std::thread::spawn(|| {
+        if !matches!(
+            hotl_tools::sandbox::probe(),
+            hotl_tools::sandbox::SandboxStatus::Disabled
+                | hotl_tools::sandbox::SandboxStatus::ContainerSandbox
+        ) {
+            timing::add(timing::Count::Subprocesses, 1);
+        }
+    });
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all();
-    if let Some(n) = resolve_blocking_threads() {
+    let blocking_threads = resolve_blocking_threads();
+    timing::mark("config");
+    if let Some(n) = blocking_threads {
         builder.max_blocking_threads(n);
     }
     let runtime = builder.build().expect("tokio runtime");
+    timing::mark("runtime");
     let code = runtime.block_on(f);
     // Bounded, not `Drop`: dropping the runtime waits forever for running
     // blocking-pool tasks, and `drain_capped_blocking` strands one whenever a
@@ -681,6 +695,7 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
     // dropped (session-log flush included); only stuck blocking threads are
     // abandoned, and `main` exits the process right after.
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+    timing::report();
     code
 }
 
