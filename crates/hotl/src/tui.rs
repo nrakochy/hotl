@@ -687,6 +687,31 @@ fn draw_after(tick: bool, defer: bool, held: bool, state: &State) -> (bool, bool
     (now, !now && (held || defer))
 }
 
+trait Retake {
+    fn retake(&mut self);
+}
+
+impl Retake for TerminalGuard {
+    fn retake(&mut self) {
+        TerminalGuard::retake(self);
+    }
+}
+
+fn recover_from_panic(taken: Option<String>, screen: &mut impl Retake, state: &mut State) -> bool {
+    let Some(text) = taken else {
+        return false;
+    };
+    screen.retake();
+    state.transcript.push(hotl_tui::app::TranscriptItem::Error {
+        text: internal_failure(&text).into(),
+    });
+    true
+}
+
+fn ticker_armed(state: &State) -> bool {
+    state.wants_tick()
+}
+
 fn take_theme_cmds(queue: &mut VecDeque<Cmd>) -> Vec<(String, bool)> {
     let mut taken = Vec::new();
     queue.retain(|cmd| match cmd {
@@ -745,11 +770,7 @@ async fn run_loop(
     );
     let mut program_status = hotl_tui::program_status::Dedup::default();
     'frame: loop {
-        if let Some(text) = crate::term::take_panic() {
-            guard.retake();
-            state.transcript.push(hotl_tui::app::TranscriptItem::Error {
-                text: internal_failure(&text).into(),
-            });
+        if recover_from_panic(crate::term::take_panic(), guard, &mut state) {
             needs_draw = true;
         }
         // 0061 T28: paint before the queue drains, not after. `SendPrompt`
@@ -986,7 +1007,7 @@ async fn run_loop(
                     "the session server closed the connection",
                 )),
             },
-            _ = ticker.tick(), if state.wants_tick() => Some(Msg::Tick),
+            _ = ticker.tick(), if ticker_armed(&state) => Some(Msg::Tick),
             _ = crate::term::panicked() => None,
             Some((id, run)) = shell_rx.recv() => {
                 if is_current_shell_run(shell_current, id) {
@@ -2473,6 +2494,60 @@ mod tests {
         assert_eq!(draw_after(true, false, true, &s), (true, false));
         assert_eq!(draw_after(true, false, false, &s), (false, false));
         assert_eq!(draw_after(false, false, false, &s), (true, false));
+    }
+
+    #[derive(Default)]
+    struct CountingScreen(usize);
+
+    impl super::Retake for CountingScreen {
+        fn retake(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    #[test]
+    fn a_background_panic_takes_the_screen_back_and_adds_an_error_item() {
+        let mut s = State::new(true, "m".into());
+        let mut screen = CountingScreen::default();
+        assert!(!super::recover_from_panic(None, &mut screen, &mut s));
+        assert_eq!(screen.0, 0);
+        assert!(s.transcript.is_empty());
+        assert!(super::recover_from_panic(
+            Some("the reader lost its pipe".into()),
+            &mut screen,
+            &mut s
+        ));
+        assert_eq!(screen.0, 1);
+        assert!(matches!(
+            s.transcript.last(),
+            Some(hotl_tui::app::TranscriptItem::Error { text })
+                if **text == *super::internal_failure("the reader lost its pipe")
+        ));
+    }
+
+    #[test]
+    fn the_ticker_is_armed_only_while_something_moves() {
+        let mut s = State::new(true, "m".into());
+        assert!(!super::ticker_armed(&s));
+        update(
+            &mut s,
+            Msg::Update(json!({"type":"tool_start","id":"t1","name":"bash","summary":"sleep"})),
+        );
+        assert!(super::ticker_armed(&s));
+        update(
+            &mut s,
+            Msg::Update(json!({"type":"tool_done","id":"t1","ok":true})),
+        );
+        update(
+            &mut s,
+            Msg::PromptResult {
+                outcome_kind: "end_turn".into(),
+                outcome_text: None,
+                usage: json!({}),
+                finished_at: None,
+            },
+        );
+        assert!(!super::ticker_armed(&s));
     }
 
     #[test]
