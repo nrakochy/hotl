@@ -588,6 +588,10 @@ semver promise of their own.
 - A minified read of a file with a zero byte in its first 8 KB is now refused
   as binary, the same way a plain read refuses it. Before, a source file with
   a zero byte inside a string was shown with the zero byte in the view.
+- A minified edit whose `new_string` adds lines to a file with `\r\n` line
+  endings now writes `\r\n` for them too, as a whitespace-tolerant plain edit
+  does. Before, the added lines ended in a bare `\n`, mixing two kinds of line
+  ending in one file.
 
 ### Changed
 

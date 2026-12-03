@@ -322,6 +322,13 @@ mod enabled {
                  `{path}`."
             )));
         }
+        let crlf;
+        let new = if new.contains('\n') && uses_crlf_at(&content, src_start) {
+            crlf = new.replace("\r\n", "\n").replace('\n', "\r\n");
+            crlf.as_str()
+        } else {
+            new
+        };
         let updated = format!("{}{new}{}", &content[..src_start], &content[src_end..]);
         // Guard 2: prove the result before writing it. `minify` refused a file
         // that did not parse upstream, so "was clean, is not" is the only
@@ -374,6 +381,14 @@ mod enabled {
                 cfg.line_numbers,
             ),
         })
+    }
+
+    fn uses_crlf_at(content: &str, at: usize) -> bool {
+        content[at..]
+            .find('\n')
+            .map(|i| at + i)
+            .or_else(|| content[..at].rfind('\n'))
+            .is_some_and(|nl| content[..nl].ends_with('\r'))
     }
 
     fn drop_invented_edges<'a>(
@@ -1429,6 +1444,20 @@ mod enabled {
             let plain = plain.unwrap_err().content;
             assert!(plain.contains("is a binary file"), "{plain}");
             assert_eq!(minified.unwrap_err().content, plain);
+        }
+
+        #[tokio::test]
+        async fn a_minified_edit_that_adds_lines_to_a_crlf_file_writes_crlf() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "fn f() -> u32 {\r\n    let a = 1;\r\n    a\r\n}\r\n";
+            write(&root, "src/w.rs", src);
+            edit_one(&root, "src/w.rs", "let a=1;", "let a = 1;\n    let b = 2;")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/w.rs")).unwrap(),
+                "fn f() -> u32 {\r\n    let a = 1;\r\n    let b = 2;\r\n    a\r\n}\r\n"
+            );
         }
 
         #[tokio::test]

@@ -632,7 +632,8 @@ parsing, and any edit whose result would read differently in the file than in
 the view, such as text after a `;` the view made up that the file only has as a
 line break. A comment added at the end of a line, such as `let a=1; // why`,
 is not refused by that last check. All are checked before anything is written. Write `new_string` in normal
-formatting: it is written to the file exactly as given. hotl does not tidy it; a
+formatting: it is written to the file exactly as given, except that its line
+breaks become `\r\n` in a file whose lines end that way. hotl does not tidy it; a
 `[formatters]` command, if you set one, runs as after any edit.
 
 **Build footprint.** The tree-sitter grammars compile C. They sit behind a
