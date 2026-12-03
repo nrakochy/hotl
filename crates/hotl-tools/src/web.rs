@@ -2399,6 +2399,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_redirect_to_a_name_that_resolves_to_loopback_is_refused() {
+        let inner = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let inner_port = inner.local_addr().unwrap().port();
+        let reached = Arc::new(AtomicUsize::new(0));
+        let seen = reached.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = inner.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(&page(Some("text/plain"), b"internal-secret"))
+                    .await;
+            }
+        });
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nlocation: http://intranet.example:{inner_port}/\r\ncontent-length: 0\r\n\r\n"
+        );
+        let origin = serve_once(redirect.into_bytes()).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = fetch_tool_with(fixed_lookup(
+            vec!["127.0.0.1".parse().unwrap()],
+            calls.clone(),
+        ));
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.run(
+                json!({"urls": [format!("http://127.0.0.1:{origin}/")]}),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("the refusal must not wait on the network");
+        assert!(!out.content.contains("internal-secret"), "{}", out.content);
+        assert!(
+            out.content
+                .contains("refused: \"intranet.example\" resolves to 127.0.0.1"),
+            "{}",
+            out.content
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_name_that_resolves_to_the_metadata_address_is_refused() {
         let calls = Arc::new(AtomicUsize::new(0));
         let tool = fetch_tool_with(fixed_lookup(
