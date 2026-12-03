@@ -144,7 +144,7 @@ pub async fn connect(
                 .build_command()
                 .ok_or_else(|| format!("`{}` has no program to start", cfg.name))?;
             let client = Client::connect_command(command)?;
-            client.initialize().await?;
+            client.initialize_named(&cfg.name).await?;
             Ok(client)
         }
         Transport::Http {
@@ -173,7 +173,7 @@ pub async fn connect(
                 },
             };
             let client = crate::http::connect_http(cfg, token)?;
-            client.initialize().await?;
+            client.initialize_named(&cfg.name).await?;
             Ok(client)
         }
     }
@@ -547,7 +547,9 @@ mod tests {
             let id = msg.get("id").cloned().unwrap_or(Value::Null);
             let reply = match msg.get("method").and_then(Value::as_str) {
                 Some("notifications/initialized") => continue,
-                Some("initialize") => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+                Some("initialize") => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"tools":{}}}})
+                }
                 Some("tools/call") => json!({"jsonrpc":"2.0","id":id,"result":{
                     "content":[{"type":"text","text":"ok"}], "isError": false}}),
                 _ => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[]}}),
@@ -569,7 +571,9 @@ mod tests {
             let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
             let reply = match method.as_deref() {
                 Some("notifications/initialized") => continue,
-                Some("initialize") => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+                Some("initialize") => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"tools":{}}}})
+                }
                 Some("tools/call") => json!({"jsonrpc":"2.0","id":id,"result":{
                     "content":[{"type":"text","text":"ok"}], "isError": false}}),
                 _ => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[]}}),

@@ -411,6 +411,11 @@ semver promise of their own.
   from it failed to load with `stream did not contain valid UTF-8`.
 - `hotl acp` no longer stops reading at one byte that is not UTF-8. Before
   this, it quietly exited with code 0. A line hotl cannot read is now
+- hotl now checks the MCP version a server answers with when it connects.
+  It accepts 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05; any other
+  version stops the connect with "`<name>` speaks MCP <version>; hotl speaks
+  2025-06-18". A server that does not say it has tools is no longer asked
+  for its tool list, and shows no tools.
 - Pressing Esc during an MCP tool call now stops waiting at once, even when
   the server has stopped reading what hotl sends. Before this, hotl first
   waited up to 20 seconds to hand the server the cancel notice.

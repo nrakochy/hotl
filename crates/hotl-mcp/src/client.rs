@@ -20,6 +20,7 @@ const CANCELLED: &str = "the user cancelled this call";
 const DISCONNECTED: &str = "server disconnected";
 pub const MAX_TOOL_PAGES: usize = 50;
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+pub const ACCEPTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Debug, Clone, Default)]
 pub struct ToolListing {
@@ -30,6 +31,7 @@ pub struct ToolListing {
 pub struct Client {
     peer: Peer,
     tools_stale: AtomicBool,
+    has_tools: AtomicBool,
     lost_session: AtomicBool,
     stderr: hotl_rpc::StderrTail,
     _child: Option<tokio::process::Child>,
@@ -135,6 +137,7 @@ impl Client {
         let client = Arc::new(Self {
             peer,
             tools_stale: AtomicBool::new(false),
+            has_tools: AtomicBool::new(true),
             lost_session: AtomicBool::new(false),
             stderr: hotl_rpc::StderrTail::new(),
             _child: child,
@@ -253,15 +256,38 @@ impl Client {
     }
 
     pub async fn initialize(&self) -> Result<(), String> {
-        self.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "hotl", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await?;
+        self.handshake("the server").await
+    }
+
+    pub async fn initialize_named(&self, name: &str) -> Result<(), String> {
+        self.handshake(&format!("`{name}`")).await
+    }
+
+    async fn handshake(&self, server: &str) -> Result<(), String> {
+        let reply = self
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "hotl", "version": env!("CARGO_PKG_VERSION")},
+                }),
+            )
+            .await?;
+        if let Some(version) = reply.get("protocolVersion") {
+            let version = version
+                .as_str()
+                .map_or_else(|| version.to_string(), str::to_string);
+            if !ACCEPTED_VERSIONS.contains(&version.as_str()) {
+                return Err(format!(
+                    "{server} speaks MCP {version}; hotl speaks {PROTOCOL_VERSION}"
+                ));
+            }
+        }
+        let has_tools = reply
+            .pointer("/capabilities/tools")
+            .is_some_and(|tools| !tools.is_null());
+        self.has_tools.store(has_tools, Ordering::Relaxed);
         self.notify("notifications/initialized").await
     }
 
@@ -272,6 +298,9 @@ impl Client {
     pub async fn tool_listing(&self) -> Result<ToolListing, String> {
         self.tools_stale.store(false, Ordering::Relaxed);
         let mut listing = ToolListing::default();
+        if !self.has_tools.load(Ordering::Relaxed) {
+            return Ok(listing);
+        }
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_TOOL_PAGES {
             let params = match &cursor {
@@ -833,5 +862,59 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(err, "the user cancelled this call");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_protocol_version_fails_the_connect() {
+        let (client, seen) = fake_server(|msg| match method(msg) {
+            Some("initialize") => Some(json!({
+                "protocolVersion": "1999-01-01",
+                "capabilities": {"tools": {}}
+            })),
+            _ => None,
+        });
+        let err = tokio::time::timeout(Duration::from_secs(5), client.initialize_named("docs"))
+            .await
+            .expect("the handshake ends")
+            .expect_err("the version is refused");
+        assert_eq!(err, "`docs` speaks MCP 1999-01-01; hotl speaks 2025-06-18");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(calls_to(&seen, "notifications/initialized").is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_handshake_version_of_the_spec_is_accepted() {
+        for version in ACCEPTED_VERSIONS {
+            let (client, _) = fake_server(move |msg| match method(msg) {
+                Some("initialize") => Some(json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}}
+                })),
+                _ => None,
+            });
+            tokio::time::timeout(Duration::from_secs(5), client.initialize())
+                .await
+                .expect("the handshake ends")
+                .expect("accepted");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_without_tools_lists_nothing() {
+        let (client, seen) = fake_server(|msg| match method(msg) {
+            Some("initialize") => Some(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"prompts": {}}
+            })),
+            Some("tools/list") => Some(json!({"tools":[{"name":"x"}]})),
+            _ => None,
+        });
+        tokio::time::timeout(Duration::from_secs(5), client.initialize())
+            .await
+            .expect("the handshake ends")
+            .expect("accepted");
+        let tools = client.list_tools().await.expect("ok");
+        assert!(tools.is_empty());
+        assert!(calls_to(&seen, "tools/list").is_empty());
     }
 }

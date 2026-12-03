@@ -65,7 +65,7 @@ async fn mcp_origin() -> String {
                     let id = body.get("id").cloned().unwrap_or(Value::Null);
                     let reply = match body.get("method").and_then(Value::as_str) {
                         Some("initialize") => Some(
-                            json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18"}}),
+                            json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}),
                         ),
                         Some("tools/list") => Some(json!({"jsonrpc":"2.0","id":id,"result":{
                             "tools":[{"name":"ping","description":"d","inputSchema":{"type":"object"}}]}})),

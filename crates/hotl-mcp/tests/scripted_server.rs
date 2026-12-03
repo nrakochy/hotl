@@ -33,7 +33,7 @@ async fn scripted_server(stream: tokio::io::DuplexStream) {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let reply = match msg.get("method").and_then(Value::as_str) {
             Some("initialize") => {
-                json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18"}})
+                json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})
             }
             Some("notifications/initialized") => continue,
             Some("tools/list") => {
@@ -157,7 +157,9 @@ async fn dying_server(stream: tokio::io::DuplexStream, calls_before_exit: u32) {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let reply = match msg.get("method").and_then(Value::as_str) {
             Some("notifications/initialized") => continue,
-            Some("initialize") => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+            Some("initialize") => {
+                json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"tools":{}}}})
+            }
             Some("tools/call") => {
                 if calls >= calls_before_exit {
                     return; // hang up mid-call: EOF with a request pending
@@ -228,7 +230,7 @@ async fn silent_server(stream: tokio::io::DuplexStream) {
         let msg: Value = serde_json::from_str(&line).unwrap();
         if msg.get("method").and_then(Value::as_str) == Some("initialize") {
             let id = msg.get("id").cloned().unwrap_or(Value::Null);
-            let out = json!({"jsonrpc":"2.0","id":id,"result":{}});
+            let out = json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"tools":{}}}});
             if write
                 .write_all(format!("{out}\n").as_bytes())
                 .await
