@@ -132,8 +132,13 @@ fi
 # Run the same gate the publish workflow will: a test failure found here costs
 # seconds; found after the push it strands the release half-out (GitHub release
 # and Nix tag built, crates.io refused — v0.5.0 through v0.7.0 all did this).
-echo "running the workspace tests (the publish workflow's gate) ..."
-cargo test --workspace --locked --quiet
+if cargo nextest --version >/dev/null 2>&1; then
+  echo "running the workspace tests with cargo nextest (the publish workflow's gate) ..."
+  cargo nextest run --workspace --locked
+else
+  echo "running the workspace tests with cargo test, because cargo nextest is not installed (the publish workflow's gate) ..."
+  cargo test --workspace --locked --quiet
+fi
 
 # Those tests only prove the release builds on *this* machine. Every release
 # target but macOS is Linux, and the local Nix toolchain carries no Linux std
@@ -149,14 +154,20 @@ elif ! docker info >/dev/null 2>&1; then
   echo "      that a Linux-only break may reach the tag." >&2
   exit 1
 else
-  echo "checking the workspace builds on Linux ..."
+  rust_image=rust:slim
+  if [ -f rust-toolchain.toml ]; then
+    rust_version="$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)"
+    [ -n "$rust_version" ] || { echo "error: rust-toolchain.toml names no channel." >&2; exit 1; }
+    rust_image="rust:$rust_version-slim"
+  fi
+  echo "checking the workspace builds on Linux with $rust_image ..."
   # --all-targets covers test code too; check (not test) keeps the linker out
   # of it, which is what a small Docker VM runs out of memory on.
   docker run --rm \
     -v "$PWD":/src:ro \
     -v hotl-linux-check-target:/target \
     -v hotl-linux-check-registry:/usr/local/cargo/registry \
-    -w /src rust:slim \
+    -w /src "$rust_image" \
     cargo check --workspace --locked --all-targets --target-dir /target
 fi
 
