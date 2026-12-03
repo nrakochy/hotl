@@ -10,6 +10,12 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# Fault injection, skipped syncs and held acks for tests. Never in the default
+# build: a switch that skips the sync reaching production is a worse bug than
+# the one it was written to catch.
+test-seams = []
+
 [dependencies]
 hotl-types = { path = "../hotl-types", version = "0.36.0" }
 hotl-platform = { path = "../hotl-platform", version = "0.36.0" }

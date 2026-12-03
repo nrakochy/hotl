@@ -539,6 +539,9 @@ semver promise of their own.
   the conversation is not read again on every later call under that folder,
   and the image size check no longer walks the whole conversation on every
   step. Nothing the model sees changes.
+- The `hotl` binary no longer contains the session log's test switches (fault
+  injection, skipped syncs, held acks). They are in `hotl-store` only behind
+  its `test-seams` feature, which nothing but tests turns on.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

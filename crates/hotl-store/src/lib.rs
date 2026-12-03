@@ -26,7 +26,9 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+#[cfg(any(test, feature = "test-seams"))]
+use std::sync::atomic::{AtomicBool, AtomicU8};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use bytes::Bytes;
@@ -686,6 +688,7 @@ pub struct Forwarded {
 
 /// One-shot fault injection at the writer, so the crash cases in
 /// commit-protocol.md's test matrix are deterministic instead of aspirational.
+#[cfg(any(test, feature = "test-seams"))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteFault {
@@ -715,11 +718,8 @@ pub struct SessionLog {
     /// terminal error (commit-protocol.md §Durability ordering).
     sealed: Arc<Mutex<Option<String>>>,
     fsyncs: Arc<AtomicU64>,
-    fault: Arc<AtomicU8>,
-    sync_noop: Arc<AtomicBool>,
-    /// Test-only ack gate — see [`SessionLog::pause_ack_handle`].
-    pause_acks: Arc<AtomicBool>,
-    sync_delay_us: Arc<AtomicU64>,
+    #[cfg(any(test, feature = "test-seams"))]
+    seams: Seams,
     pub session_id: String,
     _lock: Option<File>,
     /// Set by `create_ephemeral`: the log's own temp dir, removed after the
@@ -824,35 +824,17 @@ impl SessionLog {
         let (tx, rx) = mpsc::channel::<WriterCmd>();
         let sealed = Arc::new(Mutex::new(None));
         let fsyncs = Arc::new(AtomicU64::new(0));
-        let fault = Arc::new(AtomicU8::new(0));
-        let sync_noop = Arc::new(AtomicBool::new(false));
-        let pause_acks = Arc::new(AtomicBool::new(false));
-        let sync_delay_us = Arc::new(AtomicU64::new(0));
+        #[cfg(any(test, feature = "test-seams"))]
+        let seams = Seams::default();
+        let ctx = WriterCtx {
+            sealed: Arc::clone(&sealed),
+            fsyncs: Arc::clone(&fsyncs),
+            #[cfg(any(test, feature = "test-seams"))]
+            seams: seams.clone(),
+        };
         let writer = std::thread::Builder::new()
             .name(format!("hotl-log-{session_id}"))
-            .spawn({
-                let (sealed, fsyncs, fault, sync_noop, pause_acks, sync_delay_us) = (
-                    Arc::clone(&sealed),
-                    Arc::clone(&fsyncs),
-                    Arc::clone(&fault),
-                    Arc::clone(&sync_noop),
-                    Arc::clone(&pause_acks),
-                    Arc::clone(&sync_delay_us),
-                );
-                move || {
-                    writer_loop(
-                        file,
-                        offset,
-                        rx,
-                        sealed,
-                        fsyncs,
-                        fault,
-                        sync_noop,
-                        pause_acks,
-                        sync_delay_us,
-                    )
-                }
-            })?;
+            .spawn(move || writer_loop(file, offset, rx, ctx))?;
         let mut log = Self {
             tx,
             writer: Some(writer),
@@ -861,10 +843,8 @@ impl SessionLog {
             last_id: None,
             sealed,
             fsyncs,
-            fault,
-            sync_noop,
-            pause_acks,
-            sync_delay_us,
+            #[cfg(any(test, feature = "test-seams"))]
+            seams,
             session_id: session_id.clone(),
             _lock: lock,
             _dir: None,
@@ -1223,24 +1203,27 @@ impl SessionLog {
         self.fsyncs.load(Ordering::SeqCst)
     }
 
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn inject_fault(&self, fault: WriteFault) {
-        self.fault.store(fault_to_u8(fault), Ordering::SeqCst);
+        self.seams.fault.store(fault_to_u8(fault), Ordering::SeqCst);
     }
 
     /// Test-only: a detachable arm for [`SessionLog::inject_fault`]. The
     /// crash cases that matter under pipelining land *mid-session*, after
     /// the log has moved into a `SessionDeps`, so the arm has to be taken
     /// while the handle is still in hand.
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn fault_injector(&self) -> impl Fn(WriteFault) + Send + Sync + 'static {
-        let fault = Arc::clone(&self.fault);
+        let fault = Arc::clone(&self.seams.fault);
         move |f| fault.store(fault_to_u8(f), Ordering::SeqCst)
     }
 
     /// Test-only: the live `sync_data()` counter, detachable for the same
     /// reason [`SessionLog::fault_injector`] is — a golden scenario asserts
     /// on it after the log has moved into a session.
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn fsync_counter(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.fsyncs)
@@ -1253,12 +1236,11 @@ impl SessionLog {
     /// latency without making the gate meaningless: `fsync_count()` still
     /// increments once per sync *point* even when it's a no-op, so
     /// fsync-count assertions stay valid whether or not this is enabled.
-    /// Same discipline as `inject_fault`: runtime-injected via the handle,
-    /// not a cargo feature, hidden from the public API. Defaults off;
-    /// production code never calls this.
+    /// Defaults off; production code never calls this.
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn set_sync_noop(&self, enabled: bool) {
-        self.sync_noop.store(enabled, Ordering::SeqCst);
+        self.seams.sync_noop.store(enabled, Ordering::SeqCst);
     }
 
     /// Test-only (0033 Task 10): a gate the writer holds *after* a durable
@@ -1268,14 +1250,16 @@ impl SessionLog {
     /// exactly the window a speculative admission dispatch must overlap.
     /// Detachable for the same reason [`SessionLog::fsync_counter`] is.
     /// Defaults open; production code never calls this.
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn pause_ack_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.pause_acks)
+        Arc::clone(&self.seams.pause_acks)
     }
 
+    #[cfg(any(test, feature = "test-seams"))]
     #[doc(hidden)]
     pub fn sync_delay_handle(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.sync_delay_us)
+        Arc::clone(&self.seams.sync_delay_us)
     }
 }
 
@@ -1368,6 +1352,13 @@ struct QueuedAppend {
 struct WriterCtx {
     sealed: Arc<Mutex<Option<String>>>,
     fsyncs: Arc<AtomicU64>,
+    #[cfg(any(test, feature = "test-seams"))]
+    seams: Seams,
+}
+
+#[cfg(any(test, feature = "test-seams"))]
+#[derive(Clone, Default)]
+struct Seams {
     fault: Arc<AtomicU8>,
     sync_noop: Arc<AtomicBool>,
     pause_acks: Arc<AtomicBool>,
@@ -1375,6 +1366,16 @@ struct WriterCtx {
 }
 
 impl WriterCtx {
+    #[cfg(any(test, feature = "test-seams"))]
+    fn skip_sync(&self) -> bool {
+        self.seams.sync_noop.load(Ordering::SeqCst)
+    }
+
+    #[cfg(not(any(test, feature = "test-seams")))]
+    fn skip_sync(&self) -> bool {
+        false
+    }
+
     fn seal_now(&self, reason: String) {
         *self
             .sealed
@@ -1390,6 +1391,7 @@ impl WriterCtx {
     }
 }
 
+#[cfg(any(test, feature = "test-seams"))]
 fn fault_to_u8(f: WriteFault) -> u8 {
     match f {
         WriteFault::None => 0,
@@ -1401,6 +1403,7 @@ fn fault_to_u8(f: WriteFault) -> u8 {
 
 /// One-shot: reading a fault clears it, so a test can seal a log and then keep
 /// asserting on the sealed state without re-arming.
+#[cfg(any(test, feature = "test-seams"))]
 fn take_fault(fault: &AtomicU8) -> WriteFault {
     match fault.swap(0, Ordering::SeqCst) {
         1 => WriteFault::FailBeforeWrite,
@@ -1423,26 +1426,7 @@ fn sealed_error(reason: &str) -> std::io::Error {
 /// tokio task, so the `sync_data` stall never lands on an executor worker
 /// (T1-3). That much is a property of how `create` spawns it rather than one a
 /// test asserts; for what an ack *means*, see `SessionLog`'s INVARIANT.
-#[allow(clippy::too_many_arguments)]
-fn writer_loop(
-    mut file: File,
-    mut offset: u64,
-    rx: mpsc::Receiver<WriterCmd>,
-    sealed: Arc<Mutex<Option<String>>>,
-    fsyncs: Arc<AtomicU64>,
-    fault: Arc<AtomicU8>,
-    sync_noop: Arc<AtomicBool>,
-    pause_acks: Arc<AtomicBool>,
-    sync_delay_us: Arc<AtomicU64>,
-) {
-    let ctx = WriterCtx {
-        sealed,
-        fsyncs,
-        fault,
-        sync_noop,
-        pause_acks,
-        sync_delay_us,
-    };
+fn writer_loop(mut file: File, mut offset: u64, rx: mpsc::Receiver<WriterCmd>, ctx: WriterCtx) {
     let mut batch: Vec<QueuedAppend> = Vec::new();
     while let Ok(cmd) = rx.recv() {
         // Windowless group commit (commit-protocol.md §Pipelined commits):
@@ -1472,7 +1456,7 @@ fn writer_loop(
                     if !commit_batch(&mut file, &mut offset, std::mem::take(&mut batch), &ctx) {
                         return;
                     }
-                    ack.send(write_blob_file(&dir, &path, &bytes, &ctx.sync_noop));
+                    ack.send(write_blob_file(&dir, &path, &bytes, ctx.skip_sync()));
                 }
             }
         }
@@ -1512,7 +1496,8 @@ fn commit_batch(
     }
     // One-shot, and read once per group: with a queue depth of 1 (every
     // `Sync` caller) this is exactly the per-command check it replaces.
-    let fault = take_fault(&ctx.fault);
+    #[cfg(any(test, feature = "test-seams"))]
+    let fault = take_fault(&ctx.seams.fault);
     let mut durable = false;
     let mut written = *offset;
     // (ack sink, this entry's own end-of-line offset), filled as the lines go
@@ -1536,6 +1521,9 @@ fn commit_batch(
             }
             continue;
         }
+        #[cfg(not(any(test, feature = "test-seams")))]
+        let failure = file.write_all(&line).err().map(|e| e.to_string());
+        #[cfg(any(test, feature = "test-seams"))]
         let failure = match fault {
             WriteFault::FailBeforeWrite => Some("no space left on device".to_string()),
             WriteFault::TearThenFail => {
@@ -1567,7 +1555,7 @@ fn commit_batch(
         acks.push((ack, written));
     }
     if durable {
-        if !ctx.sync_noop.load(Ordering::SeqCst) {
+        if !ctx.skip_sync() {
             if let Err(e) = file.sync_data() {
                 // T1-1: the sync is the commit. A group that cannot be synced
                 // is not durable, so nothing in it may ack.
@@ -1581,14 +1569,17 @@ fn commit_batch(
         // not syscalls, so counter-based assertions stay meaningful under the
         // seam (see `set_sync_noop`).
         ctx.fsyncs.fetch_add(1, Ordering::SeqCst);
-        let delay_us = ctx.sync_delay_us.load(Ordering::SeqCst);
+        #[cfg(any(test, feature = "test-seams"))]
+        let delay_us = ctx.seams.sync_delay_us.load(Ordering::SeqCst);
+        #[cfg(any(test, feature = "test-seams"))]
         if delay_us > 0 {
             std::thread::sleep(std::time::Duration::from_micros(delay_us));
         }
         // Test-only gate (0033 Task 10): the group is durable on disk, but
         // the acks are withheld until the gate opens. Never reached by the
         // `Buffered` arm — its acks went out before the write, by design.
-        while ctx.pause_acks.load(Ordering::SeqCst) {
+        #[cfg(any(test, feature = "test-seams"))]
+        while ctx.seams.pause_acks.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -1619,12 +1610,12 @@ fn write_blob_file(
     dir: &Path,
     path: &Path,
     bytes: &[u8],
-    sync_noop: &AtomicBool,
+    skip_sync: bool,
 ) -> std::io::Result<PathBuf> {
     hotl_platform::PRIVATE_FS.create_dir_all(dir)?;
     let mut f = hotl_platform::PRIVATE_FS.create_file_truncate(path)?;
     f.write_all(bytes)?;
-    if !sync_noop.load(Ordering::SeqCst) {
+    if !skip_sync {
         f.sync_data()?;
     }
     Ok(path.to_path_buf())
@@ -3284,10 +3275,7 @@ mod tests {
             WriterCtx {
                 sealed: Arc::new(Mutex::new(None)),
                 fsyncs: Arc::new(AtomicU64::new(0)),
-                fault: Arc::new(AtomicU8::new(0)),
-                sync_noop: Arc::new(AtomicBool::new(false)),
-                pause_acks: Arc::new(AtomicBool::new(false)),
-                sync_delay_us: Arc::new(AtomicU64::new(0)),
+                seams: Seams::default(),
             },
         )
     }
@@ -3349,7 +3337,7 @@ mod tests {
     fn a_writer_death_before_the_group_sync_acks_nothing_in_the_batch() {
         let dir = tempfile::tempdir().unwrap();
         let (mut file, ctx) = batch_fixture(dir.path());
-        ctx.fault.store(
+        ctx.seams.fault.store(
             fault_to_u8(WriteFault::DropAckBeforeFsync),
             Ordering::SeqCst,
         );
@@ -3377,7 +3365,8 @@ mod tests {
     fn a_failed_write_in_a_batch_seals_and_fails_every_entry_in_it() {
         let dir = tempfile::tempdir().unwrap();
         let (mut file, ctx) = batch_fixture(dir.path());
-        ctx.fault
+        ctx.seams
+            .fault
             .store(fault_to_u8(WriteFault::TearThenFail), Ordering::SeqCst);
         let (batch, acks) = durable_batch(&["a\n", "bb\n", "ccc\n"]);
         let mut offset = 0;

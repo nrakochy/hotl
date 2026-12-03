@@ -247,9 +247,7 @@ pub struct EngineConfig {
     /// allows pipelining (commit-protocol.md §Pipelined commits). Production
     /// is `Pipelined`; `Sync` exists so a golden scenario can drive the same
     /// session both ways and compare normalized transcripts — the revision's
-    /// own counter assertion. Same discipline as
-    /// `hotl_store::SessionLog::set_sync_noop`: a runtime seam, hidden from
-    /// the public API, never a cargo feature.
+    /// own counter assertion.
     #[doc(hidden)]
     pub ack_mode: AckMode,
 }

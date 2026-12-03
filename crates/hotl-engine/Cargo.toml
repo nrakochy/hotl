@@ -37,6 +37,7 @@ thiserror = { workspace = true }
 # dependency yet outside hotl-tools/hotl, so pinned locally here too.
 
 [dev-dependencies]
+hotl-store = { path = "../hotl-store", version = "0.36.0", features = ["test-seams"] }
 hotl-retrieval = { path = "../hotl-retrieval", version = "0.36.0", default-features = false }
 tempfile = { workspace = true }
 # test-util: paused-clock tests measure summarize/sample overlap deterministically.
