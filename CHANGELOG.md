@@ -23,7 +23,7 @@ semver promise of their own.
 - The debug log records each request to the model and each retry, each
   MCP server start, call and restart, each hook run with its exit code and
   whether it timed out, each program the model runs (as its first word and
-  length) and the sandbox check, with how long each took and why it was
+  length), the key helper and the sandbox check, with how long each took and why it was
   retried or restarted.
 - `HOTL_TIMING=1` prints, on stderr when the run ends, how many milliseconds
   after start each start-up step finished, and how often `config.toml` was

@@ -53,14 +53,22 @@ impl HelperKey {
                 self.command
             ))
         })?;
-        let run = tokio::process::Command::new(&shell.path)
-            .arg("-c")
-            .arg(&self.command)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let out = tokio::time::timeout(self.timeout, run)
-            .await
+        let clock = hotl_types::debug_log::clock();
+        let out = self.run_and_wait(&shell.path).await;
+        hotl_types::debug_log::waited(
+            "key_helper",
+            clock,
+            matches!(&out, Ok(Ok(o)) if o.status.success()),
+            || match &out {
+                Err(_) => "timed out".into(),
+                Ok(Err(_)) => "could not start".into(),
+                Ok(Ok(o)) => o
+                    .status
+                    .code()
+                    .map_or_else(|| "stopped by a signal".into(), |c| format!("exit {c}")),
+            },
+        );
+        let out = out
             .map_err(|_| {
                 KeyError(format!(
                     "api_key_helper `{}` timed out after {}s — it must print the key and exit quickly",
@@ -91,6 +99,26 @@ impl HelperKey {
             )));
         }
         Ok(key)
+    }
+
+    async fn run_and_wait(
+        &self,
+        shell: &std::path::Path,
+    ) -> Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed> {
+        let child = tokio::process::Command::new(shell)
+            .arg("-c")
+            .arg(&self.command)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(e) => return Ok(Err(e)),
+        };
+        hotl_types::debug_log::spawned("key_helper", child.id(), || "api_key_helper".into());
+        tokio::time::timeout(self.timeout, child.wait_with_output()).await
     }
 
     fn cached_fresh(&self) -> Option<String> {
@@ -208,6 +236,26 @@ mod tests {
         assert_eq!(c.unwrap(), Some("key-1".into()));
         let runs = std::fs::read_to_string(dir.path().join("count")).unwrap();
         assert_eq!(runs.trim(), "1");
+    }
+
+    #[tokio::test]
+    async fn a_key_helper_run_is_logged_without_its_command_or_key() {
+        use hotl_types::debug_log::{capture, captured, Kind};
+        assert!(capture());
+        let h = HelperKey::new("sleep 0.1; echo key-for-the-log-test; exit 0".into(), None);
+        assert_eq!(h.get().await.unwrap(), Some("key-for-the-log-test".into()));
+        let waits = captured(Kind::Wait, "key_helper");
+        assert!(
+            waits.iter().any(|r| r["detail"] == "exit 0"
+                && r["ok"] == true
+                && r["ms"].as_u64().is_some_and(|ms| ms >= 80)),
+            "{waits:?}"
+        );
+        let spawns = captured(Kind::Spawn, "key_helper");
+        assert!(!spawns.is_empty(), "{spawns:?}");
+        let all = format!("{waits:?}{spawns:?}");
+        assert!(!all.contains("key-for-the-log-test"), "{all}");
+        assert!(!all.contains("sleep"), "{all}");
     }
 
     #[tokio::test]
