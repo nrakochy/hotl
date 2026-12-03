@@ -1062,23 +1062,6 @@ impl HistoryCfg {
     }
 }
 
-/// `[concurrency]` — the Layer-B resource governors (`hotl_tools::concurrency`
-/// index spec) plus the two Layer-C runtime-pool knobs. `agents`/`requests`/
-/// `subprocs` feed `ConcurrencyLimits` (env `HOTL_CONCURRENCY_*` > this >
-/// the fixed default; `0`/absent falls back to the default, never to zero).
-///
-/// Of the two Layer-C knobs, only `blocking_threads` is actually wired:
-/// `main.rs::block_on` calls `.max_blocking_threads()` on hotl's existing
-/// `current_thread` runtime builder — a call valid on any runtime flavor —
-/// sizing the pool `glob`'s `spawn_blocking` tree walk (the sole real
-/// blocking-pool user) draws from. `worker_threads` stays deliberately
-/// inert: it only applies to a `multi_thread` runtime, and hotl runs a
-/// single `current_thread` runtime everywhere (`main.rs::block_on` drives
-/// every subcommand including the TUI and `acp_main`; `doctor.rs` builds its
-/// own `current_thread` runtime too) by design — switching flavors to honor
-/// it risks breaking `!Send` futures across the TUI/actor code, which is out
-/// of scope here. `agent::layer_c_warning` surfaces that inertness at
-/// startup so a configured `worker_threads` is visible, not a silent no-op.
 #[derive(Debug, Default, Deserialize)]
 pub struct ConcurrencyCfg {
     /// Concurrent sub-agent LLM sessions — governs `spawn`'s fan-out.

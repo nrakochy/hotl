@@ -5922,21 +5922,6 @@ pub(crate) fn layer_c_resolved(
     )
 }
 
-/// `[concurrency].worker_threads` is parsed (the index spec's full
-/// `[concurrency]` shape) but stays deliberately inert: hotl runs every
-/// subcommand on a single `current_thread` tokio runtime by design
-/// (`main.rs::block_on`) — switching to a `multi_thread` runtime to honor
-/// `worker_threads` risks breaking `!Send` futures across the TUI/actor code
-/// and is out of scope here. `blocking_threads`, by contrast, *is* wired
-/// (`main.rs::block_on` calls `.max_blocking_threads()` on the existing
-/// `current_thread` builder — valid on any runtime flavor, and the one
-/// Layer-C lever that actually matters: it bounds `glob`'s `spawn_blocking`
-/// tree walk, the sole real blocking-pool user), so it no longer warns.
-/// Rather than silently ignoring a `worker_threads` value the owner
-/// deliberately set, warn once at startup so the configured-but-inert knob
-/// is visible, not a silent no-op. Takes the already-resolved (env >
-/// config) value — see `layer_c_resolved` — so an env-only override warns
-/// exactly like a config.toml-only one.
 fn layer_c_warning(worker_threads: Option<usize>) -> Option<String> {
     worker_threads.map(|_| {
         "[concurrency] worker_threads is set but not wired to a runtime — hotl deliberately \

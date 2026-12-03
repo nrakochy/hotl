@@ -655,16 +655,6 @@ fn parse_serve_args(rest: &[String]) -> Result<ServeArgs, String> {
     })
 }
 
-/// One-shot CLI paths run current_thread per the async policy (no pool
-/// spinup on the cold-start path). `[concurrency].blocking_threads` sizes
-/// the *blocking* pool (`.max_blocking_threads`) on this same
-/// `current_thread` builder — that call is valid on any runtime flavor
-/// (unlike `.worker_threads()`, which only applies to `multi_thread` and
-/// stays deliberately inert; see `agent::layer_c_warning`) and is the one
-/// Layer-C lever that actually matters here: it bounds both real
-/// blocking-pool users in hotl today — `glob`'s `spawn_blocking` tree walk
-/// and `tui::load_image`'s decode-plus-base64 work. Read once, synchronously,
-/// before the runtime exists — config loading itself needs no async.
 fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
     timing::mark("args");
     std::thread::spawn(|| {
