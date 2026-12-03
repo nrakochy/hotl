@@ -18,6 +18,14 @@ semver promise of their own.
   section is ignored with a warning while every deny rule still applies, and
   a `[[deny]]` section that cannot be read stops hotl before it starts.
   `hotl doctor` shows a bad `[[deny]]` as a `FAIL` row.
+- No subcommand acts on `--help`, an unknown flag or a bad value any more.
+  Before this, `hotl gc --help` pruned sessions, `hotl bg --help` started a
+  background session, `hotl setup --help` wrote a config, and a mistyped flag
+  such as `hotl gc --dryrun` ran the real prune. Now `-h`/`--help` after any
+  subcommand prints its usage and exits 0, and an unknown argument, a second
+  prompt to `hotl bg`, or a flag with a missing or non-numeric value prints
+  the usage and exits 2 before anything is done. Headless `--json-schema` and
+  `--shell-trace` with no value are usage errors too.
 - `hotl doctor` now reads `config.toml` instead of only checking that it
   exists. A file that does not load shows as `FAIL config: ... not loaded`
   with the reason, and doctor exits with code 1.

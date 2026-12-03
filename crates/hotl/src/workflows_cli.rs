@@ -39,8 +39,10 @@ fn report(result: Result<String, String>) -> i32 {
     }
 }
 
+pub const USAGE: &str = "usage: hotl workflows [list] | show <name> [--mermaid] | check <file>";
+
 fn usage() -> i32 {
-    eprintln!("usage: hotl workflows [list] | show <name> [--mermaid] | check <file>");
+    eprintln!("{USAGE}");
     2
 }
 

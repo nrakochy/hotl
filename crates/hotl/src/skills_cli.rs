@@ -183,10 +183,11 @@ fn git(args: &[&str]) -> Result<(), String> {
     }
 }
 
+pub const USAGE: &str =
+    "usage: hotl skills [list] | add <name> <git-url|path> | update [name] | remove <name>";
+
 fn usage() -> i32 {
-    eprintln!(
-        "usage: hotl skills [list] | add <name> <git-url|path> | update [name] | remove <name>"
-    );
+    eprintln!("{USAGE}");
     2
 }
 

@@ -67,12 +67,12 @@ fn report(result: Result<String, String>) -> i32 {
     }
 }
 
+pub const USAGE: &str = "usage: hotl mcp [list] | show <name> | add <name> <command> [args...] \
+     | add <name> --url <url> [--bearer-env VAR] [--header NAME=VALUE]... \
+     | untrust <name>|--all | test <name>";
+
 fn usage() -> i32 {
-    eprintln!(
-        "usage: hotl mcp [list] | show <name> | add <name> <command> [args...] \
-         | add <name> --url <url> [--bearer-env VAR] [--header NAME=VALUE]... \
-         | untrust <name>|--all | test <name>"
-    );
+    eprintln!("{USAGE}");
     2
 }
 

@@ -14,6 +14,8 @@ pub fn render(which: &str) -> Option<String> {
     Some(s)
 }
 
+pub const USAGE: &str = "usage: hotl schema json-stream|acp";
+
 pub fn schema_main(args: &[String]) -> i32 {
     match args.first().and_then(|w| render(w)) {
         Some(text) => {
@@ -21,7 +23,7 @@ pub fn schema_main(args: &[String]) -> i32 {
             0
         }
         None => {
-            eprintln!("usage: hotl schema json-stream|acp");
+            eprintln!("{USAGE}");
             2
         }
     }

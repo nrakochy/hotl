@@ -14,7 +14,7 @@ enum Format {
     Html,
 }
 
-const USAGE: &str = "usage: hotl export <id|name|@last> [--md|--html]";
+pub const USAGE: &str = "usage: hotl export <id|name|@last> [--md|--html]";
 
 pub fn export_main(args: &[String]) -> i32 {
     let mut session: Option<&str> = None;
@@ -24,7 +24,7 @@ pub fn export_main(args: &[String]) -> i32 {
             "--md" | "--markdown" => format = Format::Markdown,
             "--html" => format = Format::Html,
             other if other.starts_with('-') || session.is_some() => {
-                eprintln!("{USAGE}");
+                eprintln!("hotl export: unknown argument `{other}`\n{USAGE}");
                 return 2;
             }
             other => session = Some(other),

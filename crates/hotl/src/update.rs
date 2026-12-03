@@ -384,7 +384,7 @@ struct Options {
     assume_yes: bool,
 }
 
-const USAGE: &str = "usage: hotl update [--check] [--version X.Y.Z] [-y|--yes]
+pub const USAGE: &str = "usage: hotl update [--check] [--version X.Y.Z] [-y|--yes]
 
   --check           report whether a newer release exists; never writes
   --version X.Y.Z   install that exact version (allows going back)

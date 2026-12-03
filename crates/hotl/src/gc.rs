@@ -8,17 +8,57 @@ use std::time::Duration;
 
 use hotl_store::retention::{gc, RetentionPolicy};
 
-/// `hotl gc [--dry-run] [--days N] [--keep N]`.
-pub fn gc_main(args: &[String]) -> i32 {
-    let dry_run = args.iter().any(|a| a == "--dry-run" || a == "-n");
-    let flag_days = flag_value(args, "--days").and_then(|v| v.parse::<u64>().ok());
-    let flag_keep = flag_value(args, "--keep").and_then(|v| v.parse::<usize>().ok());
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GcArgs {
+    pub dry_run: bool,
+    pub days: Option<u64>,
+    pub keep: Option<usize>,
+    #[allow(dead_code)]
+    pub yes: bool,
+}
 
+pub fn parse_args(args: &[String]) -> Result<GcArgs, String> {
+    let mut parsed = GcArgs::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dry-run" | "-n" => parsed.dry_run = true,
+            "--yes" | "-y" => parsed.yes = true,
+            "--days" => {
+                parsed.days = Some(
+                    it.next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--days needs a whole number of days")?,
+                )
+            }
+            "--keep" => {
+                parsed.keep = Some(
+                    it.next()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .ok_or("--keep needs a whole number of sessions")?,
+                )
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    parsed.yes &= !parsed.dry_run;
+    Ok(parsed)
+}
+
+fn max_age(days: u64) -> Duration {
+    Duration::from_secs(days.saturating_mul(86_400))
+}
+
+pub fn gc_main(args: GcArgs) -> i32 {
+    let GcArgs {
+        dry_run,
+        days: flag_days,
+        keep: flag_keep,
+        ..
+    } = args;
     let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
     let policy = RetentionPolicy {
-        max_age: flag_days
-            .or(cfg.retention.max_age_days)
-            .map(|d| Duration::from_secs(d * 86_400)),
+        max_age: flag_days.or(cfg.retention.max_age_days).map(max_age),
         max_sessions: flag_keep.or(cfg.retention.max_sessions),
     };
 
@@ -150,10 +190,7 @@ pub fn auto_gc(config_dir: &std::path::Path) {
         return;
     };
     let policy = RetentionPolicy {
-        max_age: cfg
-            .retention
-            .max_age_days
-            .map(|d| Duration::from_secs(d * 86_400)),
+        max_age: cfg.retention.max_age_days.map(max_age),
         max_sessions: cfg.retention.max_sessions,
     };
     if policy.is_noop() {
@@ -168,13 +205,6 @@ fn data_dir() -> std::path::PathBuf {
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-}
-
-fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .map(String::as_str)
 }
 
 fn human_bytes(n: u64) -> String {
@@ -196,15 +226,77 @@ fn human_bytes(n: u64) -> String {
 mod tests {
     use super::*;
 
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn flags_and_sizes_parse() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(flag_value(&a(&["--days", "30"]), "--days"), Some("30"));
-        assert_eq!(flag_value(&a(&["--days"]), "--days"), None, "trailing flag");
-        assert_eq!(flag_value(&a(&["--keep", "5"]), "--days"), None);
+        let p = parse_args(&a(&["--days", "30", "--keep", "5"])).unwrap();
+        assert_eq!((p.days, p.keep), (Some(30), Some(5)));
+        assert!(parse_args(&a(&["--days"])).is_err(), "trailing flag");
+        assert!(parse_args(&a(&["--keep"])).is_err(), "trailing flag");
+        assert_eq!(parse_args(&a(&[])).unwrap(), GcArgs::default());
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn gc_accepts_yes_and_its_short_form() {
+        for flag in ["--yes", "-y"] {
+            let p = parse_args(&a(&[flag])).unwrap();
+            assert!(p.yes, "{flag}");
+            assert!(!p.dry_run, "{flag}");
+        }
+    }
+
+    #[test]
+    fn gc_dry_run_wins_over_yes() {
+        for args in [["--yes", "--dry-run"], ["--dry-run", "-y"], ["-n", "--yes"]] {
+            let p = parse_args(&a(&args)).unwrap();
+            assert!(p.dry_run, "{args:?}");
+            assert!(!p.yes, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn gc_short_n_is_dry_run() {
+        assert!(parse_args(&a(&["-n"])).unwrap().dry_run);
+        assert!(parse_args(&a(&["--dry-run"])).unwrap().dry_run);
+    }
+
+    #[test]
+    fn gc_rejects_a_misspelled_dry_run() {
+        for typo in ["--dryrun", "--dry_run", "-dry-run", "dry-run"] {
+            assert_eq!(
+                parse_args(&a(&[typo])),
+                Err(format!("unknown argument `{typo}`"))
+            );
+        }
+    }
+
+    #[test]
+    fn gc_rejects_a_days_value_that_is_not_a_number() {
+        for bad in ["thirty", "-1", "1.5", ""] {
+            assert_eq!(
+                parse_args(&a(&["--days", bad])),
+                Err("--days needs a whole number of days".to_string()),
+                "{bad}"
+            );
+            assert_eq!(
+                parse_args(&a(&["--keep", bad])),
+                Err("--keep needs a whole number of sessions".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn gc_days_cannot_overflow() {
+        let p = parse_args(&a(&["--days", &u64::MAX.to_string()])).unwrap();
+        assert_eq!(p.days.map(max_age), Some(Duration::from_secs(u64::MAX)));
+        assert_eq!(max_age(2), Duration::from_secs(2 * 86_400));
     }
 
     #[cfg(unix)]

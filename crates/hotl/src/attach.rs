@@ -17,14 +17,34 @@ type ReadHalf = tokio::io::ReadHalf<<hotl_platform::ActiveIpc as hotl_platform::
 type Client = AcpClient<WriteHalf>;
 type Lines = tokio::io::Lines<BufReader<ReadHalf>>;
 
-pub async fn attach_main(args: &[String]) -> i32 {
-    if args.iter().any(|a| a == "--json") {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AttachArgs {
+    pub json: bool,
+    pub id: Option<String>,
+}
+
+pub fn parse_args(args: &[String]) -> Result<AttachArgs, String> {
+    let mut parsed = AttachArgs::default();
+    for a in args {
+        match a.as_str() {
+            "--json" => parsed.json = true,
+            other if other.starts_with('-') || parsed.id.is_some() => {
+                return Err(format!("unknown argument `{other}`"))
+            }
+            other => parsed.id = Some(other.to_string()),
+        }
+    }
+    Ok(parsed)
+}
+
+pub async fn attach_main(args: AttachArgs) -> i32 {
+    if args.json {
         for line in live_json() {
             println!("{line}");
         }
         return 0;
     }
-    let Some(id) = args.first().map(String::as_str) else {
+    let Some(id) = args.id.as_deref() else {
         return list_sessions();
     };
     if hotl_platform::IPC.liveness(id) != hotl_platform::Liveness::Live {
@@ -865,6 +885,33 @@ async fn detach<W: tokio::io::AsyncWrite + Unpin>(client: &mut AcpClient<W>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attach_takes_json_and_one_id() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args(&a(&["--json"])),
+            Ok(AttachArgs {
+                json: true,
+                id: None
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["01ABC"])),
+            Ok(AttachArgs {
+                json: false,
+                id: Some("01ABC".into())
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["01ABC", "01DEF"])),
+            Err("unknown argument `01DEF`".to_string())
+        );
+        assert_eq!(
+            parse_args(&a(&["--jsn"])),
+            Err("unknown argument `--jsn`".to_string())
+        );
+    }
+
     #[test]
     fn a_session_closing_with_a_held_line_says_it_was_not_sent() {
         let mut state = Attached::default();

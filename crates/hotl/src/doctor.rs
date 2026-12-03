@@ -43,19 +43,40 @@ fn fail(line: String) -> Check {
     }
 }
 
-pub fn doctor_main() -> i32 {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DoctorArgs {
+    pub audit_days: Option<u64>,
+}
+
+pub fn parse_args(args: &[String]) -> Result<DoctorArgs, String> {
+    let mut audit = false;
+    let mut days = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--args" => audit = true,
+            "--days" => {
+                days = Some(
+                    it.next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--days needs a whole number of days")?,
+                )
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    if days.is_some() && !audit {
+        return Err("--days goes with --args".to_string());
+    }
+    Ok(DoctorArgs {
+        audit_days: audit.then(|| days.unwrap_or(7)),
+    })
+}
+
+pub fn doctor_main(args: DoctorArgs) -> i32 {
     let config_dir = crate::agent::config_dir();
     let sessions_dir = crate::agent::sessions_dir();
-    // `hotl doctor --args [--days N]` (0075 T1): the offline argument audit
-    // instead of the checks — a number the owner reads before coercion exists.
-    let args: Vec<String> = std::env::args().skip(2).collect();
-    if args.iter().any(|a| a == "--args") {
-        let days = args
-            .iter()
-            .position(|a| a == "--days")
-            .and_then(|i| args.get(i + 1))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(7);
+    if let Some(days) = args.audit_days {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -730,6 +751,36 @@ fn audit_check(sessions_dir: &Path) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_takes_args_and_days_only() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_args(&a(&[])), Ok(DoctorArgs::default()));
+        assert_eq!(
+            parse_args(&a(&["--args"])),
+            Ok(DoctorArgs {
+                audit_days: Some(7)
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["--days", "3", "--args"])),
+            Ok(DoctorArgs {
+                audit_days: Some(3)
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["--days", "3"])),
+            Err("--days goes with --args".to_string())
+        );
+        assert_eq!(
+            parse_args(&a(&["--args", "--days", "x"])),
+            Err("--days needs a whole number of days".to_string())
+        );
+        assert_eq!(
+            parse_args(&a(&["--arg"])),
+            Err("unknown argument `--arg`".to_string())
+        );
+    }
 
     fn load_check(text: &str) -> (Check, String) {
         let dir = tempfile::tempdir().unwrap();

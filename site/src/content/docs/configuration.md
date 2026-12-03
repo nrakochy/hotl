@@ -17,9 +17,9 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl --fork-from <n\|id\|name\|@last>` | Start a **new** session seeded with another's history, pinned to that session's state at fork time (the original can keep running). `--keep-turns <n>` / `--keep <items>` fork at a prefix instead of the head; `@last` is the newest session. Works headless too (`hotl -p "…" --fork-from …`). See [sessions.md](../sessions/). |
 | `hotl bg [prompt]` | Background a session as a detached socket server; `hotl attach` to reach it. See [backgrounding.md](../backgrounding/). |
 | `hotl attach [id]` | Connect to a backgrounded session (bare: list live ones). |
-| `hotl gc [--dry-run] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
+| `hotl gc [--dry-run\|-n] [--days N] [--keep N]` | Prune old sessions/blobs per `[retention]`; in a git repo, also sweep session worktrees. See [below](#hotl-gc). |
 | `hotl setup [--force]` | Write a commented starter `config.toml` (never replaces an existing file without `--force`; a file holding only `[settings]` gets the defaults added around it). |
-| `hotl doctor` | Non-mutating checks: provider/keys, sandbox, config, allow-rules, session store, MCP trust, memory, secrets audit. Exit 1 if any check FAILs. `--args [--days N]` instead replays recent sessions and prints how many builtin tool calls had arguments that do not fit their schema, per tool and class, plus the turns a tool body ended unparsed — the measurement behind the (not built) argument coercion. |
+| `hotl doctor` | Non-mutating checks: provider/keys, sandbox, config, allow-rules, session store, MCP trust, memory, secrets audit. Exit 1 if any check FAILs. `--args [--days N]` (`--days` only with `--args`) instead replays recent sessions and prints how many builtin tool calls had arguments that do not fit their schema, per tool and class, plus the turns a tool body ended unparsed — the measurement behind the (not built) argument coercion. |
 | `hotl init zsh\|bash\|fish` | Shell integration to stdout. zsh: the `:` prefix plugin plus tab completion (`eval "$(hotl init zsh)"` in `~/.zshrc`); bash and fish: completion only. See [shell.md](../shell/). |
 | `hotl export <id\|name\|@last> [--md\|--html]` | Print a past session's transcript — what the model saw, in order — as Markdown (default) or a self-contained HTML page, secrets masked. |
 | `hotl stats [--days N] [--json]` | Sessions, turns, tool calls, tokens and cost across every saved session, by model and by day. Cost reads `—` when any session's model is not in the price catalog. |
@@ -30,6 +30,8 @@ Reference for the command surface, config files, and environment variables of th
 | `hotl update` | Install the latest release. `--check` only looks; `--version X.Y.Z` picks one; `-y` skips the prompt. See [updating](../updating/). |
 | `hotl fleet` | Reserved (orchestrate); not built — exits 2. |
 | `hotl --help` | Usage summary. |
+
+Every subcommand takes `-h` or `--help`: it prints that command's usage and does nothing else. An argument a subcommand does not know, a second prompt to `hotl bg`, or a flag missing its value stops the command with the usage and exit code 2 before it reads `config.toml` or changes anything — so a mistyped `hotl gc --dryrun` deletes nothing. For `hotl mcp`, `plugins`, `skills` and `workflows`, `--help` counts only in the first two words, because what follows `hotl mcp add <name> <command>` belongs to the server being added.
 
 ## One config file: `config.toml`
 
@@ -813,7 +815,7 @@ Protected paths outrank admin grants; admin denies outrank everything.
 
 ## hotl gc
 
-`hotl gc [--dry-run] [--days N] [--keep N]` prunes whole sessions (log + evicted-result blobs, plus any legacy `shadow/<ulid>.git` left by releases before 0.26) older than `max_age_days` or beyond `max_sessions`, and sweeps dead backgrounded-session sockets. Flags override `[retention]`. With no policy and no flags it's a no-op that tells you so. `--dry-run` lists what would go without deleting.
+`hotl gc [--dry-run|-n] [--days N] [--keep N]` prunes whole sessions (log + evicted-result blobs, plus any legacy `shadow/<ulid>.git` left by releases before 0.26) older than `max_age_days` or beyond `max_sessions`, and sweeps dead backgrounded-session sockets. Flags override `[retention]`. With no policy and no flags it's a no-op that tells you so. `--dry-run` (or `-n`) lists what would go without deleting. `--days` and `--keep` take a whole number; anything else is a usage error.
 
 Run inside a git repository, `hotl gc` also sweeps the session worktrees under `.git/hotl-worktrees/` (`hotl -w`, see [sessions.md](../sessions/#worktrees)), with or without a retention policy. Each one lands in one of three bins:
 

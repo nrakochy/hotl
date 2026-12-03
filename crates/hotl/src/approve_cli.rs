@@ -12,7 +12,7 @@ use hotl_tui::client::{AcpClient, ServerMsg};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const USAGE: &str = "usage:\n  \
+pub const USAGE: &str = "usage:\n  \
      hotl approve <session>                       list what it is waiting on\n  \
      hotl approve <session> --ask <id> allow|deny  answer a permission ask\n  \
      hotl approve <session> --question <id> <option>\n                                               \

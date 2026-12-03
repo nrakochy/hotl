@@ -200,6 +200,100 @@ const SUBCOMMANDS: [(&str, &str); 24] = [
     ("__sessions", "id<TAB>name lines for completion (internal)"),
 ];
 
+const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
+    ("watch", "usage: hotl watch\n  the tmux agent dashboard."),
+    ("fleet", "usage: hotl fleet\n  reserved for orchestration; not built yet."),
+    (
+        "doctor",
+        "usage: hotl doctor [--args [--days N]]\n  check keys, sandbox, config and the session store. --args counts tool-argument mismatches in recent sessions.",
+    ),
+    (
+        "resume",
+        "usage: hotl resume [n|id|name] [-p PROMPT]\n  continue an earlier session, the same as hotl -r; with -p it runs headless.",
+    ),
+    (
+        "acp",
+        "usage: hotl acp\n  serve the ACP protocol on stdin and stdout, for editors.",
+    ),
+    (
+        "bg",
+        "usage: hotl bg [prompt] [-n|--name NAME] [-w|--worktree [BRANCH]] [--resume SESSION-ID]\n  start a session in the background; connect with hotl attach.",
+    ),
+    (
+        "attach",
+        "usage: hotl attach [ID] [--json]\n  connect to a background session; with no ID, list them.",
+    ),
+    ("approve", approve_cli::USAGE),
+    (
+        "serve",
+        "usage: hotl serve [--id ID] [--prompt TEXT] [--name NAME] [--worktree BRANCH|@derived] [--resume SESSION-ID]\n  host a background session; hotl bg starts it.",
+    ),
+    (
+        "setup",
+        "usage: hotl setup [--force|-f]\n  write a starter config.toml. --force replaces an existing file and keeps a dated copy.",
+    ),
+    (
+        "gc",
+        "usage: hotl gc [--dry-run|-n] [--days N] [--keep N] [--yes|-y]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.",
+    ),
+    ("mcp", mcp_cli::USAGE),
+    ("plugins", plugins_cli::USAGE),
+    ("skills", skills_cli::USAGE),
+    ("workflows", workflows_cli::USAGE),
+    ("update", update::USAGE),
+    (
+        "init",
+        "usage: hotl init zsh|bash|fish\n  print shell integration; eval \"$(hotl init zsh)\" in ~/.zshrc (no PowerShell completion yet).",
+    ),
+    ("export", export::USAGE),
+    ("stats", stats::USAGE),
+    ("schema", schema_cli::USAGE),
+    (
+        "features",
+        "usage: hotl features [--md]\n  list feature switches and their stages; --md prints the docs table.",
+    ),
+];
+
+fn usage_of(cmd: &str) -> Option<&'static str> {
+    SUBCOMMAND_USAGE
+        .iter()
+        .find(|(name, _)| *name == cmd)
+        .map(|(_, text)| *text)
+}
+
+fn asks_for_help(cmd: &str, rest: &[String]) -> bool {
+    let help = |a: &String| a == "-h" || a == "--help";
+    match cmd {
+        "mcp" | "plugins" | "skills" | "workflows" => rest.iter().take(2).any(help),
+        _ => rest.iter().any(help),
+    }
+}
+
+fn usage_error(cmd: &str, msg: &str) -> ! {
+    eprintln!("hotl {cmd}: {msg}");
+    if let Some(text) = usage_of(cmd) {
+        eprintln!("{text}");
+    }
+    std::process::exit(2)
+}
+
+fn no_arguments(cmd: &str, rest: &[String]) {
+    if let Some(extra) = rest.first() {
+        usage_error(cmd, &format!("unknown argument `{extra}`"));
+    }
+}
+
+fn parse_setup_args(rest: &[String]) -> Result<bool, String> {
+    let mut force = false;
+    for a in rest {
+        match a.as_str() {
+            "--force" | "-f" => force = true,
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    Ok(force)
+}
+
 const ZSH_COMPLETION: &str = include_str!("completions/hotl.zsh");
 const BASH_COMPLETION: &str = include_str!("completions/hotl.bash");
 const FISH_COMPLETION: &str = include_str!("completions/hotl.fish");
@@ -227,18 +321,32 @@ fn print_sessions_for_completion() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first() {
+        if let Some(text) = usage_of(cmd) {
+            if asks_for_help(cmd, &args[1..]) {
+                println!("{text}");
+                std::process::exit(0);
+            }
+        }
+    }
     match args.first().map(String::as_str) {
         Some("watch") => {
+            no_arguments("watch", &args[1..]);
             if let Err(e) = watch::watch_main() {
                 eprintln!("hotl watch: {e}");
                 std::process::exit(1);
             }
         }
         Some("fleet") => {
+            no_arguments("fleet", &args[1..]);
             eprintln!("hotl fleet (orchestrate) is reserved and not built yet — it arrives after the harness's M4 seams.");
             std::process::exit(2);
         }
-        Some("doctor") => std::process::exit(doctor::doctor_main()),
+        Some("doctor") => {
+            let parsed =
+                doctor::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("doctor", &e));
+            std::process::exit(doctor::doctor_main(parsed))
+        }
         Some("resume") => {
             let mut rest = vec!["--resume".to_string()];
             rest.extend(args[1..].iter().cloned());
@@ -248,28 +356,33 @@ fn main() {
             }
             std::process::exit(block_on(tui::tui_main(rest)));
         }
-        Some("acp") => std::process::exit(block_on(agent::acp_main())),
+        Some("acp") => {
+            no_arguments("acp", &args[1..]);
+            std::process::exit(block_on(agent::acp_main()))
+        }
         Some("bg") => {
-            let resume = match bg_resume(&args) {
-                Ok(resume) => resume,
-                Err((code, msg)) => {
-                    eprintln!("hotl bg: {msg}");
-                    std::process::exit(code);
-                }
-            };
-            let worktree = bg_worktree(&args);
+            let BgArgs {
+                prompt,
+                name,
+                worktree,
+                resume,
+            } = parse_bg_args(&args[1..]).unwrap_or_else(|e| usage_error("bg", &e));
             if let Some((code, msg)) = resume_conflict(resume.as_deref(), worktree.as_ref()) {
                 eprintln!("hotl bg: {msg}");
                 std::process::exit(code);
             }
             std::process::exit(bg::bg_main(
-                bg_prompt(&args),
-                bg_name(&args).as_deref(),
+                prompt.as_deref(),
+                name.as_deref(),
                 worktree.as_ref(),
                 resume.as_deref(),
             ))
         }
-        Some("attach") => std::process::exit(block_on(attach::attach_main(&args[1..]))),
+        Some("attach") => {
+            let parsed =
+                attach::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("attach", &e));
+            std::process::exit(block_on(attach::attach_main(parsed)))
+        }
         Some("approve") => std::process::exit(block_on(approve_cli::approve_main(&args[1..]))),
         Some("serve") => {
             let ServeArgs {
@@ -278,13 +391,7 @@ fn main() {
                 name,
                 worktree,
                 resume,
-            } = match parse_serve_args(&args) {
-                Ok(parsed) => parsed,
-                Err((code, msg)) => {
-                    eprintln!("hotl serve: {msg}");
-                    std::process::exit(code);
-                }
-            };
+            } = parse_serve_args(&args[1..]).unwrap_or_else(|e| usage_error("serve", &e));
             if let Some((code, msg)) = resume_conflict(resume.as_deref(), worktree.as_ref()) {
                 eprintln!("hotl serve: {msg}");
                 std::process::exit(code);
@@ -294,10 +401,13 @@ fn main() {
             )));
         }
         Some("setup") => {
-            let force = args.iter().any(|a| a == "--force" || a == "-f");
+            let force = parse_setup_args(&args[1..]).unwrap_or_else(|e| usage_error("setup", &e));
             std::process::exit(setup::setup_main(&agent::config_dir(), force));
         }
-        Some("gc") => std::process::exit(gc::gc_main(&args)),
+        Some("gc") => {
+            let parsed = gc::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("gc", &e));
+            std::process::exit(gc::gc_main(parsed))
+        }
         Some("export") => std::process::exit(export::export_main(&args[1..])),
         Some("stats") => std::process::exit(stats::stats_main(&args[1..])),
         Some("schema") => std::process::exit(schema_cli::schema_main(&args[1..])),
@@ -308,15 +418,11 @@ fn main() {
         Some("workflows") => std::process::exit(workflows_cli::workflows_main(&args)),
         Some("update") => std::process::exit(block_on(update::update_main(&args, &version_line()))),
         Some("init") => {
-            // Binary-generated shell integration: the zsh `:` prefix plugin
-            // plus completion; completion alone for bash and fish.
+            no_arguments("init", args.get(2..).unwrap_or_default());
             match args.get(1).map(String::as_str).and_then(init_script) {
                 Some(script) => print!("{script}"),
                 None => {
-                    eprintln!(
-                        "usage: hotl init zsh|bash|fish   # then: eval \"$(hotl init zsh)\" in \
-                         ~/.zshrc (no PowerShell completion yet)"
-                    );
+                    eprintln!("{}", usage_of("init").unwrap_or_default());
                     std::process::exit(2);
                 }
             }
@@ -420,69 +526,45 @@ fn print_version() {
     println!("{}", version_line());
 }
 
-/// The optional opening prompt for `hotl bg`: the first non-flag arg that is
-/// not a flag's value. `-w`'s value is optional, so a non-flag token right
-/// after it is its name — put the prompt first, or name the branch.
-fn bg_prompt(args: &[String]) -> Option<&str> {
-    let mut it = args.iter().skip(1).peekable();
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BgArgs {
+    prompt: Option<String>,
+    name: Option<String>,
+    worktree: Option<tui::WorktreeArg>,
+    resume: Option<String>,
+}
+
+fn parse_bg_args(rest: &[String]) -> Result<BgArgs, String> {
+    let mut parsed = BgArgs::default();
+    let mut it = rest.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "-n" | "--name" | "--resume" => {
-                it.next(); // skip the flag's value
+            "-n" | "--name" => {
+                let value = it.next().ok_or("--name needs a value")?;
+                parsed.name = Some(
+                    hotl_types::normalize_session_name(value)
+                        .ok_or("--name needs a value of 1–64 characters")?,
+                );
             }
             "-w" | "--worktree" => {
-                if it.peek().is_some_and(|v| !v.starts_with('-')) {
-                    it.next();
-                }
+                parsed.worktree = Some(match it.next_if(|v| !v.starts_with('-')) {
+                    Some(v) => tui::WorktreeArg::Named(v.clone()),
+                    None => tui::WorktreeArg::Derived,
+                })
             }
-            s if !s.starts_with('-') => return Some(s),
-            _ => {}
+            "--resume" => parsed.resume = Some(resume_id(it.next())?),
+            s if s.starts_with('-') => return Err(format!("unknown argument `{s}`")),
+            _ if parsed.prompt.is_some() => return Err("one prompt only — quote it".to_string()),
+            s => parsed.prompt = Some(s.to_string()),
         }
     }
-    None
+    Ok(parsed)
 }
 
-/// The `-w`/`--worktree [name]` request for `hotl bg` (0065).
-fn bg_worktree(args: &[String]) -> Option<tui::WorktreeArg> {
-    let mut it = args.iter().skip(1).peekable();
-    while let Some(a) = it.next() {
-        if matches!(a.as_str(), "-w" | "--worktree") {
-            return Some(match it.peek() {
-                Some(v) if !v.starts_with('-') => tui::WorktreeArg::Named((*v).clone()),
-                _ => tui::WorktreeArg::Derived,
-            });
-        }
-    }
-    None
-}
-
-/// The `-n`/`--name` value for `hotl bg`, normalized.
-fn bg_name(args: &[String]) -> Option<String> {
-    let mut it = args.iter().skip(1);
-    while let Some(a) = it.next() {
-        if matches!(a.as_str(), "-n" | "--name") {
-            return it
-                .next()
-                .and_then(|v| hotl_types::normalize_session_name(v));
-        }
-    }
-    None
-}
-
-fn bg_resume(args: &[String]) -> Result<Option<String>, (i32, &'static str)> {
-    let mut it = args.iter().skip(1);
-    while let Some(a) = it.next() {
-        if a == "--resume" {
-            return resume_id(it.next()).map(Some);
-        }
-    }
-    Ok(None)
-}
-
-fn resume_id(next: Option<&String>) -> Result<String, (i32, &'static str)> {
+fn resume_id(next: Option<&String>) -> Result<String, String> {
     match next {
         Some(id) if !id.starts_with('-') => Ok(id.clone()),
-        _ => Err((2, "--resume needs a session id")),
+        _ => Err("--resume needs a session id".to_string()),
     }
 }
 
@@ -507,23 +589,24 @@ struct ServeArgs {
     resume: Option<String>,
 }
 
-fn parse_serve_args(args: &[String]) -> Result<ServeArgs, (i32, &'static str)> {
+fn parse_serve_args(rest: &[String]) -> Result<ServeArgs, String> {
     let mut id = None;
     let mut prompt = None;
     let mut name = None;
     let mut worktree = None;
     let mut resume = None;
-    let mut it = args.iter().skip(1);
+    let mut it = rest.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--id" => id = it.next().cloned(),
-            "--prompt" => prompt = it.next().cloned(),
-            "--name" => name = it.next().cloned(),
-            // Always spelled on the wire: `@derived` is a request, an absent
-            // flag is none.
-            "--worktree" => worktree = it.next().map(|w| tui::WorktreeArg::from_wire(w)),
+        let flag = a.as_str();
+        let value =
+            |next: Option<&String>| next.cloned().ok_or_else(|| format!("{flag} needs a value"));
+        match flag {
+            "--id" => id = Some(value(it.next())?),
+            "--prompt" => prompt = Some(value(it.next())?),
+            "--name" => name = Some(value(it.next())?),
+            "--worktree" => worktree = Some(tui::WorktreeArg::from_wire(&value(it.next())?)),
             "--resume" => resume = Some(resume_id(it.next())?),
-            _ => {}
+            other => return Err(format!("unknown argument `{other}`")),
         }
     }
     Ok(ServeArgs {
@@ -803,33 +886,127 @@ mod tests {
     }
 
     #[test]
+    fn every_subcommand_has_a_usage_text() {
+        let want: Vec<&str> = super::SUBCOMMANDS
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !matches!(*n, "help" | "version" | "__sessions"))
+            .collect();
+        let got: Vec<&str> = super::SUBCOMMAND_USAGE.iter().map(|(n, _)| *n).collect();
+        assert_eq!(got, want);
+        for (name, text) in super::SUBCOMMAND_USAGE {
+            assert!(text.starts_with("usage:"), "{name}: {text}");
+            assert!(text.contains(&format!("hotl {name}")), "{name}: {text}");
+        }
+        assert!(super::usage_of("help").is_none());
+        assert!(super::usage_of("__sessions").is_none());
+    }
+
+    #[test]
+    fn help_after_a_subcommand_is_found() {
+        assert!(super::asks_for_help("gc", &v(&["--help"])));
+        assert!(super::asks_for_help("gc", &v(&["--days", "3", "-h"])));
+        assert!(super::asks_for_help("bg", &v(&["fix it", "-w", "--help"])));
+        assert!(super::asks_for_help("mcp", &v(&["--help"])));
+        assert!(super::asks_for_help("mcp", &v(&["add", "-h"])));
+        assert!(!super::asks_for_help("gc", &v(&["--dry-run"])));
+        assert!(!super::asks_for_help("bg", &v(&["explain --help"])));
+    }
+
+    #[test]
+    fn help_after_mcp_add_command_belongs_to_the_server() {
+        for cmd in ["mcp", "plugins", "skills", "workflows"] {
+            assert!(
+                !super::asks_for_help(cmd, &v(&["add", "srv", "npx", "--help"])),
+                "{cmd}"
+            );
+            assert!(
+                !super::asks_for_help(cmd, &v(&["add", "srv", "-h"])),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn bg_rejects_an_unknown_flag() {
+        assert_eq!(
+            super::parse_bg_args(&v(&["fix it", "--nmae", "x"])),
+            Err("unknown argument `--nmae`".to_string())
+        );
+        assert_eq!(
+            super::parse_bg_args(&v(&["-n"])),
+            Err("--name needs a value".to_string())
+        );
+    }
+
+    #[test]
+    fn bg_rejects_a_second_prompt() {
+        assert_eq!(
+            super::parse_bg_args(&v(&["fix", "the", "bug"])),
+            Err("one prompt only — quote it".to_string())
+        );
+        assert_eq!(
+            super::parse_bg_args(&v(&["fix the bug"]))
+                .unwrap()
+                .prompt
+                .as_deref(),
+            Some("fix the bug")
+        );
+    }
+
+    #[test]
+    fn serve_rejects_an_unknown_flag() {
+        assert_eq!(
+            super::parse_serve_args(&v(&["--id", "x", "--bogus"])).err(),
+            Some("unknown argument `--bogus`".to_string())
+        );
+        for flag in ["--id", "--prompt", "--name", "--worktree"] {
+            assert_eq!(
+                super::parse_serve_args(&v(&[flag])).err(),
+                Some(format!("{flag} needs a value"))
+            );
+        }
+    }
+
+    #[test]
+    fn setup_takes_force_only() {
+        assert_eq!(super::parse_setup_args(&v(&[])), Ok(false));
+        assert_eq!(super::parse_setup_args(&v(&["-f"])), Ok(true));
+        assert_eq!(super::parse_setup_args(&v(&["--force"])), Ok(true));
+        assert_eq!(
+            super::parse_setup_args(&v(&["--froce"])),
+            Err("unknown argument `--froce`".to_string())
+        );
+    }
+
+    #[test]
     fn serve_args_carry_a_name() {
-        let a = super::parse_serve_args(&v(&["serve", "--id", "x", "--name", "fix-auth"])).unwrap();
+        let a = super::parse_serve_args(&v(&["--id", "x", "--name", "fix-auth"])).unwrap();
         assert_eq!(a.name.as_deref(), Some("fix-auth"));
         assert_eq!(a.worktree, None);
     }
 
     #[test]
     fn serve_args_carry_a_resume_id() {
-        let a = super::parse_serve_args(&v(&["serve", "--id", "x", "--resume", "01ABC"])).unwrap();
+        let a = super::parse_serve_args(&v(&["--id", "x", "--resume", "01ABC"])).unwrap();
         assert_eq!(a.resume.as_deref(), Some("01ABC"));
         assert_eq!(a.id, "x");
-        let a = super::parse_serve_args(&v(&["serve", "--id", "x"])).unwrap();
+        let a = super::parse_serve_args(&v(&["--id", "x"])).unwrap();
         assert_eq!(a.resume, None);
     }
 
     #[test]
     fn bg_forwards_resume_to_serve() {
-        let args = v(&["bg", "--resume", "01ABC", "keep going"]);
-        assert_eq!(super::bg_resume(&args).unwrap().as_deref(), Some("01ABC"));
-        assert_eq!(super::bg_prompt(&args), Some("keep going"));
+        let args = super::parse_bg_args(&v(&["--resume", "01ABC", "keep going"])).unwrap();
+        assert_eq!(args.resume.as_deref(), Some("01ABC"));
+        assert_eq!(args.prompt.as_deref(), Some("keep going"));
         let cmd = crate::bg::serve_command(
             std::path::Path::new("/bin/hotl"),
             "bg-1",
-            super::bg_prompt(&args),
+            args.prompt.as_deref(),
             None,
             None,
-            super::bg_resume(&args).unwrap().as_deref(),
+            args.resume.as_deref(),
         );
         let got: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
         assert_eq!(
@@ -874,63 +1051,48 @@ mod tests {
 
     #[test]
     fn resume_without_an_id_is_refused_by_bg_and_serve() {
-        let refused: Result<Option<String>, _> = Err((2, "--resume needs a session id"));
+        let refused = Some("--resume needs a session id".to_string());
         for args in [
-            v(&["bg", "--resume"]),
-            v(&["bg", "--resume", "--name", "x"]),
-            v(&["bg", "--resume", "-w"]),
+            v(&["--resume"]),
+            v(&["--resume", "--name", "x"]),
+            v(&["--resume", "-w"]),
         ] {
-            assert_eq!(super::bg_resume(&args), refused, "{args:?}");
+            assert_eq!(super::parse_bg_args(&args).err(), refused, "{args:?}");
         }
-        for args in [
-            v(&["serve", "--id", "x", "--resume"]),
-            v(&["serve", "--resume", "--id", "x"]),
-        ] {
-            assert_eq!(
-                super::parse_serve_args(&args).err(),
-                refused.clone().err(),
-                "{args:?}"
-            );
+        for args in [v(&["--id", "x", "--resume"]), v(&["--resume", "--id", "x"])] {
+            assert_eq!(super::parse_serve_args(&args).err(), refused, "{args:?}");
         }
         assert_eq!(
-            super::bg_resume(&v(&["bg", "--resume", "01ABC"])),
-            Ok(Some("01ABC".to_string()))
+            super::parse_bg_args(&v(&["--resume", "01ABC"]))
+                .unwrap()
+                .resume
+                .as_deref(),
+            Some("01ABC")
         );
-        assert_eq!(super::bg_resume(&v(&["bg", "fix it"])), Ok(None));
+        assert_eq!(super::parse_bg_args(&v(&["fix it"])).unwrap().resume, None);
     }
 
     /// 0065: the derived case is spelled on the wire, so an absent flag and a
     /// derived request never read the same.
     #[test]
     fn serve_args_carry_a_derived_worktree() {
-        let a =
-            super::parse_serve_args(&v(&["serve", "--id", "x", "--worktree", "@derived"])).unwrap();
+        let a = super::parse_serve_args(&v(&["--id", "x", "--worktree", "@derived"])).unwrap();
         assert_eq!(a.worktree, Some(crate::tui::WorktreeArg::Derived));
-        let a =
-            super::parse_serve_args(&v(&["serve", "--id", "x", "--worktree", "fix-auth"])).unwrap();
+        let a = super::parse_serve_args(&v(&["--id", "x", "--worktree", "fix-auth"])).unwrap();
         assert_eq!(
             a.worktree,
             Some(crate::tui::WorktreeArg::Named("fix-auth".into()))
         );
-        // `hotl bg`: `-w` alone derives; a following non-flag token is its
-        // name, so the prompt goes first.
+        let a = super::parse_bg_args(&v(&["do the thing", "-w"])).unwrap();
+        assert_eq!(a.worktree, Some(crate::tui::WorktreeArg::Derived));
+        assert_eq!(a.prompt.as_deref(), Some("do the thing"));
+        let a = super::parse_bg_args(&v(&["-w", "fix-auth", "do the thing"])).unwrap();
         assert_eq!(
-            super::bg_worktree(&v(&["bg", "do the thing", "-w"])),
-            Some(crate::tui::WorktreeArg::Derived)
-        );
-        assert_eq!(
-            super::bg_prompt(&v(&["bg", "do the thing", "-w"])),
-            Some("do the thing")
-        );
-        assert_eq!(
-            super::bg_worktree(&v(&["bg", "-w", "fix-auth", "do the thing"])),
+            a.worktree,
             Some(crate::tui::WorktreeArg::Named("fix-auth".into()))
         );
-        assert_eq!(
-            super::bg_prompt(&v(&["bg", "-w", "fix-auth", "do the thing"])),
-            Some("do the thing")
-        );
-        assert_eq!(super::bg_worktree(&v(&["bg", "hi"])), None);
+        assert_eq!(a.prompt.as_deref(), Some("do the thing"));
+        assert_eq!(super::parse_bg_args(&v(&["hi"])).unwrap().worktree, None);
         assert!(super::help_text().contains("-w/--worktree [name]"));
         assert!(super::help_text().contains("sweeps session worktrees"));
     }
@@ -944,9 +1106,9 @@ mod tests {
 
     #[test]
     fn bg_flags_do_not_eat_the_prompt() {
-        let args = v(&["bg", "-n", "fix-auth", "do the thing"]);
-        assert_eq!(super::bg_name(&args).as_deref(), Some("fix-auth"));
-        assert_eq!(super::bg_prompt(&args), Some("do the thing"));
+        let args = super::parse_bg_args(&v(&["-n", "fix-auth", "do the thing"])).unwrap();
+        assert_eq!(args.name.as_deref(), Some("fix-auth"));
+        assert_eq!(args.prompt.as_deref(), Some("do the thing"));
     }
 
     #[test]

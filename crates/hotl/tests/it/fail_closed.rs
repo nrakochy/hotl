@@ -145,3 +145,85 @@ fn headless_runs_past_a_bad_allow_rule_with_a_warning() {
     );
     assert!(!stderr.contains("did not start"), "{stderr}");
 }
+
+const KEEP_ONE: &str = "[retention]\nmax_sessions = 1\n";
+
+fn with_three_sessions() -> Home {
+    let home = Home::with_config(KEEP_ONE);
+    let sessions = home.data().join("hotl/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    for id in ["01OLDSESSIONA", "01OLDSESSIONB", "01OLDSESSIONC"] {
+        std::fs::write(sessions.join(format!("{id}.jsonl")), "{}\n").unwrap();
+    }
+    home
+}
+
+fn session_count(home: &Home) -> usize {
+    files_under(&home.data().join("hotl/sessions")).len()
+}
+
+#[test]
+fn gc_help_prunes_nothing() {
+    let home = with_three_sessions();
+    let out = home.run(&["gc", "--help"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.starts_with("usage: hotl gc"), "{stdout}");
+    assert_eq!(session_count(&home), 3);
+}
+
+#[test]
+fn gc_dryrun_typo_prunes_nothing() {
+    let home = with_three_sessions();
+    let out = home.run(&["gc", "--dryrun"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("hotl gc: unknown argument `--dryrun`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("usage: hotl gc"), "{stderr}");
+    assert_eq!(session_count(&home), 3);
+}
+
+#[test]
+fn setup_help_writes_nothing() {
+    let home = with_three_sessions();
+    let config = home.root.join("xdg-config/hotl/config.toml");
+    std::fs::remove_file(&config).unwrap();
+    let out = home.run(&["setup", "--help"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.starts_with("usage: hotl setup"), "{stdout}");
+    assert!(!config.exists());
+}
+
+#[test]
+fn bg_help_starts_nothing() {
+    let home = with_three_sessions();
+    let out = home.run(&["bg", "--help"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.starts_with("usage: hotl bg"), "{stdout}");
+    assert!(!stdout.contains("started background session"), "{stdout}");
+    let run = files_under(&home.data().join("hotl/run"));
+    assert!(run.is_empty(), "{run:?}");
+}
+
+#[test]
+fn doctor_help_prints_usage() {
+    let home = with_three_sessions();
+    let out = home.run(&["doctor", "--help"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.starts_with("usage: hotl doctor"), "{stdout}");
+}
+
+#[test]
+fn acp_help_prints_usage_and_exits() {
+    let home = with_three_sessions();
+    let out = home.run(&["acp", "--help"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.starts_with("usage: hotl acp"), "{stdout}");
+}

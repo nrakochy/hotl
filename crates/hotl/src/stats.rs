@@ -7,7 +7,7 @@ use std::io::BufRead;
 
 use hotl_types::{Entry, EntryPayload, Item, TokenUsage};
 
-const USAGE: &str = "usage: hotl stats [--days N] [--json]";
+pub const USAGE: &str = "usage: hotl stats [--days N] [--json]";
 
 /// Five counters, shared by the totals and by both tables.
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -206,8 +206,8 @@ pub fn stats_main(args: &[String]) -> i32 {
                     return 2;
                 }
             },
-            _ => {
-                eprintln!("{USAGE}");
+            other => {
+                eprintln!("hotl stats: unknown argument `{other}`\n{USAGE}");
                 return 2;
             }
         }

@@ -48,11 +48,12 @@ fn report(result: Result<String, String>) -> i32 {
     }
 }
 
+pub const USAGE: &str =
+    "usage: hotl plugins [list] | add <handle> <git-url|path> | update [handle] \
+     | remove <handle>";
+
 fn usage() -> i32 {
-    eprintln!(
-        "usage: hotl plugins [list] | add <handle> <git-url|path> | update [handle] \
-         | remove <handle>"
-    );
+    eprintln!("{USAGE}");
     2
 }
 

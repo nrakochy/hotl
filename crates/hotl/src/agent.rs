@@ -4893,8 +4893,17 @@ fn parse_args(args: Vec<String>) -> Result<Args, i32> {
                     return Err(2);
                 }
             },
-            "--json-schema" => schema = iter.next().map(PathBuf::from),
-            "--shell-trace" => shell_trace = iter.next().map(PathBuf::from),
+            "--json-schema" | "--shell-trace" => {
+                let Some(v) = iter.next() else {
+                    eprintln!("hotl: {arg} needs a value");
+                    return Err(2);
+                };
+                if arg == "--json-schema" {
+                    schema = Some(PathBuf::from(v));
+                } else {
+                    shell_trace = Some(PathBuf::from(v));
+                }
+            }
             "--fork-from" | "--keep" | "--keep-turns" => {
                 let Some(v) = iter.next() else {
                     eprintln!("hotl: {arg} needs a value");
@@ -8303,6 +8312,24 @@ mod tests {
         assert!(
             !engine_config("m", &junk, &off).0.cache_warming,
             "unparseable env is unset"
+        );
+    }
+
+    #[test]
+    fn json_schema_without_a_value_is_a_usage_error() {
+        let strs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(
+            parse_args(strs(&["-p", "hi", "--json-schema"])).err(),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn shell_trace_without_a_value_is_a_usage_error() {
+        let strs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(
+            parse_args(strs(&["-p", "hi", "--shell-trace"])).err(),
+            Some(2)
         );
     }
 
