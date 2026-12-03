@@ -51,7 +51,7 @@ fn check(file: &str, which: &str) {
     }
     panic!(
         "{} is out of date with the Rust types. Regenerate: \
-         UPDATE_WIRE_SCHEMA=1 cargo test -p hotl --test wire_schema",
+         UPDATE_WIRE_SCHEMA=1 cargo test -p hotl --test it wire_schema",
         path.display()
     );
 }
@@ -471,7 +471,7 @@ fn the_features_page_matches_the_table() {
     }
     panic!(
         "{} is out of date with crates/hotl/src/features.rs. Regenerate: \
-         UPDATE_WIRE_SCHEMA=1 cargo test -p hotl --test wire_schema",
+         UPDATE_WIRE_SCHEMA=1 cargo test -p hotl --test it wire_schema",
         page.display()
     );
 }
