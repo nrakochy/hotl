@@ -318,7 +318,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_FAST_MODEL` | `[provider].fast_model` | Cheap model for compaction summaries. Absent everywhere: catalogued Anthropic sessions digest on `claude-haiku-4-5`; anything else keeps the session model. |
 | `HOTL_UTILITY_MODEL` | `[provider].utility_model` | Model for one-off housekeeping calls — compaction digests and `/goal` evaluations. Resolved `utility_model` → `fast_model` → the session model, so setting neither changes nothing. |
 | `HOTL_EFFORT` | `[provider].effort` | Reasoning depth: `low` \| `medium` \| `high` \| `xhigh` \| `max`. Unset defaults to `xhigh` on catalogued Anthropic models with effort support; other models get no depth field. An unrecognized value warns and is ignored. The env var is always a scalar; the config key also takes a per-phase table. |
-| `HOTL_EVICT_TOKENS` | `[context].evict_tokens` | Tool-result eviction threshold (`0` disables). |
+| `HOTL_EVICT_TOKENS` | `[context].evict_tokens` | Tool-result eviction threshold (`0` disables). A value that is not a number warns and is ignored. |
 | `HOTL_PERMISSIONS` | `[permissions].mode` | `bypass` (default: no per-action asks) \| `ask` \| `dontask`; `auto` still parses as `bypass`, and a typo fails closed to `ask`. |
 | `HOTL_PLAN` | `[permissions].plan` | Any value but `0`/`false`/empty turns plan mode on. |
 | `HOTL_SANDBOX` | `[behavior].sandbox` | `off` disables the bash sandbox floor. `best-effort` accepts a *partial* Linux floor on kernels 5.13–6.1 (no truncate right); every ask is then labeled `sandboxed:landlock(partial)`. Unset is the hardened default. `container-sandbox` (environment or `--sandbox` only, never config) treats a disposable container as the sandbox in bypass mode. |
@@ -329,9 +329,9 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_SCRUB_ENV_STRICT` | — | `1` also strips every variable whose name contains `KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`PASSWD`/`CREDENTIAL`/`AUTH` with a value of 8+ characters. Stricter, but it will break `gh`, `cargo publish` and `npm publish`, which need their tokens. |
 | `HOTL_WEB_ALLOW_METADATA` | — | `1` permits `web_fetch` to reach cloud instance-metadata addresses (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`), which are otherwise refused on every redirect hop including the first. Nothing legitimate needs this. |
 | `HOTL_PROXY_AUTH` | — | `off` drops the `Proxy-Authorization` requirement on the local egress proxy, for a client that honors `HTTP_PROXY` but discards its credentials. Without it, any local process could spend your allowlist. |
-| `HOTL_MAX_TURNS` | `[behavior].max_turns` | Model steps per prompt (default 100); `-1` = unlimited. |
-| `HOTL_MAX_TOOL_CALLS` | `[behavior].max_tool_calls` | Tool calls one **session** may run before a batch is refused. Absent or `0` = no cap. |
-| `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap; an uncatalogued model has no price and so no cap (warned at startup). |
+| `HOTL_MAX_TURNS` | `[behavior].max_turns` | Model steps per prompt (default 100); `-1` = unlimited. A value that is not a whole number stops hotl before it starts, so a typo never leaves the cap off. |
+| `HOTL_MAX_TOOL_CALLS` | `[behavior].max_tool_calls` | Tool calls one **session** may run before a batch is refused. Absent or `0` = no cap. A value that is not a whole number stops hotl before it starts. |
+| `HOTL_MAX_COST_USD` | `[behavior].max_cost_usd` | USD one **session** may spend before a sample is refused pre-flight. Absent or `0` = no cap. A value that is not a plain amount (`5`, `2.50`), or is negative, stops hotl before it starts. An uncatalogued model has no price and so no cap (warned at start, on `/model`, and for each fallback model). |
 | `HOTL_MAX_TOKENS` | `[provider].max_tokens` | Per-sample output-token cap, thinking included (default 64000); always clamped to the model's catalogued maximum. |
 | `HOTL_CONCURRENCY_REQUESTS` | `[concurrency].requests` | Concurrent `web_fetch`/`web_search` HTTP requests (default 4). |
 | `HOTL_CONCURRENCY_AGENTS` | `[concurrency].agents` | Concurrent sub-agent (`spawn`) sessions (default 4) — global across the parent and every child. |
@@ -692,7 +692,15 @@ max_cost_usd = 5.0
 
 `max_tool_calls` is checked once per tool batch, before any call in it runs. A single wide batch may therefore cross the cap by its own width: this is a runaway backstop, the same posture `max_turns` takes, not an accounting ledger.
 
-`max_cost_usd` is checked **before** each sample goes out, priced at the worst case that sample could bill — the whole prompt at input rates plus a full `max_tokens` of output. The cap needs a price, and hotl allowlists no model names, so an **uncatalogued model is never refused**: the whole OpenAI-compatible family and every gateway alias run uncapped, and hotl warns once at startup rather than guessing a rate. Cap those sessions with `max_tool_calls`, which needs no price. Compaction digests and `/goal` evaluations are billed but do not yet move this meter.
+`max_cost_usd` is checked **before** each sample goes out, priced at the worst case that sample could bill — the whole prompt at input rates plus a full `max_tokens` of output. The cap needs a price, and hotl allowlists no model names, so an **uncatalogued model is never refused**: the whole OpenAI-compatible family and every gateway alias run uncapped, and hotl warns rather than guessing a rate: at start for the session model and for each `fallback_models` entry with no price, and again when `/model` switches to one. The warning reads:
+
+```
+`<model>` has no price in hotl's catalog, so [behavior] max_cost_usd cannot stop this session. [behavior] max_tool_calls still can.
+```
+
+Cap those sessions with `max_tool_calls`, which needs no price.
+
+A cap that cannot be read stops hotl before it starts instead of running without it. `HOTL_MAX_COST_USD=$5`, `5,00`, `nan`, `inf` or `-1` (or the same in `max_cost_usd`) is refused with the reason; so is a `HOTL_MAX_TOOL_CALLS` or `HOTL_MAX_TURNS` that is not a whole number. `0` still means no cap. Compaction digests and `/goal` evaluations are billed but do not yet move this meter.
 
 Crossing 50%, 80% or 100% of the spend budget raises one notice each — a transcript line and the console's strip meter. Either cap ending a turn produces a typed outcome (`budget` on the JSON stream) whose message names the knob to raise.
 

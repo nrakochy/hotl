@@ -667,7 +667,8 @@ fn block_on(f: impl std::future::Future<Output = i32>) -> i32 {
 fn resolve_blocking_threads() -> Option<usize> {
     let secrets = hotl_platform::EnvSecrets;
     let cfg = crate::config::Config::load(&agent::config_dir()).unwrap_or_default();
-    let (_worker_threads, blocking_threads) = agent::layer_c_resolved(&secrets, &cfg.concurrency);
+    let (_worker_threads, blocking_threads) =
+        agent::layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
     blocking_threads.map(|n| n.max(1))
 }
 

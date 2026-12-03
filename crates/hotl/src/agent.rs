@@ -1559,6 +1559,7 @@ async fn scaffold(
     cfg: crate::config::Config,
     key_source: Arc<dyn hotl_provider::key::KeySource>,
 ) -> Result<Scaffold, String> {
+    let (mut config, config_warnings) = engine_config(&model, secrets, &cfg)?;
     let initial_helper_key = match key_source.get().await {
         Ok(k) => k.filter(|_| key_source.refreshable()),
         Err(e) => return Err(e.to_string()),
@@ -1627,7 +1628,6 @@ async fn scaffold(
     let sandbox_enforced = matches!(sandbox_status, sandbox::SandboxStatus::Enforced(_))
         && hotl_tools::net::auto_allow_permitted(&sandbox_status);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (mut config, config_warnings) = engine_config(&model, secrets, &cfg);
     warnings.extend(
         config_warnings
             .into_iter()
@@ -1644,13 +1644,25 @@ async fn scaffold(
     // runtime is even built (`main.rs::block_on`) — too early for anything
     // in `scaffold()` (which runs *inside* that runtime) to affect. Only
     // `worker_threads` still needs a startup warning here.
+    let mut number_warnings = Vec::new();
     let (layer_c_worker_threads, _layer_c_blocking_threads) =
-        layer_c_resolved(secrets, &cfg.concurrency);
+        layer_c_resolved(secrets, &cfg.concurrency, &mut number_warnings);
     if let Some(warning) = layer_c_warning(layer_c_worker_threads) {
         warnings.push(warning);
     }
-    let concurrency =
-        hotl_tools::concurrency::SessionConcurrency::new(concurrency_limits(secrets, &cfg));
+    let concurrency = hotl_tools::concurrency::SessionConcurrency::new(concurrency_limits(
+        secrets,
+        &cfg,
+        &mut number_warnings,
+    ));
+    if key_source.refreshable() {
+        helper_ttl(&cfg, secrets, &mut number_warnings);
+    }
+    warnings.extend(
+        number_warnings
+            .into_iter()
+            .map(|w| format!("WARNING — {w}")),
+    );
     // Loaded before the child builder, not after: a child now runs the
     // parent's hooks (0058 T3), so the builder has to be handed them.
     let hooks = load_hooks(&cfg, concurrency.clone());
@@ -2248,11 +2260,12 @@ pub(crate) fn model_profile(
     let env_window = secrets.get("HOTL_CONTEXT_WINDOW");
     let (context_window, window_warning) = cfg.context.resolve_window(model, env_window.as_deref());
     warnings.extend(window_warning);
-    let mut max_tokens = secrets
-        .get("HOTL_MAX_TOKENS")
-        .and_then(|v| v.parse().ok())
+    let mut max_tokens = env_number(secrets, "HOTL_MAX_TOKENS", &mut warnings)
         .or(cfg.provider.max_tokens)
         .unwrap_or(EngineConfig::default().max_tokens);
+    if spend_cap(secrets, cfg).is_ok_and(|cap| cap > 0.0) {
+        warnings.extend(no_price_warning(model));
+    }
     // Never ask a model for more output than its catalog says it can emit.
     if let Some(cap) = hotl_provider::catalog::max_output_tokens(model) {
         max_tokens = max_tokens.min(cap);
@@ -5184,12 +5197,31 @@ fn engine_config(
     model: &str,
     secrets: &dyn SecretStore,
     cfg: &crate::config::Config,
-) -> (EngineConfig, Vec<String>) {
+) -> Result<(EngineConfig, Vec<String>), String> {
     let mut warnings: Vec<String> = Vec::new();
     let mut config = EngineConfig {
         model: model.to_string(),
         ..Default::default()
     };
+    let max_turns = match secrets.get("HOTL_MAX_TURNS") {
+        Some(raw) => Some(raw.trim().parse::<i64>().map_err(|_| {
+            format!(
+                "HOTL_MAX_TURNS=`{raw}` is not a whole number (-1 removes the cap), so hotl \
+                 did not start: the step cap would be off."
+            )
+        })?),
+        None => cfg.behavior.max_turns,
+    };
+    let max_tool_calls = match secrets.get("HOTL_MAX_TOOL_CALLS") {
+        Some(raw) => Some(raw.trim().parse::<u64>().map_err(|_| {
+            format!(
+                "HOTL_MAX_TOOL_CALLS=`{raw}` is not a whole number, so hotl did not start: \
+                 the tool-call cap would be off."
+            )
+        })?),
+        None => cfg.behavior.max_tool_calls,
+    };
+    let max_cost_usd = spend_cap(secrets, cfg)?;
     // Everything the model name decides, derived once here and again on a
     // `/model` switch through the same function (0067).
     let (profile, profile_warnings) = model_profile(model, secrets, cfg);
@@ -5197,11 +5229,7 @@ fn engine_config(
     config.token_profile = profile.token_profile;
     config.max_tokens = profile.max_tokens;
     warnings.extend(profile_warnings);
-    if let Some(turns) = secrets
-        .get("HOTL_MAX_TURNS")
-        .and_then(|v| v.parse().ok())
-        .or(cfg.behavior.max_turns)
-    {
+    if let Some(turns) = max_turns {
         config.max_turns = turns;
     }
     config.fast_model = secrets
@@ -5227,10 +5255,13 @@ fn engine_config(
         let (session_provider, _) = selected_model(cfg, secrets);
         config.fallback_models = fallback_chain(raw, &session_provider, model, &mut warnings);
     }
-    if let Some(t) = secrets
-        .get("HOTL_EVICT_TOKENS")
-        .and_then(|v| v.parse().ok())
-        .or(cfg.context.evict_tokens)
+    if max_cost_usd > 0.0 {
+        for fallback in &config.fallback_models {
+            warnings.extend(no_price_warning(fallback));
+        }
+    }
+    if let Some(t) =
+        env_number(secrets, "HOTL_EVICT_TOKENS", &mut warnings).or(cfg.context.evict_tokens)
     {
         config.evict_threshold_tokens = t;
     }
@@ -5276,30 +5307,14 @@ fn engine_config(
     config.effort_schedule = (!schedule.is_empty()).then_some(schedule);
     config.verify_commands = cfg.behavior.verify_commands.clone().unwrap_or_default();
     // Session spend caps (0059 T5). Env beats config, like every scalar here.
-    config.max_tool_calls = secrets
-        .get("HOTL_MAX_TOOL_CALLS")
-        .and_then(|v| v.parse().ok())
-        .or(cfg.behavior.max_tool_calls)
-        .unwrap_or(0);
-    config.max_cost_usd = secrets
-        .get("HOTL_MAX_COST_USD")
-        .and_then(|v| v.parse().ok())
-        .or(cfg.behavior.max_cost_usd)
-        .unwrap_or(0.0);
+    config.max_tool_calls = max_tool_calls.unwrap_or(0);
+    config.max_cost_usd = max_cost_usd;
     // The cache keep-alive switch (0073 D5): env beats config, on by default.
     config.cache_warming = secrets
         .get("HOTL_CACHE_WARMING")
         .and_then(|v| parse_switch(&v))
         .or(cfg.provider.cache_warming)
         .unwrap_or(true);
-    // The cost cap needs a price, and hotl allowlists no model names: an
-    // uncatalogued model simply is not capped. Say so once rather than let
-    // someone believe a cap is guarding a session it cannot see.
-    if config.max_cost_usd > 0.0 && hotl_provider::catalog::lookup(model).is_none() {
-        warnings.push(format!(
-            "hotl: `{model}` is not in the model catalog, so hotl cannot price it —              [behavior] max_cost_usd will not apply this session. [behavior]              max_tool_calls caps a session that has no price."
-        ));
-    }
     // Env beats config, like every other scalar here. A typo warns and is
     // ignored rather than refusing to start — same posture as `parse_isolation`.
     config.effort = secrets.get("HOTL_EFFORT").or(cfg_effort).and_then(|raw| {
@@ -5321,7 +5336,48 @@ fn engine_config(
     {
         config.effort = Some(DEFAULT_EFFORT);
     }
-    (config, warnings)
+    Ok((config, warnings))
+}
+
+fn env_number<T: std::str::FromStr>(
+    secrets: &dyn SecretStore,
+    name: &str,
+    warnings: &mut Vec<String>,
+) -> Option<T> {
+    let raw = secrets.get(name)?;
+    match raw.trim().parse() {
+        Ok(n) => Some(n),
+        Err(_) => {
+            warnings.push(format!("{name}=`{raw}` is not a number — ignored"));
+            None
+        }
+    }
+}
+
+fn spend_cap(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Result<f64, String> {
+    const RULE: &str = "is not an amount in dollars (write 5 or 2.50), so hotl did not start: \
+                        the spend cap would be off.";
+    let usable = |n: f64| n.is_finite() && n >= 0.0;
+    if let Some(raw) = secrets.get("HOTL_MAX_COST_USD") {
+        return match raw.trim().parse::<f64>() {
+            Ok(n) if usable(n) => Ok(n),
+            _ => Err(format!("HOTL_MAX_COST_USD=`{raw}` {RULE}")),
+        };
+    }
+    match cfg.behavior.max_cost_usd {
+        Some(n) if !usable(n) => Err(format!("[behavior] max_cost_usd = {n} {RULE}")),
+        Some(n) => Ok(n),
+        None => Ok(0.0),
+    }
+}
+
+fn no_price_warning(model: &str) -> Option<String> {
+    hotl_provider::catalog::lookup(model).is_none().then(|| {
+        format!(
+            "`{model}` has no price in hotl's catalog, so [behavior] max_cost_usd cannot stop \
+             this session. [behavior] max_tool_calls still can."
+        )
+    })
 }
 
 /// `[concurrency]` Layer-B budget: precedence is env (`HOTL_CONCURRENCY_*`),
@@ -5334,12 +5390,11 @@ fn engine_config(
 fn concurrency_limits(
     secrets: &dyn SecretStore,
     cfg: &crate::config::Config,
+    warnings: &mut Vec<String>,
 ) -> hotl_tools::concurrency::ConcurrencyLimits {
     let d = hotl_tools::concurrency::ConcurrencyLimits::default();
-    let pick = |env_key: &str, cfg_val: Option<usize>, default: usize| {
-        secrets
-            .get(env_key)
-            .and_then(|v| v.parse::<usize>().ok())
+    let mut pick = |env_key: &str, cfg_val: Option<usize>, default: usize| {
+        env_number::<usize>(secrets, env_key, warnings)
             .or(cfg_val)
             .filter(|&n| n > 0)
             .unwrap_or(default)
@@ -5372,12 +5427,10 @@ fn concurrency_limits(
 pub(crate) fn layer_c_resolved(
     secrets: &dyn SecretStore,
     cfg: &crate::config::ConcurrencyCfg,
+    warnings: &mut Vec<String>,
 ) -> (Option<usize>, Option<usize>) {
-    let pick = |env_key: &str, cfg_val: Option<usize>| {
-        secrets
-            .get(env_key)
-            .and_then(|v| v.parse::<usize>().ok())
-            .or(cfg_val)
+    let mut pick = |env_key: &str, cfg_val: Option<usize>| {
+        env_number::<usize>(secrets, env_key, warnings).or(cfg_val)
     };
     (
         pick("HOTL_CONCURRENCY_WORKER_THREADS", cfg.worker_threads),
@@ -5446,16 +5499,22 @@ fn key_source_for(
         .filter(|c| !c.trim().is_empty());
     match cmd {
         Some(cmd) => {
-            let ttl = secrets
-                .get("HOTL_API_KEY_HELPER_TTL_SECS")
-                .and_then(|s| s.parse::<u64>().ok())
-                .or(cfg.provider.api_key_helper_ttl_secs)
-                .map(std::time::Duration::from_secs);
+            let ttl = helper_ttl(cfg, secrets, &mut Vec::new());
             Arc::new(crate::keysource::HelperKey::new(cmd, ttl))
         }
         None if fallback_key.as_deref() == Some(PLACEHOLDER_KEY) => Arc::new(RefusingKey),
         None => Arc::new(hotl_provider::key::StaticKey(fallback_key)),
     }
+}
+
+fn helper_ttl(
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+    warnings: &mut Vec<String>,
+) -> Option<std::time::Duration> {
+    env_number::<u64>(secrets, "HOTL_API_KEY_HELPER_TTL_SECS", warnings)
+        .or(cfg.provider.api_key_helper_ttl_secs)
+        .map(std::time::Duration::from_secs)
 }
 
 const PLACEHOLDER_KEY: &str = "hotl-no-key-placeholder";
@@ -6808,18 +6867,18 @@ mod tests {
     fn layer_c_worker_threads_warns_but_blocking_threads_no_longer_does() {
         let secrets = MapSecrets::default();
         let cfg = config_from_toml("");
-        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency);
+        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
         assert!(layer_c_warning(wt).is_none());
 
         let cfg = config_from_toml("[concurrency]\nworker_threads = 4\n");
-        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency);
+        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
         let w = layer_c_warning(wt).expect("must warn");
         assert!(w.contains("current_thread"));
 
         // blocking_threads is wired now (main.rs's block_on) — setting it
         // alone must NOT warn, unlike before this plan.
         let cfg = config_from_toml("[concurrency]\nblocking_threads = 32\n");
-        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency);
+        let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
         assert!(
             layer_c_warning(wt).is_none(),
             "blocking_threads alone must not warn — it's wired"
@@ -6836,7 +6895,7 @@ mod tests {
     fn layer_c_env_vars_parse_with_env_over_config_precedence() {
         let cfg = config_from_toml("");
         let secrets = MapSecrets::from([("HOTL_CONCURRENCY_WORKER_THREADS", "8")]);
-        let (wt, bt) = layer_c_resolved(&secrets, &cfg.concurrency);
+        let (wt, bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
         assert_eq!(wt, Some(8));
         assert_eq!(bt, None);
         assert!(
@@ -6849,7 +6908,7 @@ mod tests {
             ("HOTL_CONCURRENCY_WORKER_THREADS", "8"),
             ("HOTL_CONCURRENCY_BLOCKING_THREADS", "64"),
         ]);
-        let (wt, bt) = layer_c_resolved(&secrets, &cfg.concurrency);
+        let (wt, bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
         assert_eq!(wt, Some(8), "env must win over config.toml");
         assert_eq!(bt, Some(64), "env must win over config.toml");
     }
@@ -8285,32 +8344,40 @@ mod tests {
         crate::config::Config::load(dir.path()).unwrap()
     }
 
+    fn engine_config_ok(
+        model: &str,
+        secrets: &dyn SecretStore,
+        cfg: &crate::config::Config,
+    ) -> (EngineConfig, Vec<String>) {
+        engine_config(model, secrets, cfg).unwrap()
+    }
+
     /// 0073 D5: on by default; `[provider] cache_warming = false` turns the
     /// keep-alive off and `HOTL_CACHE_WARMING` outranks the file.
     #[test]
     fn hotl_cache_warming_env_turns_the_keep_alive_off() {
         let none = MapSecrets::default();
         assert!(
-            engine_config("m", &none, &config_from_toml(""))
+            engine_config_ok("m", &none, &config_from_toml(""))
                 .0
                 .cache_warming
         );
         let off = config_from_toml("[provider]\ncache_warming = false\n");
-        assert!(!engine_config("m", &none, &off).0.cache_warming);
+        assert!(!engine_config_ok("m", &none, &off).0.cache_warming);
         let env_off = MapSecrets::from([("HOTL_CACHE_WARMING", "0")]);
         assert!(
-            !engine_config("m", &env_off, &config_from_toml(""))
+            !engine_config_ok("m", &env_off, &config_from_toml(""))
                 .0
                 .cache_warming
         );
         let env_on = MapSecrets::from([("HOTL_CACHE_WARMING", "true")]);
         assert!(
-            engine_config("m", &env_on, &off).0.cache_warming,
+            engine_config_ok("m", &env_on, &off).0.cache_warming,
             "env beats config"
         );
         let junk = MapSecrets::from([("HOTL_CACHE_WARMING", "maybe")]);
         assert!(
-            !engine_config("m", &junk, &off).0.cache_warming,
+            !engine_config_ok("m", &junk, &off).0.cache_warming,
             "unparseable env is unset"
         );
     }
@@ -8369,19 +8436,243 @@ mod tests {
     fn max_turns_precedence_env_then_config_then_default() {
         let cfg = config_from_toml("[behavior]\nmax_turns = 250\n");
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &cfg).0.max_turns,
+            engine_config_ok("m", &MapSecrets::default(), &cfg)
+                .0
+                .max_turns,
             250
         );
         // Env wins, and carries the `-1` = unlimited sentinel intact.
         let secrets = MapSecrets::from([("HOTL_MAX_TURNS", "-1")]);
-        assert_eq!(engine_config("m", &secrets, &cfg).0.max_turns, -1);
+        assert_eq!(engine_config_ok("m", &secrets, &cfg).0.max_turns, -1);
         // Absent everywhere: the built-in default, which must be roomy enough
         // that ordinary agentic work never trips it.
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &config_from_toml(""))
+            engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""))
                 .0
                 .max_turns,
             100
+        );
+    }
+
+    const NO_PRICE: &str = "`gateway-alias` has no price in hotl's catalog, so [behavior] \
+        max_cost_usd cannot stop this session. [behavior] max_tool_calls still can.";
+
+    #[test]
+    fn a_bad_spend_cap_refuses_start() {
+        for value in ["$5", "5,00", "nan", "-1"] {
+            let secrets = MapSecrets::from([("HOTL_MAX_COST_USD", value)]);
+            let err = engine_config("m", &secrets, &config_from_toml("")).unwrap_err();
+            assert!(err.contains("did not start"), "{value}: {err}");
+            assert_eq!(
+                err,
+                format!(
+                    "HOTL_MAX_COST_USD=`{value}` is not an amount in dollars (write 5 or 2.50), \
+                     so hotl did not start: the spend cap would be off."
+                )
+            );
+        }
+        for value in ["nan", "inf", "-1", "-0.5"] {
+            let cfg = config_from_toml(&format!("[behavior]\nmax_cost_usd = {value}\n"));
+            let err = engine_config("m", &MapSecrets::default(), &cfg).unwrap_err();
+            assert!(err.starts_with("[behavior] max_cost_usd = "), "{err}");
+            assert!(
+                err.ends_with(
+                    "is not an amount in dollars (write 5 or 2.50), so hotl did not start: \
+                     the spend cap would be off."
+                ),
+                "{err}"
+            );
+        }
+        let secrets = MapSecrets::from([("HOTL_MAX_COST_USD", "2.50")]);
+        let (config, _) = engine_config("m", &secrets, &config_from_toml("")).unwrap();
+        assert_eq!(config.max_cost_usd, 2.5);
+    }
+
+    #[test]
+    fn a_bad_tool_call_cap_refuses_start() {
+        for value in ["ten", "2.5", "-3"] {
+            let secrets = MapSecrets::from([("HOTL_MAX_TOOL_CALLS", value)]);
+            let err = engine_config("m", &secrets, &config_from_toml("")).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "HOTL_MAX_TOOL_CALLS=`{value}` is not a whole number, so hotl did not \
+                     start: the tool-call cap would be off."
+                )
+            );
+        }
+        let secrets = MapSecrets::from([("HOTL_MAX_TOOL_CALLS", "40")]);
+        let (config, _) = engine_config("m", &secrets, &config_from_toml("")).unwrap();
+        assert_eq!(config.max_tool_calls, 40);
+    }
+
+    #[test]
+    fn a_bad_turn_cap_refuses_start() {
+        for value in ["ten", "2.5", "1e3"] {
+            let secrets = MapSecrets::from([("HOTL_MAX_TURNS", value)]);
+            let err = engine_config("m", &secrets, &config_from_toml("")).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "HOTL_MAX_TURNS=`{value}` is not a whole number (-1 removes the cap), so \
+                     hotl did not start: the step cap would be off."
+                )
+            );
+        }
+        let secrets = MapSecrets::from([("HOTL_MAX_TURNS", "-1")]);
+        let (config, _) = engine_config("m", &secrets, &config_from_toml("")).unwrap();
+        assert_eq!(config.max_turns, -1);
+    }
+
+    #[test]
+    fn a_zero_spend_cap_means_no_cap_and_starts() {
+        let secrets = MapSecrets::from([("HOTL_MAX_COST_USD", "0")]);
+        let (config, warnings) =
+            engine_config("gateway-alias", &secrets, &config_from_toml("")).unwrap();
+        assert_eq!(config.max_cost_usd, 0.0);
+        assert!(
+            !warnings.iter().any(|w| w.contains("has no price")),
+            "{warnings:?}"
+        );
+        let cfg = config_from_toml("[behavior]\nmax_cost_usd = 0\n");
+        let (config, _) = engine_config("m", &MapSecrets::default(), &cfg).unwrap();
+        assert_eq!(config.max_cost_usd, 0.0);
+    }
+
+    #[test]
+    fn a_bad_eviction_value_warns_and_is_ignored() {
+        let cfg = config_from_toml("[context]\nevict_tokens = 9000\n");
+        let secrets = MapSecrets::from([("HOTL_EVICT_TOKENS", "lots")]);
+        let (config, warnings) = engine_config("m", &secrets, &cfg).unwrap();
+        assert_eq!(config.evict_threshold_tokens, 9000);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w == "HOTL_EVICT_TOKENS=`lots` is not a number — ignored"),
+            "{warnings:?}"
+        );
+        let secrets = MapSecrets::from([("HOTL_MAX_TOKENS", "big")]);
+        let (_, warnings) = engine_config("m", &secrets, &cfg).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w == "HOTL_MAX_TOKENS=`big` is not a number — ignored"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_bad_concurrency_value_warns_and_is_ignored() {
+        let cfg = config_from_toml("[concurrency]\nagents = 3\n");
+        let secrets = MapSecrets::from([
+            ("HOTL_CONCURRENCY_AGENTS", "many"),
+            ("HOTL_CONCURRENCY_WORKER_THREADS", "x"),
+        ]);
+        let mut warnings = Vec::new();
+        let limits = concurrency_limits(&secrets, &cfg, &mut warnings);
+        assert_eq!(limits.agents, 3);
+        let (wt, _) = layer_c_resolved(&secrets, &cfg.concurrency, &mut warnings);
+        assert_eq!(wt, None);
+        assert_eq!(
+            warnings,
+            vec![
+                "HOTL_CONCURRENCY_AGENTS=`many` is not a number — ignored".to_string(),
+                "HOTL_CONCURRENCY_WORKER_THREADS=`x` is not a number — ignored".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_helper_lifetime_warns_and_is_ignored() {
+        let cfg = config_from_toml("[provider]\napi_key_helper_ttl_secs = 60\n");
+        let secrets = MapSecrets::from([("HOTL_API_KEY_HELPER_TTL_SECS", "soon")]);
+        let mut warnings = Vec::new();
+        assert_eq!(
+            helper_ttl(&cfg, &secrets, &mut warnings),
+            Some(std::time::Duration::from_secs(60))
+        );
+        assert_eq!(
+            warnings,
+            vec!["HOTL_API_KEY_HELPER_TTL_SECS=`soon` is not a number — ignored".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_no_price_warning_is_one_clean_line() {
+        let cfg = config_from_toml("[behavior]\nmax_cost_usd = 5\n");
+        let (_, warnings) = engine_config("gateway-alias", &MapSecrets::default(), &cfg).unwrap();
+        let line = warnings
+            .iter()
+            .find(|w| w.contains("has no price"))
+            .expect("a cap is set and the model has no price");
+        assert_eq!(line, NO_PRICE);
+        assert!(!line.contains("  "), "{line}");
+        assert!(!line.contains('\n'), "{line}");
+        assert!(!line.starts_with("hotl:"), "{line}");
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.contains("has no price"))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn switching_to_a_model_with_no_price_warns_when_a_cap_is_set() {
+        let cfg = config_from_toml(
+            "[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n[behavior]\nmax_cost_usd = 5\n",
+        );
+        let (_, warnings) =
+            resolve_switch(&cfg, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
+        assert!(warnings.iter().any(|w| w == NO_PRICE), "{warnings:?}");
+        let (_, warnings) =
+            resolve_switch(&cfg, &MapSecrets::default(), "claude-haiku-4-5").unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("has no price")),
+            "{warnings:?}"
+        );
+        let uncapped = config_from_toml("[provider]\nmodel = \"anthropic/claude-opus-4-8\"\n");
+        let (_, warnings) =
+            resolve_switch(&uncapped, &MapSecrets::default(), "anthropic/gateway-alias").unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("has no price")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_fallback_model_with_no_price_warns_when_a_cap_is_set() {
+        let toml = |cap: &str| {
+            config_from_toml(&format!(
+                "[provider]\nmodel = \"anthropic/claude-opus-5\"\nfallback_models = \
+                 [\"claude-sonnet-5\", \"gateway-alias\"]\n{cap}"
+            ))
+        };
+        let cfg = toml("[behavior]\nmax_cost_usd = 5\n");
+        let (config, warnings) =
+            engine_config("claude-opus-5", &MapSecrets::default(), &cfg).unwrap();
+        assert_eq!(
+            config.fallback_models,
+            vec!["claude-sonnet-5", "gateway-alias"]
+        );
+        assert_eq!(
+            warnings.iter().filter(|w| *w == NO_PRICE).count(),
+            1,
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("has no price") && w.contains("claude-sonnet-5")),
+            "{warnings:?}"
+        );
+        let (_, warnings) =
+            engine_config("claude-opus-5", &MapSecrets::default(), &toml("")).unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("has no price")),
+            "{warnings:?}"
         );
     }
 
@@ -8389,7 +8680,7 @@ mod tests {
     fn engine_config_takes_the_catalog_window() {
         // A1: a 1M-window model was compacting at the hardcoded 200_000
         // because the catalog lookup had no caller.
-        let (config, warnings) = engine_config(
+        let (config, warnings) = engine_config_ok(
             "claude-opus-4-8",
             &MapSecrets::default(),
             &config_from_toml(""),
@@ -8403,7 +8694,7 @@ mod tests {
         // Tracker #63: the profile reached no engine call site, so a model
         // with a denser tokenizer was budgeted as ASCII-at-3-chars.
         let cfg = config_from_toml("");
-        let profile = engine_config("claude-opus-4-8", &MapSecrets::default(), &cfg)
+        let profile = engine_config_ok("claude-opus-4-8", &MapSecrets::default(), &cfg)
             .0
             .token_profile;
         assert_eq!(profile, cfg.context.token_profile("claude-opus-4-8"));
@@ -8415,7 +8706,7 @@ mod tests {
         );
         // An uncatalogued model keeps the conservative default, never a guess.
         assert_eq!(
-            engine_config("openai/llama3", &MapSecrets::default(), &cfg)
+            engine_config_ok("openai/llama3", &MapSecrets::default(), &cfg)
                 .0
                 .token_profile,
             hotl_context::TokenProfile::CONSERVATIVE
@@ -8425,14 +8716,14 @@ mod tests {
     #[test]
     fn keep_results_is_four_turns_unless_configured() {
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &config_from_toml(""))
+            engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""))
                 .0
                 .keep_results_turns,
             4
         );
         let cfg = config_from_toml("[context]\nkeep_results = 0\n");
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &cfg)
+            engine_config_ok("m", &MapSecrets::default(), &cfg)
                 .0
                 .keep_results_turns,
             0,
@@ -8444,7 +8735,7 @@ mod tests {
     fn per_tool_spill_thresholds_merge_over_the_defaults() {
         let cfg =
             config_from_toml("[context]\nevict_tokens_per_tool = { bash = 1000, mcp = 2000 }\n");
-        let overrides = engine_config("m", &MapSecrets::default(), &cfg)
+        let overrides = engine_config_ok("m", &MapSecrets::default(), &cfg)
             .0
             .evict_overrides;
         let of = |t: &str| overrides.iter().find(|(n, _)| n == t).map(|(_, v)| *v);
@@ -8457,14 +8748,14 @@ mod tests {
     fn engine_config_env_and_config_still_outrank_the_catalog() {
         let cfg = config_from_toml("[context]\nwindow = 60000\n");
         assert_eq!(
-            engine_config("claude-opus-4-8", &MapSecrets::default(), &cfg)
+            engine_config_ok("claude-opus-4-8", &MapSecrets::default(), &cfg)
                 .0
                 .context_window,
             60_000
         );
         let secrets = MapSecrets::from([("HOTL_CONTEXT_WINDOW", "50000")]);
         assert_eq!(
-            engine_config("claude-opus-4-8", &secrets, &cfg)
+            engine_config_ok("claude-opus-4-8", &secrets, &cfg)
                 .0
                 .context_window,
             50_000
@@ -8476,7 +8767,7 @@ mod tests {
             "[provider]\n{model_line}\nfallback_models = {fallbacks}\n"
         ));
         let (_, bare) = selected_model(&cfg, &MapSecrets::default());
-        let (config, warnings) = engine_config(&bare, &MapSecrets::default(), &cfg);
+        let (config, warnings) = engine_config_ok(&bare, &MapSecrets::default(), &cfg);
         (config.fallback_models, warnings)
     }
 
@@ -8490,7 +8781,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         // Absent key: the chain stays empty, as before 0067.
         let cfg = config_from_toml("[provider]\nmodel = \"anthropic/claude-opus-5\"\n");
-        let (config, _) = engine_config("claude-opus-5", &MapSecrets::default(), &cfg);
+        let (config, _) = engine_config_ok("claude-opus-5", &MapSecrets::default(), &cfg);
         assert!(config.fallback_models.is_empty());
     }
 
@@ -8579,7 +8870,7 @@ mod tests {
 
     #[test]
     fn uncatalogued_model_falls_back_and_warns() {
-        let (config, warnings) = engine_config(
+        let (config, warnings) = engine_config_ok(
             "openai/llama3",
             &MapSecrets::default(),
             &config_from_toml(""),
@@ -8825,15 +9116,15 @@ mod tests {
     fn max_tokens_precedence_env_config_default() {
         let cfg = config_from_toml("[provider]\nmax_tokens = 48000\n");
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &cfg)
+            engine_config_ok("m", &MapSecrets::default(), &cfg)
                 .0
                 .max_tokens,
             48_000
         );
         let secrets = MapSecrets::from([("HOTL_MAX_TOKENS", "24000")]);
-        assert_eq!(engine_config("m", &secrets, &cfg).0.max_tokens, 24_000);
+        assert_eq!(engine_config_ok("m", &secrets, &cfg).0.max_tokens, 24_000);
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &config_from_toml(""))
+            engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""))
                 .0
                 .max_tokens,
             64_000
@@ -8845,14 +9136,14 @@ mod tests {
         // Haiku's catalogued cap is exactly 64_000; an over-ask clamps down.
         let secrets = MapSecrets::from([("HOTL_MAX_TOKENS", "999999")]);
         assert_eq!(
-            engine_config("claude-haiku-4-5", &secrets, &config_from_toml(""))
+            engine_config_ok("claude-haiku-4-5", &secrets, &config_from_toml(""))
                 .0
                 .max_tokens,
             64_000
         );
         // An uncatalogued model has no cap to clamp to.
         assert_eq!(
-            engine_config("m", &secrets, &config_from_toml(""))
+            engine_config_ok("m", &secrets, &config_from_toml(""))
                 .0
                 .max_tokens,
             999_999
@@ -8863,7 +9154,7 @@ mod tests {
     fn effort_parses_from_the_provider_table() {
         let cfg = config_from_toml("[provider]\neffort = \"xhigh\"\n");
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &cfg).0.effort,
+            engine_config_ok("m", &MapSecrets::default(), &cfg).0.effort,
             Some(Effort::XHigh)
         );
     }
@@ -8875,7 +9166,7 @@ mod tests {
     fn an_unknown_effort_is_ignored_not_fatal() {
         let cfg = config_from_toml("[provider]\neffort = \"ultra\"\n");
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &cfg).0.effort,
+            engine_config_ok("m", &MapSecrets::default(), &cfg).0.effort,
             None
         );
     }
@@ -8885,7 +9176,7 @@ mod tests {
         let cfg = config_from_toml("[provider]\neffort = \"low\"\n");
         let secrets = MapSecrets::from([("HOTL_EFFORT", "max")]);
         assert_eq!(
-            engine_config("m", &secrets, &cfg).0.effort,
+            engine_config_ok("m", &secrets, &cfg).0.effort,
             Some(Effort::Max)
         );
     }
@@ -8895,7 +9186,7 @@ mod tests {
     #[test]
     fn an_unset_effort_stays_unset() {
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &config_from_toml(""))
+            engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""))
                 .0
                 .effort,
             None
@@ -8905,7 +9196,7 @@ mod tests {
     #[test]
     fn unset_effort_defaults_to_xhigh_for_catalogued_anthropic() {
         assert_eq!(
-            engine_config(
+            engine_config_ok(
                 "claude-opus-4-8",
                 &MapSecrets::default(),
                 &config_from_toml("")
@@ -8920,7 +9211,7 @@ mod tests {
     fn haiku_gets_no_effort_default() {
         // Catalogued with caps.effort == false — the provider default applies.
         assert_eq!(
-            engine_config(
+            engine_config_ok(
                 "claude-haiku-4-5",
                 &MapSecrets::default(),
                 &config_from_toml("")
@@ -8934,7 +9225,7 @@ mod tests {
     #[test]
     fn unset_fast_model_defaults_to_haiku_for_catalogued_anthropic() {
         assert_eq!(
-            engine_config(
+            engine_config_ok(
                 "claude-opus-4-8",
                 &MapSecrets::default(),
                 &config_from_toml("")
@@ -8950,7 +9241,7 @@ mod tests {
     fn utility_model_defaults_to_fast_model() {
         // Nothing named a utility model: the role falls through to the
         // compaction fast model.
-        let (config, _) = engine_config(
+        let (config, _) = engine_config_ok(
             "claude-opus-4-8",
             &MapSecrets::default(),
             &config_from_toml(""),
@@ -8959,15 +9250,15 @@ mod tests {
         assert_eq!(config.utility(), DEFAULT_FAST_MODEL);
 
         // Neither named: the session model pays.
-        let (config, _) = engine_config("m", &MapSecrets::default(), &config_from_toml(""));
+        let (config, _) = engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""));
         assert_eq!(config.utility(), "m");
 
         // Named in config, and env beats it.
         let cfg = config_from_toml("[provider]\nutility_model = \"cheap-1\"\n");
-        let (config, _) = engine_config("claude-opus-4-8", &MapSecrets::default(), &cfg);
+        let (config, _) = engine_config_ok("claude-opus-4-8", &MapSecrets::default(), &cfg);
         assert_eq!(config.utility(), "cheap-1");
         let secrets = MapSecrets::from([("HOTL_UTILITY_MODEL", "cheap-2")]);
-        let (config, _) = engine_config("claude-opus-4-8", &secrets, &cfg);
+        let (config, _) = engine_config_ok("claude-opus-4-8", &secrets, &cfg);
         assert_eq!(config.utility(), "cheap-2");
     }
 
@@ -8976,7 +9267,7 @@ mod tests {
         // Haiku is catalogued with caps.effort == false: its digests stay on
         // Haiku itself. Uncatalogued "m": the gateway may not serve the id.
         assert_eq!(
-            engine_config(
+            engine_config_ok(
                 "claude-haiku-4-5",
                 &MapSecrets::default(),
                 &config_from_toml("")
@@ -8986,7 +9277,7 @@ mod tests {
             None
         );
         assert_eq!(
-            engine_config("m", &MapSecrets::default(), &config_from_toml(""))
+            engine_config_ok("m", &MapSecrets::default(), &config_from_toml(""))
                 .0
                 .fast_model,
             None
@@ -8997,7 +9288,7 @@ mod tests {
     fn an_explicit_fast_model_is_never_overridden() {
         let cfg = config_from_toml("[provider]\nfast_model = \"my-own\"\n");
         assert_eq!(
-            engine_config("claude-opus-4-8", &MapSecrets::default(), &cfg)
+            engine_config_ok("claude-opus-4-8", &MapSecrets::default(), &cfg)
                 .0
                 .fast_model
                 .as_deref(),
@@ -9005,7 +9296,7 @@ mod tests {
         );
         let secrets = MapSecrets::from([("HOTL_FAST_MODEL", "env-pick")]);
         assert_eq!(
-            engine_config("claude-opus-4-8", &secrets, &cfg)
+            engine_config_ok("claude-opus-4-8", &secrets, &cfg)
                 .0
                 .fast_model
                 .as_deref(),
@@ -9262,7 +9553,7 @@ mod tests {
         // same outcome as absent. ("ultra" is 0029's unparseable fixture.)
         let secrets = MapSecrets::from([("HOTL_EFFORT", "ultra")]);
         assert_eq!(
-            engine_config("claude-opus-4-8", &secrets, &config_from_toml(""))
+            engine_config_ok("claude-opus-4-8", &secrets, &config_from_toml(""))
                 .0
                 .effort,
             Some(Effort::XHigh)

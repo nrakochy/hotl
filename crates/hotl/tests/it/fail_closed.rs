@@ -227,3 +227,25 @@ fn acp_help_prints_usage_and_exits() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     assert!(stdout.starts_with("usage: hotl acp"), "{stdout}");
 }
+
+#[test]
+fn headless_refuses_a_spend_cap_it_cannot_read() {
+    let home = Home::with_config("");
+    let out = home.run_with(
+        &["-p", "hi"],
+        &[
+            ("ANTHROPIC_API_KEY", "sk-test-not-used"),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+            ("HOTL_MAX_COST_USD", "$5"),
+        ],
+    );
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("hotl: HOTL_MAX_COST_USD=`$5` is not an amount in dollars"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("did not start"), "{stderr}");
+    let sessions = files_under(&home.data().join("hotl/sessions"));
+    assert!(sessions.is_empty(), "{sessions:?}");
+}

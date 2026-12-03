@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Fixed
 
+- A spend, tool-call or step cap that cannot be read now stops hotl before it
+  starts. Before this, `HOTL_MAX_COST_USD=$5`, `HOTL_MAX_TOOL_CALLS=ten` or a
+  negative or `nan` `max_cost_usd` silently meant no cap. `0` still means no
+  cap. Other number variables (eviction, output tokens, concurrency, helper
+  lifetime) still run, but now warn about a value they ignore. The warning
+  for a spend cap on a model hotl has no price for is now one plain line, and
+  it also shows on a `/model` switch and for each fallback model.
 - A `config.toml` that cannot be read, has a syntax error, or has a value of
   the wrong type now stops hotl before it starts, with the file, the line and
   the reason, and exit code 2. Before this, hotl ran on its defaults, so a
