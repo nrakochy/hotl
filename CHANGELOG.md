@@ -561,7 +561,9 @@ semver promise of their own.
   `(baz||bar)()` wrote `foo\n(baz||bar)()`, which runs as one call
   `foo(baz||bar)()`. In Python, an edit that dropped a line's view indent
   reported success while the line kept its place in the file. Both are now
-  refused with nothing written.
+  refused with nothing written. A `new_string` that ends in a `//` or `#`
+  comment, such as `let a=1; // why`, still lands: the comparison ends the
+  comment at its line break as the file does.
 - A minified edit no longer deletes a comment the view did not show. With
   `keep_comments = false`, an edit whose match ran across a hidden comment
   replaced the comment along with the code, without a word. Now such an edit

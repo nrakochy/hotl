@@ -332,8 +332,14 @@ mod enabled {
                  Re-check `old_string`/`new_string` against a fresh minified read."
             )));
         }
-        let view_after = format!("{}{given}{}", &m.text[..start], &m.text[end..]);
-        if !hotl_minify::same_shape(lang, &view_after, &updated) {
+        let view_after = |sep: &str| format!("{}{given}{sep}{}", &m.text[..start], &m.text[end..]);
+        let ends_in_line_comment = given
+            .rsplit('\n')
+            .next()
+            .is_some_and(|last| last.contains("//") || last.contains('#'));
+        let same = hotl_minify::same_shape(lang, &view_after(""), &updated)
+            || (ends_in_line_comment && hotl_minify::same_shape(lang, &view_after("\n"), &updated));
+        if !same {
             return Err(ToolOutcome::err(format!(
                 "this edit would change the code differently in `{path}` than in the minified \
                  view, because the view shows a `;` or indentation the file does not have at \
@@ -978,6 +984,34 @@ mod enabled {
                 err.content
             );
             assert_eq!(std::fs::read_to_string(root.join("src/a.js")).unwrap(), src);
+        }
+
+        #[tokio::test]
+        async fn a_line_comment_added_at_the_end_of_a_rust_statement_lands() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "fn f() {\n    let a = 1;\n    let b = 2;\n}\n";
+            write(&root, "src/c.rs", src);
+            edit_one(&root, "src/c.rs", "let a=1;", "let a=1; // why")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/c.rs")).unwrap(),
+                "fn f() {\n    let a=1; // why\n    let b = 2;\n}\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_line_comment_added_at_the_end_of_a_javascript_call_lands() {
+            let (_o, root, _home) = fsguard::tests::fixture();
+            let src = "const x = foo\nbar()\nbaz()\n";
+            write(&root, "src/c.js", src);
+            edit_one(&root, "src/c.js", "bar()", "bar() // note")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("src/c.js")).unwrap(),
+                "const x = foo\nbar() // note\nbaz()\n"
+            );
         }
 
         #[tokio::test]

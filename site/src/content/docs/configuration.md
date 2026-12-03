@@ -628,7 +628,8 @@ indentation, an edit whose match spans a comment the view hid (with
 `keep_comments = false`), any edit that would leave the file no longer
 parsing, and any edit whose result would read differently in the file than in
 the view, such as text after a `;` the view made up that the file only has as a
-line break. All are checked before anything is written. Write `new_string` in normal
+line break. A comment added at the end of a line, such as `let a=1; // why`,
+is not refused by that last check. All are checked before anything is written. Write `new_string` in normal
 formatting: it is written to the file exactly as given. hotl does not tidy it; a
 `[formatters]` command, if you set one, runs as after any edit.
 
