@@ -80,11 +80,9 @@ pub trait AgentRunner: Send + Sync {
     }
 }
 
-/// Progress sink. Sync and must not block — the host forwards with `try_send`
-/// or a spawned task, so a slow UI never stalls the scheduler.
 pub trait Observer: Send + Sync {
-    fn started(&self, id: &str, phase: &str, label: &str);
-    fn finished(&self, id: &str, ok: bool, tokens: Option<u64>);
+    fn started<'a>(&'a self, id: &'a str, phase: &'a str, label: &'a str) -> BoxFuture<'a, ()>;
+    fn finished<'a>(&'a self, id: &'a str, ok: bool, tokens: Option<u64>) -> BoxFuture<'a, ()>;
     fn note(&self, text: &str);
 }
 
@@ -92,8 +90,12 @@ pub trait Observer: Send + Sync {
 pub struct Silent;
 
 impl Observer for Silent {
-    fn started(&self, _: &str, _: &str, _: &str) {}
-    fn finished(&self, _: &str, _: bool, _: Option<u64>) {}
+    fn started<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn finished<'a>(&'a self, _: &'a str, _: bool, _: Option<u64>) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
     fn note(&self, _: &str) {}
 }
 
@@ -873,7 +875,7 @@ impl Exec<'_> {
                     note: reply.note.clone(),
                 },
             );
-            self.obs.finished(&id, true, None);
+            self.obs.finished(&id, true, None).await;
             return Ok(reply.value.unwrap_or(Value::Null));
         }
         if self.started.fetch_add(1, Ordering::SeqCst) >= self.cap {
@@ -895,7 +897,7 @@ impl Exec<'_> {
                 note: None,
             },
         );
-        self.obs.started(&id, &phase.title, &label);
+        self.obs.started(&id, &phase.title, &label).await;
         let reply = self.runner.run(req, cancel.child_token()).await;
         let status = match (&reply.value, cancel.is_cancelled(), reply.unverifiable) {
             (Ok(_), ..) => AgentStatus::Done,
@@ -909,7 +911,9 @@ impl Exec<'_> {
             status.as_str(),
             reply.value.as_ref().unwrap_or(&Value::Null),
         );
-        self.obs.finished(&id, reply.value.is_ok(), reply.tokens);
+        self.obs
+            .finished(&id, reply.value.is_ok(), reply.tokens)
+            .await;
         if cancel.is_cancelled() {
             return Err(CANCELLED);
         }
@@ -1064,17 +1068,19 @@ pub(crate) mod tests {
     }
 
     impl Observer for Recorder {
-        fn started(&self, id: &str, phase: &str, label: &str) {
+        fn started<'a>(&'a self, id: &'a str, phase: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
             self.events
                 .lock()
                 .unwrap()
                 .push(format!("start {id} [{phase}/{label}]"));
+            Box::pin(std::future::ready(()))
         }
-        fn finished(&self, id: &str, ok: bool, tokens: Option<u64>) {
+        fn finished<'a>(&'a self, id: &'a str, ok: bool, tokens: Option<u64>) -> BoxFuture<'a, ()> {
             self.events
                 .lock()
                 .unwrap()
                 .push(format!("done {id} ok={ok} tok={tokens:?}"));
+            Box::pin(std::future::ready(()))
         }
         fn note(&self, text: &str) {
             self.events.lock().unwrap().push(format!("note {text}"));

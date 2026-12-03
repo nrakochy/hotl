@@ -406,13 +406,12 @@ fn fmt_elapsed(ms: u64) -> String {
     }
 }
 
+const FORWARD_QUEUE: usize = 256;
+
 /// Per-agent progress onto the parent stream as `ChildTool` frames named
-/// `agent`. The observer is sync and must not block the scheduler, so frames
-/// go through an unbounded queue and one forwarding task — which also keeps
-/// start strictly before done per id, something a `try_send`-then-spawn
-/// fallback could reorder.
+/// `agent`.
 struct Forwarder {
-    tx: Option<tokio::sync::mpsc::UnboundedSender<EngineEvent>>,
+    tx: Option<tokio::sync::mpsc::Sender<EngineEvent>>,
     task: Option<tokio::task::JoinHandle<()>>,
     parent_id: String,
     notes: Mutex<Vec<String>>,
@@ -428,7 +427,7 @@ impl Forwarder {
                 notes: Mutex::new(Vec::new()),
             };
         };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<EngineEvent>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<EngineEvent>(FORWARD_QUEUE);
         let task = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 // A closing session fails the upgrade; the frame drops with it.
@@ -456,16 +455,18 @@ impl Forwarder {
         self.notes()
     }
 
-    fn emit(&self, id: &str, summary: String, ok: Option<bool>, tokens: Option<u64>) {
+    async fn emit(&self, id: &str, summary: String, ok: Option<bool>, tokens: Option<u64>) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(EngineEvent::ChildTool {
-                parent_id: self.parent_id.clone(),
-                id: id.to_string(),
-                name: "agent".into(),
-                summary,
-                ok,
-                tokens,
-            });
+            let _ = tx
+                .send(EngineEvent::ChildTool {
+                    parent_id: self.parent_id.clone(),
+                    id: id.to_string(),
+                    name: "agent".into(),
+                    summary,
+                    ok,
+                    tokens,
+                })
+                .await;
         }
     }
 
@@ -475,11 +476,11 @@ impl Forwarder {
 }
 
 impl Observer for Forwarder {
-    fn started(&self, id: &str, phase: &str, label: &str) {
-        self.emit(id, format!("{phase} · {label}"), None, None);
+    fn started<'a>(&'a self, id: &'a str, phase: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.emit(id, format!("{phase} · {label}"), None, None))
     }
-    fn finished(&self, id: &str, ok: bool, tokens: Option<u64>) {
-        self.emit(id, String::new(), Some(ok), tokens);
+    fn finished<'a>(&'a self, id: &'a str, ok: bool, tokens: Option<u64>) -> BoxFuture<'a, ()> {
+        Box::pin(self.emit(id, String::new(), Some(ok), tokens))
     }
     fn note(&self, text: &str) {
         lock(&self.notes).push(text.to_string());
@@ -906,6 +907,44 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type Replies = Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>;
+
+    #[tokio::test]
+    async fn a_stalled_consumer_holds_the_forwarder_at_256() {
+        let (events, mut stalled) = tokio::sync::mpsc::channel::<EngineEvent>(1);
+        let fwd = Arc::new(Forwarder::new(Some((events.downgrade(), "wf".into()))));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let producer = {
+            let (fwd, sent) = (Arc::clone(&fwd), Arc::clone(&sent));
+            tokio::spawn(async move {
+                for i in 0..300 {
+                    fwd.started(&format!("a{i}"), "p", "l").await;
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let held = sent.load(Ordering::SeqCst);
+        assert!(
+            (256..=258).contains(&held),
+            "{held} frames went out while nobody read them"
+        );
+        for i in 0..300 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), stalled.recv())
+                .await
+                .expect("a frame within the time limit")
+                .expect("the channel stays open");
+            match ev {
+                EngineEvent::ChildTool { id, .. } => assert_eq!(id, format!("a{i}")),
+                other => panic!("not a progress frame: {other:?}"),
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), producer)
+            .await
+            .expect("the producer finishes once the consumer reads")
+            .expect("producer");
+        assert_eq!(sent.load(Ordering::SeqCst), 300);
+        drop(events);
+    }
     type Script = Box<dyn Fn(&AgentDef, &str) -> Replies + Send + Sync>;
 
     /// A child whose replies are scripted from the brief it was built with.

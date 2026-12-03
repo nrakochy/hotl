@@ -133,6 +133,9 @@ semver promise of their own.
   items took about 2 ms; it now looks again only at the current turn, at
   cards still running and at items that changed, and a frame with 10,000
   items takes about 0.3 ms on a 200×60 screen.
+- A workflow's agent updates no longer pile up without limit when the
+  screen falls behind. At most 256 wait to be shown; past that the workflow
+  waits for the screen before it starts or settles another agent.
 - A fault inside hotl that ends a session is now reported. The session's
   last word is a failed turn saying `the session stopped unexpectedly:` and
   the reason, and with the debug log on the same text is a `note` named

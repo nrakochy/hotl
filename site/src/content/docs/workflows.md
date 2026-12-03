@@ -246,6 +246,10 @@ it settles. `/workflows` lists every run this process has started, live:
 
     review-changes · running · Review 2/2 ✓ → Verify 4/6 → Find 0/0 · 41.2k tok · 3m12s
 
+At most 256 agent updates wait to reach the screen. When the screen falls
+that far behind, the workflow waits for it before it starts or settles
+another agent, so updates are never piled up without limit.
+
 `hotl workflows show <name> --mermaid` renders a saved plan as a flowchart —
 a subgraph per phase, an edge from each phase to the ones that read it, a
 self-loop on an `until_quiet` phase. Mermaid is output only; it is never a
