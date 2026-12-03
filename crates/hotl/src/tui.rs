@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -110,6 +110,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
     let mut ticker = tokio::time::interval(Duration::from_millis(1_000 / hotl_tui::anim::TICK_HZ));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut open = std::pin::pin!(open_session(tui_args));
+    let mut pastes = Pastes::new(PasteDir::new(std::env::temp_dir()));
     let opened = loop {
         if let Err(e) = guard
             .terminal
@@ -120,47 +121,54 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
             return 1;
         }
         read_viewports(&mut state, &cache);
-        tokio::select! {
+        let cmds = tokio::select! {
             o = &mut open => break o,
             ev = keys.recv() => match ev {
                 Some(ev) => {
                     let mut cmds = Vec::new();
                     key_burst(ev, &mut keys, |ev| {
-                        if let Some(msg) = key_msg(&mut state, ev, settings.copy_on_select) {
+                        if let Some(msg) =
+                            key_msg(&mut pastes, ev, settings.copy_on_select)
+                        {
                             cmds.extend(hotl_tui::app::pre_open_input(&mut state, msg));
                         }
+                        true
                     });
-                    for cmd in cmds {
-                        match cmd {
-                            Cmd::PreviewTheme(name) => {
-                                palette = crate::theme_switch::apply(
-                                    &mut state,
-                                    &settings.theme,
-                                    config_path.as_deref(),
-                                    &name,
-                                    false,
-                                );
-                            }
-                            Cmd::SetTheme(name) => {
-                                palette = crate::theme_switch::apply(
-                                    &mut state,
-                                    &settings.theme,
-                                    config_path.as_deref(),
-                                    &name,
-                                    true,
-                                );
-                            }
-                            Cmd::Quit => {
-                                drop(guard);
-                                return 0;
-                            }
-                            _ => {}
-                        }
-                    }
+                    cmds
                 }
                 None => return 1,
             },
-            _ = ticker.tick() => {}
+            pasted = pastes.next() => paste_result(&mut state, pasted)
+                .map(|msg| hotl_tui::app::pre_open_input(&mut state, msg))
+                .unwrap_or_default(),
+            _ = ticker.tick() => Vec::new(),
+        };
+        for cmd in cmds {
+            match cmd {
+                Cmd::PreviewTheme(name) => {
+                    palette = crate::theme_switch::apply(
+                        &mut state,
+                        &settings.theme,
+                        config_path.as_deref(),
+                        &name,
+                        false,
+                    );
+                }
+                Cmd::SetTheme(name) => {
+                    palette = crate::theme_switch::apply(
+                        &mut state,
+                        &settings.theme,
+                        config_path.as_deref(),
+                        &name,
+                        true,
+                    );
+                }
+                Cmd::Quit => {
+                    drop(guard);
+                    return 0;
+                }
+                _ => {}
+            }
         }
     };
     let (mut client, mut reader, model, opened) = match opened {
@@ -188,6 +196,7 @@ pub async fn tui_main(args: Vec<String>) -> i32 {
         cache,
         initial,
         depth,
+        &mut pastes,
     )
     .await;
     drop(guard);
@@ -748,7 +757,10 @@ async fn run_loop(
     // first select, through the same machinery every per-msg command uses.
     mut queue: VecDeque<Cmd>,
     depth: hotl_theme::ColorDepth,
+    pastes: &mut Pastes,
 ) -> io::Result<i32> {
+    let mut outbox = Outbox::new(load_outbound);
+    let mut released: VecDeque<Cmd> = VecDeque::new();
     let (shell_tx, mut shell_rx) = mpsc::channel::<(u64, hotl_tools::user_shell::UserShellRun)>(1);
     let mut shell_cancel: Option<tokio_util::sync::CancellationToken> = None;
     let mut shell_gen: u64 = 0;
@@ -773,10 +785,6 @@ async fn run_loop(
         if recover_from_panic(crate::term::take_panic(), guard, &mut state) {
             needs_draw = true;
         }
-        // 0061 T28: paint before the queue drains, not after. `SendPrompt`
-        // goes through `outbound`, which reads and base64-encodes every
-        // dropped image — seconds for a 4MB PNG — and until now the echo of
-        // what you typed waited behind all of it.
         for (name, save) in take_theme_cmds(&mut queue) {
             palette =
                 crate::theme_switch::apply(&mut state, &theme, config_path.as_deref(), &name, save);
@@ -789,14 +797,19 @@ async fn run_loop(
             read_viewports(&mut state, &cache);
             needs_draw = false;
         }
-        while let Some(cmd) = queue.pop_front() {
+        loop {
             // The wire-bound half is shared with the e2e harness; what comes
             // back is the terminal-bound remainder this loop owns.
             // `@[file]` refs and image paths expand on the way out only.
-            let cmd = match cmd {
-                Cmd::SendPrompt(p) => Cmd::SendPrompt(outbound(p).await),
-                Cmd::SendSteer(p) => Cmd::SendSteer(outbound(p).await),
-                other => other,
+            let cmd = if let Some(cmd) = released.pop_front() {
+                cmd
+            } else if let Some(cmd) = queue.pop_front() {
+                match outbox.admit(cmd) {
+                    Some(cmd) => cmd,
+                    None => continue,
+                }
+            } else {
+                break;
             };
             let Some(cmd) = exec_wire_cmd(cmd, client).await? else {
                 continue;
@@ -1041,6 +1054,11 @@ async fn run_loop(
             },
             _ = ticker.tick(), if ticker_armed(&state) => Some(Msg::Tick),
             _ = crate::term::panicked() => None,
+            pasted = pastes.next() => paste_result(&mut state, pasted),
+            sends = outbox.next_ready(), if !outbox.is_empty() => {
+                released.extend(sends);
+                None
+            }
             Some((id, run)) = shell_rx.recv() => {
                 if is_current_shell_run(shell_current, id) {
                     shell_cancel = None;
@@ -1056,9 +1074,7 @@ async fn run_loop(
         };
         if let Some(first) = first_key {
             key_burst(first, &mut keys, |ev| {
-                if let Some(msg) = key_msg(&mut state, ev, copy_on_select) {
-                    queue.extend(update(&mut state, msg));
-                }
+                apply_key(&mut state, pastes, &mut queue, ev, copy_on_select)
             });
             needs_draw = true;
             held_draw = false;
@@ -1192,9 +1208,7 @@ async fn outbound_with(
 /// stay on the loop thread, but eight 5MB reads plus base64, run inline on
 /// `block_on`'s `current_thread` runtime, would stall every other task
 /// sharing its one worker — chiefly the in-process `acp::serve` task, which
-/// `spawn_blocking` genuinely frees to keep running. It does not free the
-/// wire reader: that lives in this same run-loop task as the caller and
-/// stays unpolled for the `.await`'s duration either way.
+/// `spawn_blocking` genuinely frees to keep running.
 fn load_image(path: &str, cap: u64) -> Result<(String, usize), String> {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => match hotl_platform::KNOWN_PATHS.home() {
@@ -1385,21 +1399,44 @@ fn is_paste_key(ev: &Event) -> bool {
     )
 }
 
-fn key_msg(state: &mut State, ev: Event, copy_on_select: bool) -> Option<Msg> {
+fn key_msg(pastes: &mut Pastes, ev: Event, copy_on_select: bool) -> Option<Msg> {
     if is_paste_key(&ev) {
-        clipboard_msg(state)
+        pastes.start(Box::new(SystemClipboard));
+        None
     } else {
         terminal_msg(ev, copy_on_select)
     }
 }
 
+fn apply_key(
+    state: &mut State,
+    pastes: &mut Pastes,
+    queue: &mut VecDeque<Cmd>,
+    ev: Event,
+    copy_on_select: bool,
+) -> bool {
+    let Some(msg) = key_msg(pastes, ev, copy_on_select) else {
+        return true;
+    };
+    let cmds = update(state, msg);
+    let opens_editor = cmds.iter().any(|c| matches!(c, Cmd::OpenEditor(_)));
+    queue.extend(cmds);
+    !opens_editor
+}
+
 const KEY_BURST: usize = 256;
 
-fn key_burst(first: Event, keys: &mut mpsc::Receiver<Event>, mut apply: impl FnMut(Event)) {
-    apply(first);
+fn key_burst(first: Event, keys: &mut mpsc::Receiver<Event>, mut apply: impl FnMut(Event) -> bool) {
+    if !apply(first) {
+        return;
+    }
     for _ in 0..KEY_BURST {
         match keys.try_recv() {
-            Ok(ev) => apply(ev),
+            Ok(ev) => {
+                if !apply(ev) {
+                    return;
+                }
+            }
             Err(_) => break,
         }
     }
@@ -1409,11 +1446,10 @@ fn key_burst(first: Event, keys: &mut mpsc::Receiver<Event>, mut apply: impl FnM
 /// and rides the same `Msg::Paste` a dropped file takes, so it compacts to
 /// `[Image #N]` and is read at submit like any other attachment; text is an
 /// ordinary paste; nothing pastable is the `Err` notice.
-fn clipboard_paste(src: &mut dyn ClipboardSource, dir: &Path) -> Result<Msg, String> {
+fn clipboard_paste(src: &mut dyn ClipboardSource, dir: &PasteDir) -> Result<Msg, String> {
     if let Some(png) = src.image_png() {
-        let path = dir.join(format!("hotl-paste-{}.png", ulid::Ulid::new()));
-        return match std::fs::write(&path, png) {
-            Ok(()) => Ok(Msg::Paste(path.display().to_string())),
+        return match dir.save(&png) {
+            Ok(path) => Ok(Msg::Paste(path.display().to_string())),
             Err(e) => Err(format!("clipboard: could not save the image: {e}")),
         };
     }
@@ -1423,10 +1459,68 @@ fn clipboard_paste(src: &mut dyn ClipboardSource, dir: &Path) -> Result<Msg, Str
     Err("clipboard: nothing pastable".into())
 }
 
-/// `Ctrl-V` in either loop: the clipboard's message, or a transcript notice
-/// and no message when there was nothing to paste.
-fn clipboard_msg(state: &mut State) -> Option<Msg> {
-    match clipboard_paste(&mut SystemClipboard, &std::env::temp_dir()) {
+#[derive(Clone)]
+struct PasteDir {
+    base: PathBuf,
+    made: Arc<Mutex<Option<tempfile::TempDir>>>,
+}
+
+impl PasteDir {
+    fn new(base: PathBuf) -> Self {
+        Self {
+            base,
+            made: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn save(&self, png: &[u8]) -> io::Result<PathBuf> {
+        let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = match made.take() {
+            Some(dir) => dir,
+            None => tempfile::Builder::new()
+                .prefix("hotl-paste-")
+                .tempdir_in(&self.base)?,
+        };
+        let path = dir
+            .path()
+            .join(format!("hotl-paste-{}.png", ulid::Ulid::new()));
+        *made = Some(dir);
+        drop(made);
+        std::fs::write(&path, png)?;
+        Ok(path)
+    }
+}
+
+struct Pastes {
+    dir: PasteDir,
+    tx: mpsc::UnboundedSender<Result<Msg, String>>,
+    rx: mpsc::UnboundedReceiver<Result<Msg, String>>,
+}
+
+impl Pastes {
+    fn new(dir: PasteDir) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self { dir, tx, rx }
+    }
+
+    fn start(&self, mut src: Box<dyn ClipboardSource + Send>) {
+        let dir = self.dir.clone();
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(clipboard_paste(&mut *src, &dir));
+        });
+    }
+
+    async fn next(&mut self) -> Result<Msg, String> {
+        match self.rx.recv().await {
+            Some(pasted) => pasted,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+fn paste_result(state: &mut State, pasted: Result<Msg, String>) -> Option<Msg> {
+    match pasted {
         Ok(msg) => Some(msg),
         Err(text) => {
             state
@@ -1435,6 +1529,106 @@ fn clipboard_msg(state: &mut State) -> Option<Msg> {
             None
         }
     }
+}
+
+type Load = fn(
+    hotl_tui::paste::PromptPayload,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = hotl_tui::paste::PromptPayload> + Send>,
+>;
+
+fn load_outbound(
+    p: hotl_tui::paste::PromptPayload,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = hotl_tui::paste::PromptPayload> + Send>> {
+    Box::pin(outbound(p))
+}
+
+enum Outgoing {
+    Loading {
+        steer: bool,
+        typed: hotl_tui::paste::PromptPayload,
+        task: tokio::task::JoinHandle<hotl_tui::paste::PromptPayload>,
+    },
+    Ready(Cmd),
+}
+
+struct Outbox {
+    load: Load,
+    items: VecDeque<Outgoing>,
+}
+
+impl Outbox {
+    fn new(load: Load) -> Self {
+        Self {
+            load,
+            items: VecDeque::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn admit(&mut self, cmd: Cmd) -> Option<Cmd> {
+        let (steer, p) = match cmd {
+            Cmd::SendPrompt(p) if needs_load(&p) => (false, p),
+            Cmd::SendSteer(p) if needs_load(&p) => (true, p),
+            cmd if self.items.is_empty() || !waits_for_earlier_sends(&cmd) => return Some(cmd),
+            cmd => {
+                self.items.push_back(Outgoing::Ready(cmd));
+                return None;
+            }
+        };
+        let task = tokio::spawn((self.load)(p.clone()));
+        self.items.push_back(Outgoing::Loading {
+            steer,
+            typed: p,
+            task,
+        });
+        None
+    }
+
+    async fn next_ready(&mut self) -> Vec<Cmd> {
+        if let Some(Outgoing::Loading { steer, typed, task }) = self.items.front_mut() {
+            let p = match task.await {
+                Ok(p) => p,
+                Err(_) => std::mem::take(typed),
+            };
+            self.items[0] = Outgoing::Ready(if *steer {
+                Cmd::SendSteer(p)
+            } else {
+                Cmd::SendPrompt(p)
+            });
+        }
+        let mut out = Vec::new();
+        while matches!(self.items.front(), Some(Outgoing::Ready(_))) {
+            if let Some(Outgoing::Ready(cmd)) = self.items.pop_front() {
+                out.push(cmd);
+            }
+        }
+        out
+    }
+}
+
+fn needs_load(p: &hotl_tui::paste::PromptPayload) -> bool {
+    !p.images.is_empty() || p.text.contains("@[")
+}
+
+fn waits_for_earlier_sends(cmd: &Cmd) -> bool {
+    !matches!(
+        cmd,
+        Cmd::Quit
+            | Cmd::SetTitle(_)
+            | Cmd::ProgramStatus(_)
+            | Cmd::AppendHistory(_)
+            | Cmd::CopySelection(_)
+            | Cmd::PreviewTheme(_)
+            | Cmd::SetTheme(_)
+            | Cmd::RunShell { .. }
+            | Cmd::CancelShell
+            | Cmd::OpenEditor(_)
+            | Cmd::ReloadSettings
+    )
 }
 
 /// Mouse capture: `HOTL_MOUSE` beats `[behavior] mouse`, per the
@@ -2393,8 +2587,9 @@ mod tests {
         resolve_mouse, resolve_session_arg, stamp_finished, terminal_msg, ClipboardSource,
         WHEEL_ROWS,
     };
-    use super::{translate, FrameReader, Phase, ServerMsg};
+    use super::{translate, FrameReader, ServerMsg};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use hotl_tui::app::Phase;
     use hotl_tui::app::{update, Msg, State};
     use serde_json::json;
     use std::collections::VecDeque;
@@ -2457,7 +2652,8 @@ mod tests {
             image: Some(png.clone()),
             text: Some("ignored: the image wins".into()),
         };
-        let msg = clipboard_paste(&mut src, dir.path()).expect("an image pastes");
+        let pastes = super::PasteDir::new(dir.path().to_path_buf());
+        let msg = clipboard_paste(&mut src, &pastes).expect("an image pastes");
         let Msg::Paste(path) = &msg else {
             panic!("expected Msg::Paste, got {msg:?}");
         };
@@ -2481,7 +2677,8 @@ mod tests {
             image: None,
             text: Some("hello".into()),
         };
-        let msg = clipboard_paste(&mut src, dir.path()).expect("text pastes");
+        let msg = clipboard_paste(&mut src, &super::PasteDir::new(dir.path().to_path_buf()))
+            .expect("text pastes");
         assert_eq!(msg, Msg::Paste("hello".into()));
         let mut state = State::new(false, "m".into());
         update(&mut state, msg);
@@ -2492,13 +2689,170 @@ mod tests {
             text: None,
         };
         assert_eq!(
-            clipboard_paste(&mut src, dir.path()),
+            clipboard_paste(&mut src, &super::PasteDir::new(dir.path().to_path_buf())),
             Err("clipboard: nothing pastable".to_string())
         );
         assert_eq!(
             std::fs::read_dir(dir.path()).unwrap().count(),
             0,
             "no stray file"
+        );
+    }
+
+    struct SlowClipboard;
+
+    impl ClipboardSource for SlowClipboard {
+        fn image_png(&mut self) -> Option<Vec<u8>> {
+            std::thread::sleep(Duration::from_secs(1));
+            None
+        }
+        fn text(&mut self) -> Option<String> {
+            Some("pasted".into())
+        }
+    }
+
+    #[test]
+    fn a_slow_clipboard_does_not_hold_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed_while_waiting = std::sync::Mutex::new(None);
+        let finished = std::sync::Mutex::new(None);
+        let started = std::time::Instant::now();
+        let gap = hotl_testkit::stays_live(async {
+            let mut pastes = super::Pastes::new(super::PasteDir::new(dir.path().to_path_buf()));
+            let (key_tx, mut key_rx) = tokio::sync::mpsc::channel(4);
+            pastes.start(Box::new(SlowClipboard));
+            for c in ['a', 'b'] {
+                key_tx
+                    .send(Event::Key(KeyEvent::new(
+                        KeyCode::Char(c),
+                        KeyModifiers::NONE,
+                    )))
+                    .await
+                    .unwrap();
+            }
+            let mut state = State::new(false, "m".into());
+            let mut keys_left = 2;
+            loop {
+                tokio::select! {
+                    Some(ev) = key_rx.recv() => {
+                        if let Some(msg) = terminal_msg(ev, false) {
+                            update(&mut state, msg);
+                        }
+                        keys_left -= 1;
+                        if keys_left == 0 {
+                            *typed_while_waiting.lock().unwrap() =
+                                Some((started.elapsed(), state.editor.text()));
+                        }
+                    }
+                    pasted = tokio::time::timeout(Duration::from_secs(5), pastes.next()) => {
+                        let pasted = pasted.expect("the paste arrives");
+                        if let Some(msg) = super::paste_result(&mut state, pasted) {
+                            update(&mut state, msg);
+                        }
+                        *finished.lock().unwrap() = Some(state);
+                        break;
+                    }
+                }
+            }
+        });
+        let (at, text) = typed_while_waiting
+            .into_inner()
+            .unwrap()
+            .expect("the keys were handled");
+        assert!(at < Duration::from_millis(500), "{at:?}");
+        assert_eq!(text, "ab");
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(gap < Duration::from_millis(100), "{gap:?}");
+        let state: State = finished.into_inner().unwrap().expect("the loop ended");
+        assert_eq!(state.editor.text(), "abpasted");
+    }
+
+    #[test]
+    fn pasted_images_are_removed_at_exit() {
+        let base = tempfile::tempdir().unwrap();
+        let pastes = super::PasteDir::new(base.path().to_path_buf());
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            let mut src = FakeClipboard {
+                image: Some(vec![0x89, b'P', b'N', b'G']),
+                text: None,
+            };
+            let Ok(Msg::Paste(path)) = clipboard_paste(&mut src, &pastes) else {
+                panic!("an image pastes");
+            };
+            paths.push(std::path::PathBuf::from(path));
+        }
+        let dir = paths[0].parent().unwrap().to_path_buf();
+        assert_eq!(paths[1].parent(), Some(dir.as_path()));
+        assert_ne!(dir, base.path());
+        assert!(paths.iter().all(|p| p.exists()));
+        drop(pastes);
+        assert!(!dir.exists(), "{dir:?}");
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
+    fn slow_first(
+        p: PromptPayload,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PromptPayload> + Send>> {
+        Box::pin(async move {
+            if p.text.starts_with("first") {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            PromptPayload {
+                text: format!("{} loaded", p.text),
+                images: p.images,
+            }
+        })
+    }
+
+    #[test]
+    fn two_prompts_leave_in_submit_order_when_the_first_loads_slowly() {
+        use hotl_tui::app::Cmd;
+        let sent = std::sync::Mutex::new(Vec::new());
+        let gap = hotl_testkit::stays_live(async {
+            let mut outbox = super::Outbox::new(slow_first);
+            let mut ready_in_order = Vec::new();
+            assert_eq!(
+                outbox.admit(Cmd::SendPrompt(payload("first @[a]", Vec::new()))),
+                None
+            );
+            assert_eq!(
+                outbox.admit(Cmd::SendSteer(payload(
+                    "second [Image #1]",
+                    vec![attachment("[Image #1]", "/x.png")]
+                ))),
+                None
+            );
+            assert_eq!(
+                outbox.admit(Cmd::SendPrompt(payload("third", Vec::new()))),
+                None
+            );
+            assert_eq!(outbox.admit(Cmd::Cancel), None);
+            assert_eq!(outbox.admit(Cmd::Quit), Some(Cmd::Quit));
+            while !outbox.is_empty() {
+                let ready = tokio::time::timeout(Duration::from_secs(5), outbox.next_ready())
+                    .await
+                    .expect("the loads finish");
+                ready_in_order.extend(ready);
+            }
+            *sent.lock().unwrap() = ready_in_order;
+            assert_eq!(
+                outbox.admit(Cmd::SendPrompt(payload("plain", Vec::new()))),
+                Some(Cmd::SendPrompt(payload("plain", Vec::new())))
+            );
+        });
+        assert!(gap < Duration::from_millis(100), "{gap:?}");
+        assert_eq!(
+            sent.into_inner().unwrap(),
+            vec![
+                Cmd::SendPrompt(payload("first @[a] loaded", Vec::new())),
+                Cmd::SendSteer(payload(
+                    "second [Image #1] loaded",
+                    vec![attachment("[Image #1]", "/x.png")]
+                )),
+                Cmd::SendPrompt(payload("third", Vec::new())),
+                Cmd::Cancel,
+            ]
         );
     }
 
@@ -2526,16 +2880,15 @@ mod tests {
         keys: &mut tokio::sync::mpsc::Receiver<Event>,
     ) -> (usize, Vec<hotl_tui::app::Cmd>) {
         let mut draws = 0;
-        let mut queue = Vec::new();
+        let mut queue = VecDeque::new();
+        let mut pastes = super::Pastes::new(super::PasteDir::new(std::env::temp_dir()));
         while let Ok(first) = keys.try_recv() {
             super::key_burst(first, keys, |ev| {
-                if let Some(msg) = super::key_msg(state, ev, false) {
-                    queue.extend(update(state, msg));
-                }
+                super::apply_key(state, &mut pastes, &mut queue, ev, false)
             });
             draws += 1;
         }
-        (draws, queue)
+        (draws, queue.into())
     }
 
     fn filled(events: impl IntoIterator<Item = Event>) -> tokio::sync::mpsc::Receiver<Event> {
@@ -2590,6 +2943,35 @@ mod tests {
             .collect();
         assert_eq!(sent, ["a", "b", "c"], "{cmds:?}");
         assert_eq!(draws, 1);
+    }
+
+    #[test]
+    fn a_burst_stops_at_the_editor_key_and_keeps_the_keys_after_it() {
+        let ctrl_g = Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let mut keys = filled([char_key('a'), ctrl_g, char_key('b')]);
+        let mut state = State::new(false, String::new());
+        let mut queue = VecDeque::new();
+        let mut pastes = super::Pastes::new(super::PasteDir::new(std::env::temp_dir()));
+        let first = keys.try_recv().unwrap();
+        super::key_burst(first, &mut keys, |ev| {
+            super::apply_key(&mut state, &mut pastes, &mut queue, ev, false)
+        });
+        let editors: Vec<_> = queue
+            .iter()
+            .filter_map(|c| match c {
+                hotl_tui::app::Cmd::OpenEditor(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(editors, ["a"], "{queue:?}");
+        let left = keys.try_recv().expect("the key after the editor key waits");
+        assert!(matches!(
+            left,
+            Event::Key(KeyEvent {
+                code: KeyCode::Char('b'),
+                ..
+            })
+        ));
     }
 
     #[test]

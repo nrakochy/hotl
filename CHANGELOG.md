@@ -140,6 +140,13 @@ semver promise of their own.
   In the console and `hotl attach` the files are read beside the console,
   which keeps drawing, and a disk that has not answered in 5 seconds
   leaves each token with a note.
+- `Ctrl-V` with a large screenshot on the clipboard, or sending a prompt
+  with images attached, no longer freezes the console: the clipboard is read
+  and the images are loaded beside it, and keys typed meanwhile are handled.
+  A paste lands wherever the cursor is when it is ready, and messages still
+  leave in the order you sent them. Pasted PNGs now go in one temp folder
+  per console, removed when you quit, instead of staying in the temp folder
+  for good.
 - Opening `$EDITOR` with `Ctrl-G` or `:e` no longer stops a running turn.
   The model's reply keeps arriving while you type, and the console shows
   all of it when the editor closes. The console also stops reading keys

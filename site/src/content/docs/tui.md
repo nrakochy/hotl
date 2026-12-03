@@ -309,7 +309,17 @@ bitmap, not a file — is written to a temp PNG and lands as `[Image #1]`
 exactly like a dropped file; copied text inserts as an ordinary paste;
 nothing pastable leaves a one-line notice. Linux needs X11 or Wayland.
 Terminals that own `Ctrl-V` themselves (Windows Terminal) still deliver text
-as a bracketed paste but never an image.
+as a bracketed paste but never an image. The clipboard is read beside the
+console, so keys you type while a large screenshot is saved are handled at
+once, and the paste lands wherever the cursor is when it is ready. Pasted
+PNGs go in one temp folder per console, removed when you quit, so a pasted
+image recalled from history in a later session is sent as a note that the
+file could not be attached.
+
+Images and `@[path]` files load beside the console when you submit, so the
+console keeps drawing and taking keys while they do. Messages still leave in
+the order you sent them: one sent while an earlier one is loading waits for
+it.
 
 Past roughly 24MB of base64 (~18MB of image data) alive in the session's
 live context, hotl folds older history to make room.
