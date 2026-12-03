@@ -4070,6 +4070,7 @@ mod drain_tests {
             book,
             "acp-test".into(),
             "test-model".into(),
+            Arc::default(),
             test_config(),
             EngineLink {
                 meter: hotl_engine::Meter::default(),
@@ -4209,6 +4210,7 @@ mod drain_tests {
             book.clone(),
             "acp-test".into(),
             "test-model".into(),
+            Arc::default(),
             test_config(),
             EngineLink {
                 meter: hotl_engine::Meter::default(),
@@ -4609,6 +4611,7 @@ mod parked_tests {
             PendingPrompt::default(),
             "s".into(),
             "m".into(),
+            Arc::default(),
             Arc::new(std::sync::Mutex::new(crate::acp_map::ConfigState {
                 model: "m".into(),
                 plan: false,
