@@ -69,6 +69,19 @@ impl Minified {
         let src_end = last.src_start + (end.min(last.out_start + last.len) - last.out_start);
         Ok((src_start, src_end))
     }
+
+    pub fn invented_edges(&self, start: usize, end: usize) -> (usize, usize) {
+        let len = end.saturating_sub(start);
+        let overlaps = |s: &&Segment| s.out_start < end && s.out_start + s.len > start;
+        let first = self.segments.iter().find(overlaps);
+        let last = self.segments.iter().rev().find(overlaps);
+        let (Some(first), Some(last)) = (first, last) else {
+            return (len, len);
+        };
+        let lead = first.out_start.saturating_sub(start);
+        let trail = end.saturating_sub(last.out_start + last.len);
+        (lead, trail)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -90,11 +103,8 @@ impl std::fmt::Display for ProjectError {
 /// and re-minified, so the second pass has to be a fixed point. Enforced by
 /// `minification_is_idempotent`.
 ///
-/// INVARIANT: the output's named-node structure equals the source's. A bare
-/// re-parse is not enough — the failure mode that matters is output that parses
-/// *clean* and means something else (JS ASI, Python re-nesting), and comparing
-/// the pre-order named-kind sequences catches it whether or not we predicted the
-/// case. Enforced by `minified_output_has_the_same_named_node_structure_as_the_source`.
+/// INVARIANT: the output's named-node structure equals the source's. Enforced by
+/// `minified_output_has_the_same_named_node_structure_as_the_source`.
 pub fn minify(lang: Lang, source: &str, keep_comments: bool) -> Result<Minified, MinifyError> {
     let ex = tokens::extract(lang, source)?;
     let m = join::join(lang, source, &ex, keep_comments);
@@ -449,6 +459,22 @@ mod fixture_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn leading_and_trailing_invented_text_is_counted() {
+        let src = "fn f() -> u32 { let a = 1; a }\n";
+        let m = minify(Lang::Rust, src, true).unwrap();
+        let at = m.text.find(" a=1").unwrap();
+        assert_eq!(m.invented_edges(at, at + " a=1".len()), (1, 0));
+        assert_eq!(m.invented_edges(at + 1, at + " a=1".len()), (0, 0));
+        assert_eq!(m.invented_edges(at - 3, at + 1), (0, 1));
+
+        let py = "def f(a):\n    if a:\n        x = 1\n    y = 2\n    return y\n";
+        let m = minify(Lang::Python, py, true).unwrap();
+        let at = m.text.find("\n y=2\n").unwrap();
+        assert_eq!(m.invented_edges(at, at + "\n y=2\n".len()), (2, 1));
+        assert_eq!(m.invented_edges(at, at + 1), (1, 1));
     }
 
     #[test]

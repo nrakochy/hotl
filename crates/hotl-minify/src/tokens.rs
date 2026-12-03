@@ -198,19 +198,17 @@ pub(crate) fn verify(lang: Lang, source: &str, output: &str) -> Result<(), Minif
         return Err(bad());
     }
     let src_tree = parse(lang, source).ok_or_else(bad)?;
-    if named_kinds(lang, &src_tree) != named_kinds(lang, &tree) {
+    if named_shape(lang, &src_tree) != named_shape(lang, &tree) {
         return Err(bad());
     }
     Ok(())
 }
 
-/// Pre-order sequence of named, non-comment node kinds.
-///
 /// A comment is skipped whole, children included: tree-sitter-rust nests
 /// `outer_doc_comment_marker` and `doc_comment` inside `line_comment`, and
 /// counting those would make every stripped-comment output look like a
 /// structural change.
-fn named_kinds(lang: Lang, tree: &tree_sitter::Tree) -> Vec<&'static str> {
+fn named_shape(lang: Lang, tree: &tree_sitter::Tree) -> Vec<(u32, &'static str)> {
     let mut out = Vec::new();
     let mut cursor = tree.walk();
     let mut descend = true;
@@ -219,7 +217,7 @@ fn named_kinds(lang: Lang, tree: &tree_sitter::Tree) -> Vec<&'static str> {
             let node = cursor.node();
             let comment = lang.is_comment(node.kind());
             if node.is_named() && !comment {
-                out.push(node.kind());
+                out.push((cursor.depth(), node.kind()));
             }
             if !comment && cursor.goto_first_child() {
                 continue;
@@ -391,8 +389,18 @@ mod tests {
         // those children would make every strip-mode output look like drift.
         let src = "/// doc\nfn f() {}\n";
         assert_eq!(
-            named_kinds(Lang::Rust, &parse(Lang::Rust, src).unwrap()),
-            named_kinds(Lang::Rust, &parse(Lang::Rust, "fn f(){}").unwrap())
+            named_shape(Lang::Rust, &parse(Lang::Rust, src).unwrap()),
+            named_shape(Lang::Rust, &parse(Lang::Rust, "fn f(){}").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_statement_moved_into_the_block_above_changes_the_shape() {
+        let after = parse(Lang::Python, "if a:\n x=1\ny=2\n").unwrap();
+        let inside = parse(Lang::Python, "if a:\n x=1\n y=2\n").unwrap();
+        assert_ne!(
+            named_shape(Lang::Python, &after),
+            named_shape(Lang::Python, &inside)
         );
     }
 
