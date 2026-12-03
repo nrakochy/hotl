@@ -278,28 +278,26 @@ impl McpTool {
             // dead. Enforced by `a_crashed_server_is_reconnected_not_waited_on`.
             let dead = clients
                 .get(&cfg.name)
-                .is_some_and(|s| s.get().is_some_and(|c| c.is_dead()));
-            if dead {
-                clients.insert(cfg.name.clone(), ClientSlot::default());
-                let n = {
+                .and_then(|s| s.get().filter(|c| c.is_dead()).cloned());
+            if let Some(dead) = dead {
+                if !dead.lost_session() {
                     let mut counts = self
                         .reconnects
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    let n = counts
-                        .entry(cfg.name.clone())
-                        .and_modify(|n| *n += 1)
-                        .or_insert(1);
-                    *n
-                };
-                if n > MAX_RECONNECTS {
-                    return Err(format!(
-                        "`{}` has crashed {MAX_RECONNECTS} times this session; hotl \
-                         stopped restarting it. Tell the user to check the server, or \
-                         use another tool.",
-                        cfg.name
-                    ));
+                    let n = counts.entry(cfg.name.clone()).or_insert(0);
+                    if *n >= MAX_RECONNECTS {
+                        return Err(format!(
+                            "`{}` has crashed {} times this session; hotl stopped \
+                             restarting it. Tell the user to check the server, or use \
+                             another tool.",
+                            cfg.name,
+                            MAX_RECONNECTS + 1
+                        ));
+                    }
+                    *n += 1;
                 }
+                clients.insert(cfg.name.clone(), ClientSlot::default());
             }
             clients.entry(cfg.name.clone()).or_default().clone()
         };
@@ -526,6 +524,158 @@ mod tests {
                 return;
             }
         }
+    }
+
+    async fn server_that_dies_after_each_call(stream: tokio::io::DuplexStream) {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
+            let reply = match method.as_deref() {
+                Some("notifications/initialized") => continue,
+                Some("initialize") => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+                Some("tools/call") => json!({"jsonrpc":"2.0","id":id,"result":{
+                    "content":[{"type":"text","text":"ok"}], "isError": false}}),
+                _ => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[]}}),
+            };
+            let mut out = reply.to_string();
+            out.push('\n');
+            if write.write_all(out.as_bytes()).await.is_err() {
+                return;
+            }
+            if method.as_deref() == Some("tools/call") {
+                let _ = write.flush().await;
+                return;
+            }
+        }
+    }
+
+    fn counting_tool(
+        trust_dir: &std::path::Path,
+        dies_after_each_call: bool,
+    ) -> (McpTool, Arc<std::sync::atomic::AtomicUsize>) {
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&connects);
+        let cfg = ServerConfig {
+            name: "docs".into(),
+            command: Some("/fake/docs-server".into()),
+            args: vec![],
+            description: "test server".into(),
+            env: Vec::new(),
+            cwd: None,
+            url: None,
+            headers: Vec::new(),
+            bearer_token_env: None,
+        };
+        let tool = McpTool::with_connector(
+            vec![cfg],
+            TrustStore::load(trust_dir),
+            Box::new(move |_cfg| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+                    if dies_after_each_call {
+                        tokio::spawn(server_that_dies_after_each_call(server_end));
+                    } else {
+                        tokio::spawn(tiny_server(server_end));
+                    }
+                    let (read, write) = tokio::io::split(client_end);
+                    let client = Client::from_streams(read, write);
+                    client.initialize().await?;
+                    Ok(client)
+                })
+            }),
+        );
+        let _ = tool.permission(&json!({"server": "docs", "tool": "echo"}));
+        (tool, connects)
+    }
+
+    async fn current_client(tool: &McpTool) -> Option<Arc<Client>> {
+        tool.clients
+            .lock()
+            .await
+            .get("docs")
+            .and_then(|slot| slot.get().cloned())
+    }
+
+    async fn wait_until_dead(tool: &McpTool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if current_client(tool).await.is_some_and(|c| c.is_dead()) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the server's exit was seen within 5s");
+    }
+
+    async fn call_echo(tool: &McpTool) -> ToolOutcome {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tool.run(
+                json!({"server":"docs","tool":"echo","arguments":{}}),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("a call finishes within 10s")
+    }
+
+    const REFUSAL: &str = "`docs` has crashed 4 times this session; hotl stopped restarting it. \
+                           Tell the user to check the server, or use another tool.";
+
+    #[tokio::test]
+    async fn a_server_that_dies_on_every_call_is_started_four_times_and_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, connects) = counting_tool(dir.path(), true);
+        for call in 1..=12 {
+            let out = call_echo(&tool).await;
+            if call <= 4 {
+                assert!(!out.is_error, "call {call}: {}", out.content);
+                wait_until_dead(&tool).await;
+            } else {
+                assert!(out.is_error, "call {call}: {}", out.content);
+                assert!(
+                    out.content.contains(REFUSAL),
+                    "call {call}: {}",
+                    out.content
+                );
+            }
+        }
+        assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn the_refusal_repeats_on_every_later_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, connects) = counting_tool(dir.path(), true);
+        for _ in 0..4 {
+            assert!(!call_echo(&tool).await.is_error);
+            wait_until_dead(&tool).await;
+        }
+        let first = call_echo(&tool).await;
+        let second = call_echo(&tool).await;
+        assert!(first.content.contains(REFUSAL), "{}", first.content);
+        assert!(second.content.contains(REFUSAL), "{}", second.content);
+        assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_lost_http_session_does_not_count_as_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, connects) = counting_tool(dir.path(), false);
+        assert!(!call_echo(&tool).await.is_error);
+        for death in 1..=5 {
+            let client = current_client(&tool).await.expect("connected");
+            client.lose_session("`docs` no longer knows this session (404)".into());
+            let out = call_echo(&tool).await;
+            assert!(!out.is_error, "after death {death}: {}", out.content);
+        }
+        assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
     fn tiny_tool(trust_dir: &std::path::Path) -> McpTool {

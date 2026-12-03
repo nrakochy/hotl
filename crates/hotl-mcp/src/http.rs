@@ -75,6 +75,12 @@ impl Adapter {
         }
     }
 
+    fn lose_session(&self, msg: String) {
+        if let Some(c) = self.client.upgrade() {
+            c.lose_session(scrub(&msg, self.token.as_ref()));
+        }
+    }
+
     async fn write_line(&self, line: &str) {
         let mut w = self.write.lock().await;
         let _ = w.write_all(line.as_bytes()).await;
@@ -138,7 +144,7 @@ impl Adapter {
             ));
         }
         if status.as_u16() == 404 && Self::lock(&self.session_id).is_some() {
-            return self.die(format!(
+            return self.lose_session(format!(
                 "`{}` no longer knows this session (404); retry — hotl will reconnect",
                 self.name
             ));
@@ -762,6 +768,7 @@ mod tests {
         let client = connected(&f, None).await;
         let err = client.list_tools().await.unwrap_err();
         assert!(client.is_dead());
+        assert!(client.lost_session());
         assert!(
             err.contains("no longer knows this session") && err.contains("reconnect"),
             "{err}"
@@ -784,6 +791,7 @@ mod tests {
         let client = connect_http(&cfg, Some(Secret::new("tok-PLANTED".into()))).unwrap();
         let err = client.initialize().await.unwrap_err();
         assert!(client.is_dead());
+        assert!(!client.lost_session());
         assert!(
             err.contains("401") && err.contains("$GITHUB_MCP_TOKEN"),
             "{err}"

@@ -127,6 +127,7 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 |---|---|---|
 | First `mcp` use shows a `PROTECTED PATH`-style screen with a hash | First use of that server (or its binary changed). | Expected — approving runs that binary and lets its output into context. Verify the path/hash, then approve. |
 | MCP call returns `… timed out after 30s` | The server didn't respond. | Check the server runs standalone; hotl won't hang on it. |
+| MCP call returns `` `<name>` has crashed 4 times this session; hotl stopped restarting it `` | The server stopped on its own four times in this session. hotl restarted it after the first three and now leaves it stopped, so every call to it returns this message. A remote server that only lost its session is not counted. | Check the server runs standalone. Then run `/reload`, or start hotl again, to start the count over. |
 
 ## Resume
 

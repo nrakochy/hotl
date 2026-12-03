@@ -115,6 +115,7 @@ pub struct Client {
     /// message, or write timeout. Callers check it instead of waiting out a
     /// timeout for a reply that can never arrive.
     dead: AtomicBool,
+    lost_session: AtomicBool,
     last_error: Mutex<Option<String>>,
     stderr: Mutex<StderrRing>,
     _child: Option<tokio::process::Child>,
@@ -181,6 +182,7 @@ impl Client {
             writer: tokio::sync::Mutex::new(Box::new(write) as Box<_>),
             tools_stale: AtomicBool::new(false),
             dead: AtomicBool::new(false),
+            lost_session: AtomicBool::new(false),
             last_error: Mutex::new(None),
             stderr: Mutex::new(StderrRing::default()),
             _child: child,
@@ -194,6 +196,15 @@ impl Client {
 
     pub fn is_dead(&self) -> bool {
         self.dead.load(Ordering::Relaxed)
+    }
+
+    pub fn lost_session(&self) -> bool {
+        self.lost_session.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn lose_session(&self, reason: String) {
+        self.lost_session.store(true, Ordering::Relaxed);
+        self.die(reason);
     }
 
     /// The reason this connection died, with the server's own stderr tail

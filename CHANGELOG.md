@@ -415,6 +415,12 @@ semver promise of their own.
   content. Before this, every call counted as 50 KiB however small it was.
   A result larger than what is left is cut to fit, and an empty result
   costs nothing.
+- An MCP server that crashes on every call is now restarted three times and
+  then left stopped for the rest of the session. Every later call to it says
+  ``"`<name>` has crashed 4 times this session; hotl stopped restarting it"``.
+  Before this, the call after each refusal started it again, so a broken
+  server was restarted for ever. A remote server that answers that it no
+  longer knows the session is reconnected and not counted as a crash.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty
