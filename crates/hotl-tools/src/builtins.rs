@@ -2651,6 +2651,25 @@ type GitControlFiles =
 
 const GIT_CONTROL_FILE_READ_CAP: u64 = 1024 * 1024;
 
+fn contents_or_digest(path: &Path, len: u64) -> Option<Vec<u8>> {
+    if len <= GIT_CONTROL_FILE_READ_CAP {
+        return std::fs::read(path).ok();
+    }
+    use std::hash::Hasher;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.write(&chunk[..n]);
+    }
+    Some(hasher.finish().to_le_bytes().to_vec())
+}
+
 fn git_folders(root: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let dot_git = root.join(".git");
     let meta = std::fs::symlink_metadata(&dot_git).ok()?;
@@ -2675,9 +2694,10 @@ fn git_control_files(root: &Path) -> GitControlFiles {
     };
     let mut note = |label: String, path: &Path| {
         if let Ok(meta) = std::fs::symlink_metadata(path) {
-            let bytes = (meta.is_file() && meta.len() <= GIT_CONTROL_FILE_READ_CAP)
-                .then(|| std::fs::read(path).ok())
-                .flatten();
+            let bytes = std::fs::metadata(path)
+                .ok()
+                .filter(|target| target.is_file())
+                .and_then(|target| contents_or_digest(path, target.len()));
             files.insert(label, (meta.len(), meta.modified().ok(), bytes));
         }
     };
@@ -7249,6 +7269,37 @@ mod tests {
         assert_eq!(
             out.facts.flag.as_deref(),
             Some("this command changed .git/config"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_same_size_change_through_a_config_symlink_or_to_a_large_hook_is_flagged() {
+        let dir = plain_git_folder();
+        let real = dir.path().join("real-config");
+        std::fs::rename(dir.path().join(".git/config"), &real).unwrap();
+        std::os::unix::fs::symlink("../real-config", dir.path().join(".git/config")).unwrap();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "cp -p real-config ref && printf '[core]\\n\\tbare = falsx\\n' > real-config && touch -r ref real-config && rm ref"}),
+        );
+        assert_eq!(
+            out.facts.flag.as_deref(),
+            Some("this command changed .git/config"),
+            "{}",
+            out.content
+        );
+        let big = "a".repeat(2 * 1024 * 1024);
+        std::fs::write(dir.path().join(".git/hooks/pre-push"), &big).unwrap();
+        let out = run(
+            &bash_rooted_at(dir.path()),
+            json!({"command": "cp -p .git/hooks/pre-push ref && printf b | dd of=.git/hooks/pre-push bs=1 seek=100 conv=notrunc 2>/dev/null && touch -r ref .git/hooks/pre-push && rm ref"}),
+        );
+        assert_eq!(
+            out.facts.flag.as_deref(),
+            Some("this command changed .git/hooks/pre-push"),
             "{}",
             out.content
         );
