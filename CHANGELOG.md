@@ -495,7 +495,10 @@ semver promise of their own.
   server: after its grace it is asked to stop, then given the grace once
   more before it and everything it started are stopped. If hotl cannot set
   up control of the agent's process tree, it now says so instead of staying
-  silent.
+  silent. When the agent cannot be started, the message names the agent you
+  configured and, if the sandbox runs it through another program such as
+  `sandbox-exec` or `bwrap`, that program too:
+  ``could not start `my-agent` (through `bwrap`): …``.
 - An MCP server that hotl started is now stopped the way the MCP spec asks:
   hotl closes its input, waits 2 seconds, asks it to stop, waits 2 more
   seconds, then stops it and every program it started. Before this, hotl

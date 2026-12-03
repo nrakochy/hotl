@@ -25,8 +25,22 @@ pub struct ChildStdio {
 }
 
 impl ChildStdio {
-    pub fn spawn(mut cmd: Command, grace: Duration) -> Result<(ChildStdio, ChildPipes), String> {
+    pub fn spawn(cmd: Command, grace: Duration) -> Result<(ChildStdio, ChildPipes), String> {
         let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+        Self::spawn_as(cmd, &program, grace)
+    }
+
+    pub fn spawn_as(
+        mut cmd: Command,
+        shown: &str,
+        grace: Duration,
+    ) -> Result<(ChildStdio, ChildPipes), String> {
+        let started = cmd.as_std().get_program().to_string_lossy().into_owned();
+        let program = if started == shown {
+            format!("`{shown}`")
+        } else {
+            format!("`{shown}` (through `{started}`)")
+        };
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -34,7 +48,7 @@ impl ChildStdio {
         hotl_platform::PROCESS_CONTROL.detach(&mut cmd);
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("could not start `{program}`: {e}"))?;
+            .map_err(|e| format!("could not start {program}: {e}"))?;
         let (reaper, reaper_error) = match hotl_platform::PROCESS_CONTROL
             .new_reaper()
             .and_then(|r| r.adopt(&child).map(|()| r))
@@ -49,7 +63,7 @@ impl ChildStdio {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.start_kill();
             return Err(format!(
-                "could not start `{program}`: it has no stdin or stdout"
+                "could not start {program}: it has no stdin or stdout"
             ));
         };
         let pid = child.id();
@@ -323,6 +337,24 @@ mod tests {
         };
         assert!(
             err.starts_with("could not start `hotl-no-such-program-anywhere`: "),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_failure_names_what_the_caller_started_and_its_wrapper() {
+        let err = match ChildStdio::spawn_as(
+            Command::new("hotl-no-such-wrapper-anywhere"),
+            "my-agent",
+            Duration::from_secs(1),
+        ) {
+            Ok(_) => panic!("a missing program must not start"),
+            Err(e) => e,
+        };
+        assert!(
+            err.starts_with(
+                "could not start `my-agent` (through `hotl-no-such-wrapper-anywhere`): "
+            ),
             "{err}"
         );
     }
