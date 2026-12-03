@@ -2013,27 +2013,34 @@ fn drop_covered(
         }
         return (out, dropped);
     }
-    let text = match (capped, text.rfind('\n')) {
-        (true, Some(end)) => &text[..=end],
-        (true, None) => "",
-        (false, _) => text,
-    };
-    let one_file = !target.is_dir();
-    for line in text.split_inclusive('\n') {
-        let split = (!one_file).then(|| line.split_once('\0')).flatten();
-        let file = split.map_or(target, |(name, _)| Path::new(name));
-        if covered(file) {
+    if !target.is_dir() {
+        let text = match (capped, text.rfind('\n')) {
+            (true, Some(end)) => &text[..=end],
+            (true, None) => "",
+            (false, _) => text,
+        };
+        if covered(target) {
+            return (out, text.split_inclusive('\n').count());
+        }
+        return (text.to_string(), 0);
+    }
+    let mut rest = text;
+    while let Some(nul) = rest.find('\0') {
+        let name = &rest[..nul];
+        let after = &rest[nul + 1..];
+        let (line, next) = match after.find('\n') {
+            Some(end) => (&after[..=end], &after[end + 1..]),
+            None if capped => break,
+            None => (after, ""),
+        };
+        rest = next;
+        if covered(Path::new(name)) {
             dropped += 1;
             continue;
         }
-        match split {
-            Some((name, rest)) => {
-                out.push_str(name);
-                out.push(':');
-                out.push_str(rest);
-            }
-            None => out.push_str(line),
-        }
+        out.push_str(name);
+        out.push(':');
+        out.push_str(line);
     }
     (out, dropped)
 }
@@ -5818,6 +5825,48 @@ mod tests {
             "{}",
             one_file.content
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grep_drops_a_denied_file_whose_name_holds_a_colon_or_a_newline() {
+        let (_dir, root) = deny_tree(&[
+            ("secrets/a\nb.txt", "TOKEN=hunter2\n"),
+            ("secrets/c:d.txt", "TOKEN=hunter3\n"),
+            ("plain.txt", "TOKEN=fine\n"),
+        ]);
+        let out = grep_under(
+            &root,
+            "[[deny]]\ntool = \"read\"\npath_prefix = \"secrets\"\n",
+            json!({"pattern": "TOKEN"}),
+        )
+        .await;
+        assert!(out.content.contains("TOKEN=fine"), "{}", out.content);
+        assert!(!out.content.contains("hunter"), "{}", out.content);
+        assert!(!out.content.contains("b.txt"), "{}", out.content);
+        assert!(
+            out.content.contains("(2 results left out by a deny rule)"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[test]
+    fn a_capped_grep_drops_a_cut_off_record_whose_name_holds_a_newline() {
+        let text = "plain.txt\0TOKEN=fine\nsecrets/a\nb.txt\0TOK";
+        let covered = |p: &Path| p.starts_with("secrets");
+        let (out, dropped) = drop_covered(text, false, Path::new("."), true, &covered);
+        assert_eq!(out, "plain.txt:TOKEN=fine\n");
+        assert_eq!(dropped, 0);
+        let (out, dropped) = drop_covered(
+            "secrets/a\nb.txt\0TOKEN=x\nplain.txt\0TOKEN=fine\n",
+            false,
+            Path::new("."),
+            false,
+            &covered,
+        );
+        assert_eq!(out, "plain.txt:TOKEN=fine\n");
+        assert_eq!(dropped, 1);
     }
 
     #[tokio::test]
