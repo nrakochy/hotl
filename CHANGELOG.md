@@ -20,6 +20,12 @@ semver promise of their own.
   unfinished escape and `; rm -rf ~` was shown as just `echo ok`. Now only the
   escape's first two characters are taken out, the rest of the text is shown,
   and the prompt shows `␛` wherever an escape code was removed.
+- Turning plan mode on or off while a tool was running no longer breaks the
+  session. Before this, the note that tells the model about the change landed
+  between the tool call and its result, and every later request was refused
+  until the session was resumed. Now the note waits until the tool results
+  are in, or until the model's current reply has finished, and turning plan
+  mode on and back off in that time sends no note at all.
 - A spend, tool-call or step cap variable that is set but empty
   (`HOTL_MAX_COST_USD=$BUDGET` with `BUDGET` unset) now stops hotl before it
   starts, like any other cap value it cannot read. Before this, an empty

@@ -67,7 +67,11 @@ works out what to propose, and still stops before it changes a file.
 drops `write` and `edit` from the tool list the model is offered and appends
 one reminder to the transcript saying what is unavailable and what a finished
 plan looks like — numbered steps naming the files to change and the command
-that verifies each. Turning plan off restores both tools and says so. A
+that verifies each. Turning plan off restores both tools and says so. The
+switch itself takes effect at once; the reminder waits until the model's
+current reply and any tool calls it is running have finished, so it never
+sits between a tool call and its result. Turning plan on and back off before
+then sends no reminder at all. A
 session that *starts* in plan (`--plan`, `HOTL_PLAN`, `[permissions] plan`,
 ACP `session/new`) carries the same reminder in its opening context. Before
 this the overlay was silent: the model was offered tools it would then be

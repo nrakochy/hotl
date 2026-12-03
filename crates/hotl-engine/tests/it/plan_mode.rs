@@ -604,3 +604,229 @@ async fn present_plan_writes_the_artifact_and_emits_the_event() {
     assert!(content.contains("Stop here"), "{content}");
     assert!(content.contains("current.md"), "{content}");
 }
+
+struct PausedFinish {
+    inner: Arc<ScriptedProvider>,
+}
+
+impl hotl_provider::Provider for PausedFinish {
+    fn stream(
+        &self,
+        req: hotl_provider::SamplingRequest,
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>,
+    > {
+        use futures_util::StreamExt;
+        Box::pin(self.inner.stream(req).then(|event| async move {
+            if matches!(event, Ok(hotl_provider::StreamEvent::Completed { .. })) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            event
+        }))
+    }
+}
+
+fn toggle_session(provider: Arc<dyn hotl_provider::Provider>) -> Session {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0)
+        .expect("session log");
+    let handle = spawn_session(SessionDeps {
+        concurrency: Default::default(),
+        provider,
+        registry: Arc::new(Registry::builtin()),
+        rules: Arc::new(Rules::default().with_mode(PermissionMode::Ask)),
+        sandbox_enforced: true,
+        clock: Arc::new(SystemClock),
+        log,
+        system: "test-system".into(),
+        cwd: dir.path().to_path_buf(),
+        hooks: None,
+        initial_items: Vec::new(),
+        initial_todos: Vec::new(),
+        initial_decisions: Vec::new(),
+        plan_files: None,
+        initial_goal: None,
+        config,
+    });
+    Session { handle, dir }
+}
+
+async fn until_turn_done(s: &mut Session) {
+    loop {
+        if let EngineEvent::TurnDone { .. } = next_event(s).await {
+            return;
+        }
+    }
+}
+
+async fn until_ask(s: &mut Session) -> tokio::sync::oneshot::Sender<AskReply> {
+    loop {
+        if let EngineEvent::Ask { reply, .. } = next_event(s).await {
+            return reply;
+        }
+    }
+}
+
+async fn until_text(s: &mut Session) {
+    loop {
+        if let EngineEvent::TextDelta(_) = next_event(s).await {
+            return;
+        }
+    }
+}
+
+fn session_log(s: &Session) -> String {
+    let log_path = std::fs::read_dir(s.dir.path())
+        .expect("session dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .expect("session log");
+    std::fs::read_to_string(&log_path).expect("read log")
+}
+
+fn logged_items(log: &str) -> Vec<Item> {
+    log.lines()
+        .map(|line| serde_json::from_str::<hotl_types::Entry>(line).expect("entry"))
+        .filter_map(|entry| match entry.payload {
+            EntryPayload::Item { item } => Some(item),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_plan_reminder(item: &Item) -> bool {
+    matches!(item, Item::User { text, synthetic: Some(_), .. } if text.contains("Plan mode is"))
+}
+
+fn calls_a_tool(item: &Item) -> bool {
+    matches!(item, Item::Assistant { blocks, .. } if !hotl_types::assistant_tool_uses(blocks).is_empty())
+}
+
+#[tokio::test]
+async fn a_plan_toggle_during_a_tool_call_lands_after_the_results() {
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
+        ScriptedProvider::text_reply("done"),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let mut s = toggle_session(provider.clone());
+    s.handle.prompt("go".into()).await;
+    let reply = until_ask(&mut s).await;
+    s.handle.set_plan(true).await;
+    let _ = reply.send(AskReply::Allow);
+    until_turn_done(&mut s).await;
+
+    let seen = provider.requests();
+    let last = seen.last().expect("requests");
+    assert!(seen.len() >= 2, "the turn must sample again after the tool");
+    let items: Vec<Item> = last.items.iter().map(|i| (**i).clone()).collect();
+    let call = items
+        .iter()
+        .position(calls_a_tool)
+        .expect("the tool call is in the next request");
+    assert!(
+        matches!(items.get(call + 1), Some(Item::ToolResults { .. })),
+        "the results must follow the call directly: {items:#?}"
+    );
+    assert!(
+        items.get(call + 2).is_some_and(is_plan_reminder),
+        "the reminder must follow the results: {items:#?}"
+    );
+    let logged = logged_items(&session_log(&s));
+    let call = logged.iter().position(calls_a_tool).expect("logged call");
+    assert!(matches!(
+        logged.get(call + 1),
+        Some(Item::ToolResults { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_plan_toggle_mid_sample_lands_after_that_reply() {
+    let inner = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::text_reply("one"),
+        ScriptedProvider::text_reply("two"),
+    ]));
+    let mut s = toggle_session(Arc::new(PausedFinish {
+        inner: inner.clone(),
+    }));
+    s.handle.prompt("go 0".into()).await;
+    until_text(&mut s).await;
+    s.handle.set_plan(true).await;
+    until_turn_done(&mut s).await;
+    s.handle.prompt("go 1".into()).await;
+    until_turn_done(&mut s).await;
+
+    let seen = inner.requests();
+    assert_eq!(seen.len(), 2);
+    let items: Vec<Item> = seen[1].items.iter().map(|i| (**i).clone()).collect();
+    let reply = items
+        .iter()
+        .position(|i| matches!(i, Item::Assistant { .. }))
+        .expect("the first reply is in the next request");
+    assert!(
+        items.get(reply + 1).is_some_and(is_plan_reminder),
+        "the reminder must follow the reply it did not see: {items:#?}"
+    );
+    assert_eq!(items.iter().filter(|i| is_plan_reminder(i)).count(), 1);
+}
+
+#[tokio::test]
+async fn plan_on_then_off_inside_one_batch_leaves_no_reminder() {
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
+        ScriptedProvider::text_reply("done"),
+    ]));
+    let mut s = toggle_session(provider.clone());
+    s.handle.prompt("go".into()).await;
+    let reply = until_ask(&mut s).await;
+    s.handle.set_plan(true).await;
+    s.handle.set_plan(false).await;
+    let _ = reply.send(AskReply::Allow);
+    until_turn_done(&mut s).await;
+
+    let log = session_log(&s);
+    assert!(
+        !logged_items(&log).iter().any(is_plan_reminder),
+        "a toggle that came back to where it started must not tell the model anything"
+    );
+    let plan_sets = log
+        .lines()
+        .map(|line| serde_json::from_str::<hotl_types::Entry>(line).expect("entry"))
+        .filter(|e| matches!(e.payload, EntryPayload::PlanSet { .. }))
+        .count();
+    assert_eq!(plan_sets, 2, "both toggles are still recorded");
+    let names = tool_names(&provider.last_request().expect("requests"));
+    assert!(names.contains(&"write".to_string()), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_parked_plan_reminder_does_not_start_a_turn() {
+    let inner = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
+        "one",
+    )]));
+    let mut s = toggle_session(Arc::new(PausedFinish {
+        inner: inner.clone(),
+    }));
+    s.handle.prompt("go".into()).await;
+    until_text(&mut s).await;
+    s.handle.set_plan(true).await;
+    until_turn_done(&mut s).await;
+
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(500), s.handle.events.recv()).await
+    {
+        assert!(
+            !matches!(event, EngineEvent::TurnStarted { .. }),
+            "a plan reminder must not start a turn"
+        );
+    }
+    assert_eq!(inner.request_count(), 1);
+    let logged = logged_items(&session_log(&s));
+    assert!(
+        logged.last().is_some_and(is_plan_reminder),
+        "the reminder lands at the end of the turn, after the reply: {logged:#?}"
+    );
+}

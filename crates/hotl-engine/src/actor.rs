@@ -1265,6 +1265,7 @@ pub(crate) async fn run(
     // Steers that arrived while a turn was live (or a tool batch open),
     // waiting for a boundary before they can be appended.
     let mut held_steers: Vec<HeldSteer> = Vec::new();
+    let mut pending_plan_reminder: Option<bool> = None;
     // A notification released at a mid-turn commit boundary that the model
     // may never sample against (the sample it landed behind ended the turn):
     // `TurnFinished` turns it into a `Continue` (0064 D3, 0072 T3).
@@ -1392,6 +1393,7 @@ pub(crate) async fn run(
                     &mut head,
                     &mut pipeline,
                     &mut held_steers,
+                    &mut pending_plan_reminder,
                     Boundary::CommitSettled { stage },
                 )
                 .await;
@@ -1726,28 +1728,17 @@ pub(crate) async fn run(
                         EntryPayload::PlanSet { on: plan },
                     )
                     .await;
-                // The overlay was invisible before 0050 T2: the roster moves
-                // under the model at the next boundary, so it is told here,
-                // in the same arm, and the toggle stays one cache break.
-                let body = if plan {
-                    hotl_context::PLAN_ON_REMINDER
+                if running || awaiting_tool_results(head.items()) {
+                    pending_plan_reminder = match pending_plan_reminder {
+                        Some(parked) if parked != plan => None,
+                        _ => Some(plan),
+                    };
                 } else {
-                    hotl_context::PLAN_OFF_REMINDER
-                };
-                let _ = shared
-                    .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
-                        EntryPayload::Item {
-                            item: Item::User {
-                                text: format!("<system-reminder>{body}</system-reminder>"),
-                                synthetic: Some(SyntheticReason::SystemReminder),
-                                images: Vec::new(),
-                            },
-                        },
-                    )
-                    .await;
+                    pending_plan_reminder = None;
+                    let _ = shared
+                        .append(&mut log, &mut pipeline, &mut head, plan_reminder(plan))
+                        .await;
+                }
             }
             SessionCmd::SetModel { switch, reply } => {
                 let verdict = admit_model_switch(&shared, &head, &switch);
@@ -2010,6 +2001,7 @@ pub(crate) async fn run(
                         &mut head,
                         &mut pipeline,
                         &mut held_steers,
+                        &mut pending_plan_reminder,
                         Boundary::CommitSettled { stage },
                     )
                     .await;
@@ -2045,6 +2037,7 @@ pub(crate) async fn run(
                     &mut head,
                     &mut pipeline,
                     &mut held_steers,
+                    &mut pending_plan_reminder,
                     Boundary::TurnEnded,
                 )
                 .await;
@@ -3371,6 +3364,7 @@ async fn release_steers(
     head: &mut Head,
     pipeline: &mut Pipeline,
     held: &mut Vec<HeldSteer>,
+    plan: &mut Option<bool>,
     at: Boundary,
 ) -> bool {
     debug_assert!(
@@ -3379,7 +3373,13 @@ async fn release_steers(
          commit would put it ahead of the assistant item the model is still \
          producing — the inversion 72a6f1b fixed ({at:?})"
     );
-    if held.is_empty() || awaiting_tool_results(head.items()) {
+    if awaiting_tool_results(head.items()) {
+        return false;
+    }
+    if let Some(on) = plan.take() {
+        shared.append(log, pipeline, head, plan_reminder(on)).await;
+    }
+    if held.is_empty() {
         return false;
     }
     let earns_turn = held
@@ -3389,6 +3389,21 @@ async fn release_steers(
         append_steer(shared, log, head, pipeline, steer).await;
     }
     earns_turn
+}
+
+fn plan_reminder(on: bool) -> EntryPayload {
+    let body = if on {
+        hotl_context::PLAN_ON_REMINDER
+    } else {
+        hotl_context::PLAN_OFF_REMINDER
+    };
+    EntryPayload::Item {
+        item: Item::User {
+            text: format!("<system-reminder>{body}</system-reminder>"),
+            synthetic: Some(SyntheticReason::SystemReminder),
+            images: Vec::new(),
+        },
+    }
 }
 
 /// The error results a batch nothing will ever answer gets, so the request
@@ -5393,6 +5408,7 @@ mod tests {
             &mut head,
             &mut Pipeline::default(),
             &mut held,
+            &mut None,
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::InSample,
             },
@@ -5417,6 +5433,7 @@ mod tests {
             &mut head,
             &mut Pipeline::default(),
             &mut held,
+            &mut None,
             super::Boundary::CommitSettled {
                 stage: crate::SampleStage::AtBoundary,
             },
