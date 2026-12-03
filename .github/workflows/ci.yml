@@ -107,6 +107,7 @@ jobs:
         # single run surfaces the whole failure set instead of one-per-round.
         env:
           HOTL_TMUX_SMOKE: required
+          HOTL_SANDBOX_TESTS: required
         run: cargo test ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
       - name: ACP conformance (official SDK client)
         run: |

@@ -54,6 +54,9 @@ async fn the_carve_denies_hotls_own_run_dir_through_the_process_global_path() {
         // is sandbox_probe.rs's job; here only assert the probe still fails
         // loudly rather than certifying a carve it never applied.
         cleanup();
+        if std::env::var("HOTL_SANDBOX_TESTS").as_deref() == Ok("required") {
+            panic!("HOTL_SANDBOX_TESTS=required but the sandbox is {status:?}");
+        }
         assert!(!matches!(status, SandboxStatus::Enforced(_)));
         return;
     };

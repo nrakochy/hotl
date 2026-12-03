@@ -90,6 +90,9 @@ async fn a_projected_deny_rule_denies_reads_to_a_sandboxed_command() {
         // No floor on this host: nothing to carve, and the verdict/host
         // agreement is sandbox_probe.rs's job.
         cleanup();
+        if std::env::var("HOTL_SANDBOX_TESTS").as_deref() == Ok("required") {
+            panic!("HOTL_SANDBOX_TESTS=required but the sandbox is {status:?}");
+        }
         assert!(!matches!(status, SandboxStatus::Enforced(_)));
         return;
     };

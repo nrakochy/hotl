@@ -35,6 +35,9 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
         // verdict/host agreement is sandbox_probe.rs's job; here only assert
         // the probe still fails loudly rather than certifying nonsense.
         std::fs::remove_dir_all(&extra).ok();
+        if std::env::var("HOTL_SANDBOX_TESTS").as_deref() == Ok("required") {
+            panic!("HOTL_SANDBOX_TESTS=required but the sandbox is {status:?}");
+        }
         assert!(!matches!(status, SandboxStatus::Enforced(_)));
         return;
     };
