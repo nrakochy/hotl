@@ -712,7 +712,7 @@ pub struct SseParser {
 }
 
 /// A stream that never sends a newline must not buffer without bound.
-pub const SSE_MAX_BUFFER: usize = 1024 * 1024;
+pub const SSE_MAX_BUFFER: usize = SSE_MAX_EVENT;
 /// Nor may one that sends endless `data:` lines and never a blank line.
 pub const SSE_MAX_EVENT: usize = 4 * 1024 * 1024;
 
@@ -864,6 +864,19 @@ mod sse_parser_tests {
             }
         };
         assert!(matches!(err, ProviderError::Parse(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_three_megabyte_event_on_one_line_is_accepted() {
+        let body = "z".repeat(3 * 1024 * 1024);
+        let wire = format!("data: {body}\n\n");
+        let mut p = SseParser::default();
+        let mut out = Vec::new();
+        for c in wire.as_bytes().chunks(64 * 1024) {
+            out.extend(p.feed(c).unwrap());
+        }
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].len(), body.len());
     }
 
     /// Reassembly across arbitrary chunk boundaries still holds, including

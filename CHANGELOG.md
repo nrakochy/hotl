@@ -828,6 +828,11 @@ semver promise of their own.
   `could not reach <host>: the server's certificate is not trusted (<cause>) — if a company proxy re-signs HTTPS, set HOTL_CA_FILE to its root certificate`
   and is not retried. `hotl_provider_http::ClientOptions` has a new `roots`
   field, and the crate has new `read_ca_file` and `trust_ca_file` functions.
+- A single streamed event line can now be as long as a whole event, 4 MiB.
+  Before this, a line over 1 MiB, such as a large tool input sent in one
+  piece, ended the reply with `SSE line exceeded 1048576 bytes without a newline`
+  even though the event limit allowed it. `hotl_provider::SSE_MAX_BUFFER`
+  now equals `SSE_MAX_EVENT`.
 
 ### Changed
 
