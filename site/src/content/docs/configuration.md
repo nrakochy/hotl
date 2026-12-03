@@ -783,7 +783,7 @@ cache_read = 0.125         # optional; absent = the input price
 cache_write = 1.25         # optional; absent = the input price
 ```
 
-Your entry wins over the catalog's. A missing cache price is charged at the input price, so the cap stops a little early rather than late. A price that is negative or not a number stops hotl before it starts.
+Your entry wins over the catalog's. An entry matches the model name exactly, or with one leading `anthropic/`, `openai/`, `oai/` or `openai-responses/` added or taken away; any other leading part, such as `openrouter/`, must match as written. A missing cache price is charged at the input price, so the cap stops a little early rather than late. A price that is negative or not a number stops hotl before it starts.
 
 With `max_cost_usd` set, hotl will not start when it has no price for the session model or for any `fallback_models` entry, because the cap could not stop anything:
 

@@ -314,6 +314,8 @@ impl Prices {
     }
 }
 
+const PROVIDER_NAMES: [&str; 4] = ["anthropic", "openai", "oai", "openai-responses"];
+
 #[derive(Debug, Clone, Default)]
 pub struct PriceBook {
     user: Vec<(String, Prices)>,
@@ -328,7 +330,10 @@ impl PriceBook {
         if model.is_empty() {
             return None;
         }
-        let bare = |m: &str| m.split_once('/').map_or(m, |(_, rest)| rest).to_owned();
+        let bare = |m: &str| match m.split_once('/') {
+            Some((head, rest)) if PROVIDER_NAMES.contains(&head) => rest.to_owned(),
+            _ => m.to_owned(),
+        };
         let wanted = bare(model);
         self.user
             .iter()
@@ -620,6 +625,24 @@ mod tests {
             gateway.prices("gateway-alias")
         );
         assert!(gateway.prices("gateway-alias").is_some());
+        let prefixed = PriceBook::new(vec![(
+            "anthropic/gateway-alias".into(),
+            Prices::from_user(1.0, 2.0, None, None),
+        )]);
+        assert!(prefixed.prices("gateway-alias").is_some());
+        let routed = PriceBook::new(vec![
+            (
+                "other/gateway-alias".into(),
+                Prices::from_user(1.0, 2.0, None, None),
+            ),
+            (
+                "openrouter/anthropic/my-model".into(),
+                Prices::from_user(1.0, 2.0, None, None),
+            ),
+        ]);
+        assert_eq!(routed.prices("openai/gateway-alias"), None);
+        assert_eq!(routed.prices("anthropic/my-model"), None);
+        assert!(routed.prices("other/gateway-alias").is_some());
     }
 
     #[test]

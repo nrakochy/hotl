@@ -865,7 +865,9 @@ semver promise of their own.
   ``hotl: [behavior] max_cost_usd is set, but hotl has no price for `<model>`, so the cap could not stop anything. Add a [[provider.prices]] entry for it, or remove max_cost_usd ([behavior] max_tool_calls still caps a session).``
   A new `[[provider.prices]]` table gives a model its price (`model`,
   `input`, `output`, and optional `cache_read` and `cache_write`, in US
-  dollars per million tokens); it wins over the built-in catalog, and a
+  dollars per million tokens); it wins over the built-in catalog, matches
+  with or without a leading `anthropic/`, `openai/`, `oai/` or
+  `openai-responses/`, and a
   missing cache price is charged at the input price. A `/model` switch or a
   sub-agent on a model with no price says so once per model, as
   ``hotl has no price for `<model>`; what it spends is not counted towards max_cost_usd``,
