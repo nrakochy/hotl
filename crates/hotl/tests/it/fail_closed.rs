@@ -228,7 +228,17 @@ fn gc_help_prunes_nothing() {
     let out = home.run(&["gc", "--help"]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(stdout.starts_with("usage: hotl gc"), "{stdout}");
+    assert!(
+        stdout.starts_with("usage: hotl gc [--dry-run|-n] [--days N] [--keep N]\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "\n  --yes (-y) is accepted and changes nothing yet; with --dry-run nothing is \
+             deleted, --yes or not.\n"
+        ),
+        "{stdout}"
+    );
     assert_eq!(session_count(&home), 3);
 }
 

@@ -12,7 +12,7 @@
 //!   attach        connect to a backgrounded session (bare: list them)
 //!   approve       answer a parked ask or question without attaching
 //!   serve         (internal) host a session on a unix socket — used by `bg`
-//!   setup         write default config (safe defaults; never silent) (MD)
+//!   setup         write default config (never silent) (MD)
 //!   gc            prune old sessions/blobs per [retention] (retention)
 //!   mcp           inspect configured MCP servers and their trust grants (M3a)
 //!   update        install the latest release (or report one, with --check)
@@ -234,7 +234,7 @@ const SUBCOMMAND_USAGE: [(&str, &str); 21] = [
     ),
     (
         "gc",
-        "usage: hotl gc [--dry-run|-n] [--days N] [--keep N] [--yes|-y]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.",
+        "usage: hotl gc [--dry-run|-n] [--days N] [--keep N]\n  prune session logs older than N days, or beyond the newest N sessions.\n  with no flag the limits come from [retention] in config.toml.\n  in a git repository it also sweeps leftover session worktrees.\n  --yes (-y) is accepted and changes nothing yet; with --dry-run nothing is deleted, --yes or not.",
     ),
     ("mcp", mcp_cli::USAGE),
     ("plugins", plugins_cli::USAGE),

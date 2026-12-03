@@ -13,7 +13,7 @@
 //! The policy is process-wide, installed once at startup (mirroring
 //! `sandbox_status()`); child sessions inherit it via the global. When the
 //! kernel side can't back a configured restriction (no seatbelt, Landlock
-//! without the net ABI, `HOTL_SANDBOX=off`) the state degrades **fail-closed**
+//! without the net ABI) the state degrades **fail-closed**
 //! to `Unenforced`: asks are loudly marked and bash allow-rules stop
 //! auto-approving — the same posture as UNSANDBOXED.
 

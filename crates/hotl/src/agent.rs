@@ -8537,6 +8537,18 @@ mod tests {
 
     #[test]
     fn a_bad_allow_entry_does_not_drop_the_kernel_read_deny() {
+        let cfg = config_from_toml(
+            "[[allow]]\ntool = \"bash\"\nprefix = 5\n\n[[deny]]\ntool = \"read\"\npath_prefix = \"/nowhere\"\n",
+        );
+        let (_, warnings) = load_rules_with(&cfg, None, None, None)
+            .expect("a bad [[allow]] does not stop start-up");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("config.toml [[allow]] ignored: ")
+                    && w.ends_with(" — no allow rule is in force; [[deny]] rules still apply")),
+            "{warnings:?}"
+        );
         let Ok(base) = hotl_tools::sandbox::probe_dir() else {
             return;
         };

@@ -1149,6 +1149,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pre_tool_hook_that_prints_too_much_blocks_the_call() {
+        let hooks = load_ok(
+            "[[hook]]\nevent = \"pre_tool\"\ncommand = \"cat >/dev/null; head -c 70000 /dev/zero\"\n",
+            concurrency(),
+        )
+        .unwrap();
+        assert_eq!(
+            hooks
+                .pre_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", &json!({}))
+                .await,
+            PreToolDecision::Deny {
+                message: "the pre_tool hook `cat >/dev/null; head -c 70000 /dev/zero` printed \
+                          more than 64 KB, so this call was not run"
+                    .into()
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_pre_tool_hook_that_cannot_start_blocks_the_call() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"true\"\nenv = { BAD = \"a\\u0000b\" }\n",

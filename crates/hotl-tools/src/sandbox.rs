@@ -22,8 +22,6 @@
 //! - Anywhere else, or kernels without Landlock: **fail-closed degradation**
 //!   to the M0 posture — the command still runs only behind the y/n gate, and
 //!   the ask is loudly marked UNSANDBOXED.
-//!
-//! `HOTL_SANDBOX=off` is the documented escape hatch (marked in the ask).
 
 use std::path::PathBuf;
 
@@ -36,7 +34,6 @@ pub enum SandboxStatus {
     Enforced(&'static str),
     /// No floor on this host; reason attached. The y/n gate is the only guard.
     Unavailable(String),
-    /// Explicitly disabled via HOTL_SANDBOX=off.
     Disabled,
     ContainerSandbox,
 }

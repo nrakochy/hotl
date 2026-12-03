@@ -8,9 +8,6 @@
 //!
 //! Precedence for scalar settings: **environment variable > config.toml >
 //! built-in default**, so existing `HOTL_*`-based setups and CI keep working.
-//! For the domain sections, config.toml wins if it defines them; otherwise the
-//! legacy standalone file (`permissions.toml`, `mcp.toml`, `hooks.toml`) is
-//! read as a fallback so no one's setup breaks.
 
 use std::path::{Path, PathBuf};
 
@@ -1574,10 +1571,7 @@ impl Config {
         let section = self.raw.as_ref()?.get(key)?;
         let mut doc = toml::map::Map::new();
         doc.insert(key.into(), section.clone());
-        Some(
-            toml::to_string(&toml::Value::Table(doc))
-                .unwrap_or_else(|e| format!("{key} = 'could not be written back: {e}'")),
-        )
+        Some(written_back(key, toml::to_string(&toml::Value::Table(doc))))
     }
 
     /// The `[[mcp]]` servers as a `[[server]]`-shaped TOML string (matching the
@@ -1660,8 +1654,15 @@ impl Config {
         if let Some(f) = fmts {
             doc.insert(FORMATTERS.into(), f.clone());
         }
-        toml::to_string(&toml::Value::Table(doc)).ok()
+        Some(written_back(
+            HOOK,
+            toml::to_string(&toml::Value::Table(doc)),
+        ))
     }
+}
+
+fn written_back(key: &str, text: Result<String, toml::ser::Error>) -> String {
+    text.unwrap_or_else(|e| format!("{key} = 'could not be written back: {e}'"))
 }
 
 #[cfg(test)]
@@ -1731,6 +1732,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), toml).unwrap();
         Config::load(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn a_hook_section_that_cannot_be_written_back_is_a_load_error() {
+        let text = written_back(HOOK, Err(serde::ser::Error::custom("boom")));
+        let err = crate::shell_hooks::load_str(
+            &text,
+            hotl_tools::concurrency::SessionConcurrency::new(Default::default()),
+        )
+        .err()
+        .expect("a hook section that could not be written back stops start-up");
+        assert!(
+            err.starts_with("config.toml [[hook]] could not be read, so hotl did not start: "),
+            "{err}"
+        );
     }
 
     #[test]
