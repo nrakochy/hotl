@@ -262,11 +262,16 @@ The full sequence, in order:
    SHA**.
 5. **Tag and push the tag** — a second, separate push.
 
-Step 5 is what the whole gate protects. The tag triggers three workflows — the
-crates.io publish, the prebuilt-binary/installer release, and the Nix tag check
-— and none of them waits for CI on its own, so holding the tag is the only
-thing that stops all three. `publish.yml` re-checks the same evidence before it
-publishes, which covers a tag cut by hand or from another machine.
+Step 5 is what the whole gate protects. The tag starts two workflows — the
+prebuilt-binary/installer release and the Nix tag check — and neither waits
+for CI on its own, so holding the tag is the only thing that stops both. The
+crates.io publish is the last job of the release workflow: it runs only after
+every build passed and the GitHub Release exists, so a failed build never
+reaches crates.io. If the publish itself fails, the GitHub Release stays up;
+re-run the failed `publish` job, or start `publish.yml` by hand with the tag,
+and it carries on from the crates already uploaded. `publish.yml` re-checks
+the same CI evidence before it publishes, which covers a tag cut by hand or
+from another machine.
 
 The wait requires these `ci.yml` jobs to be green on the commit:
 

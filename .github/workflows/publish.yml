@@ -9,12 +9,22 @@ name: Publish to crates.io
 # This workflow verifies the tag, re-checks that CI was green on the commit,
 # then publishes every workspace crate in dependency order.
 on:
-  push:
-    tags:
-      # Strict semver, optionally with a pre-release/build suffix
-      # (v1.2.3, v1.2.3-rc.1, v1.2.3+meta). Non-semver tags are ignored.
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to publish, for example v0.36.0. Re-publishes from that tag after a failed run."
+        required: true
+        type: string
+      dry-run:
+        description: "Pass --dry-run to cargo publish: check every crate, upload nothing."
+        required: false
+        type: boolean
+        default: false
 
 # Never run two publishes concurrently — crates.io publishes are irreversible.
 concurrency:
@@ -34,15 +44,28 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve the tag and its commit
+        id: target
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Verify tag is semver and matches the manifest version
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="$TAG"
           version="${tag#v}"
 
           # Strict semver (major.minor.patch[-prerelease][+build]).
@@ -70,7 +93,8 @@ jobs:
       - name: Require green CI for this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/wait-for-ci.sh "$GITHUB_SHA"
+          SHA: ${{ steps.target.outputs.sha }}
+        run: bash scripts/wait-for-ci.sh "$SHA"
 
       # No test step: the gate above already requires this commit's ci.yml run
       # to be green, and publishing compiles each crate as it uploads.
@@ -84,4 +108,10 @@ jobs:
       - name: Publish workspace to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bash scripts/publish-crates.sh
+          DRY_RUN: ${{ inputs.dry-run == true }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            bash scripts/publish-crates.sh --dry-run
+          else
+            bash scripts/publish-crates.sh
+          fi

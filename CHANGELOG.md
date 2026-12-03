@@ -880,6 +880,11 @@ semver promise of their own.
   and the JSON stream carries it as a new `unpriced_model` frame. The
   `usage.cost_usd` on `turn_done` (JSON stream and ACP) uses the same prices;
   `hotl stats` still uses the catalog only.
+- A release now publishes to crates.io last. The crates.io upload waits until
+  every build has passed and the GitHub Release exists, so a failed build no
+  longer leaves a version on crates.io with no binaries. If the upload fails,
+  re-run it alone from the release run, or start "Publish to crates.io" by
+  hand with the tag; it carries on from the crates already uploaded.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:

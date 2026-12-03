@@ -95,7 +95,7 @@ if [ "$tag_only" = 1 ]; then
 
   git tag -a "$tag" -m "$tag"
   git push origin "$tag"
-  echo "pushed $tag — crates.io publish and release binaries are building."
+  echo "pushed $tag — release binaries are building; crates.io publishes after the GitHub Release is up."
   exit 0
 fi
 
@@ -218,9 +218,6 @@ awk -v v="$new" -v d="$(date +%F)" '
 cargo build --quiet            # sync Cargo.lock to the new version
 git commit -aqm "release: $tag"
 
-# The tag triggers publish.yml, release.yml and nix-tag.yml — all three, none
-# of which waits for CI. So the commit and the tag are two separate pushes:
-# send the commit, wait for CI to go green on it, and only then tag.
 branch="$(git rev-parse --abbrev-ref HEAD)"
 git push origin "$branch"
 
@@ -233,4 +230,4 @@ fi
 git tag -a "$tag" -m "$tag"
 git push origin "$tag"
 
-echo "pushed $tag — crates.io publish and release binaries are building."
+echo "pushed $tag — release binaries are building; crates.io publishes after the GitHub Release is up."

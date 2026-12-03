@@ -148,6 +148,8 @@ targets = [
 install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
+publish-jobs = ["./publish"]
+publish-prereleases = true
 # release.yml carries two hand edits (see the comments there), so dist must not
 # fail its freshness check. Re-apply them after any `dist generate`.
 allow-dirty = ["ci"]
@@ -165,6 +167,9 @@ unix-archive = ".tar.gz"
 
 [workspace.metadata.dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15"
+
+[workspace.metadata.dist.github-custom-job-permissions]
+publish = { contents = "read", checks = "read" }
 
 # dist inherits the (now fully optimized) release profile unchanged.
 [profile.dist]
