@@ -814,7 +814,11 @@ A note is one line of up to 2,000 characters — newlines become spaces so a
 note cannot forge a heading. The new line is not shown to the model until the
 next session. When the file plus the new line would pass the cap, the write
 is refused and the notice names the file and its size: prune it by hand or
-move old lines to another file. Nothing rolls, nothing is clipped. Bare
+move old lines to another file. Nothing rolls, nothing is clipped. Two
+sessions that remember at the same moment take turns, so both notes land; if
+another session holds the file for more than two seconds, the write is refused
+with `another hotl session is writing the memory file; try again in a moment`.
+hotl keeps an empty `MEMORY.md.lock` beside the file for this. Bare
 `/remember` prints the last entries, the file path, its size against the cap
 and the dial; `hotl doctor` reports the same.
 

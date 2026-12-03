@@ -3,9 +3,12 @@
 //! file, and appended to one dated line at a time after the owner's yes.
 //! Pure over a `&Path`: the project id and the data dir are passed in.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use hotl_platform::PrivateFs as _;
+use hotl_platform::{PrivateFs as _, Writes};
 use hotl_types::{Item, SyntheticReason};
 
 pub const MEMORY_FILE: &str = "MEMORY.md";
@@ -87,6 +90,7 @@ pub enum AppendError {
         have: usize,
         cap: usize,
     },
+    Busy,
     Io(std::io::Error),
 }
 
@@ -97,6 +101,10 @@ impl std::fmt::Display for AppendError {
                 f,
                 "the memory file is {have} bytes against a {cap}-byte cap; prune it by hand \
                  or move old lines to another file"
+            ),
+            Self::Busy => write!(
+                f,
+                "another hotl session is writing the memory file; try again in a moment"
             ),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -114,6 +122,22 @@ impl From<std::io::Error> for AppendError {
 /// refuses rather than rolls: a clipped file would lose its newest lines
 /// (0069 decision 3). Whole-file temp-then-rename, owner-only.
 pub fn append(dir: &Path, project: &str, note: &str, date: &str) -> Result<Appended, AppendError> {
+    append_waiting(dir, project, note, date, LOCK_WAIT)
+}
+
+const LOCK_FILE: &str = "MEMORY.md.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+
+fn append_waiting(
+    dir: &Path,
+    project: &str,
+    note: &str,
+    date: &str,
+    wait: Duration,
+) -> Result<Appended, AppendError> {
+    std::fs::create_dir_all(dir)?;
+    let _lock = take_lock(&dir.join(LOCK_FILE), wait)?;
     let path = dir.join(MEMORY_FILE);
     let mut text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -139,26 +163,74 @@ pub fn append(dir: &Path, project: &str, note: &str, date: &str) -> Result<Appen
         });
     }
     text.push_str(&line);
-    std::fs::create_dir_all(dir)?;
-    atomic_write(&path, text.as_bytes())?;
+    replace_file(dir, &path, text.as_bytes())?;
     Ok(Appended {
         path,
         bytes: text.len(),
     })
 }
 
-/// Twin of `plan_state::atomic_write` in hotl-engine (which cannot be seen
-/// from here): temp file beside the target, owner-only, then rename.
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    {
-        use std::io::Write;
-        let mut f = hotl_platform::PRIVATE_FS.create_file_truncate(&tmp)?;
-        f.write_all(bytes)?;
-        f.flush()?;
+fn take_lock(path: &Path, wait: Duration) -> Result<std::fs::File, AppendError> {
+    let file = open_lock_file(path)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if hotl_platform::try_lock_exclusive(&file)? {
+            return Ok(file);
+        }
+        if Instant::now() >= deadline {
+            return Err(AppendError::Busy);
+        }
+        std::thread::sleep(LOCK_RETRY);
     }
-    std::fs::rename(&tmp, path)
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+    };
+    match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match hotl_platform::PRIVATE_FS.create_file_new(path, Writes::FromStart) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open(),
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        "{MEMORY_FILE}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut f = hotl_platform::PRIVATE_FS.create_file_new(&tmp, Writes::FromStart)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
+    sync_dir(dir)
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -220,6 +292,89 @@ mod tests {
         assert!(err.to_string().contains("prune it by hand"));
         assert_eq!(std::fs::read_to_string(mem.join("MEMORY.md")).unwrap(), big);
         assert!(!mem.join("MEMORY.tmp").exists());
+    }
+
+    #[test]
+    fn sixteen_appends_at_once_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path().join("memory/abc");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let mem = mem.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    append(&mem, "abc", &format!("note {i}"), "2026-12-03").map(|_| ())
+                })
+            })
+            .collect();
+        for h in handles {
+            let r = h.join().unwrap();
+            assert!(r.is_ok(), "{r:?}");
+        }
+        let text = std::fs::read_to_string(mem.join(MEMORY_FILE)).unwrap();
+        for i in 0..16 {
+            let line = format!("- 2026-12-03: note {i}\n");
+            assert_eq!(text.matches(&line).count(), 1, "{line:?} in {text}");
+        }
+        assert_eq!(entries(&mem).len(), 16);
+    }
+
+    #[test]
+    fn append_leaves_no_temp_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path();
+        append(mem, "abc", "one", "2026-12-03").unwrap();
+        append(mem, "abc", "two", "2026-12-03").unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(mem)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["MEMORY.md".to_string(), "MEMORY.md.lock".to_string()]
+        );
+    }
+
+    #[test]
+    fn append_reports_busy_when_the_lock_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path();
+        append(mem, "abc", "one", "2026-12-03").unwrap();
+        let before = std::fs::read_to_string(mem.join(MEMORY_FILE)).unwrap();
+        let held = open_lock_file(&mem.join(LOCK_FILE)).unwrap();
+        assert!(hotl_platform::try_lock_exclusive(&held).unwrap());
+        let started = Instant::now();
+        let err =
+            append_waiting(mem, "abc", "two", "2026-12-03", Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(err, AppendError::Busy), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            err.to_string(),
+            "another hotl session is writing the memory file; try again in a moment"
+        );
+        assert_eq!(
+            std::fs::read_to_string(mem.join(MEMORY_FILE)).unwrap(),
+            before
+        );
+        drop(held);
+        append_waiting(mem, "abc", "two", "2026-12-03", Duration::from_millis(50)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_keeps_the_file_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path();
+        append(mem, "abc", "one", "2026-12-03").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&mem.join(MEMORY_FILE)), 0o600);
+        append(mem, "abc", "two", "2026-12-03").unwrap();
+        assert_eq!(mode(&mem.join(MEMORY_FILE)), 0o600);
+        assert_eq!(mode(&mem.join("MEMORY.md.lock")), 0o600);
     }
 
     #[test]

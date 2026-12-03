@@ -300,6 +300,12 @@ semver promise of their own.
   with Windows line endings (`\r\n`) keeps them on every line the edit writes,
   and a file that did not end in a newline still does not. A blank line at
   the end of `old_string` now has to match a blank line in the file.
+- Two sessions that `/remember` a note at the same moment no longer lose one
+  of the notes or fail with a missing-file error. Each write now waits its turn
+  on a `MEMORY.md.lock` file beside the memory file, and after two seconds of
+  waiting it is refused with `another hotl session is writing the memory file;
+  try again in a moment`. The write goes through a temp file with its own name
+  and is flushed to disk before it replaces the memory file.
 - Opening, resuming or forking a session now stops with `could not write …
   to the session log: …` when hotl cannot record the session's name, title,
   working directory, permission mode, plan mode, model, effort level, goal,
