@@ -1,6 +1,3 @@
-//! Test backends. Public (not `#[cfg(test)]`) so other crates' integration
-//! tests can drive the seam — the `ScriptedProvider` precedent.
-
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 

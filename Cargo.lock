@@ -1053,6 +1053,7 @@ dependencies = [
  "hotl-provider",
  "hotl-retrieval",
  "hotl-store",
+ "hotl-testkit",
  "hotl-tools",
  "hotl-types",
  "libc",

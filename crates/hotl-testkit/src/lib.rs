@@ -679,6 +679,7 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
 /// the two definitions of "unchanged prefix" drift.
 pub mod fake_anthropic;
 pub mod gate;
+pub mod retrieval;
 pub mod tmux;
 
 pub mod wire {

@@ -10,7 +10,8 @@
 pub mod config;
 pub mod mcp;
 pub mod session_log;
-pub mod testing;
+#[cfg(test)]
+mod testing;
 mod tool;
 
 /// The one hardened sanitizer lives in `hotl-mcp` (which this crate already

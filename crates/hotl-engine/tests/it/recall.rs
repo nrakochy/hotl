@@ -8,9 +8,9 @@ use std::time::Duration;
 use hotl_engine::{spawn_session, EngineConfig, EngineEvent, SessionDeps, SessionHandle};
 use hotl_platform::SystemClock;
 use hotl_provider::{Provider, ScriptedProvider};
-use hotl_retrieval::testing::StaticRetriever;
 use hotl_retrieval::{Hit, RecallTool, SourceRef};
 use hotl_store::{Masker, SessionLog};
+use hotl_testkit::retrieval::StaticRetriever;
 use hotl_tools::{rules::Rules, Registry};
 use serde_json::json;
 
