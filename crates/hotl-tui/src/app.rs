@@ -569,6 +569,7 @@ pub struct State {
     /// Row offset into an ask/question/help body taller than the frame;
     /// reset whenever a modal opens. The view clamps the top.
     pub modal_scroll: usize,
+    pub modal_rows: usize,
     /// A draft the user entered before the session opened (0033 Task 8b):
     /// `pre_open_input` sets it instead of submitting — there is no session
     /// to send to yet — and `fire_queued_submit` replays it through the
@@ -792,6 +793,7 @@ impl State {
             theme_picker: None,
             theme_name: "tokyo-night".into(),
             modal_scroll: 0,
+            modal_rows: 0,
             queued_submit: false,
             interrupt_sent: false,
             detached_turns: 0,
@@ -2892,8 +2894,12 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             KeyCode::PageUp | KeyCode::PageDown => {
                 modal_page(state, key);
             }
-            KeyCode::Up => state.modal_scroll = state.modal_scroll.saturating_sub(1),
-            KeyCode::Down => state.modal_scroll = state.modal_scroll.saturating_add(1),
+            KeyCode::Up => {
+                state.modal_scroll = state.modal_scroll.min(state.modal_rows).saturating_sub(1)
+            }
+            KeyCode::Down => {
+                state.modal_scroll = state.modal_scroll.saturating_add(1).min(state.modal_rows)
+            }
             _ => state.help_open = false,
         }
         return Vec::new();
@@ -4125,8 +4131,18 @@ const MODAL_PAGE: usize = 5;
 /// the top. True when the key was consumed.
 fn modal_page(state: &mut State, key: KeyEvent) -> bool {
     match key.code {
-        KeyCode::PageUp => state.modal_scroll = state.modal_scroll.saturating_sub(MODAL_PAGE),
-        KeyCode::PageDown => state.modal_scroll = state.modal_scroll.saturating_add(MODAL_PAGE),
+        KeyCode::PageUp => {
+            state.modal_scroll = state
+                .modal_scroll
+                .min(state.modal_rows)
+                .saturating_sub(MODAL_PAGE)
+        }
+        KeyCode::PageDown => {
+            state.modal_scroll = state
+                .modal_scroll
+                .saturating_add(MODAL_PAGE)
+                .min(state.modal_rows)
+        }
         _ => return false,
     }
     true
@@ -8040,6 +8056,7 @@ mod tests {
                 },
             },
         );
+        s.modal_rows = 20;
         press(&mut s, KeyCode::PageDown);
         assert_eq!(s.modal_scroll, MODAL_PAGE, "pgdn scrolls, never answers");
         assert!(matches!(s.phase, Phase::WaitingQuestion { .. }));
@@ -8066,6 +8083,7 @@ mod tests {
         let mut s = State::test_default();
         press(&mut s, KeyCode::Char('?'));
         assert!(s.help_open);
+        s.modal_rows = 20;
         press(&mut s, KeyCode::Down);
         press(&mut s, KeyCode::PageDown);
         assert!(s.help_open, "scroll keys keep it open");
@@ -8077,6 +8095,28 @@ mod tests {
         assert!(s.editor.is_empty(), "the closing key is swallowed");
         press(&mut s, KeyCode::Char('?'));
         assert_eq!(s.modal_scroll, 0, "reopening starts at the top");
+    }
+
+    #[test]
+    fn paging_past_the_end_of_a_modal_takes_one_page_up_to_come_back() {
+        let mut s = State::test_default();
+        ask(&mut s);
+        s.modal_rows = 7;
+        for _ in 0..10 {
+            press(&mut s, KeyCode::PageDown);
+        }
+        assert_eq!(s.modal_scroll, 7, "paging stops at the last window");
+        press(&mut s, KeyCode::PageUp);
+        assert_eq!(s.modal_scroll, 7 - MODAL_PAGE);
+        s.phase = Phase::Idle;
+        press(&mut s, KeyCode::Char('?'));
+        s.modal_rows = 2;
+        for _ in 0..5 {
+            press(&mut s, KeyCode::Down);
+        }
+        assert_eq!(s.modal_scroll, 2, "the arrow stops at the last window too");
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.modal_scroll, 1);
     }
 
     #[test]

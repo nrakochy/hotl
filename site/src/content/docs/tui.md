@@ -551,7 +551,7 @@ reach for the skill you had in mind, this is how you hand it over directly.
 
 ## Permission asks
 
-An ask freezes the loop (the gap glyph) and opens a modal with the tool summary — and a loud `⚠` line when a protected path is involved. `y` allows. `n` starts a deny: type an optional reason, `Enter` sends it (the reason goes to the model verbatim; `Esc` backs out of the deny). The modal sizes itself to its content; a long command or diff line clips at its edge with `…` rather than wrapping, and `PgUp`/`PgDn` scroll a diff taller than the screen.
+An ask freezes the loop (the gap glyph) and opens a modal with the tool summary — and a loud `⚠` line when a protected path is involved. `y` allows. `n` starts a deny: type an optional reason, `Enter` sends it (the reason goes to the model verbatim; `Esc` backs out of the deny). The modal sizes itself to its content; a long command or diff line clips at its edge with `…` rather than wrapping, and `PgUp`/`PgDn` scroll a diff taller than the screen. Paging stops at the last screen of the diff, so one `PgUp` always moves back.
 
 ## Questions
 

@@ -48,6 +48,9 @@ semver promise of their own.
   each character, and tool-card rows came back with a leading space.
 - When the status line below the transcript is too narrow and has to be cut,
   it keeps its last character before the `…`. It used to lose one.
+- Paging or arrowing down in a permission ask, a question or the help box
+  stops at the last screen. Keys pressed past the end used to pile up, so
+  coming back needed as many `PgUp` presses.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

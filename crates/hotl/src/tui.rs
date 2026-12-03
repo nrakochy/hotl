@@ -1135,6 +1135,7 @@ const WHEEL_ROWS: usize = 3;
 fn read_viewports(state: &mut State, cache: &TranscriptCache) {
     state.viewport = cache.viewport();
     state.agent_viewport = cache.agent_viewport();
+    state.modal_rows = cache.modal_rows();
 }
 
 /// One terminal event → an Elm message, or `None` for events the loop only

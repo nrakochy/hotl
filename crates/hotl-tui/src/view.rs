@@ -165,6 +165,7 @@ pub struct TranscriptCache {
     line_wraps: u64,
     viewport: Viewport,
     agent_viewport: Viewport,
+    modal_rows: usize,
     pane_rows: Vec<RowInfo>,
 }
 
@@ -175,6 +176,10 @@ impl TranscriptCache {
 
     pub fn agent_viewport(&self) -> Viewport {
         self.agent_viewport
+    }
+
+    pub fn modal_rows(&self) -> usize {
+        self.modal_rows
     }
 
     /// How many individual items have been wrapped over this cache's life.
@@ -369,19 +374,20 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     render_selector(state, p, frame, selector);
     render_hint(state, p, frame, hint);
     render_completion(state, p, frame, transcript);
+    cache.modal_rows = 0;
     if matches!(state.phase, Phase::WaitingAsk { .. }) {
-        render_ask(state, p, frame, transcript);
+        cache.modal_rows = render_ask(state, p, frame, transcript);
     }
     if matches!(state.phase, Phase::WaitingQuestion { .. }) {
-        render_question(state, p, frame, transcript);
+        cache.modal_rows = render_question(state, p, frame, transcript);
     }
     if matches!(state.phase, Phase::WaitingEgress { .. }) {
-        render_egress(state, p, frame, transcript);
+        cache.modal_rows = render_egress(state, p, frame, transcript);
     }
     // Over the whole frame (0049 T7): the table is wider and taller than
     // the transcript band alone can hold at 80×24.
     if state.help_open {
-        render_help(state, p, frame, area);
+        cache.modal_rows = render_help(state, p, frame, area);
     }
     if state.theme_picker.is_some() {
         render_theme_picker(state, p, frame, area);
@@ -3003,7 +3009,7 @@ fn draw_modal(
     chrome: Chrome,
     body: &[(Line, Fold)],
     scroll: usize,
-) {
+) -> usize {
     let content_w = body.iter().map(|(l, _)| l.width()).max().unwrap_or(0) as u16;
     // Width first, so the rows can be laid out; the height follows them.
     let inner_w = modal_rect(over, content_w, 0, chrome.max_pct)
@@ -3018,6 +3024,11 @@ fn draw_modal(
         }
     }
     let avail = over.height.saturating_sub(2) as usize;
+    let max_top = if avail > 0 {
+        rows.len().saturating_sub(avail)
+    } else {
+        0
+    };
     if rows.len() > avail && avail > 0 {
         let top = scroll.min(rows.len() - avail);
         let below = rows.len() - top - avail;
@@ -3043,9 +3054,10 @@ fn draw_modal(
         ..inner
     };
     frame.render_widget(Paragraph::new(rows), inner);
+    max_top
 }
 
-fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
+fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
     let Phase::WaitingAsk {
         summary,
         protected_why,
@@ -3055,7 +3067,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         ..
     } = &state.phase
     else {
-        return;
+        return 0;
     };
     let mut body: Body = vec![(
         Line::styled(summary.clone(), Style::new().fg(p.ink).bold()),
@@ -3120,7 +3132,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         },
         &body,
         state.modal_scroll,
-    );
+    )
 }
 
 fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
@@ -3175,7 +3187,7 @@ fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect
 /// one (0047 D3): its own title and the accent border, so blocked color +
 /// "waiting on you" stay exclusive to prompts where a key grants authority.
 /// The strip's blocked phase text is untouched — the turn *is* halted.
-fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
+fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
     let Phase::WaitingQuestion {
         header,
         prompt,
@@ -3185,7 +3197,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         ..
     } = &state.phase
     else {
-        return;
+        return 0;
     };
     let mut body: Body = vec![
         (
@@ -3254,7 +3266,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         },
         &body,
         state.modal_scroll,
-    );
+    )
 }
 
 /// Columns the slash-command list wraps at inside the help table.
@@ -3348,7 +3360,7 @@ fn pack(words: &[String], cols: usize) -> Vec<String> {
 
 /// The help table over the whole frame (0049 T7): label column muted, text
 /// in ink, sized from the widest row; `modal_scroll` is the window.
-fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
+fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
     let body: Body = help_lines(state)
         .into_iter()
         .map(|(label, text)| {
@@ -3376,7 +3388,7 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         },
         &body,
         state.modal_scroll,
-    );
+    )
 }
 
 /// The egress modal (plan 0026). Rendered deliberately unlike `render_ask`:
@@ -3384,9 +3396,9 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
 /// this prompt exists at all. A human who just approved `npm install` must not
 /// read this as a duplicate of the ask they answered a second ago — under the
 /// threat model that reflex is the failure that matters most.
-fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
+fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
     let Phase::WaitingEgress { host, .. } = &state.phase else {
-        return;
+        return 0;
     };
     let body: Body = vec![
         (
@@ -3423,7 +3435,7 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
         },
         &body,
         state.modal_scroll,
-    );
+    )
 }
 
 /// The `/`-command menu: a bordered list pinned to the bottom-left of the
@@ -4908,6 +4920,25 @@ mod tests {
         assert!(end.iter().any(|r| r.contains("number_39")), "{end:#?}");
         assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
         assert!(!end.iter().any(|r| r.contains("more · pgdn")));
+    }
+
+    #[test]
+    fn the_cache_keeps_the_last_top_a_tall_modal_can_scroll_to() {
+        let mut s = ask_with_diff(40);
+        let mut cache = TranscriptCache::default();
+        draw_cached_at(&s, &mut cache, 80, 24);
+        let last = cache.modal_rows();
+        assert!(last > 0);
+        s.modal_scroll = last;
+        let end = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
+        assert!(!end.iter().any(|r| r.contains("more · pgdn")));
+        s.modal_scroll = last - 1;
+        let before = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(before.iter().any(|r| r.contains("more · pgdn")));
+        s.phase = Phase::Idle;
+        draw_cached_at(&s, &mut cache, 80, 24);
+        assert_eq!(cache.modal_rows(), 0);
     }
 
     #[test]
