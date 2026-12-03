@@ -1215,6 +1215,7 @@ version = "0.36.0"
 dependencies = [
  "hotl-platform",
  "hotl-types",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
