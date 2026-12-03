@@ -895,9 +895,8 @@ semver promise of their own.
   approval and takes only `v*` tags once the owner turns those rules on in
   the repository settings.
 - For anyone using the library crates: `hotl_retrieval::testing` is no
-  longer public, `hotl_tui::client::FrameReader::next_line` is now public,
-  and `hotl_store::Masker::from_vars` builds a masker from a list of
-  name and value pairs instead of the process environment.
+  longer public, and `hotl_store::Masker::from_vars` builds a masker from a
+  list of name and value pairs instead of the process environment.
 - Settings that used to warn, or pass without a word, now stop hotl before it
   starts, with a message that names the file, line or variable and the
   reason. Check these before you upgrade:
