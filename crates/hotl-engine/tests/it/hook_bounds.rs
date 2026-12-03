@@ -76,6 +76,7 @@ impl Hooks for HangingPreTool {
         _actor: &'a str,
         _n: &'a str,
         _r: &'a str,
+        _truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

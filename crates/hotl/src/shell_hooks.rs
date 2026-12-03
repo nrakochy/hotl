@@ -487,6 +487,7 @@ impl Hooks for ShellHooks {
         actor: &'a str,
         name: &'a str,
         result: &'a str,
+        truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let capped = cap_payload(result);
@@ -503,11 +504,12 @@ impl Hooks for ShellHooks {
                     "hookEventName": claude_event_name("post_tool"),
                     "actor": actor,
                     "tool": name,
-                    "result": view
+                    "result": view,
+                    "result_truncated": truncated && current.is_none()
                 });
                 if let Ok(decision) = hook.invoke(&payload, "post_tool", &self.concurrency).await {
                     if let Some(replacement) = decision.get("result").and_then(Value::as_str) {
-                        if !replacement.is_empty() {
+                        if !replacement.is_empty() && replacement != view {
                             current = Some(replacement.to_string());
                         }
                     }
@@ -891,13 +893,57 @@ mod tests {
         .unwrap();
         assert_eq!(
             hooks
-                .post_tool(hotl_engine::hooks::ACTOR_MAIN, "read", "raw output")
+                .post_tool(hotl_engine::hooks::ACTOR_MAIN, "read", "raw output", false)
                 .await
                 .as_deref(),
             Some("cleaned")
         );
         // A config with no hooks loads as None.
         assert!(load_ok("# no hooks here\n", concurrency()).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_post_tool_payload_says_when_the_result_was_clipped() {
+        let seen = tempfile::tempdir().unwrap();
+        let out = seen.path().join("payload.json");
+        let out_toml = out.display().to_string().replace('\\', "/");
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            load_ok(
+                &format!("[[hook]]\nevent = \"post_tool\"\ncommand = \"cat > {out_toml}\"\n"),
+                concurrency(),
+            )
+            .expect("hooks configured"),
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let payload = |hooks: Arc<dyn Hooks>, result: String| {
+            let cancel = cancel.clone();
+            let out = out.clone();
+            async move {
+                hotl_engine::hooks::call_post_tool(
+                    &hooks,
+                    hotl_engine::hooks::ACTOR_MAIN,
+                    "read",
+                    &result,
+                    &cancel,
+                )
+                .await;
+                let text = std::fs::read_to_string(&out).expect("hook wrote its stdin");
+                serde_json::from_str::<Value>(&text).expect("payload is json")
+            }
+        };
+        let big = payload(
+            hooks.clone(),
+            "x".repeat(hotl_engine::hooks::HOOK_PAYLOAD_CAP * 3),
+        )
+        .await;
+        assert_eq!(big["result_truncated"], json!(true), "{big}");
+        assert_eq!(
+            big["result"].as_str().map(str::len),
+            Some(hotl_engine::hooks::HOOK_PAYLOAD_CAP)
+        );
+        let small = payload(hooks, "short output".into()).await;
+        assert_eq!(small["result_truncated"], json!(false), "{small}");
+        assert_eq!(small["result"], json!("short output"));
     }
 
     /// The envelope a real `~/.claude`-style script keys on, and the reply
@@ -994,7 +1040,7 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(
                 hooks
-                    .post_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", "out")
+                    .post_tool(hotl_engine::hooks::ACTOR_MAIN, "bash", "out", false)
                     .await,
                 None
             );

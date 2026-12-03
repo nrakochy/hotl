@@ -243,6 +243,7 @@ impl hotl_engine::hooks::Hooks for HungStop {
         _actor: &'a str,
         _name: &'a str,
         _result: &'a str,
+        _truncated: bool,
     ) -> futures_util::future::BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

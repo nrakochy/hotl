@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Fixed
 
+- A `post_tool` hook that answers with the result it was shown no longer
+  cuts a large result down. Before this, the hook saw only the first 2 KB of
+  a long result, and whatever it sent back replaced the whole thing, so a
+  hook that simply passed its input back left the model 2 KB of a long file.
+  Now an answer equal to what the hook was shown changes nothing, and the
+  hook's input carries `"result_truncated": true` when it was shown only
+  part of the result. Any other answer still replaces the whole result.
 - `Esc` now works in every wait a turn can sit in. Before this, `Esc`
   pressed while a `user_prompt` hook ran was lost, and the turn went on to
   ask the model anyway; a `stop` hook and a tool call waiting for a free

@@ -168,6 +168,7 @@ impl Hooks for RewritingPostTool {
         _actor: &'a str,
         _name: &'a str,
         _result: &'a str,
+        _truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(Some("[redacted by hook]".into())))
     }

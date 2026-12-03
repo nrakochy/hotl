@@ -55,6 +55,7 @@ impl Hooks for RecordingHooks {
         _actor: &'a str,
         _n: &'a str,
         _r: &'a str,
+        _truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         self.post_tool.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(None))
@@ -229,6 +230,7 @@ impl Hooks for SelfEvictingHooks {
         _actor: &'a str,
         _n: &'a str,
         _r: &'a str,
+        _truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

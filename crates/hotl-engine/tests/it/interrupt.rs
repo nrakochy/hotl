@@ -286,6 +286,7 @@ impl hotl_engine::hooks::Hooks for HungPreCompact {
         _actor: &'a str,
         _name: &'a str,
         _result: &'a str,
+        _truncated: bool,
     ) -> futures_util::future::BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }
@@ -726,6 +727,7 @@ impl hotl_engine::hooks::Hooks for SessionEndCount {
         _actor: &'a str,
         _name: &'a str,
         _result: &'a str,
+        _truncated: bool,
     ) -> futures_util::future::BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

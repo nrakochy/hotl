@@ -103,7 +103,9 @@ session.
 ```
 The hook sees the whole call: `input` is never cut short, so a long `bash` command or a large `write` reaches your hook in full. A `deny` becomes an error tool result carrying your message. A `rewrite` swaps the arguments and **re-enters the normal permission gate** — a hook cannot push a call past the y/N ask. With several matching hooks, `deny` beats `rewrite` beats `continue`.
 
-**post_tool** — stdin `{"event":"post_tool","hookEventName":"PostToolUse","actor":"main","tool":"read","result":"<up to 2KB>"}`, respond with `{"result":"replacement"}` to change what the model sees, or anything else to leave it.
+**post_tool** — stdin `{"event":"post_tool","hookEventName":"PostToolUse","actor":"main","tool":"read","result":"<up to 2KB>","result_truncated":false}`, respond with `{"result":"replacement"}` to change what the model sees, or anything else to leave it.
+
+The hook sees at most the first 2 KB of the result. When the result was longer, `result_truncated` is `true` and `result` holds only that first part. Answering with exactly the `result` you were given means "no change": the model sees the whole result, not the 2 KB part, so a hook that passes its input straight back can never cut a large result short. Any other answer replaces the **whole** result, however long it was, so a hook that edits a clipped result (to hide a secret, say) hands the model only what it sent back.
 
 **user_prompt** — stdin `{"event":"user_prompt","hookEventName":"UserPromptSubmit","actor":"main","prompt":"..."}`, respond with:
 ```json
@@ -133,7 +135,7 @@ Each pinned `tool_use` id's result is re-appended verbatim right after the diges
 
 - Hook commands run **under the sandbox floor**, like `bash` — they're commands, not trusted-by-position.
 - Each hook process draws a permit from the same concurrent-process budget `bash`/`grep` share (`[concurrency].subprocs`, default 8) — a burst of hooks (or a `notification` storm) can't fork-storm the host.
-- The result a `post_tool` hook sees is **capped at 2 KB**; injected context (`user_prompt`/`stop`) is capped around 10K characters.
+- The result a `post_tool` hook sees is **capped at 2 KB** (`result_truncated` says when it was); injected context (`user_prompt`/`stop`) is capped around 10K characters.
 - A `pre_tool` hook that fails — exits with a code other than 0, does not answer within 10 seconds, cannot be started, or prints more than 64 KB — **blocks the call**. The model sees ``A hook blocked this tool call: the pre_tool hook `<command>` exited with code 2, so this call was not run`` (or the matching cause). The hook is never dropped: it is asked again on the next call. A run of three blocked calls ends the turn, like three refusals from you. A `pre_tool` hook that exits 0 with output that is not JSON means "continue".
 - To keep a flaky `pre_tool` hook from blocking work, set `on_failure = "allow"` on it: a failure then lets the call go on to the normal permission check, and the hook is dropped for the session after 3 failures.
 - Hooks on every other event that fail are skipped, never an auto-approval, and are dropped for the session after 3 failures.

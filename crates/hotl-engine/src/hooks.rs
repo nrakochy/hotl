@@ -58,12 +58,11 @@ pub async fn call_post_tool(
     result: &str,
     cancel: &CancellationToken,
 ) -> Option<String> {
-    bounded(
-        hooks.post_tool(actor, name, cap_payload(result)),
-        cancel,
-        None,
-    )
-    .await
+    let view = cap_payload(result);
+    let truncated = view.len() < result.len();
+    bounded(hooks.post_tool(actor, name, view, truncated), cancel, None)
+        .await
+        .filter(|answer| answer != view)
 }
 
 /// Await [`Hooks::on_user_prompt`] under [`HOOK_CALL_TIMEOUT`]; a timeout
@@ -299,6 +298,7 @@ pub trait Hooks: Send + Sync {
         actor: &'a str,
         name: &'a str,
         result: &'a str,
+        truncated: bool,
     ) -> BoxFuture<'a, Option<String>>;
 
     /// `UserPromptSubmit`: runs when a prompt is admitted, before the turn it
@@ -699,6 +699,7 @@ impl Hooks for InProcessHooks {
         _actor: &'a str,
         name: &'a str,
         result: &'a str,
+        _truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let capped = cap_payload(result);
@@ -836,6 +837,7 @@ mod child_hooks_tests {
             _actor: &'a str,
             _name: &'a str,
             _result: &'a str,
+            _truncated: bool,
         ) -> BoxFuture<'a, Option<String>> {
             Box::pin(async { None })
         }
@@ -881,8 +883,9 @@ impl Hooks for ChildHooks {
         _actor: &'a str,
         name: &'a str,
         result: &'a str,
+        truncated: bool,
     ) -> BoxFuture<'a, Option<String>> {
-        self.inner.post_tool(&self.actor, name, result)
+        self.inner.post_tool(&self.actor, name, result, truncated)
     }
     fn on_user_prompt<'a>(
         &'a self,
@@ -1032,6 +1035,7 @@ mod tests {
                 _actor: &'a str,
                 _n: &'a str,
                 _r: &'a str,
+                _truncated: bool,
             ) -> BoxFuture<'a, Option<String>> {
                 Box::pin(std::future::ready(None))
             }
@@ -1078,6 +1082,7 @@ mod tests {
                 _actor: &'a str,
                 _n: &'a str,
                 _r: &'a str,
+                _truncated: bool,
             ) -> BoxFuture<'a, Option<String>> {
                 Box::pin(std::future::ready(None))
             }
@@ -1147,6 +1152,7 @@ mod tests {
                 _actor: &'a str,
                 _n: &'a str,
                 _r: &'a str,
+                _truncated: bool,
             ) -> BoxFuture<'a, Option<String>> {
                 Box::pin(std::future::ready(None))
             }
@@ -1173,6 +1179,7 @@ mod tests {
             _actor: &'a str,
             _n: &'a str,
             _r: &'a str,
+            _truncated: bool,
         ) -> BoxFuture<'a, Option<String>> {
             Box::pin(std::future::pending())
         }
@@ -1259,9 +1266,42 @@ mod tests {
         let hooks = InProcessHooks::new()
             .on_post_tool(|_n, result| Some(format!("[annotated] {} chars", result.len())));
         let big = "z".repeat(HOOK_PAYLOAD_CAP * 2);
-        let out = hooks.post_tool(ACTOR_MAIN, "read", &big).await.unwrap();
+        let out = hooks
+            .post_tool(ACTOR_MAIN, "read", &big, true)
+            .await
+            .unwrap();
         // The hook only ever saw the capped payload.
         assert!(out.contains(&format!("{} chars", HOOK_PAYLOAD_CAP)));
+    }
+
+    #[tokio::test]
+    async fn an_echoed_view_of_a_large_result_is_no_change() {
+        let hooks: Arc<dyn Hooks> =
+            Arc::new(InProcessHooks::new().on_post_tool(|_n, view| Some(view.to_string())));
+        let big = "z".repeat(HOOK_PAYLOAD_CAP * 4);
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            call_post_tool(&hooks, ACTOR_MAIN, "read", &big, &cancel).await,
+            None
+        );
+        assert_eq!(
+            call_post_tool(&hooks, ACTOR_MAIN, "read", "small", &cancel).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_real_replacement_of_a_large_result_still_replaces_it() {
+        let hooks: Arc<dyn Hooks> = Arc::new(
+            InProcessHooks::new().on_post_tool(|_n, view| Some(view.replace("secret", "[gone]"))),
+        );
+        let big = format!("secret {}", "z".repeat(HOOK_PAYLOAD_CAP * 4));
+        let cancel = CancellationToken::new();
+        let out = call_post_tool(&hooks, ACTOR_MAIN, "read", &big, &cancel)
+            .await
+            .expect("a changed answer replaces the result");
+        assert!(out.starts_with("[gone] "), "{out}");
+        assert!(out.len() < big.len());
     }
 
     #[tokio::test]
