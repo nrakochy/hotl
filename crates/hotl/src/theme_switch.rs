@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hotl_theme::{Palette, ThemeConfig};
 use hotl_tui::app::{State, TranscriptItem};
@@ -19,11 +19,36 @@ pub(crate) fn palette_with_preset(theme: &ThemeConfig, name: &str) -> Palette {
     Palette::from(&with_preset.resolve().0)
 }
 
-pub(crate) fn first_run(config_path: Option<&Path>, data_dir: &Path) -> bool {
+pub(crate) fn should_ask(config_path: Option<&Path>, data_dir: &Path) -> bool {
     config_path.is_some_and(|path| {
         crate::settings_write::theme_is_unset(path)
-            && crate::settings_write::claim_first_palette_ask(data_dir)
+            && !crate::settings_write::first_palette_asked(data_dir)
     })
+}
+
+pub(crate) fn mark_asked(data_dir: &Path) -> bool {
+    crate::settings_write::claim_first_palette_ask(data_dir)
+}
+
+pub(crate) struct PaletteAsk {
+    data_dir: PathBuf,
+    pending: bool,
+}
+
+impl PaletteAsk {
+    pub(crate) fn new(pending: bool, data_dir: &Path) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            pending,
+        }
+    }
+
+    pub(crate) fn after_input(&mut self, state: &State) {
+        if self.pending && state.theme_picker.is_none() {
+            self.pending = false;
+            mark_asked(&self.data_dir);
+        }
+    }
 }
 
 pub(crate) fn apply(
@@ -68,6 +93,47 @@ mod tests {
             accent: Some("#123456".into()),
             ..Default::default()
         }
+    }
+
+    fn esc() -> hotl_tui::app::Msg {
+        hotl_tui::app::Msg::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ))
+    }
+
+    #[test]
+    fn a_launch_that_fails_before_the_picker_closes_leaves_the_marker_unwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("config.toml");
+        let data = d.path().join("data");
+        assert!(should_ask(Some(&config), &data));
+        let mut ask = PaletteAsk::new(true, &data);
+        let mut state = State::new(false, "m".into());
+        state.theme_picker = Some(hotl_tui::app::ThemePicker::open(DEFAULT_PRESET, true));
+        ask.after_input(&state);
+        drop(ask);
+        assert!(!data.join("palette-asked").exists());
+        assert!(should_ask(Some(&config), &data));
+    }
+
+    #[test]
+    fn closing_the_picker_writes_the_marker_once() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("config.toml");
+        let data = d.path().join("data");
+        let mut ask = PaletteAsk::new(should_ask(Some(&config), &data), &data);
+        let mut state = State::new(false, "m".into());
+        state.theme_picker = Some(hotl_tui::app::ThemePicker::open(DEFAULT_PRESET, true));
+        hotl_tui::app::pre_open_input(&mut state, esc());
+        assert!(state.theme_picker.is_none());
+        ask.after_input(&state);
+        let marker = data.join("palette-asked");
+        assert!(marker.exists());
+        assert!(!should_ask(Some(&config), &data));
+        std::fs::remove_file(&marker).unwrap();
+        ask.after_input(&state);
+        assert!(!marker.exists());
     }
 
     #[test]
@@ -155,12 +221,15 @@ mod tests {
     }
 
     #[test]
-    fn first_run_needs_an_unset_theme_then_claims_the_marker_once() {
+    fn should_ask_needs_an_unset_theme_and_an_unwritten_marker() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("config.toml");
         let data = d.path().join("data");
-        assert!(first_run(Some(&path), &data));
-        assert!(!first_run(Some(&path), &data));
+        assert!(should_ask(Some(&path), &data));
+        assert!(should_ask(Some(&path), &data));
+        assert!(mark_asked(&data));
+        assert!(!should_ask(Some(&path), &data));
+        assert!(!mark_asked(&data));
     }
 
     #[test]
@@ -169,7 +238,7 @@ mod tests {
         let path = d.path().join("config.toml");
         std::fs::write(&path, "[settings.theme]\npreset = \"nord\"\n").unwrap();
         let data = d.path().join("data");
-        assert!(!first_run(Some(&path), &data));
+        assert!(!should_ask(Some(&path), &data));
         assert!(!data.join("palette-asked").exists());
     }
 
@@ -177,7 +246,7 @@ mod tests {
     fn no_config_path_never_asks() {
         let d = tempfile::tempdir().unwrap();
         let data = d.path().join("data");
-        assert!(!first_run(None, &data));
+        assert!(!should_ask(None, &data));
         assert!(!data.join("palette-asked").exists());
     }
 }

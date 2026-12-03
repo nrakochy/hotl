@@ -524,7 +524,8 @@ If Zed cannot find `hotl`, put its full path in `command`.
 hotl uses the API key `hotl setup` saved, or the provider's environment
 variable, the same as everywhere else. The editor sees one sign-in method,
 `hotl-key`. When no key is found, opening a session fails with an error that
-says to run `hotl setup`. Run it in a terminal, then try again.
+says to set `ANTHROPIC_API_KEY` (or `HOTL_MODEL` and that provider's key) in
+the environment hotl starts from. Set it there, then try again.
 An editor that can run a sign-in in a terminal also sees `hotl-setup`, which
 runs `hotl setup` for it.
 

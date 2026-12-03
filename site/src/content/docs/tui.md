@@ -71,7 +71,7 @@ The first time you open the console with no `[settings.theme]` table in your `co
 | `Esc` | On the first-run screen: keep `tokyo-night` and save it. From `/theme`: put the old palette back and save nothing. |
 | `Ctrl-C` | Quit hotl. Nothing is saved. |
 
-The screen is asked once per machine, ever. hotl writes a file named `palette-asked` in its data directory (`<xdg-data>/hotl/`) before it draws the screen, so quitting with `Ctrl-C` does not bring it back. If hotl cannot write that file, it skips the screen and uses `tokyo-night`. A config that already has a `[settings.theme]` table never sees the screen. It is not shown for `hotl -p`, `hotl watch` or `hotl attach`.
+The screen is asked once per machine. hotl writes a file named `palette-asked` in its data directory (`<xdg-data>/hotl/`) when you close the screen with a key (`Enter`, `Esc` or `Ctrl-C`), so quitting with `Ctrl-C` does not bring it back. If hotl stops before you close the screen, for example because the session could not start, it asks again next time. `Enter` and `Esc` also save the palette in `config.toml`, so the screen stays away even when hotl cannot write `palette-asked`. A config that already has a `[settings.theme]` table never sees the screen. It is not shown for `hotl -p`, `hotl watch` or `hotl attach`.
 
 Choosing a palette sets `preset` under `[settings.theme]` in `config.toml`, adding that table if it is not there. Your comments and other keys stay as they were, and any per-slot colors you set still apply on top of the palette. If the save fails (for example the file is read-only), the palette still applies for this session and a notice says it was not saved and why.
 

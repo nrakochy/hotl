@@ -259,6 +259,18 @@ semver promise of their own.
   hold secrets is printed when the run ends, if that check has finished by
   then, and `hotl doctor` shows the cleartext `base_url` warning on its
   provider row.
+- With no API key, the console no longer takes the screen and then fails.
+  It checks first, prints `no API key for <provider>/<model>.` with lines
+  to copy for Anthropic, OpenAI and a local server, adds the first-run hint
+  when there is no config, and exits 1. `-p` and `hotl acp` print the same
+  message. The editor error no longer says to run `hotl setup`, which
+  cannot store a key; it names `ANTHROPIC_API_KEY` and `hotl doctor`.
+- The first-run palette screen is marked as shown when you close it with a
+  key, not when it opens, so a start that fails with the screen up shows it
+  again next time.
+- A first console start with no config now says, after the first-run hint,
+  that the permission mode is `bypass` and that `/mode ask` turns prompts
+  on, then `type a request, or / for commands`.
 - `hotl approve` no longer disconnects the person attached to the session.
   It connects on the side, lists or answers one item, and leaves; the
   attached person sees `<ask|question> #<id> was answered from another

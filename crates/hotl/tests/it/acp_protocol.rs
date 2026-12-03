@@ -4481,7 +4481,11 @@ async fn session_new_without_a_key_is_auth_required() {
     .await;
     for reply in &r[1..] {
         assert_eq!(reply["error"]["code"], -32000, "{reply}");
-        assert_eq!(reply["error"]["message"], "no API key — run `hotl setup`");
+        assert_eq!(
+            reply["error"]["message"],
+            "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the \
+             environment hotl starts from, then run `hotl doctor`"
+        );
     }
 }
 

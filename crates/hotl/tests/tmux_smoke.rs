@@ -1179,16 +1179,17 @@ async fn first_run_palette_choice_is_saved_and_not_asked_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn first_run_palette_killed_without_a_choice_is_not_asked_again() {
+async fn first_run_palette_killed_without_a_choice_is_asked_again() {
     let Some((mut smoke, _serial)) = launch(first_run(), Script::default()).await else {
         return;
     };
     let before = std::fs::read_to_string(&smoke.cfg_path).unwrap();
     smoke.sigkill_pane();
-    assert!(smoke.marker.exists(), "{:?}", smoke.marker);
+    assert!(!smoke.marker.exists(), "{:?}", smoke.marker);
     smoke.relaunch();
-    smoke.wait_resting_strip();
-    assert!(no_picker(&smoke.tmux.capture()));
+    smoke
+        .tmux
+        .wait_for("the picker again", |rows| !no_picker(rows), s(10));
     assert_eq!(std::fs::read_to_string(&smoke.cfg_path).unwrap(), before);
 }
 

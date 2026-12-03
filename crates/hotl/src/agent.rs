@@ -2162,9 +2162,9 @@ pub(crate) fn resolve_switch(
         None
     } else {
         let (provider, _source, provider_warnings) = match provider_name.as_str() {
-            "anthropic" => resolve_anthropic(cfg, secrets, auth)?,
-            "openai" => resolve_openai(cfg, secrets, auth)?,
-            "openai-responses" => resolve_openai_responses(cfg, secrets, auth)?,
+            "anthropic" => resolve_anthropic(cfg, secrets, auth, &model)?,
+            "openai" => resolve_openai(cfg, secrets, auth, &model)?,
+            "openai-responses" => resolve_openai_responses(cfg, secrets, auth, &model)?,
             other => {
                 return Err(format!(
                     "unknown provider `{other}`. Supported: anthropic/<model>, openai/<model>, \
@@ -5879,9 +5879,9 @@ fn select_provider_typed(
     let auth = auth_mode(cfg, secrets)?;
     trust_company_root(cfg, secrets)?;
     let (provider, source, warnings) = match provider_name.as_str() {
-        "anthropic" => resolve_anthropic(cfg, secrets, auth)?,
-        "openai" | "oai" => resolve_openai(cfg, secrets, auth)?,
-        "openai-responses" => resolve_openai_responses(cfg, secrets, auth)?,
+        "anthropic" => resolve_anthropic(cfg, secrets, auth, &model)?,
+        "openai" | "oai" => resolve_openai(cfg, secrets, auth, &model)?,
+        "openai-responses" => resolve_openai_responses(cfg, secrets, auth, &model)?,
         other => {
             return Err(SelectError::Other(format!(
                 "unknown provider `{other}` in HOTL_MODEL. Supported: anthropic/<model>, \
@@ -6034,6 +6034,7 @@ fn resolve_anthropic(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
     auth: AuthMode,
+    model: &str,
 ) -> Result<ProviderAndSource, SelectError> {
     let base = provider_base_url(cfg, secrets, "HOTL_ANTHROPIC_BASE_URL");
     if auth == AuthMode::Subscription {
@@ -6058,15 +6059,10 @@ fn resolve_anthropic(
     let key = secrets.get("ANTHROPIC_API_KEY");
     let source = key_source_for(cfg, secrets, key.clone());
     if !source.refreshable() && key.is_none() {
-        return Err(SelectError::MissingKey(
-            "ANTHROPIC_API_KEY is not set and no api_key_helper is configured.\n\
-             Export the key, set [provider] api_key_helper in config.toml, point [provider] \
-             base_url at an endpoint that authenticates for you and set auth = \
-             \"subscription\", or select another provider, e.g. HOTL_MODEL=openai/<model> \
-             (with OPENAI_API_KEY, or HOTL_OPENAI_BASE_URL for a local endpoint). \
-             `hotl watch` needs no key."
-                .to_string(),
-        ));
+        return Err(SelectError::MissingKey(missing_key_text(
+            "anthropic",
+            model,
+        )));
     }
     let mut provider = AnthropicProvider::new(source.clone()).with_timeouts(
         hotl_provider::timeouts::CONNECT,
@@ -6081,10 +6077,36 @@ fn resolve_anthropic(
     Ok((Arc::new(provider), source, warnings))
 }
 
+fn missing_key_text(provider: &str, model: &str) -> String {
+    let anthropic = if provider == "anthropic" {
+        "  Anthropic:  export ANTHROPIC_API_KEY=sk-ant-...\n"
+    } else {
+        ""
+    };
+    format!(
+        "no API key for {provider}/{model}.\n\n{anthropic}  \
+         OpenAI:     export HOTL_MODEL=openai/<model> OPENAI_API_KEY=sk-...\n  \
+         Local:      export HOTL_MODEL=openai/<model> HOTL_PROVIDER_BASE_URL=http://localhost:11434/v1\n\n\
+         Then run `hotl doctor`. A key helper command or a signed-in gateway also works: \
+         https://nrakochy.github.io/hotl/gateway/"
+    )
+}
+
+pub(crate) fn missing_key(
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+) -> Option<String> {
+    match select_provider_typed(cfg, secrets) {
+        Err(SelectError::MissingKey(m)) => Some(m),
+        _ => None,
+    }
+}
+
 fn resolve_openai(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
     auth: AuthMode,
+    model: &str,
 ) -> Result<ProviderAndSource, SelectError> {
     let configured = provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL");
     if auth == AuthMode::Subscription {
@@ -6102,13 +6124,7 @@ fn resolve_openai(
     let key = secrets.get("OPENAI_API_KEY");
     let source = key_source_for(cfg, secrets, key.clone());
     if !source.refreshable() && key.is_none() && base == hotl_provider_openai::DEFAULT_BASE_URL {
-        return Err(SelectError::MissingKey(
-            "OPENAI_API_KEY is not set (required for api.openai.com; keyless works \
-                     only with HOTL_OPENAI_BASE_URL pointing at a local/compatible endpoint, \
-                     e.g. http://localhost:11434/v1 for Ollama), or configure [provider] \
-                     api_key_helper."
-                .to_string(),
-        ));
+        return Err(SelectError::MissingKey(missing_key_text("openai", model)));
     }
     // H-09: a bearer key over cleartext http:// to a non-loopback host
     // crosses the network unencrypted. Warn loudly (don't silently send
@@ -6179,6 +6195,7 @@ fn resolve_openai_responses(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
     auth: AuthMode,
+    model: &str,
 ) -> Result<ProviderAndSource, SelectError> {
     let configured = provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL");
     if auth == AuthMode::Subscription {
@@ -6200,12 +6217,10 @@ fn resolve_openai_responses(
         && key.is_none()
         && base == hotl_provider_openai_responses::DEFAULT_BASE_URL
     {
-        return Err(SelectError::MissingKey(
-            "OPENAI_API_KEY is not set (required for api.openai.com; keyless works \
-                     only with HOTL_OPENAI_BASE_URL pointing at a local/compatible endpoint \
-                     that serves /v1/responses), or configure [provider] api_key_helper."
-                .to_string(),
-        ));
+        return Err(SelectError::MissingKey(missing_key_text(
+            "openai-responses",
+            model,
+        )));
     }
     // H-09 twin: see resolve_openai for the cleartext-bearer rationale.
     let warnings = warn_cleartext(&base, auth, key.is_some() || source.refreshable());
@@ -10870,7 +10885,7 @@ mod tests {
         let events: Vec<_> = provider.stream(req).collect().await;
         assert!(events.iter().any(|e| e.is_err()), "{events:?}");
         let text = format!("{events:?}");
-        assert!(text.contains("hotl setup"), "{text}");
+        assert!(text.contains("no API key"), "{text}");
         assert!(listener.accept().is_err());
     }
 
@@ -11175,7 +11190,7 @@ mod tests {
         // `Arc<dyn Provider>` isn't `Debug`, so `unwrap_err()` (which needs
         // the Ok side to be `Debug` for its panic message) doesn't apply.
         let err = select_provider(&cfg, &secrets).err().unwrap();
-        assert!(err.contains("api_key_helper"), "{err}");
+        assert!(err.contains("A key helper command"), "{err}");
     }
 
     /// The new prefix resolves, reusing the openai key/base sources —
@@ -11239,7 +11254,7 @@ mod tests {
         let cfg = config_from_toml("");
         let secrets = MapSecrets::from([("HOTL_MODEL", "openai-responses/m")]);
         let err = select_provider(&cfg, &secrets).err().unwrap();
-        assert!(err.contains("api_key_helper"), "{err}");
+        assert!(err.contains("A key helper command"), "{err}");
     }
 
     /// The unknown-provider error advertises every door, the new one included.
@@ -11267,11 +11282,42 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_without_key_or_helper_errors_with_instruction() {
+    fn the_missing_key_message_shows_three_copyable_lines_and_names_the_model() {
         let cfg = config_from_toml("");
-        let err = select_provider(&cfg, &MapSecrets::default()).err().unwrap();
-        assert!(err.contains("ANTHROPIC_API_KEY"), "{err}");
-        assert!(err.contains("api_key_helper"), "{err}");
+        let secrets = MapSecrets::from([("HOTL_MODEL", "anthropic/claude-x")]);
+        let err = select_provider(&cfg, &secrets).err().unwrap();
+        assert_eq!(
+            err,
+            "no API key for anthropic/claude-x.\n\n  \
+             Anthropic:  export ANTHROPIC_API_KEY=sk-ant-...\n  \
+             OpenAI:     export HOTL_MODEL=openai/<model> OPENAI_API_KEY=sk-...\n  \
+             Local:      export HOTL_MODEL=openai/<model> HOTL_PROVIDER_BASE_URL=http://localhost:11434/v1\n\n\
+             Then run `hotl doctor`. A key helper command or a signed-in gateway also works: \
+             https://nrakochy.github.io/hotl/gateway/"
+        );
+        for spec in ["openai/gpt-x", "openai-responses/gpt-x"] {
+            let secrets = MapSecrets::from([("HOTL_MODEL", spec)]);
+            let err = select_provider(&cfg, &secrets).err().unwrap();
+            assert!(
+                err.starts_with(&format!("no API key for {spec}.\n\n  OpenAI:")),
+                "{err}"
+            );
+            assert!(!err.contains("Anthropic:"), "{err}");
+            assert!(err.contains("  Local:      export HOTL_MODEL=openai/<model> HOTL_PROVIDER_BASE_URL=http://localhost:11434/v1\n"), "{err}");
+            assert!(
+                err.ends_with("https://nrakochy.github.io/hotl/gateway/"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            missing_key(&cfg, &MapSecrets::default())
+                .and_then(|m| m.lines().next().map(String::from)),
+            Some(format!("no API key for anthropic/{DEFAULT_MODEL}."))
+        );
+        assert_eq!(
+            missing_key(&cfg, &MapSecrets::from([("ANTHROPIC_API_KEY", "k")])),
+            None
+        );
     }
 
     #[test]

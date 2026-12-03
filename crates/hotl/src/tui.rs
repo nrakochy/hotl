@@ -52,6 +52,16 @@ pub async fn tui_main(
         Err(code) => return code,
     };
     let cfg = crate::config::Config::or_refuse(loaded);
+    if let Some(lines) = pre_screen_refusal(
+        &cfg,
+        &hotl_platform::EnvSecrets,
+        &crate::agent::config_dir(),
+    ) {
+        for line in lines {
+            eprintln!("{line}");
+        }
+        return 1;
+    }
     crate::agent::warm_sandbox_probe(&cfg);
     // Prompt-history tail, loaded (and startup-compacted) before the screen is
     // taken; the store is handed to the loop to append each submitted prompt.
@@ -74,7 +84,9 @@ pub async fn tui_main(
     let depth = color.depth;
     let config_path = watch_types::HotlConfig::path();
     let first_palette =
-        crate::theme_switch::first_run(config_path.as_deref(), &crate::agent::data_dir());
+        crate::theme_switch::should_ask(config_path.as_deref(), &crate::agent::data_dir());
+    let mut palette_ask =
+        crate::theme_switch::PaletteAsk::new(first_palette, &crate::agent::data_dir());
 
     let keys_gate = Arc::new(KeyGate::default());
     let mut keys = spawn_key_reader(keys_gate.clone());
@@ -138,6 +150,7 @@ pub async fn tui_main(
                         }
                         true
                     });
+                    palette_ask.after_input(&state);
                     cmds
                 }
                 None => return 1,
@@ -201,6 +214,7 @@ pub async fn tui_main(
         initial,
         depth,
         &mut pastes,
+        palette_ask,
     )
     .await;
     drop(guard);
@@ -214,6 +228,21 @@ pub async fn tui_main(
             1
         }
     }
+}
+
+const FIRST_RUN_BYPASS_NOTICE: &str = "permission mode is bypass: tool calls run without asking, \
+     inside the sandbox. /mode ask turns prompts on.";
+const FIRST_RUN_START_NOTICE: &str = "type a request, or / for commands";
+
+fn pre_screen_refusal(
+    cfg: &crate::config::Config,
+    secrets: &dyn hotl_platform::SecretStore,
+    config_dir: &std::path::Path,
+) -> Option<Vec<String>> {
+    let message = crate::agent::missing_key(cfg, secrets)?;
+    let mut lines = vec![format!("hotl: {message}")];
+    lines.extend(crate::setup::first_run_hint(config_dir).map(|hint| format!("hotl: {hint}")));
+    Some(lines)
 }
 
 /// Point a fresh `State` at a just-opened session: server-side truth for
@@ -309,6 +338,18 @@ fn seed_state(state: &mut State, model: String, opened: Opened, first_run_hint: 
         state
             .transcript
             .push(hotl_tui::app::TranscriptItem::Notice { text: hint.into() });
+        if state.mode == "bypass" {
+            state
+                .transcript
+                .push(hotl_tui::app::TranscriptItem::Notice {
+                    text: FIRST_RUN_BYPASS_NOTICE.into(),
+                });
+        }
+        state
+            .transcript
+            .push(hotl_tui::app::TranscriptItem::Notice {
+                text: FIRST_RUN_START_NOTICE.into(),
+            });
     }
     for w in warnings {
         state
@@ -777,6 +818,7 @@ async fn run_loop(
     mut queue: VecDeque<Cmd>,
     depth: hotl_theme::ColorDepth,
     pastes: &mut Pastes,
+    mut palette_ask: crate::theme_switch::PaletteAsk,
 ) -> io::Result<i32> {
     let mut outbox = Outbox::new(load_outbound);
     let mut released: VecDeque<Cmd> = VecDeque::new();
@@ -804,6 +846,7 @@ async fn run_loop(
         if recover_from_panic(crate::term::take_panic(), guard, &mut state) {
             needs_draw = true;
         }
+        palette_ask.after_input(&state);
         for (name, save) in take_theme_cmds(&mut queue) {
             palette =
                 crate::theme_switch::apply(&mut state, &theme, config_path.as_deref(), &name, save);
@@ -817,6 +860,7 @@ async fn run_loop(
             needs_draw = false;
         }
         loop {
+            palette_ask.after_input(&state);
             // The wire-bound half is shared with the e2e harness; what comes
             // back is the terminal-bound remainder this loop owns.
             // `@[file]` refs and image paths expand on the way out only.
@@ -2579,6 +2623,97 @@ mod tests {
         assert!(super::startup_cmds(&mut state)
             .iter()
             .all(|c| !matches!(c, hotl_tui::app::Cmd::SendPrompt(_))));
+    }
+
+    struct NoSecrets;
+
+    impl hotl_platform::SecretStore for NoSecrets {
+        fn get(&self, _name: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn tui_main_without_a_key_prints_the_error_and_the_first_run_hint_and_never_enters_the_screen()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("hotl");
+        let cfg = crate::config::Config::default();
+        let lines = super::pre_screen_refusal(&cfg, &NoSecrets, &missing).expect("refused");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("hotl: no API key for anthropic/"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[1],
+            format!(
+                "hotl: first run — no config at {}. `hotl setup` writes a starter config; \
+                 `hotl doctor` checks your setup.",
+                missing.display()
+            )
+        );
+        let lines = super::pre_screen_refusal(&cfg, &NoSecrets, d.path()).expect("refused");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let src = include_str!("tui.rs").replace("\r\n", "\n");
+        let start = src.find("pub async fn tui_main").expect("tui_main");
+        let body = &src[start..];
+        let check = body.find("pre_screen_refusal(").expect("the key check");
+        for later in [
+            "History::load",
+            "theme_switch::should_ask",
+            "TerminalGuard::enter",
+            "trap_signals",
+        ] {
+            let at = body.find(later).expect(later);
+            assert!(check < at, "the key check runs after {later}");
+        }
+    }
+
+    #[test]
+    fn first_run_notices_name_bypass_and_how_to_turn_prompts_on() {
+        let notices = |state: &hotl_tui::app::State| -> Vec<String> {
+            state
+                .transcript
+                .iter()
+                .filter_map(|item| match item {
+                    hotl_tui::app::TranscriptItem::Notice { text } => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let opened = super::Opened {
+            mode: "bypass".into(),
+            ..Default::default()
+        };
+        super::seed_state(&mut state, "m".into(), opened, Some("hint".into()));
+        assert_eq!(
+            notices(&state),
+            [
+                "hint",
+                "permission mode is bypass: tool calls run without asking, inside the sandbox. \
+                 /mode ask turns prompts on.",
+                "type a request, or / for commands",
+            ]
+        );
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let opened = super::Opened {
+            mode: "ask".into(),
+            ..Default::default()
+        };
+        super::seed_state(&mut state, "m".into(), opened, Some("hint".into()));
+        assert_eq!(
+            notices(&state),
+            ["hint", "type a request, or / for commands"]
+        );
+        let mut state = hotl_tui::app::State::new(false, "m".into());
+        let opened = super::Opened {
+            mode: "bypass".into(),
+            ..Default::default()
+        };
+        super::seed_state(&mut state, "m".into(), opened, None);
+        assert!(notices(&state).is_empty());
     }
 
     #[test]

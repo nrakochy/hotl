@@ -5159,7 +5159,7 @@ pub struct HotlInit {
 
 pub const AUTH_METHOD_KEY: &str = "hotl-key";
 pub const AUTH_METHOD_SETUP: &str = "hotl-setup";
-pub const NO_KEY_MESSAGE: &str = "no API key — run `hotl setup`";
+pub const NO_KEY_MESSAGE: &str = "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run `hotl doctor`";
 
 pub fn key_available(info: &ServerInfo) -> bool {
     info.key_available
@@ -5966,6 +5966,19 @@ mod caps_tests {
         assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": "all"})).frames_only);
         assert!(!caps(json!({"hotl.dev/extensions": 1, "hotl.dev/frames": true})).frames_only);
         assert!(!caps(json!({"hotl.dev/frames": "only"})).frames_only);
+    }
+}
+
+#[cfg(test)]
+mod no_key_tests {
+    #[test]
+    fn the_acp_no_key_message_does_not_mention_setup() {
+        assert!(!super::NO_KEY_MESSAGE.contains("setup"));
+        assert_eq!(
+            super::NO_KEY_MESSAGE,
+            "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the \
+             environment hotl starts from, then run `hotl doctor`"
+        );
     }
 }
 

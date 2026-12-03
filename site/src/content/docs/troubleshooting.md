@@ -9,9 +9,9 @@ Look up the message you saw. Text in `code` is what hotl prints; find yours by g
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `ANTHROPIC_API_KEY is not set.` | Provider is anthropic (the default) but no key. | Set `ANTHROPIC_API_KEY`, or switch to another provider: `export HOTL_MODEL=openai/<model>` with `OPENAI_API_KEY`, or `HOTL_OPENAI_BASE_URL` for a local endpoint. |
+| `no API key for anthropic/<model>.` | Provider is anthropic (the default) but no key. The console prints this before it opens and exits 1. | Copy one of the three `export` lines the message shows: `ANTHROPIC_API_KEY`, or `HOTL_MODEL=openai/<model>` with `OPENAI_API_KEY`, or `HOTL_MODEL=openai/<model>` with `HOTL_PROVIDER_BASE_URL` for a local server. Then run `hotl doctor`. A key helper command (`[provider] api_key_helper`) or a [signed-in gateway](../gateway/) also works. |
 | You have a Claude Pro/Max plan and no API key | A subscription covers Claude Code and claude.ai, not third-party tools. | Get a key from the [Claude Console](https://platform.claude.com/) (billed per token), or run a local model. Full answer: [can I use my Claude subscription?](../gateway/#can-i-use-my-claude-pro-or-max-subscription) |
-| `OPENAI_API_KEY is not set (required for api.openai.com; …)` | `openai` provider against the default hosted URL, no key. | Set `OPENAI_API_KEY`, or point `HOTL_OPENAI_BASE_URL` at a local server (e.g. `http://localhost:11434/v1`) to run keyless. |
+| `no API key for openai/<model>.` (or `openai-responses/<model>`) | An OpenAI provider against the default hosted URL, no key. | Copy one of the two `export` lines the message shows: `OPENAI_API_KEY`, or `HOTL_PROVIDER_BASE_URL` pointing at a local server (e.g. `http://localhost:11434/v1`) to run keyless. |
 | `unknown provider \`X\` in HOTL_MODEL` | `HOTL_MODEL` isn't `anthropic/…` or `openai/…`. | Use `provider/model`. `openai` covers all OpenAI-compatible endpoints. |
 | `doctor` provider line shows `FAIL` | Same as the above three. | Fix the env vars in the shell you'll run `hotl` from, then re-run `hotl doctor`. |
 | `the provider rejected the API key (HTTP 401): … — check ANTHROPIC_API_KEY or [provider] api_key_helper` | The key is wrong, expired or revoked. With an `api_key_helper`, hotl has already run the helper again once and the new key was refused too. | Fix the key the message names. `hotl doctor` checks that a key is found and that the helper runs; it sends a test request only when `[provider] base_url` points at a gateway, so an `ok` from it does not prove a key the provider accepts. Its test request also does not use `HOTL_CA_FILE`, so behind a proxy that re-signs HTTPS it can fail where hotl itself works. |
@@ -199,7 +199,7 @@ What is never in the log: what you or the model wrote, tool input or output, fil
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `no API key — run \`hotl setup\`` | hotl found no key for its provider. | Run `hotl setup` in a terminal, or set the provider's key variable where the editor starts hotl (the `env` of its agent entry). |
+| `no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run \`hotl doctor\`` | hotl found no key for its provider. | Set the provider's key variable where the editor starts hotl (the `env` of its agent entry). `hotl setup` does not store a key. |
 | `params.cwd must be an absolute path` / `params.cwd is not an existing directory` | The editor sent a project folder hotl cannot use. | Open a folder in the editor first. hotl needs a full path to a folder that exists. |
 | `unknown method \`session/set_model\`` (or another old name) | A client written for hotl's pre-ACP-v1 protocol. hotl now speaks standard ACP v1. | Update the client. The CHANGELOG lists each old method and its new name. |
 | `hotl acp: the client has not read hotl's output for 120 s; stopping.` (exit code 1) | The editor stopped reading what hotl writes for 120 seconds. hotl stops the turn instead of waiting for ever. | Make the client read hotl's output all the time, even while it is busy with something else. |

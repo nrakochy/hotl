@@ -88,6 +88,18 @@ hotl 0.2.0 — doctor
 
 If the provider line says `FAIL`, your `HOTL_MODEL`/key env vars aren't set — redo step 2 in this same shell. Do not continue past a `FAIL` provider line.
 
+If you skip this and run `hotl` with no key, it does not open. It prints the model it tried and the lines to copy, then exits:
+
+```
+hotl: no API key for anthropic/claude-opus-4-8.
+
+  Anthropic:  export ANTHROPIC_API_KEY=sk-ant-...
+  OpenAI:     export HOTL_MODEL=openai/<model> OPENAI_API_KEY=sk-...
+  Local:      export HOTL_MODEL=openai/<model> HOTL_PROVIDER_BASE_URL=http://localhost:11434/v1
+
+Then run `hotl doctor`. A key helper command or a signed-in gateway also works: https://nrakochy.github.io/hotl/gateway/
+```
+
 ## 4. Run one task
 
 `cd` into any git repository — `git diff` is how you'll check the edit — and start the agent:
@@ -96,7 +108,7 @@ If the provider line says `FAIL`, your `HOTL_MODEL`/key env vars aren't set — 
 hotl
 ```
 
-You'll see a banner and a `❯` prompt. Ask for something small and concrete — a typo fix, a comment, a rename:
+You'll see a banner and a `❯` prompt. The first time, with no config file yet, hotl also offers a color palette (`Enter` picks one) and shows a notice that there is no config and `hotl setup` writes one, then `type a request, or / for commands`. Without the `HOTL_PERMISSIONS=ask` from step 2, a notice between those two says the mode is `bypass` and that `/mode ask` turns prompts on. Ask for something small and concrete — a typo fix, a comment, a rename:
 
 ```
 fix the typo in README.md

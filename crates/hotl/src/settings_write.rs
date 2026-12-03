@@ -138,6 +138,10 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     result
 }
 
+pub(crate) fn first_palette_asked(data_dir: &Path) -> bool {
+    data_dir.join("palette-asked").exists()
+}
+
 pub(crate) fn claim_first_palette_ask(data_dir: &Path) -> bool {
     if std::fs::create_dir_all(data_dir).is_err() {
         return false;
