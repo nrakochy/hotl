@@ -4977,6 +4977,41 @@ pub(crate) mod tests {
         HELD_IMAGE_B64_MAX,
     };
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::SessionCmd>(2);
+        let weak = tx.downgrade();
+        let sent = 200;
+        for n in 0..sent {
+            let weak = weak.clone();
+            tokio::spawn(async move {
+                if let Some(tx) = weak.upgrade() {
+                    let _ = tx
+                        .send(crate::SessionCmd::Notify {
+                            text: n.to_string(),
+                            synthetic: hotl_types::SyntheticReason::BackgroundJob,
+                            key: None,
+                            charge: None,
+                        })
+                        .await;
+                }
+            });
+        }
+        let mut order = Vec::new();
+        while order.len() < sent {
+            let cmd = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("every command arrives within 5 s")
+                .expect("the channel stays open");
+            match cmd {
+                crate::SessionCmd::Notify { text, .. } => order.push(text),
+                _ => panic!("only notices were sent"),
+            }
+        }
+        let expected: Vec<String> = (0..sent).map(|n| n.to_string()).collect();
+        assert_eq!(order, expected);
+    }
+
     /// 0033 Task 10: each gate clause refuses the fast admission path on its
     /// own — `Sync` sessions issue no tickets, an unmasked `USER_PROMPT`
     /// hook may append a leaf-moving reminder, and a held steer's release
