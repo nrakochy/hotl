@@ -586,6 +586,27 @@ impl Rules {
             .any(|rule| rule.tool == tool && rule.path_prefix.is_some())
     }
 
+    pub fn path_deny_reaches_under(&self, tool: &str, dir: &str) -> bool {
+        let home = self.home().map(fold_home);
+        let dir = fold_path(dir);
+        let dir_text = lexical_normalize(&dir);
+        let dir: Vec<&str> = components(&dir_text);
+        self.admin_deny.iter().chain(&self.deny).any(|rule| {
+            rule.tool == tool
+                && rule.path_prefix.as_deref().is_some_and(|prefix| {
+                    let prefix = fold_path(prefix);
+                    let expanded = expand_tilde(&prefix, home.as_deref());
+                    if !crate::path::is_absolute_str(&expanded) {
+                        return true;
+                    }
+                    let expanded = lexical_normalize(&expanded);
+                    let pat: Vec<&str> = components(&expanded);
+                    dir_text.starts_with(expanded.as_str())
+                        || (pat.len() >= dir.len() && pat[..dir.len()] == dir[..])
+                })
+        })
+    }
+
     pub fn path_denied(&self, tool: &str, path: &str) -> bool {
         let input = serde_json::json!({ "path": path });
         self.admin_deny.iter().chain(&self.deny).any(|rule| {

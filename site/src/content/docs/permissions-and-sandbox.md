@@ -220,9 +220,13 @@ drops every match in a file that a `[[deny]]` path rule for `grep` or `read`
 covers, so `grep TOKEN` over the whole project no longer prints the lines of
 a `.env` that `read` may not open. `glob` drops every file a `[[deny]]` path
 rule for `glob` covers, and does not walk into a folder such a rule covers.
-When anything was dropped, the result ends with
-`(N results left out by a deny rule)`. That count is all it says about them;
-for `glob`, a folder it did not walk into counts as one.
+When a deny rule covers any part of what you searched, the result ends with
+`(a deny rule covers part of this search; files it covers are never shown)`,
+whether or not anything there matched. The line depends only on your rules
+and the `path` searched, never on what the covered files hold, so a run of
+searches cannot be used to learn their contents. `grep` still reads a covered
+file when the kernel sandbox does not block it (a relative `path_prefix`, or
+no sandbox); only its results are dropped.
 
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,

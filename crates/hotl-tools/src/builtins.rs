@@ -118,8 +118,27 @@ fn deny_covers(rules: &Rules, tools: &[&str], root: &Path, rel: &Path) -> bool {
         .any(|tool| rules.path_denied(tool, &shown) || rules.path_denied(tool, &abs))
 }
 
-fn left_out_note(count: usize) -> String {
-    format!("({count} results left out by a deny rule)")
+const DENY_NOTE: &str = "(a deny rule covers part of this search; files it covers are never shown)";
+
+fn deny_reaches(rules: &Rules, tools: &[&str], root: &Path, rel: &Path, dir: bool) -> bool {
+    deny_covers(rules, tools, root, rel)
+        || (dir && {
+            let abs = root.join(rel);
+            let abs = abs.to_string_lossy();
+            tools
+                .iter()
+                .any(|tool| rules.path_deny_reaches_under(tool, &abs))
+        })
+}
+
+fn with_deny_note(mut outcome: ToolOutcome, note: bool) -> ToolOutcome {
+    if note && !outcome.is_error {
+        if !outcome.content.ends_with('\n') {
+            outcome.content.push('\n');
+        }
+        outcome.content.push_str(DENY_NOTE);
+    }
+    outcome
 }
 
 /// The extra write roots granted to `tool` by `[sandbox].file_tools` —
@@ -1751,12 +1770,10 @@ async fn glob_run_input(
     let tool_root: Arc<Path> = Arc::from(root);
     let rules = rules.clone();
     let filtering = rules.has_path_deny("glob");
-    let pruned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let pruned_in_walk = pruned.clone();
-    let handle = tokio::task::spawn_blocking(move || -> Result<(Vec<GlobHit>, usize, bool), ()> {
+    let deny_note = filtering && deny_reaches(&rules, &["glob"], root, &base_rel, true);
+    let handle = tokio::task::spawn_blocking(move || -> Result<(Vec<GlobHit>, bool), ()> {
         let deadline = std::time::Instant::now() + GLOB_DEADLINE;
         let mut hits: Vec<GlobHit> = Vec::new();
-        let mut dropped = 0usize;
         let mut seen = 0usize;
         let mut bounded = false;
         let covered = {
@@ -1780,14 +1797,9 @@ async fn glob_run_input(
                 if e.file_name() == ".git" {
                     return false;
                 }
-                if e.depth() > 0
+                !(e.depth() > 0
                     && e.file_type().is_some_and(|t| t.is_dir())
-                    && covered_dir(e.path())
-                {
-                    pruned_in_walk.fetch_add(1, Ordering::Relaxed);
-                    return false;
-                }
-                true
+                    && covered_dir(e.path()))
             })
             .build();
         for entry in walker {
@@ -1818,7 +1830,6 @@ async fn glob_run_input(
             };
             if matcher.is_match(std::path::Path::new(subject)) {
                 if covered(entry.path()) {
-                    dropped += 1;
                     continue;
                 }
                 let mtime = entry
@@ -1829,11 +1840,11 @@ async fn glob_run_input(
                 hits.push(GlobHit { rel, mtime });
             }
         }
-        Ok((hits, dropped, bounded))
+        Ok((hits, bounded))
     });
 
     let cancelled = || ToolOutcome::err("Search cancelled by the user.");
-    let (mut hits, dropped, bounded) = tokio::select! {
+    let (mut hits, bounded) = tokio::select! {
         joined = handle => joined
             .map_err(|e| ToolOutcome::err(format!(
                 "The file walk failed: {e}. Try a narrower `path`."
@@ -1871,10 +1882,9 @@ async fn glob_run_input(
             "\n[the walk hit its entry/time bound before finishing; narrow `path` to see the rest]",
         );
     }
-    let left_out = dropped + pruned.load(Ordering::Relaxed);
-    if left_out > 0 {
+    if deny_note {
         out.push('\n');
-        out.push_str(&left_out_note(left_out));
+        out.push_str(DENY_NOTE);
     }
     out.push('\n');
     Ok(ToolOutcome::ok(out))
@@ -1979,7 +1989,10 @@ async fn grep_in(
             deny_covers(rules, &TOOLS, root, hit_rel)
         }
     };
-    grep_search(pattern, root, &rel, input, cancel, &covered).await
+    let note = filtering && deny_reaches(rules, &TOOLS, root, &rel, target.is_dir());
+    grep_search(pattern, root, &rel, input, cancel, &covered)
+        .await
+        .map(|outcome| with_deny_note(outcome, note))
 }
 
 struct GrepView<'a> {
@@ -2146,34 +2159,25 @@ async fn grep_search(
 
 fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepView) -> ToolResult {
     use crate::capture::Stop;
-    let mut left_out = 0;
     match captured.stop {
         Some(Stop::Cancelled) => return Err(ToolOutcome::err("Search cancelled by the user.")),
-        Some(stop) if !captured.stdout.is_empty() => {
-            let (body, dropped) = grep_lines(&captured.stdout, true, view);
-            let matched = !body.is_empty();
-            let mut body = if matched {
-                body
-            } else {
-                format!("No matches for `{pattern}` in the part searched.")
-            };
+        Some(stop) => {
+            let mut body = grep_lines(&captured.stdout, true, view);
+            if body.is_empty() {
+                return Err(ToolOutcome::err(if stop == Stop::CapReached {
+                    "Search stopped at 50KB with no matches it can show. Narrow `path` or add a \
+                     `glob` filter."
+                } else {
+                    "Search timed out after 20s with no matches yet. Narrow `path` or add a \
+                     `glob` filter."
+                }));
+            }
             body.push_str(if stop == Stop::CapReached {
                 "\n[stopped at 50KB: narrow `pattern` or add a `glob` filter]"
             } else {
                 "\n[stopped after 20s: results are partial — narrow `path` or add a `glob` filter]"
             });
-            let body = with_left_out(body, dropped);
-            return Ok(if matched {
-                grep_found(body)
-            } else {
-                grep_missed(body)
-            });
-        }
-        Some(_) => {
-            return Err(ToolOutcome::err(
-                "Search timed out after 20s with no matches yet. Narrow `path` or add a `glob` \
-                 filter.",
-            ))
+            return Ok(grep_found(body));
         }
         None => {}
     }
@@ -2189,46 +2193,29 @@ fn grep_outcome(pattern: &str, captured: &crate::capture::Captured, view: &GrepV
     let unreadable = first_lines(&stderr, 3);
     let code = status.code();
     if !captured.stdout.is_empty() {
-        let (mut body, dropped) = grep_lines(&captured.stdout, false, view);
-        left_out = dropped;
+        let mut body = grep_lines(&captured.stdout, false, view);
         if !body.is_empty() {
             if code == Some(2) {
                 body.push_str(&format!(
                     "\n[ripgrep could not read some paths: {unreadable}]"
                 ));
             }
-            return Ok(grep_found(with_left_out(body, left_out)));
+            return Ok(grep_found(body));
         }
     }
     match code {
-        Some(0) | Some(1) => Ok(grep_missed(with_left_out(
-            format!(
-                "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
-            ),
-            left_out,
+        Some(0) | Some(1) => Ok(grep_missed(format!(
+            "No matches for `{pattern}`. Try a looser pattern or a different `path`/`glob`."
         ))),
-        Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(with_left_out(
-            format!(
-                "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
-                 {unreadable}."
-            ),
-            left_out,
+        Some(2) if !stderr.contains("regex parse error") => Ok(grep_missed(format!(
+            "No matches for `{pattern}` in the paths ripgrep could read. It could not read: \
+             {unreadable}."
         ))),
         _ => Err(ToolOutcome::err(format!(
             "ripgrep error: {}. Check the pattern (it is a regex).",
             stderr.trim()
         ))),
     }
-}
-
-fn with_left_out(mut body: String, left_out: usize) -> String {
-    if left_out > 0 {
-        if !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(&left_out_note(left_out));
-    }
-    body
 }
 
 fn grep_found(body: String) -> ToolOutcome {
@@ -2245,14 +2232,12 @@ fn grep_missed(body: String) -> ToolOutcome {
     })
 }
 
-fn grep_lines(stdout: &[u8], capped: bool, view: &GrepView) -> (String, usize) {
+fn grep_lines(stdout: &[u8], capped: bool, view: &GrepView) -> String {
     let text = String::from_utf8_lossy(stdout);
-    let (body, dropped) = drop_covered(&text, view.files_only, view.target, capped, view.covered);
-    let body = body
-        .split_inclusive('\n')
+    let (body, _) = drop_covered(&text, view.files_only, view.target, capped, view.covered);
+    body.split_inclusive('\n')
         .map(|line| line.strip_prefix("./").unwrap_or(line))
-        .collect();
-    (body, dropped)
+        .collect()
 }
 
 fn first_lines(text: &str, n: usize) -> String {
@@ -5486,6 +5471,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_search_says_the_same_when_only_denied_files_matched() {
+        use crate::capture::Stop;
+        let view = GrepView {
+            files_only: false,
+            target: Path::new("."),
+            covered: &|p: &Path| p.starts_with("secrets"),
+        };
+        for stop in [Stop::Deadline, Stop::CapReached] {
+            let denied = grep_outcome(
+                "pat",
+                &captured("secrets/a.txt\x001:pat\n", "", None, Some(stop)),
+                &view,
+            );
+            let empty = grep_outcome("pat", &captured("", "", None, Some(stop)), &view);
+            let text = |r: ToolResult| match r {
+                Ok(o) | Err(o) => (o.content, o.is_error),
+            };
+            let denied = text(denied);
+            assert!(!denied.0.contains("secrets"), "{}", denied.0);
+            if stop == Stop::Deadline {
+                assert_eq!(denied, text(empty));
+            } else {
+                assert!(denied.1, "{}", denied.0);
+            }
+        }
+    }
+
+    #[test]
     fn grep_outcome_table() {
         use crate::capture::Stop;
         let view = GrepView {
@@ -5840,11 +5853,7 @@ mod tests {
         .await;
         assert!(!out.is_error, "{}", out.content);
         assert!(!out.content.contains("hunter2"), "{}", out.content);
-        assert!(
-            out.content.contains("(1 results left out by a deny rule)"),
-            "{}",
-            out.content
-        );
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
         let one_file = grep_under(&root, rule, json!({"pattern": "TOKEN", "path": ".env"})).await;
         assert!(
             !one_file.content.contains("hunter2"),
@@ -5870,11 +5879,7 @@ mod tests {
         assert!(out.content.contains("TOKEN=fine"), "{}", out.content);
         assert!(!out.content.contains("hunter"), "{}", out.content);
         assert!(!out.content.contains("b.txt"), "{}", out.content);
-        assert!(
-            out.content.contains("(2 results left out by a deny rule)"),
-            "{}",
-            out.content
-        );
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
     }
 
     #[test]
@@ -5968,11 +5973,7 @@ mod tests {
         assert!(out.content.contains("b.txt"), "{}", out.content);
         assert!(!out.content.contains("secrets"), "{}", out.content);
         assert!(!out.content.contains('\0'), "{:?}", out.content);
-        assert!(
-            out.content.contains("(1 results left out by a deny rule)"),
-            "{}",
-            out.content
-        );
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
     }
 
     #[tokio::test]
@@ -5997,15 +5998,103 @@ mod tests {
         assert!(out.content.contains("src/c.rs"), "{}", out.content);
         assert!(!out.content.contains("a.rs"), "{}", out.content);
         assert!(!out.content.contains("b.rs"), "{}", out.content);
-        assert!(
-            out.content.contains("results left out by a deny rule"),
-            "{}",
-            out.content
-        );
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
+    }
+
+    fn without(text: &str, pattern: &str) -> String {
+        text.replace(pattern, "<pattern>")
     }
 
     #[tokio::test]
-    async fn grep_says_how_many_results_a_deny_rule_left_out() {
+    async fn grep_says_the_same_whether_or_not_a_denied_file_matches() {
+        let (_dir, root) = deny_tree(&[(".env", "API_KEY=abc\n"), ("notes.txt", "API_KEY=zzz\n")]);
+        let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for pattern in ["^API_KEY=[a-m]", "^API_KEY=[n-y]"] {
+                for input in [
+                    json!({"pattern": pattern, "path": ".", "glob": ".env*"}),
+                    json!({"pattern": pattern}),
+                    json!({"pattern": pattern, "files_only": true}),
+                ] {
+                    let out = grep_under(&root, rule, input.clone()).await;
+                    assert!(!out.content.contains("abc"), "{}", out.content);
+                    seen.push((
+                        input.get("glob").is_some(),
+                        input.get("files_only").is_some(),
+                        without(&out.content, pattern),
+                        out.is_error,
+                        out.facts.matched,
+                    ));
+                }
+            }
+        }
+        for a in &seen {
+            for b in &seen {
+                if (a.0, a.1) == (b.0, b.1) {
+                    assert_eq!(a, b);
+                }
+            }
+        }
+        assert!(seen[0].2.contains(DENY_NOTE), "{}", seen[0].2);
+    }
+
+    #[tokio::test]
+    async fn the_deny_note_depends_on_the_rules_and_the_search_path_only() {
+        let (_dir, root) = deny_tree(&[("src/a.txt", "TOKEN\n"), ("docs/b.txt", "TOKEN\n")]);
+        let floating = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
+        let out = grep_under(&root, floating, json!({"pattern": "TOKEN"})).await;
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
+        let out = grep_under(&root, "", json!({"pattern": "TOKEN"})).await;
+        assert!(!out.content.contains("deny rule"), "{}", out.content);
+        let elsewhere = format!(
+            "[[deny]]\ntool = \"read\"\npath_prefix = \"{}\"\n",
+            root.join("docs").to_string_lossy().replace('\\', "/")
+        );
+        let out = grep_under(
+            &root,
+            &elsewhere,
+            json!({"pattern": "TOKEN", "path": "src"}),
+        )
+        .await;
+        assert!(!out.content.contains("deny rule"), "{}", out.content);
+        let out = grep_under(&root, &elsewhere, json!({"pattern": "TOKEN"})).await;
+        assert!(out.content.contains(DENY_NOTE), "{}", out.content);
+        let out = grep_under(
+            &root,
+            floating,
+            json!({"pattern": "TOKEN", "path": "src/a.txt"}),
+        )
+        .await;
+        assert!(!out.content.contains("deny rule"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn glob_says_the_same_whether_or_not_a_denied_file_exists() {
+        let (_dir, root) = deny_tree(&[("secret.txt", "x"), ("src/c.rs", "x")]);
+        let rules = Arc::new(
+            Rules::from_toml("[[deny]]\ntool = \"glob\"\npath_prefix = \"secret.txt\"\n").unwrap(),
+        );
+        let mut seen = Vec::new();
+        for pattern in ["secret*", "nothing*"] {
+            let out = done(
+                glob_run_input(
+                    &root,
+                    &rules,
+                    &json!({"pattern": pattern, "sort": "path"}),
+                    CancellationToken::new(),
+                )
+                .await,
+            );
+            assert!(!out.content.contains("secret.txt"), "{}", out.content);
+            seen.push(without(&out.content, pattern));
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert!(seen[0].contains(DENY_NOTE), "{}", seen[0]);
+    }
+
+    #[tokio::test]
+    async fn grep_ends_with_the_deny_note_and_no_count() {
         let (_dir, root) = deny_tree(&[
             ("secrets/a.txt", "TOKEN 1\nTOKEN 2\nTOKEN 3\n"),
             ("secrets/b.txt", "TOKEN 4\n"),
@@ -6019,9 +6108,7 @@ mod tests {
         .await;
         assert!(out.content.contains("TOKEN 5"), "{}", out.content);
         assert!(
-            out.content
-                .trim_end()
-                .ends_with("(4 results left out by a deny rule)"),
+            out.content.trim_end().ends_with(DENY_NOTE),
             "{}",
             out.content
         );
@@ -6036,13 +6123,7 @@ mod tests {
             "{}",
             all_gone.content
         );
-        assert!(
-            all_gone
-                .content
-                .contains("(4 results left out by a deny rule)"),
-            "{}",
-            all_gone.content
-        );
+        assert!(all_gone.content.contains(DENY_NOTE), "{}", all_gone.content);
     }
 
     #[tokio::test]

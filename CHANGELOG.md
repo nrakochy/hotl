@@ -1145,8 +1145,11 @@ semver promise of their own.
 - `grep` and `glob` now leave out what a deny rule covers. `grep` drops every
   match in a file that a `[[deny]]` path rule for `grep` or `read` covers, and
   `glob` drops every file a `[[deny]]` path rule for `glob` covers without
-  walking into a folder such a rule covers. The result ends with
-  `(N results left out by a deny rule)` when anything was dropped. Before
+  walking into a folder such a rule covers. When a deny rule covers any part
+  of the search, the result ends with one fixed line,
+  `(a deny rule covers part of this search; files it covers are never shown)`,
+  whether or not anything there matched, so the reply never tells whether a
+  covered file holds the pattern. Before
   this, only the `path` you searched was checked, so `grep TOKEN` over the
   whole project printed the lines of a `.env` that `read` was not allowed to
   open.
