@@ -45,7 +45,7 @@ proptest = { workspace = true }
 hotl-context = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4"
+landlock = { workspace = true }
 seccompiler = "0.5"
 
 [target.'cfg(windows)'.dependencies]

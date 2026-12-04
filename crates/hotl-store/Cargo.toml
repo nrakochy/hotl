@@ -22,7 +22,7 @@ bytes = { workspace = true }
 # The session log's writer runs on its own blocking thread; the actor awaits
 # its ack (commit-protocol.md §Durability ordering). `sync` is the only
 # feature this crate uses.
-tokio = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["sync"] }
 # `project::id`'s cwd fallback: on Windows `std::fs::canonicalize` yields a
 # `\\?\` path, which is a different string for the same directory.
 dunce = { workspace = true }
@@ -33,4 +33,5 @@ sha2 = { workspace = true }
 [dev-dependencies]
 hotl-platform = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
+tokio = { workspace = true }
 
