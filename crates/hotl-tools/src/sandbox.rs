@@ -436,7 +436,6 @@ impl ReadDeny {
     }
 
     #[cfg(unix)]
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn lifted_for_spawn(&self) -> &[PathBuf] {
         &self.lifted
     }
@@ -1161,7 +1160,14 @@ pub fn build_argv_with(
         SandboxStatus::Enforced("landlock") | SandboxStatus::Enforced("landlock(partial)") => {
             let mut cmd = tokio::process::Command::new(program);
             cmd.args(args);
-            apply_landlock_with(cmd, egress, &writable, &spawn_read_deny())
+            apply_landlock_with(
+                cmd,
+                egress,
+                &writable,
+                extra_writable_files(),
+                &spawn_read_deny(),
+                read_deny().lifted_for_spawn(),
+            )
         }
         _ => {
             // No floor to widen (Windows' is 0053's job).
@@ -1817,7 +1823,9 @@ static READ_CARVE_FAILURES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLo
 fn build_landlock_ruleset_with(
     egress: &EgressState,
     extras: &[PathBuf],
+    files: &[PathBuf],
     noread: &[PathBuf],
+    lifted: &[PathBuf],
     failures: &mut Vec<String>,
 ) -> Option<std::os::unix::io::OwnedFd> {
     use landlock::{
@@ -1857,6 +1865,24 @@ fn build_landlock_ruleset_with(
     // deny set this is exactly the single `/` from_read rule it replaced —
     // no descent, no readdir, no extra rules.
     ruleset = grant_read_except(ruleset, std::path::Path::new("/"), noread, abi, failures)?;
+    for p in lifted {
+        let rights = match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => AccessFs::from_read(abi),
+            Ok(_) => AccessFs::from_read(abi) & AccessFs::from_file(abi),
+            Err(e) => {
+                failures.push(format!("{}: {e}", p.display()));
+                continue;
+            }
+        };
+        match PathFd::new(p) {
+            Ok(fd) => {
+                ruleset = ruleset
+                    .add_rule(landlock::PathBeneath::new(fd, rights))
+                    .ok()?
+            }
+            Err(e) => failures.push(format!("{}: {e}", p.display())),
+        }
+    }
     // Full access under cwd, tmp, /dev, and any configured extra root. A
     // since-deleted extra fails `PathFd::new` and is skipped — writes there
     // simply stay denied (fail closed), matching the /dev handling.
@@ -1874,6 +1900,13 @@ fn build_landlock_ruleset_with(
         if let Ok(fd) = PathFd::new(p) {
             ruleset = ruleset
                 .add_rule(landlock::PathBeneath::new(fd, AccessFs::from_all(abi)))
+                .ok()?;
+        }
+    }
+    for p in files {
+        if let Ok(fd) = PathFd::new(p) {
+            ruleset = ruleset
+                .add_rule(landlock::PathBeneath::new(fd, AccessFs::from_file(abi)))
                 .ok()?;
         }
     }
@@ -1924,7 +1957,9 @@ fn cached_ruleset(egress: &EgressState) -> Option<std::sync::Arc<std::os::unix::
             let fd = build_landlock_ruleset_with(
                 egress,
                 extra_writable(),
+                extra_writable_files(),
                 &spawn_read_deny(),
+                read_deny().lifted_for_spawn(),
                 &mut failures,
             );
             if !failures.is_empty() {
@@ -1955,10 +1990,12 @@ fn apply_landlock_with(
     cmd: tokio::process::Command,
     egress: &EgressState,
     extras: &[PathBuf],
+    files: &[PathBuf],
     noread: &[PathBuf],
+    lifted: &[PathBuf],
 ) -> tokio::process::Command {
     let mut failures = Vec::new();
-    let fd = build_landlock_ruleset_with(egress, extras, noread, &mut failures);
+    let fd = build_landlock_ruleset_with(egress, extras, files, noread, lifted, &mut failures);
     attach_ruleset(cmd, fd.map(std::sync::Arc::new), net_filter_for(egress))
 }
 
@@ -4084,7 +4121,7 @@ mod linux_tests {
         let run_carved = |script: String, noread: Vec<PathBuf>| async move {
             let mut cmd = tokio::process::Command::new("sh");
             cmd.arg("-c").arg(script);
-            apply_landlock_with(cmd, &EgressState::Open, &[], &noread)
+            apply_landlock_with(cmd, &EgressState::Open, &[], &[], &noread, &[])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .output()
@@ -4131,7 +4168,7 @@ mod linux_tests {
             async move {
                 let mut cmd = tokio::process::Command::new("sh");
                 cmd.arg("-c").arg(script);
-                apply_landlock_with(cmd, &EgressState::Open, &[open], &noread)
+                apply_landlock_with(cmd, &EgressState::Open, &[open], &[], &noread, &[])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .output()
@@ -4178,7 +4215,7 @@ mod linux_tests {
         let run_carved = |script: String, noread: Vec<PathBuf>| async move {
             let mut cmd = tokio::process::Command::new("sh");
             cmd.arg("-c").arg(script);
-            apply_landlock_with(cmd, &EgressState::Open, &[], &noread)
+            apply_landlock_with(cmd, &EgressState::Open, &[], &[], &noread, &[])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .output()
@@ -4232,7 +4269,7 @@ mod linux_tests {
             async move {
                 let mut cmd = tokio::process::Command::new("sh");
                 cmd.arg("-c").arg(script);
-                apply_landlock_with(cmd, &EgressState::Open, &[], &noread)
+                apply_landlock_with(cmd, &EgressState::Open, &[], &[], &noread, &[])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .output()
@@ -4305,12 +4342,19 @@ mod linux_tests {
         // Same write with the extra configured: allowed.
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c").arg(&script);
-        let ok = apply_landlock_with(cmd, &EgressState::Open, std::slice::from_ref(&extra), &[])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .await
-            .expect("spawn");
+        let ok = apply_landlock_with(
+            cmd,
+            &EgressState::Open,
+            std::slice::from_ref(&extra),
+            &[],
+            &[],
+            &[],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .expect("spawn");
         let content = std::fs::read_to_string(&target).unwrap_or_default();
         std::fs::remove_dir_all(&extra).ok();
         assert!(
@@ -4383,10 +4427,270 @@ mod linux_tests {
         }
     }
 
+    fn landlocked_sh(
+        files: &[PathBuf],
+        noread: &[PathBuf],
+        lifted: &[PathBuf],
+        script: &str,
+    ) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(script);
+        let mut cmd = apply_landlock_with(cmd, &EgressState::Open, &[], files, noread, lifted);
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+
+    async fn finish(mut cmd: tokio::process::Command) -> std::process::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
+            .await
+            .expect("the child must exit within 30 s")
+            .expect("spawn")
+    }
+
+    async fn ll_sh(
+        files: &[PathBuf],
+        noread: &[PathBuf],
+        lifted: &[PathBuf],
+        script: &str,
+    ) -> std::process::Output {
+        finish(landlocked_sh(files, noread, lifted, script)).await
+    }
+
+    fn probe_subdir(name: &str) -> PathBuf {
+        let base = probe_dir().expect("a dir outside the floor");
+        let dir = base.join(format!("hotl-ll-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn landlock_file_entry_is_writable_and_its_siblings_are_not() {
+        let dir = probe_subdir("file-entry");
+        let file = dir.join("known_hosts");
+        let sibling = dir.join("sibling");
+        let other = dir.join("other");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&other, "other\n").unwrap();
+        let entry = std::slice::from_ref(&file);
+
+        let append = format!("echo x >> {}", file.display());
+        let control = ll_sh(&[], &[], &[], &append).await;
+        let appended = ll_sh(entry, &[], &[], &append).await;
+        let beside = ll_sh(entry, &[], &[], &format!("echo x > {}", sibling.display())).await;
+        let removed = ll_sh(entry, &[], &[], &format!("rm -f {}", file.display())).await;
+        let renamed = ll_sh(
+            entry,
+            &[],
+            &[],
+            &format!("mv {} {}", other.display(), file.display()),
+        )
+        .await;
+        let away =
+            canon(std::env::temp_dir()).join(format!("hotl-ll-moved-{}", std::process::id()));
+        let moved = ll_sh(
+            entry,
+            &[],
+            &[],
+            &format!("mv {} {}", file.display(), away.display()),
+        )
+        .await;
+        let moved_out = away.exists();
+        std::fs::remove_file(&away).ok();
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let truncated = ll_sh(
+            entry,
+            &[],
+            &[],
+            &format!("truncate -s 0 {}", file.display()),
+        )
+        .await;
+        let size = std::fs::metadata(&file).map(|m| m.len()).ok();
+        let sibling_made = sibling.exists();
+        let other_kept = other.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !control.status.success(),
+            "without the entry the file must not be writable"
+        );
+        assert!(
+            appended.status.success(),
+            "the file entry must be writable: {}",
+            String::from_utf8_lossy(&appended.stderr)
+        );
+        assert!(
+            !beside.status.success() && !sibling_made,
+            "a file beside the entry was created"
+        );
+        assert!(!removed.status.success(), "the file entry was removed");
+        assert!(
+            !renamed.status.success() && other_kept,
+            "a file was renamed over the entry"
+        );
+        assert!(
+            !moved.status.success() && !moved_out,
+            "the file entry was moved away"
+        );
+        assert_eq!(content, "old\nx\n");
+        assert!(
+            truncated.status.success(),
+            "the file entry must be truncatable: {}",
+            String::from_utf8_lossy(&truncated.stderr)
+        );
+        assert_eq!(size, Some(0));
+    }
+
+    #[tokio::test]
+    async fn landlock_file_entry_inside_a_read_denied_directory_can_be_read() {
+        let dir = probe_subdir("file-entry-read");
+        let creds = dir.join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        std::fs::write(&file, "entry-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let cat = format!("cat {}", file.display());
+
+        let control = ll_sh(&[], noread, &[], &cat).await;
+        let read = ll_sh(std::slice::from_ref(&file), noread, &[], &cat).await;
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !control.status.success(),
+            "without the entry the file must not read"
+        );
+        assert!(
+            read.status.success() && String::from_utf8_lossy(&read.stdout).contains("entry-canary"),
+            "a writable file inside a read-denied directory must read: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn landlock_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot(
+    ) {
+        let dir = probe_subdir("lift-file");
+        let creds = dir.join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "lifted-canary").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let lifted = std::slice::from_ref(&file);
+        let cat = |p: &std::path::Path| format!("cat {}", p.display());
+
+        let control = ll_sh(&[], noread, &[], &cat(&file)).await;
+        let read = ll_sh(&[], noread, lifted, &cat(&file)).await;
+        let written = ll_sh(
+            &[],
+            noread,
+            lifted,
+            &format!("echo x >> {}", file.display()),
+        )
+        .await;
+        let beside = ll_sh(&[], noread, lifted, &cat(&sibling)).await;
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !control.status.success(),
+            "without the lift the file must not read"
+        );
+        assert!(
+            read.status.success()
+                && String::from_utf8_lossy(&read.stdout).contains("lifted-canary"),
+            "the lifted file must read: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        assert!(
+            !written.status.success() && content == "lifted-canary",
+            "a lifted file must not become writable"
+        );
+        assert!(
+            !beside.status.success(),
+            "a sibling of the lifted file must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
+    }
+
+    #[tokio::test]
+    async fn landlock_lifted_directory_inside_a_read_denied_directory_can_be_read() {
+        let dir = probe_subdir("lift-dir");
+        let creds = dir.join("creds");
+        let lifted_dir = creds.join("dir");
+        std::fs::create_dir_all(&lifted_dir).unwrap();
+        std::fs::write(lifted_dir.join("x"), "lifted-canary").unwrap();
+        let sibling = creds.join("sibling");
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let lifted = std::slice::from_ref(&lifted_dir);
+
+        let control = ll_sh(
+            &[],
+            noread,
+            &[],
+            &format!("cat {}", lifted_dir.join("x").display()),
+        )
+        .await;
+        let read = ll_sh(
+            &[],
+            noread,
+            lifted,
+            &format!("cat {}", lifted_dir.join("x").display()),
+        )
+        .await;
+        let listed = ll_sh(&[], noread, lifted, &format!("ls {}", lifted_dir.display())).await;
+        let beside = ll_sh(&[], noread, lifted, &format!("cat {}", sibling.display())).await;
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !control.status.success(),
+            "without the lift the directory must not read"
+        );
+        assert!(
+            read.status.success()
+                && String::from_utf8_lossy(&read.stdout).contains("lifted-canary"),
+            "a file in the lifted directory must read: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        assert!(
+            listed.status.success(),
+            "the lifted directory must list: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        assert!(
+            !beside.status.success(),
+            "a sibling of the lifted directory must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
+    }
+
+    #[tokio::test]
+    async fn landlock_file_entry_does_not_allow_creating_beneath_its_name() {
+        let dir = probe_subdir("file-entry-gone");
+        let file = dir.join("known_hosts");
+        std::fs::write(&file, "old\n").unwrap();
+        let cmd = landlocked_sh(
+            std::slice::from_ref(&file),
+            &[],
+            &[],
+            &format!("mkdir {0} || exit 1; echo x > {0}/inner", file.display()),
+        );
+        std::fs::remove_file(&file).unwrap();
+        let out = finish(cmd).await;
+        let made = file.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(!out.status.success(), "mkdir beneath the entry's name ran");
+        assert!(!made, "something was created at the entry's name");
+    }
+
     fn under(egress: &EgressState) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c").arg("true");
-        apply_landlock_with(cmd, egress, &[], &[])
+        apply_landlock_with(cmd, egress, &[], &[], &[], &[])
     }
 
     async fn spawn_after(
