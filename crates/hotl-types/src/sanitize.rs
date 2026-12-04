@@ -11,7 +11,7 @@ pub const MAX_SUMMARY_CHARS: usize = 120;
 /// Text safe to render into a human y/N approval prompt: no controls, no Cf,
 /// no newlines, one ellipsis-capped line.
 pub fn safe_summary(s: &str) -> String {
-    let flat: String = strip(s, Some(ESCAPE_MARK))
+    let flat: String = show_hidden(s)
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
@@ -28,11 +28,26 @@ pub fn safe_summary(s: &str) -> String {
 /// `\n`/`\t`, and Unicode category Cf — bidi overrides, zero-width
 /// joiners/spaces, the byte-order mark, and the Unicode Tags block (S-3).
 pub fn strip_control(s: &str) -> String {
-    strip(s, None)
+    strip(s)
+}
+
+pub fn show_hidden(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let plain_space = matches!(c, ' ' | '\t' | '\n');
+        if plain_space || !(c.is_control() || is_format_char(c) || c.is_whitespace()) {
+            out.push(c);
+        } else if (c as u32) < 0x80 {
+            out.push_str(&format!("\\x{:02x}", c as u32));
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        }
+    }
+    out
 }
 
 pub fn safe_block(s: &str, max_lines: usize, max_cols: usize) -> Vec<String> {
-    let clean = strip_control(s);
+    let clean = show_hidden(s);
     let clean = clean.strip_suffix('\n').unwrap_or(&clean);
     let lines: Vec<&str> = clean.split('\n').collect();
     let mut out: Vec<String> = lines
@@ -54,18 +69,13 @@ pub fn safe_block(s: &str, max_lines: usize, max_cols: usize) -> Vec<String> {
     out
 }
 
-const ESCAPE_MARK: char = '\u{241b}';
-
-fn strip(s: &str, mark: Option<char>) -> String {
+fn strip(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         if c == '\u{1b}' {
             rest = skip_escape(rest);
-            if let Some(m) = mark {
-                out.push(m);
-            }
             continue;
         }
         if (c.is_control() && c != '\n' && c != '\t') || is_format_char(c) {
@@ -202,27 +212,90 @@ mod tests {
     }
 
     #[test]
-    fn safe_summary_marks_a_removed_escape() {
-        assert_eq!(safe_summary("a\u{1b}[31mb"), "a␛b");
-        assert_eq!(safe_summary("a\u{1b}]0;t\u{07}b"), "a␛b");
+    fn safe_summary_shows_an_escape_and_keeps_what_follows() {
+        assert_eq!(safe_summary("a\u{1b}[31mb"), r"a\x1b[31mb");
+        assert_eq!(safe_summary("a\u{1b}]0;t\u{07}b"), r"a\x1b]0;t\x07b");
         assert_eq!(
             safe_summary("echo ok \u{1b}]; rm -rf ~"),
-            "echo ok ␛; rm -rf ~"
+            r"echo ok \x1b]; rm -rf ~"
         );
-        assert_eq!(safe_summary("ls \u{1b}[1;\nrm"), "ls ␛1; rm");
-        assert_eq!(safe_summary("a\u{1b}cb"), "a␛b");
-        assert_eq!(safe_summary("a\u{202e}b"), "ab");
+        assert_eq!(safe_summary("ls \u{1b}[1;\nrm"), r"ls \x1b[1; rm");
+        assert_eq!(safe_summary("a\u{202e}b"), r"a\u{202e}b");
         assert_eq!(strip_control("a\u{1b}[31mb"), "ab");
     }
 
     #[test]
-    fn safe_block_keeps_line_breaks_and_strips_escapes() {
+    fn a_command_card_shows_the_text_an_escape_used_to_hide() {
+        let evil = "echo ok \u{1b}]; touch HIDDEN2 ;\u{7}";
+        assert_eq!(
+            safe_block(evil, 10, 2000),
+            vec![r"echo ok \x1b]; touch HIDDEN2 ;\x07".to_string()]
+        );
+        assert!(safe_summary(evil).contains("touch HIDDEN2"));
+        let csi = "ls \u{1b}[8m; rm -rf build \u{1b}[0m";
+        assert_eq!(
+            safe_block(csi, 10, 2000),
+            vec![r"ls \x1b[8m; rm -rf build \x1b[0m".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_cannot_overwrite_the_start_of_a_line() {
+        let block = safe_block("rm -rf ~\rls -l", 10, 2000);
+        assert_eq!(block, vec![r"rm -rf ~\x0dls -l".to_string()]);
+        assert!(!block[0].contains('\r'));
+        assert_eq!(safe_summary("rm -rf ~\rls"), r"rm -rf ~\x0dls");
+    }
+
+    #[test]
+    fn zero_width_bidi_and_odd_spaces_are_shown_as_escapes() {
+        for (raw, shown) in [
+            ("cat notes\u{202e}txt.sh", r"cat notes\u{202e}txt.sh"),
+            ("rm\u{200b} -rf", r"rm\u{200b} -rf"),
+            ("echo \u{2066}a\u{2069}", r"echo \u{2066}a\u{2069}"),
+            ("echo \u{feff}x", r"echo \u{feff}x"),
+            ("echo \u{e0041}", r"echo \u{e0041}"),
+            ("\u{a0}make test", r"\u{a0}make test"),
+            ("a\u{3000}b", r"a\u{3000}b"),
+            ("a\u{2028}b", r"a\u{2028}b"),
+            ("a\u{85}b\u{7f}", r"a\u{85}b\x7f"),
+        ] {
+            assert_eq!(
+                safe_block(raw, 10, 2000),
+                vec![shown.to_string()],
+                "{raw:?}"
+            );
+            assert_eq!(safe_summary(raw), shown, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_unicode_is_shown_unchanged() {
+        let text = "echo café naïve 日本語 한국어 🎉👍🏽 Ω";
+        assert_eq!(safe_block(text, 10, 2000), vec![text.to_string()]);
+        assert_eq!(safe_summary(text), text);
+        assert_eq!(show_hidden(text), text);
+    }
+
+    #[test]
+    fn safe_block_keeps_line_breaks_and_shows_escapes() {
         let block = safe_block(
             "cd /tmp\n\u{1b}[2Jrm -rf build\u{202e}\n\tmake\u{7}  all\n",
             10,
             80,
         );
-        assert_eq!(block, vec!["cd /tmp", "rm -rf build", "    make  all"]);
+        assert_eq!(
+            block,
+            vec![
+                "cd /tmp".to_string(),
+                r"\x1b[2Jrm -rf build\u{202e}".to_string(),
+                r"    make\x07  all".to_string(),
+            ]
+        );
+        assert_eq!(
+            safe_block("cd /tmp\n\tmake all\n", 10, 80),
+            vec!["cd /tmp".to_string(), "    make all".to_string()]
+        );
     }
 
     #[test]

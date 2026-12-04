@@ -57,7 +57,7 @@ impl DiffLine {
     pub fn to_row(&self) -> crate::acp_ext::DiffRow {
         crate::acp_ext::DiffRow {
             op: self.op.as_str().to_string(),
-            text: self.text.clone(),
+            text: hotl_types::sanitize::show_hidden(&self.text),
         }
     }
 }
@@ -222,6 +222,12 @@ mod tests {
         let d = unified(&old, "one line\n");
         assert!(!d.is_empty());
         assert_eq!(d.last().unwrap().op, Op::Trailer);
+    }
+
+    #[test]
+    fn a_diff_row_shows_escapes_instead_of_sending_them() {
+        let row = DiffLine::new(Op::Add, "ok\u{1b}]0;x\u{7}\trm -rf ~\u{202e}").to_row();
+        assert_eq!(row.text, "ok\\x1b]0;x\\x07\trm -rf ~\\u{202e}");
     }
 
     #[test]

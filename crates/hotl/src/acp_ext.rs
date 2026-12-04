@@ -71,7 +71,7 @@ pub struct AskDetail {
     pub diff: Vec<DiffRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "bash only: the whole command, one entry per line, control characters removed, long lines cut with …, and a \"[+N more lines]\" entry past 400 lines"
+        description = "bash only: the whole command, one entry per line; control characters, escape sequences, zero-width and direction characters are shown as escapes such as \\x1b or \\u{202e}, never removed; lines longer than 2000 characters are cut with …, and a \"[+N more lines]\" entry past 400 lines"
     )]
     pub command: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -2660,9 +2660,9 @@ impl Tool for BashTool {
 }
 
 fn bash_summary_line(head: &str, cmd: &str) -> String {
-    let flat: String = cmd
+    let flat: String = hotl_types::sanitize::show_hidden(cmd)
         .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .map(|c| if c == '\n' { ' ' } else { c })
         .collect();
     let total = flat.chars().count();
     let room = hotl_types::sanitize::MAX_SUMMARY_CHARS.saturating_sub(head.chars().count());
@@ -3713,6 +3713,17 @@ mod tests {
         assert!(summary.starts_with("bash ["), "{summary}");
         assert!(summary.ends_with("]: cd /tmp rm -rf build"), "{summary}");
         assert!(!summary.contains("more characters"), "{summary}");
+    }
+
+    #[test]
+    fn a_bash_summary_shows_a_carriage_return_and_an_escape() {
+        let summary = hotl_types::sanitize::safe_summary(&bash_summary(
+            "echo ok \u{1b}]; touch HIDDEN2 ;\u{7}\rls",
+        ));
+        assert!(
+            summary.ends_with(r"]: echo ok \x1b]; touch HIDDEN2 ;\x07\x0dls"),
+            "{summary}"
+        );
     }
 
     #[test]

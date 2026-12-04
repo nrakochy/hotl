@@ -168,6 +168,16 @@ semver promise of their own.
 
 ### Fixed
 
+- An approval card no longer hides text the shell runs. Escape
+  sequences, carriage returns, other control characters, zero-width and
+  direction-changing characters and spaces that are not plain spaces used
+  to be removed from the command card, the one-line summary, diff rows and
+  the host on a network ask, so `echo ok <ESC>]; touch x ;<BEL>` showed as
+  `echo ok ` while `touch x` ran. They are now shown as escapes such as
+  `\x1b`, `\x0d` or `\u{202e}`. Ordinary letters in any script, and emoji,
+  are shown as they are. ACP clients get the same in the ask detail's
+  `command` and `diff`.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.

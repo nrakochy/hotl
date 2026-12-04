@@ -87,7 +87,7 @@ mod tests {
         let tail = drained(b"bad \xff\xfe bytes\n\x1b[31mred\x1b[0m\n\n   \nlast line").await;
         assert_eq!(
             tail.text(),
-            "bad \u{fffd}\u{fffd} bytes\n\u{241b}red\u{241b}\nlast line"
+            "bad \u{fffd}\u{fffd} bytes\n\\x1b[31mred\\x1b[0m\nlast line"
         );
     }
 
