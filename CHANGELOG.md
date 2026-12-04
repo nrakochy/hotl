@@ -128,6 +128,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A repo's `apply.whitespace = fix` no longer strips trailing spaces from
+  the changes hotl copies into a sub-agent's worktree and back: hotl's own
+  git calls set `apply.whitespace=nowarn` and `apply.ignoreWhitespace=no`.
+
 - A start-up `git status` that misses its 1.5-second limit or fails now
   reaches the model as `branch: main (status could not be read)` instead of
   `branch: main (clean)`.

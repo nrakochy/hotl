@@ -25,6 +25,8 @@ pub fn command(dir: Option<&Path>) -> Command {
         .args(["-c", "diff.srcPrefix=a/"])
         .args(["-c", "diff.dstPrefix=b/"])
         .args(["-c", "diff.relative=false"])
+        .args(["-c", "apply.whitespace=nowarn"])
+        .args(["-c", "apply.ignoreWhitespace=no"])
         .args(["-c", "color.ui=never"])
         .args(["-c", "color.diff=never"])
         .args(["-c", "color.status=never"])
@@ -424,6 +426,10 @@ mod tests {
                 "diff.dstPrefix=b/",
                 "-c",
                 "diff.relative=false",
+                "-c",
+                "apply.whitespace=nowarn",
+                "-c",
+                "apply.ignoreWhitespace=no",
                 "-c",
                 "color.ui=never",
                 "-c",
@@ -1026,5 +1032,29 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not finish"), "{err}");
+    }
+
+    #[test]
+    fn a_repo_whitespace_setting_does_not_change_a_patch_hotl_applies() {
+        let Some(repo) = Repo::new() else { return };
+        repo.plain(&["config", "apply.whitespace", "fix"]);
+        repo.plain(&["config", "apply.ignoreWhitespace", "change"]);
+        let wanted = "a1\na2\na3\ntrailing   \n\ttab\t\n";
+        std::fs::write(repo.root.join("a.txt"), wanted).unwrap();
+        let out = repo.local(&["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"]);
+        assert!(out.status.success());
+        let patch = repo.markers.join("change.patch");
+        std::fs::write(&patch, &out.stdout).unwrap();
+        repo.plain(&["checkout", "--", "a.txt"]);
+        let out = repo.local(&["apply", "--binary", &slashed(&patch)]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.root.join("a.txt")).unwrap(),
+            wanted
+        );
     }
 }
