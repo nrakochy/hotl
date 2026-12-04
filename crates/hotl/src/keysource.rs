@@ -170,7 +170,7 @@ mod tests {
         let f = dir.join("count");
         format!(
             "c=$(cat {f} 2>/dev/null || echo 0); c=$((c+1)); echo $c > {f}; echo \"  key-$c \"",
-            f = f.display()
+            f = f.display().to_string().replace('\\', "/")
         )
     }
 
