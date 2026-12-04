@@ -3705,11 +3705,9 @@ prefix = "payments"
     }
 
     fn bash_verdict(toml: &str, cmd: &str) -> Verdict {
-        let r = Rules::from_toml(toml)
-            .unwrap()
-            .with_mode(PermissionMode::Bypass);
+        let r = Rules::from_toml(toml).unwrap();
         r.evaluate(
-            r.mode(),
+            PermissionMode::Bypass,
             false,
             "bash",
             &json!({"command": cmd}),
