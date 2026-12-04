@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn values_match_engine_config() {
-        let text = "[provider]\nmodel = \"claude-opus-4-1\"\neffort = \"high\"\nmax_tokens = 4096\n\n[behavior]\nmax_turns = 12\nmax_tool_calls = 40\nmax_cost_usd = 3.5\n\n[context]\nevict_tokens = 9000\n";
+        let text = "[provider]\nmodel = \"claude-opus-4-8\"\neffort = \"high\"\nmax_tokens = 4096\n\n[behavior]\nmax_turns = 12\nmax_tool_calls = 40\nmax_cost_usd = 3.5\n\n[context]\nevict_tokens = 9000\n";
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), text).unwrap();
         let cfg = Config::load(dir.path()).unwrap();
