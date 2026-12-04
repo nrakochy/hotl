@@ -17,12 +17,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    Field, InitializeRequest, InitializeResponse, NewSessionResponse, PromptResponse,
-    RequestPermissionRequest, SessionNotification, SessionUpdate, ToolCallUpdate,
+    Field, InitializeResponse, NewSessionResponse, PromptResponse, RequestPermissionRequest,
+    SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapability, Implementation,
-    NewSessionRequest, PromptRequest, SetSessionModeRequest, StopReason, ToolCallStatus,
+    InitializeRequest, NewSessionRequest, PromptRequest, SetSessionModeRequest, StopReason,
+    ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -409,23 +410,7 @@ impl AcpChild {
             .shared
             .request(
                 "initialize",
-                InitializeRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    client_capabilities: ClientCapabilities {
-                        fs: Some(FileSystemCapability {
-                            read_text_file: false,
-                            write_text_file: false,
-                        }),
-                        terminal: false,
-                        ..Default::default()
-                    },
-                    client_info: Implementation {
-                        name: "hotl".into(),
-                        title: None,
-                        version: env!("CARGO_PKG_VERSION").into(),
-                        meta: None,
-                    },
-                },
+                initialize_request(env!("CARGO_PKG_VERSION")),
                 HANDSHAKE_TIMEOUT,
             )
             .await?;
@@ -674,6 +659,27 @@ async fn prompt_outcome(
         Stop::TimedOut => Outcome::Error {
             message: format!("timed out after {}s", timeout.as_secs()),
         },
+    }
+}
+
+fn initialize_request(version: &str) -> InitializeRequest {
+    InitializeRequest {
+        protocol_version: Some(Value::from(PROTOCOL_VERSION)),
+        client_capabilities: ClientCapabilities {
+            fs: Some(FileSystemCapability {
+                read_text_file: false,
+                write_text_file: false,
+            }),
+            terminal: false,
+            ..Default::default()
+        },
+        client_info: Some(Implementation {
+            name: "hotl".into(),
+            title: None,
+            version: version.into(),
+            meta: None,
+        }),
+        meta: None,
     }
 }
 
@@ -2686,25 +2692,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_initialize_request_names_the_version_the_offer_and_hotl() {
-        let sent = InitializeRequest {
-            protocol_version: PROTOCOL_VERSION,
-            client_capabilities: ClientCapabilities {
-                fs: Some(FileSystemCapability {
-                    read_text_file: false,
-                    write_text_file: false,
-                }),
-                terminal: false,
-                ..Default::default()
-            },
-            client_info: Implementation {
-                name: "hotl".into(),
-                title: None,
-                version: "9.9.9".into(),
-                meta: None,
-            },
-        };
         assert_eq!(
-            serde_json::to_string(&sent).unwrap(),
+            serde_json::to_string(&initialize_request("9.9.9")).unwrap(),
             r#"{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"hotl","version":"9.9.9"}}"#
         );
     }

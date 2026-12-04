@@ -4,16 +4,16 @@ use serde_json::Value;
 
 pub type Meta = serde_json::Map<String, Value>;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeRequest {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<Value>,
     #[serde(default)]
     pub client_capabilities: ClientCapabilities,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_info: Option<Implementation>,
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -1036,13 +1036,10 @@ pub enum ElicitationContentValue {
 
 pub mod client {
     use serde::de::{DeserializeOwned, Deserializer};
-    use serde::{Deserialize, Serialize};
+    use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{
-        ClientCapabilities, ContentBlock, Implementation, PermissionOptionKind, SessionMode,
-        StopReason, ToolCallStatus,
-    };
+    use super::{ContentBlock, PermissionOptionKind, SessionMode, StopReason, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1105,14 +1102,6 @@ pub mod client {
 
     fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
         Value::deserialize(d).map(Some)
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct InitializeRequest {
-        pub protocol_version: u64,
-        pub client_capabilities: ClientCapabilities,
-        pub client_info: Implementation,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
