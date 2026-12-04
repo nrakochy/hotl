@@ -1,5 +1,5 @@
 use hotl_platform::PrivateFs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 fn invalid(msg: impl Into<String>) -> io::Error {
@@ -123,19 +123,11 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     hotl_platform::PRIVATE_FS.create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let result = (|| {
-        let mut f =
-            hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    hotl_platform::atomic_write(
+        &path,
+        content.as_bytes(),
+        hotl_platform::AtomicOptions::default(),
+    )
 }
 
 pub(crate) fn first_palette_asked(data_dir: &Path) -> bool {

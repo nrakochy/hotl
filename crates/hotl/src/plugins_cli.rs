@@ -496,20 +496,31 @@ mod tests {
         origin
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_old_config_intact() {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let old = "# mine\n[skills]\nclaude = false\n";
         std::fs::write(dir.path().join("config.toml"), old).unwrap();
-        std::fs::create_dir_all(
-            dir.path()
-                .join(format!(".config.toml.{}.tmp", std::process::id())),
-        )
-        .unwrap();
-        let err = add(dir.path(), dir.path(), "team", "/abs/x").unwrap_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let shut = std::fs::write(dir.path().join("probe"), "").is_err();
+        let result = add(dir.path(), dir.path(), "team", "/abs/x");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !shut {
+            eprintln!("skipping: this user can write into a read-only folder");
+            return;
+        }
+        let err = result.unwrap_err();
         assert!(err.contains("cannot write config.toml"), "{err}");
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert_eq!(text, old);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["config.toml".to_string()]);
     }
 
     #[test]
