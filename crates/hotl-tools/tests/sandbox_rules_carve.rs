@@ -69,6 +69,7 @@ async fn a_projected_deny_rule_denies_reads_to_a_sandboxed_command() {
 
     sandbox::init_extras(SandboxExtras {
         writable: Vec::new(),
+        writable_files: Vec::new(),
         file_tools: FileToolsMode::Workspace,
         read_deny: ReadDeny {
             always: Vec::new(),

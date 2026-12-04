@@ -36,6 +36,7 @@ async fn the_carve_denies_hotls_own_run_dir_through_the_process_global_path() {
 
     sandbox::init_extras(SandboxExtras {
         writable: Vec::new(),
+        writable_files: Vec::new(),
         file_tools: FileToolsMode::Workspace,
         read_deny: ReadDeny {
             always: vec![run_dir.clone()],

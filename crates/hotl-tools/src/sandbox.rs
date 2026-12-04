@@ -380,6 +380,7 @@ pub struct SandboxExtras {
     /// Extra write roots appended to the kernel write set for every
     /// sandboxed spawn.
     pub writable: Vec<PathBuf>,
+    pub writable_files: Vec<PathBuf>,
     /// Whether the mutating file tools also honor `writable`.
     pub file_tools: FileToolsMode,
     /// Absolute, canonical paths sandboxed children may not read (plan 0022).
@@ -519,6 +520,13 @@ pub(crate) fn extra_writable() -> &'static [PathBuf] {
     EXTRAS.get().map(|e| e.writable.as_slice()).unwrap_or(&[])
 }
 
+pub(crate) fn extra_writable_files() -> &'static [PathBuf] {
+    EXTRAS
+        .get()
+        .map(|e| e.writable_files.as_slice())
+        .unwrap_or(&[])
+}
+
 pub(crate) fn file_tools_mode() -> FileToolsMode {
     EXTRAS.get().map(|e| e.file_tools).unwrap_or_default()
 }
@@ -563,20 +571,22 @@ pub(crate) fn spawn_read_deny() -> Vec<PathBuf> {
 /// the Seatbelt profile, the Landlock ruleset, and `probe_dir` alike, so the
 /// enforcement and its confinement proof can never disagree.
 pub(crate) fn write_roots() -> Vec<PathBuf> {
-    write_roots_with(extra_writable())
+    write_roots_with(extra_writable(), extra_writable_files())
 }
 
 /// Public so the config layer can validate a read-deny entry against the
 /// write grants: Landlock resolves against the *closest* matching rule, so a
 /// `from_all` write grant on an ancestor re-opens the read it is meant to
 /// deny (plan 0022, watch-out 7).
-pub fn write_roots_with(extra: &[PathBuf]) -> Vec<PathBuf> {
+pub fn write_roots_with(extra: &[PathBuf], files: &[PathBuf]) -> Vec<PathBuf> {
     let cwd = canon(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     if cfg!(windows) {
         // A different set, not a translation: `/private/tmp` and `/dev` do not
         // exist, and the shared `%TEMP%` is narrowed to a session directory
         // rather than adopted wholesale. See `winfloor::write_roots`.
-        return crate::winfloor::write_roots(cwd, extra);
+        let mut roots = crate::winfloor::write_roots(cwd, extra);
+        roots.extend(files.iter().cloned());
+        return roots;
     }
     let mut roots = vec![
         cwd,
@@ -585,6 +595,7 @@ pub fn write_roots_with(extra: &[PathBuf]) -> Vec<PathBuf> {
         PathBuf::from("/dev"),
     ];
     roots.extend(extra.iter().cloned());
+    roots.extend(files.iter().cloned());
     roots
 }
 
@@ -2506,8 +2517,8 @@ mod write_set_tests {
     #[test]
     fn write_roots_with_appends_extras_after_the_base_set() {
         let extra = PathBuf::from("/somewhere/cache");
-        let base = write_roots_with(&[]);
-        let roots = write_roots_with(std::slice::from_ref(&extra));
+        let base = write_roots_with(&[], &[]);
+        let roots = write_roots_with(std::slice::from_ref(&extra), &[]);
         assert_eq!(roots.len(), base.len() + 1);
         assert_eq!(roots[..base.len()], base[..]);
         assert_eq!(roots.last(), Some(&extra));
@@ -2518,6 +2529,18 @@ mod write_set_tests {
             assert!(base.contains(&PathBuf::from("/dev")));
             assert!(base.contains(&PathBuf::from("/private/tmp")));
         }
+    }
+
+    #[test]
+    fn write_roots_with_appends_files_after_directories() {
+        let dir = PathBuf::from("/somewhere/cache");
+        let file = PathBuf::from("/somewhere/known_hosts");
+        let base = write_roots_with(&[], &[]);
+        let roots = write_roots_with(std::slice::from_ref(&dir), std::slice::from_ref(&file));
+        assert_eq!(roots.len(), base.len() + 2);
+        assert_eq!(roots[..base.len()], base[..]);
+        assert_eq!(roots[base.len()], dir);
+        assert_eq!(roots[base.len() + 1], file);
     }
 
     /// Plan 0022 decision 3. The grant lifts Tier B and only Tier B, and it

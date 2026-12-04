@@ -31,6 +31,7 @@ async fn the_file_tools_refuse_hotls_own_dirs_outright() {
 
     sandbox::init_extras(SandboxExtras {
         writable: Vec::new(),
+        writable_files: Vec::new(),
         file_tools: FileToolsMode::Workspace,
         read_deny: ReadDeny {
             always: vec![dunce::canonicalize(&run_dir).unwrap()],

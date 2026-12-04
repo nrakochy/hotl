@@ -1154,9 +1154,6 @@ impl NetworkCfg {
 /// `[sandbox]` — owner-configured widening of the kernel write floor.
 #[derive(Debug, Default, Deserialize)]
 pub struct SandboxCfg {
-    /// Extra directories sandboxed commands may write to, on top of the
-    /// working directory, temp, and `/dev`. `~/` expands; missing dirs are
-    /// created at startup; hotl's own config/data dirs can never be listed.
     #[serde(default)]
     pub writable: Vec<String>,
     /// Paths lifted out of the default credential **read**-deny for sandboxed
@@ -1217,11 +1214,26 @@ impl SandboxCfg {
         use hotl_tools::sandbox::FileToolsMode;
         let mut warnings = Vec::new();
         let mut writable: Vec<std::path::PathBuf> = Vec::new();
+        let mut writable_files: Vec<std::path::PathBuf> = Vec::new();
         let protected = [canon_or(config_dir), canon_or(data_dir)];
         let refusal = |entry: &str| {
             format!(
                 "[sandbox].writable `{entry}` would expose hotl's own config/state \
                  (allow-rules, hooks, session logs) to sandboxed commands — entry refused"
+            )
+        };
+        let containment = hotl_tools::rules::project(rules, &|p| dunce::canonicalize(p).ok());
+        let denied_by = |p: &Path| {
+            containment
+                .read_deny
+                .iter()
+                .find(|d| p.starts_with(&d.path) || p.starts_with(canon_or(&d.path)))
+                .map(|d| d.rule.clone())
+        };
+        let deny_refusal = |entry: &str, rule: &str| {
+            format!(
+                "[sandbox].writable `{entry}` sits inside a path a [[deny]] rule makes \
+                 unreadable ({rule}) — entry refused"
             )
         };
         for entry in &self.writable {
@@ -1240,15 +1252,28 @@ impl SandboxCfg {
                 warnings.push(refusal(entry));
                 continue;
             }
-            if !expanded.exists() {
-                if let Err(e) = std::fs::create_dir_all(&expanded) {
+            let as_dir = entry.ends_with('/') || entry.ends_with(std::path::MAIN_SEPARATOR);
+            let bare: std::path::PathBuf = expanded.components().collect();
+            if let Some(rule) = denied_by(&bare) {
+                warnings.push(deny_refusal(entry, &rule));
+                continue;
+            }
+            if !bare.exists() {
+                if !as_dir {
+                    warnings.push(format!(
+                        "[sandbox].writable `{entry}` does not exist — create the file, or end \
+                         the entry with `/` to have hotl create it as a directory"
+                    ));
+                    continue;
+                }
+                if let Err(e) = std::fs::create_dir_all(&bare) {
                     warnings.push(format!(
                         "[sandbox].writable `{entry}` cannot be created: {e} — entry ignored"
                     ));
                     continue;
                 }
             }
-            let resolved = match dunce::canonicalize(expanded) {
+            let resolved = match dunce::canonicalize(&bare) {
                 Ok(p) => p,
                 Err(e) => {
                     warnings.push(format!(
@@ -1257,15 +1282,26 @@ impl SandboxCfg {
                     continue;
                 }
             };
-            if !resolved.is_dir() {
-                warnings.push(format!(
-                    "[sandbox].writable `{entry}` is not a directory — entry ignored"
-                ));
-                continue;
-            }
             // The canonical refusal check — symlinks resolved on both sides.
             if protected.iter().any(|p| overlaps(&resolved, p)) {
                 warnings.push(refusal(entry));
+                continue;
+            }
+            if let Some(rule) = denied_by(&resolved) {
+                warnings.push(deny_refusal(entry, &rule));
+                continue;
+            }
+            let is_file = resolved.is_file();
+            if !is_file && !resolved.is_dir() {
+                warnings.push(format!(
+                    "[sandbox].writable `{entry}` is not a file or a directory — entry ignored"
+                ));
+                continue;
+            }
+            if is_file && as_dir {
+                warnings.push(format!(
+                    "[sandbox].writable `{entry}` ends in `/` but is a file — entry ignored"
+                ));
                 continue;
             }
             if let Some(root) = risky_root(&resolved) {
@@ -1275,8 +1311,22 @@ impl SandboxCfg {
                      become writable to every sandboxed command"
                 ));
             }
-            if !writable.contains(&resolved) {
-                writable.push(resolved);
+            let list = if is_file {
+                if let Some(reason) =
+                    hotl_tools::execute_later_reason(&resolved.display().to_string())
+                {
+                    warnings.push(format!(
+                        "[sandbox].writable `{entry}` is a file that runs or grants access \
+                         later ({reason}) — honored, but every sandboxed command can now \
+                         change it"
+                    ));
+                }
+                &mut writable_files
+            } else {
+                &mut writable
+            };
+            if !list.contains(&resolved) {
+                list.push(resolved);
             }
         }
         let file_tools = match self.file_tools.as_deref() {
@@ -1290,18 +1340,18 @@ impl SandboxCfg {
                 FileToolsMode::Workspace
             }
         };
-        if file_tools == FileToolsMode::Writable && writable.is_empty() {
+        if file_tools == FileToolsMode::Writable && writable.is_empty() && writable_files.is_empty()
+        {
             warnings.push(
                 "[sandbox].file_tools = \"writable\" has no effect: `writable` is empty \
                  (or every entry was refused)"
                     .to_string(),
             );
         }
-        let containment = hotl_tools::rules::project(rules, &|p| dunce::canonicalize(p).ok());
         let read_deny = self.resolve_read_deny(
             config_dir,
             data_dir,
-            &hotl_tools::sandbox::write_roots_with(&writable),
+            &hotl_tools::sandbox::write_roots_with(&writable, &writable_files),
             home,
             &containment,
             &mut warnings,
@@ -1309,6 +1359,7 @@ impl SandboxCfg {
         (
             hotl_tools::sandbox::SandboxExtras {
                 writable,
+                writable_files,
                 file_tools,
                 read_deny,
                 pass_env: self
@@ -2421,8 +2472,8 @@ path_prefix = "/Volumes/secrets"
         crate::testsupport::symlink_or_skip!(&real, &link);
         let cfg = SandboxCfg {
             writable: vec![
-                format!("{}/", missing.display()),        // trailing slash
-                link.join("inner").display().to_string(), // via a symlink
+                format!("{}/", missing.display()),            // trailing slash
+                format!("{}/", link.join("inner").display()), // via a symlink
             ],
             readable: Vec::new(),
             pass_env: Vec::new(),
@@ -2459,7 +2510,7 @@ path_prefix = "/Volumes/secrets"
                 scratch.path().display().to_string(),         // contains it
                 data_dir.display().to_string(),               // the data dir
                 link_to_config.display().to_string(),         // symlink-smuggled
-                good.display().to_string(),                   // the survivor
+                format!("{}/", good.display()),               // the survivor
             ],
             readable: Vec::new(),
             pass_env: Vec::new(),
@@ -2514,27 +2565,289 @@ path_prefix = "/Volumes/secrets"
         let (scratch, config_dir, data_dir) = sandbox_dirs();
         let file = scratch.path().join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();
-        let cfg = SandboxCfg {
-            writable: vec![
+        let (extras, warnings) = resolve_writable(
+            vec![
                 file.display().to_string(),
                 "relative/cache".to_string(),
                 "~".to_string(), // bare ~ is not expanded — stays relative
             ],
-            readable: Vec::new(),
-            pass_env: Vec::new(),
-            file_tools: None,
-        };
-        let (extras, warnings) = cfg.resolve_with_home(
             &config_dir,
             &data_dir,
-            &hotl_tools::rules::Rules::default(),
-            None,
         );
         assert!(extras.writable.is_empty());
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        assert!(warnings[0].contains("not a directory"), "{}", warnings[0]);
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(&file).unwrap()]
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("absolute"), "{}", warnings[0]);
         assert!(warnings[1].contains("absolute"), "{}", warnings[1]);
-        assert!(warnings[2].contains("absolute"), "{}", warnings[2]);
+    }
+
+    fn resolve_writable(
+        writable: Vec<String>,
+        config_dir: &Path,
+        data_dir: &Path,
+    ) -> (hotl_tools::sandbox::SandboxExtras, Vec<String>) {
+        resolve_writable_with_rules(
+            writable,
+            config_dir,
+            data_dir,
+            &hotl_tools::rules::Rules::default(),
+        )
+    }
+
+    fn resolve_writable_with_rules(
+        writable: Vec<String>,
+        config_dir: &Path,
+        data_dir: &Path,
+        rules: &hotl_tools::rules::Rules,
+    ) -> (hotl_tools::sandbox::SandboxExtras, Vec<String>) {
+        SandboxCfg {
+            writable,
+            ..SandboxCfg::default()
+        }
+        .resolve_with_home(config_dir, data_dir, rules, None)
+    }
+
+    #[test]
+    fn sandbox_writable_accepts_an_existing_file() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = scratch.path().join("known_hosts");
+        std::fs::write(&file, b"x").unwrap();
+        let (extras, warnings) =
+            resolve_writable(vec![file.display().to_string()], &config_dir, &data_dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(extras.writable.is_empty(), "{:?}", extras.writable);
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(&file).unwrap()]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_lists_a_file_once() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = scratch.path().join("known_hosts");
+        std::fs::write(&file, b"x").unwrap();
+        let entry = file.display().to_string();
+        let (extras, warnings) =
+            resolve_writable(vec![entry.clone(), entry], &config_dir, &data_dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(extras.writable_files.len(), 1);
+    }
+
+    #[test]
+    fn sandbox_writable_skips_a_missing_entry_without_a_slash() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let missing = scratch.path().join("known_hosts");
+        let entry = missing.display().to_string();
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert!(
+            !missing.exists(),
+            "nothing is created for an entry without a slash"
+        );
+        assert!(extras.writable.is_empty());
+        assert!(extras.writable_files.is_empty());
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` does not exist — create the file, or end the \
+                 entry with `/` to have hotl create it as a directory"
+            )]
+        );
+        assert!(warnings[0].contains("does not exist") && warnings[0].contains('/'));
+    }
+
+    #[test]
+    fn sandbox_writable_creates_a_missing_entry_with_a_slash() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let missing = scratch.path().join("cache");
+        let (extras, warnings) = resolve_writable(
+            vec![format!("{}/", missing.display())],
+            &config_dir,
+            &data_dir,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(missing.is_dir());
+        assert_eq!(
+            extras.writable,
+            vec![dunce::canonicalize(&missing).unwrap()]
+        );
+        assert!(extras.writable_files.is_empty());
+    }
+
+    #[test]
+    fn sandbox_writable_skips_a_file_entry_that_ends_in_a_slash() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = scratch.path().join("known_hosts");
+        std::fs::write(&file, b"x").unwrap();
+        let entry = format!("{}/", file.display());
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert!(file.is_file(), "the file is left alone");
+        assert!(extras.writable.is_empty());
+        assert!(extras.writable_files.is_empty());
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` ends in `/` but is a file — entry ignored"
+            )]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_writable_skips_an_entry_that_is_not_a_file_or_a_directory() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let socket = scratch.path().join("s.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let entry = socket.display().to_string();
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert!(extras.writable.is_empty());
+        assert!(extras.writable_files.is_empty());
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` is not a file or a directory — entry ignored"
+            )]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_resolves_a_symlink_to_a_file() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let real = scratch.path().join("real_hosts");
+        std::fs::write(&real, b"x").unwrap();
+        let link = scratch.path().join("known_hosts");
+        crate::testsupport::symlink_or_skip!(&real, &link);
+        let (extras, warnings) =
+            resolve_writable(vec![link.display().to_string()], &config_dir, &data_dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(&real).unwrap()]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_refuses_a_file_inside_the_config_dir() {
+        let (_scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = config_dir.join("config.toml");
+        std::fs::write(&file, b"x").unwrap();
+        let entry = file.display().to_string();
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert!(extras.writable_files.is_empty());
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` would expose hotl's own config/state \
+                 (allow-rules, hooks, session logs) to sandboxed commands — entry refused"
+            )]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_refuses_a_file_inside_the_data_dir() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = data_dir.join("token");
+        std::fs::write(&file, b"x").unwrap();
+        let link = scratch.path().join("innocent");
+        crate::testsupport::symlink_or_skip!(&file, &link);
+        let (extras, warnings) = resolve_writable(
+            vec![file.display().to_string(), link.display().to_string()],
+            &config_dir,
+            &data_dir,
+        );
+        assert!(extras.writable_files.is_empty());
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for w in &warnings {
+            assert!(
+                w.contains("would expose hotl's own config/state") && w.ends_with("entry refused"),
+                "{w}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_writable_warns_on_a_file_under_a_system_root() {
+        let (_scratch, config_dir, data_dir) = sandbox_dirs();
+        let hosts = std::path::Path::new("/etc/hosts");
+        if !hosts.is_file() {
+            return;
+        }
+        let (extras, warnings) =
+            resolve_writable(vec!["/etc/hosts".to_string()], &config_dir, &data_dir);
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(hosts).unwrap()]
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("/etc"), "{}", warnings[0]);
+        assert!(!warnings[0].contains("refused"), "{}", warnings[0]);
+    }
+
+    #[test]
+    fn sandbox_writable_warns_on_an_execute_later_file() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let ssh = scratch.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let file = ssh.join("authorized_keys");
+        std::fs::write(&file, b"x").unwrap();
+        let entry = file.display().to_string();
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(&file).unwrap()]
+        );
+        let reason = hotl_tools::execute_later_reason(
+            &dunce::canonicalize(&file).unwrap().display().to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` is a file that runs or grants access later \
+                 ({reason}) — honored, but every sandboxed command can now change it"
+            )]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_refuses_an_entry_inside_a_deny_rule_path() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let secret = scratch.path().join("secret");
+        let inner_dir = secret.join("cache");
+        std::fs::create_dir_all(&inner_dir).unwrap();
+        let inner_file = secret.join("notes.txt");
+        std::fs::write(&inner_file, b"x").unwrap();
+        let prefix = format!("{}/", dunce::canonicalize(&secret).unwrap().display());
+        let rules = hotl_tools::rules::Rules::from_toml(&format!(
+            "[[deny]]\ntool = \"read\"\npath_prefix = {}\n",
+            toml_path(std::path::Path::new(&prefix))
+        ))
+        .unwrap();
+        let containment = hotl_tools::rules::project(&rules, &|p| dunce::canonicalize(p).ok());
+        assert_eq!(containment.read_deny.len(), 1, "{containment:?}");
+        let rule = containment.read_deny[0].rule.clone();
+        for entry in [
+            inner_file.display().to_string(),
+            inner_dir.display().to_string(),
+        ] {
+            let (extras, warnings) =
+                resolve_writable_with_rules(vec![entry.clone()], &config_dir, &data_dir, &rules);
+            assert!(extras.writable.is_empty(), "{:?}", extras.writable);
+            assert!(
+                extras.writable_files.is_empty(),
+                "{:?}",
+                extras.writable_files
+            );
+            let refusal = format!(
+                "[sandbox].writable `{entry}` sits inside a path a [[deny]] rule makes \
+                 unreadable ({rule}) — entry refused"
+            );
+            assert!(warnings.contains(&refusal), "{warnings:?}");
+        }
     }
 
     #[test]
@@ -2556,7 +2869,7 @@ path_prefix = "/Volumes/secrets"
                 None,
             )
         };
-        let entry = vec![cache.display().to_string()];
+        let entry = vec![format!("{}/", cache.display())];
 
         let (extras, w) = with_mode(Some("workspace"), entry.clone());
         assert_eq!(extras.file_tools, FileToolsMode::Workspace);
@@ -2581,6 +2894,13 @@ path_prefix = "/Volumes/secrets"
         assert_eq!(extras.file_tools, FileToolsMode::Writable);
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("no effect"), "{}", w[0]);
+
+        let file = scratch.path().join("known_hosts");
+        std::fs::write(&file, b"x").unwrap();
+        let (extras, w) = with_mode(Some("writable"), vec![file.display().to_string()]);
+        assert_eq!(extras.file_tools, FileToolsMode::Writable);
+        assert_eq!(extras.writable_files.len(), 1);
+        assert!(w.is_empty(), "{w:?}");
     }
 
     /// Drive the read-carve seam with an explicit `$HOME` and write set, so
