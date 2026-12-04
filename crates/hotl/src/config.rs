@@ -1421,10 +1421,27 @@ impl SandboxCfg {
                 continue;
             }
             if !expanded.exists() {
-                warnings.push(format!(
-                    "[sandbox].readable `{entry}` does not exist — entry ignored (nothing \
-                     there is denied, so lifting it is a no-op)"
-                ));
+                let inside = home
+                    .map(hotl_tools::sandbox::credential_read_paths)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|c| {
+                        let resolved = canon_or(c);
+                        (expanded.starts_with(c) && expanded != *c)
+                            || (expanded.starts_with(&resolved) && expanded != resolved)
+                    });
+                warnings.push(match inside {
+                    Some(dir) => format!(
+                        "[sandbox].readable `{entry}` does not exist — entry ignored; it sits \
+                         inside {}, which sandboxed commands may not read, so if it is made \
+                         later it stays unreadable to them: create it, then restart hotl",
+                        dir.display()
+                    ),
+                    None => format!(
+                        "[sandbox].readable `{entry}` does not exist — entry ignored (nothing \
+                         there is denied, so lifting it is a no-op)"
+                    ),
+                });
                 continue;
             }
             let resolved = match dunce::canonicalize(expanded) {
@@ -3033,6 +3050,33 @@ path_prefix = "/Volumes/secrets"
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(deny.secrets.contains(&home.join(".ssh")), "{deny:?}");
         assert_eq!(deny.lifted, vec![known_hosts]);
+    }
+
+    #[test]
+    fn a_missing_readable_file_inside_a_credential_dir_says_it_stays_denied() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".ssh/id_ed25519"]);
+        let known_hosts = home.join(".ssh/known_hosts");
+        let cfg = readable_cfg(std::slice::from_ref(&known_hosts));
+        let (deny, warnings) = read_deny(&cfg, &config_dir, &data_dir, &home, &[]);
+        assert!(deny.lifted.is_empty(), "{deny:?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(!warnings[0].contains("no-op"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("create it, then restart"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_readable_path_outside_any_credential_dir_is_a_no_op() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".ssh/id_ed25519"]);
+        let missing = home.join("notes/todo");
+        let cfg = readable_cfg(std::slice::from_ref(&missing));
+        let (_, warnings) = read_deny(&cfg, &config_dir, &data_dir, &home, &[]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("no-op"), "{warnings:?}");
     }
 
     #[test]

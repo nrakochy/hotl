@@ -599,7 +599,7 @@ How much an entry lifts depends on where it sits:
 
 Validation mirrors `writable` — absolute paths, `~/` expands, symlinks resolved, and an entry that is, contains, or sits inside hotl's config or data dir is **refused** (that tier is never liftable, by config or by prompt). Two deliberate differences:
 
-- **Missing directories are not created.** A read-deny on a path that does not exist is already a no-op, and conjuring `~/.ssh` out of parsing your config would be wrong. A missing entry is dropped with a warning.
+- **Missing directories are not created.** A read-deny on a path that does not exist is already a no-op, and conjuring `~/.ssh` out of parsing your config would be wrong. A missing entry is dropped with a warning. A missing entry inside a credential directory, such as `~/.ssh/known_hosts` before your first `ssh` connection, is different: the directory stays unreadable, so when the file is made later sandboxed commands still cannot read it. The warning says so; create the file, then restart hotl.
 - **An entry inside a writable root is dropped, loudly.** Landlock resolves the closest matching rule, so a write grant on an ancestor re-opens the read regardless of what the deny set says; shipping the denial anyway would be a claim the kernel does not honor.
 
 `[sandbox]` is installed once at startup, so changing `readable` needs a session restart. For a one-off, press `s` instead of `y` at the `bash` ask — that lifts the credential tier for that single command. Once `readable` has emptied the tier, every ask is labeled `reads:open`. `hotl doctor` prints the resolved deny set and every warning.

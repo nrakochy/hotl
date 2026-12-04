@@ -236,7 +236,10 @@ semver promise of their own.
   included. If you had such an entry, your keys were readable. Now the
   folder stays unreadable and `hotl doctor` lists the entry under it as
   `readable inside it`. An entry that is the folder, or holds it, still
-  lifts all of it.
+  lifts all of it. An entry inside one of those folders that does not
+  exist yet, such as `~/.ssh/known_hosts` before the first `ssh`
+  connection, now warns that it stays unreadable when it is made, and to
+  create it and restart hotl, instead of calling the entry a no-op.
 
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
