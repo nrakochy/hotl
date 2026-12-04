@@ -37,6 +37,7 @@ async fn the_file_tools_refuse_hotls_own_dirs_outright() {
             always: vec![dunce::canonicalize(&run_dir).unwrap()],
             secrets: Vec::new(),
             rules: Vec::new(),
+            lifted: Vec::new(),
         },
         pass_env: Vec::new(),
     });

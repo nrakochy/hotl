@@ -343,6 +343,7 @@ impl FileRefPolicy {
                 .map(hotl_tools::sandbox::credential_read_paths)
                 .unwrap_or_default(),
             rules: containment.read_deny.into_iter().map(|d| d.path).collect(),
+            lifted: Vec::new(),
         };
         Self {
             rules,

@@ -413,6 +413,7 @@ pub struct ReadDeny {
     /// location, neither of which should follow a user's rule — the canary case
     /// would have hotl writing files into a directory the owner denied.
     pub rules: Vec<PathBuf>,
+    pub lifted: Vec<PathBuf>,
 }
 
 impl ReadDeny {
@@ -432,6 +433,12 @@ impl ReadDeny {
         }
         out.extend(self.rules.iter().cloned());
         out
+    }
+
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub(crate) fn lifted_for_spawn(&self) -> &[PathBuf] {
+        &self.lifted
     }
 
     pub fn is_empty(&self) -> bool {
@@ -540,6 +547,7 @@ pub fn read_deny() -> &'static ReadDeny {
         always: Vec::new(),
         secrets: Vec::new(),
         rules: Vec::new(),
+        lifted: Vec::new(),
     };
     EXTRAS.get().map(|e| &e.read_deny).unwrap_or(&EMPTY)
 }
@@ -2554,6 +2562,7 @@ mod write_set_tests {
             always: vec![PathBuf::from("/data/hotl")],
             secrets: vec![PathBuf::from("/home/u/.ssh")],
             rules: Vec::new(),
+            lifted: Vec::new(),
         };
         assert_eq!(
             deny.for_spawn(false),
@@ -2587,6 +2596,7 @@ mod write_set_tests {
             always: vec![PathBuf::from("/data/hotl")],
             secrets: vec![PathBuf::from("/home/u/.ssh")],
             rules: vec![PathBuf::from("/Volumes/secrets")],
+            lifted: Vec::new(),
         };
         for granted in [false, true] {
             assert!(

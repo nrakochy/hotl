@@ -375,14 +375,19 @@ fn containment_section(
     containment: &hotl_tools::rules::Containment,
 ) -> String {
     let mut out = String::from("sandbox: containment · reads denied to shell commands");
-    let mut row = |path: &std::path::Path, why: &str| {
-        out.push_str(&format!("\n        {}    {why}", path.display()));
+    let mut line = |text: String| {
+        out.push_str("\n        ");
+        out.push_str(&text);
     };
+    let row = |path: &std::path::Path, why: &str| format!("{}    {why}", path.display());
     for p in &deny.always {
-        row(p, "built-in, not liftable");
+        line(row(p, "built-in, not liftable"));
     }
     for p in &deny.secrets {
-        row(p, "hotl default (lift: [sandbox].readable)");
+        line(row(p, "hotl default (lift: [sandbox].readable)"));
+        for lifted in deny.lifted.iter().filter(|l| l.starts_with(p)) {
+            line(format!("  readable inside it: {}", lifted.display()));
+        }
     }
     for p in &deny.rules {
         // The rule text, or a fallback that still says where the path came from
@@ -391,7 +396,7 @@ fn containment_section(
             .rule_for(p)
             .map(str::to_string)
             .unwrap_or_else(|| "a [[deny]] rule".to_string());
-        row(p, &why);
+        line(row(p, &why));
     }
     if deny.secrets.is_empty() {
         out.push_str("\n        (every credential path lifted by [sandbox].readable)");
@@ -1016,6 +1021,25 @@ fn audit_check(sessions_dir: &Path, masker: &Masker) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_read_deny_rows_show_what_is_readable_inside_a_credential_dir() {
+        let deny = hotl_tools::sandbox::ReadDeny {
+            always: vec!["/data/hotl".into()],
+            secrets: vec!["/home/u/.ssh".into(), "/home/u/.aws".into()],
+            rules: Vec::new(),
+            lifted: vec!["/home/u/.ssh/known_hosts".into()],
+        };
+        let text = containment_section(&deny, &hotl_tools::rules::Containment::default());
+        assert_eq!(
+            text,
+            "sandbox: containment · reads denied to shell commands\n        \
+             /data/hotl    built-in, not liftable\n        \
+             /home/u/.ssh    hotl default (lift: [sandbox].readable)\n          \
+             readable inside it: /home/u/.ssh/known_hosts\n        \
+             /home/u/.aws    hotl default (lift: [sandbox].readable)"
+        );
+    }
 
     #[test]
     fn doctor_names_the_colour_level_and_the_rule_that_chose_it() {

@@ -1328,15 +1328,14 @@ fn before_plain(path: &std::path::Path, deny: &sandbox::ReadDeny) -> crate::Befo
 fn read_carved(target: &std::path::Path, deny: &sandbox::ReadDeny) -> bool {
     let absolute = absolute_lexical(target);
     let candidates = [fsguard::resolve_as_far_as_it_exists(&absolute), absolute];
-    deny.always
-        .iter()
-        .chain(&deny.secrets)
-        .chain(&deny.rules)
-        .any(|dir| {
-            candidates
-                .iter()
-                .any(|c| fsguard::strip_root(c, dir).is_some())
-        })
+    let inside = |c: &std::path::Path, dirs: &[std::path::PathBuf]| {
+        dirs.iter().any(|dir| fsguard::strip_root(c, dir).is_some())
+    };
+    candidates.iter().any(|c| {
+        inside(c, &deny.always)
+            || inside(c, &deny.rules)
+            || (inside(c, &deny.secrets) && !inside(c, &deny.lifted))
+    })
 }
 
 fn before_of(file: std::fs::File) -> crate::Before {
@@ -4543,6 +4542,72 @@ mod tests {
             crate::Before::Unshown
         );
         assert!(!read_carved(&root.join("src/lib.rs"), &deny));
+    }
+
+    #[test]
+    fn read_carved_lets_a_lifted_file_through_and_not_its_sibling() {
+        let (_o, _root, home) = fsguard::tests::fixture();
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::write(ssh.join("known_hosts"), "host\n").unwrap();
+        std::fs::write(ssh.join("id_ed25519"), "key\n").unwrap();
+        let deny = sandbox::ReadDeny {
+            secrets: vec![ssh.clone()],
+            lifted: vec![ssh.join("known_hosts")],
+            ..Default::default()
+        };
+        assert!(!read_carved(&ssh.join("known_hosts"), &deny));
+        assert!(read_carved(&ssh.join("id_ed25519"), &deny));
+        assert!(read_carved(&ssh.join("known_hosts.old"), &deny));
+        assert!(read_carved(&ssh.join("x/../id_ed25519"), &deny));
+        assert_eq!(
+            before_plain(&ssh.join("known_hosts"), &deny),
+            crate::Before::Text("host\n".into())
+        );
+        assert_eq!(
+            before_plain(&ssh.join("id_ed25519"), &deny),
+            crate::Before::Unshown
+        );
+    }
+
+    #[test]
+    fn read_carved_still_blocks_a_lifted_path_under_a_deny_rule() {
+        let (_o, _root, home) = fsguard::tests::fixture();
+        let sso = home.join(".aws/sso");
+        std::fs::create_dir_all(sso.join("cache")).unwrap();
+        std::fs::write(sso.join("cache/token.json"), "{}\n").unwrap();
+        std::fs::write(sso.join("note.txt"), "x\n").unwrap();
+        let deny = sandbox::ReadDeny {
+            secrets: vec![home.join(".aws")],
+            rules: vec![sso.join("cache")],
+            lifted: vec![sso.clone()],
+            ..Default::default()
+        };
+        assert!(!read_carved(&sso.join("note.txt"), &deny));
+        assert!(read_carved(&sso.join("cache/token.json"), &deny));
+        let own = sandbox::ReadDeny {
+            always: vec![sso.join("cache")],
+            secrets: vec![home.join(".aws")],
+            lifted: vec![sso.clone()],
+            ..Default::default()
+        };
+        assert!(read_carved(&sso.join("cache/token.json"), &own));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_carved_does_not_follow_a_lifted_name_to_a_sibling() {
+        let (_o, _root, home) = fsguard::tests::fixture();
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::write(ssh.join("id_ed25519"), "key\n").unwrap();
+        std::os::unix::fs::symlink(ssh.join("id_ed25519"), ssh.join("known_hosts")).unwrap();
+        let deny = sandbox::ReadDeny {
+            secrets: vec![ssh.clone()],
+            lifted: vec![ssh.join("known_hosts")],
+            ..Default::default()
+        };
+        assert!(read_carved(&ssh.join("known_hosts"), &deny));
     }
 
     #[cfg(any(windows, target_os = "macos"))]

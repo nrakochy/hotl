@@ -1352,6 +1352,7 @@ impl SandboxCfg {
             config_dir,
             data_dir,
             &hotl_tools::sandbox::write_roots_with(&writable, &writable_files),
+            &writable_files,
             home,
             &containment,
             &mut warnings,
@@ -1383,8 +1384,6 @@ impl SandboxCfg {
     /// inside the data dir (`session_server::run_dir` = `data_dir()/run`), so
     /// denying the data dir already covers it — that is why it has no entry.
     ///
-    /// Tier B is the credential class, minus every `readable` entry.
-    ///
     /// Tier C is `containment.read_deny` — what the owner's own `[[deny]]`
     /// rules imply. It goes through the same gauntlet Tier B does, for the same
     /// reasons, and `containment.unprojectable` joins the warnings so a rule
@@ -1395,11 +1394,13 @@ impl SandboxCfg {
     /// the same `_with`-seam convention `sandbox.rs` uses. Without it a test
     /// running from a tempdir would see its own `$HOME` swallowed by the
     /// `TMPDIR` write root.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_read_deny(
         &self,
         config_dir: &Path,
         data_dir: &Path,
         granted: &[std::path::PathBuf],
+        writable_files: &[std::path::PathBuf],
         home: Option<&Path>,
         containment: &hotl_tools::rules::Containment,
         warnings: &mut Vec<String>,
@@ -1458,12 +1459,13 @@ impl SandboxCfg {
         // `from_all` grant on the ancestor re-opens the read. Drop it loudly
         // rather than shipping a denial the kernel will not deliver.
         let mut secrets = Vec::new();
+        let mut to_lift: Vec<std::path::PathBuf> = Vec::new();
         for path in home
             .map(hotl_tools::sandbox::credential_read_paths)
             .unwrap_or_default()
         {
             let resolved = canon_or(&path);
-            if readable.iter().any(|r| overlaps(&resolved, r)) {
+            if readable.iter().any(|r| resolved.starts_with(r)) {
                 continue; // explicitly lifted by the operator
             }
             if let Some(root) = granted.iter().find(|g| resolved.starts_with(g)) {
@@ -1475,14 +1477,37 @@ impl SandboxCfg {
                 ));
                 continue;
             }
+            for r in readable.iter().filter(|r| r.starts_with(&resolved)) {
+                if !to_lift.contains(r) {
+                    to_lift.push(r.clone());
+                }
+            }
+            for f in writable_files
+                .iter()
+                .filter(|f| f.starts_with(&resolved) && **f != resolved)
+            {
+                if !to_lift.contains(f) {
+                    warnings.push(format!(
+                        "[sandbox].writable `{}` sits inside {}, which sandboxed commands may \
+                         not read — this one file is readable as well as writable",
+                        f.display(),
+                        resolved.display()
+                    ));
+                    to_lift.push(f.clone());
+                }
+            }
             secrets.push(resolved);
         }
         // Tier C. Same gauntlet as Tier B, in the same order — a projected rule
         // is not more privileged than a built-in credential path, and the write
         // -grant physics are identical.
         let mut rules = Vec::new();
+        let mut never_liftable = always.clone();
         for projected in &containment.read_deny {
             let resolved = canon_or(&projected.path);
+            if !never_liftable.contains(&resolved) {
+                never_liftable.push(resolved.clone());
+            }
             if overlaps(&resolved, &canon_or(config_dir))
                 || overlaps(&resolved, &canon_or(data_dir))
             {
@@ -1518,10 +1543,24 @@ impl SandboxCfg {
         // the informational lint channel (`Rules::lint_containment`) rather than
         // among the sandbox's refusals. `[[deny]] bash prefix = "curl "` is a
         // good rule and must not read as a misconfiguration.
+        let mut lifted = Vec::new();
+        for path in to_lift {
+            if let Some(other) = never_liftable.iter().find(|n| overlaps(&path, n)) {
+                warnings.push(format!(
+                    "[sandbox] cannot lift the read-deny for {} — it overlaps {}, which is never \
+                     liftable",
+                    path.display(),
+                    other.display()
+                ));
+                continue;
+            }
+            lifted.push(path);
+        }
         hotl_tools::sandbox::ReadDeny {
             always,
             secrets,
             rules,
+            lifted,
         }
     }
 }
@@ -2941,16 +2980,148 @@ path_prefix = "/Volumes/secrets"
         granted: &[std::path::PathBuf],
         containment: &hotl_tools::rules::Containment,
     ) -> (hotl_tools::sandbox::ReadDeny, Vec<String>) {
+        read_deny_with_files(cfg, config_dir, data_dir, home, granted, &[], containment)
+    }
+
+    fn read_deny_with_files(
+        cfg: &SandboxCfg,
+        config_dir: &Path,
+        data_dir: &Path,
+        home: &Path,
+        granted: &[std::path::PathBuf],
+        writable_files: &[std::path::PathBuf],
+        containment: &hotl_tools::rules::Containment,
+    ) -> (hotl_tools::sandbox::ReadDeny, Vec<String>) {
         let mut warnings = Vec::new();
         let deny = cfg.resolve_read_deny(
             config_dir,
             data_dir,
             granted,
+            writable_files,
             Some(home),
             containment,
             &mut warnings,
         );
         (deny, warnings)
+    }
+
+    fn home_with(scratch: &tempfile::TempDir, files: &[&str]) -> std::path::PathBuf {
+        let home = scratch.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for f in files {
+            let p = home.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        dunce::canonicalize(home).unwrap()
+    }
+
+    fn readable_cfg(entries: &[std::path::PathBuf]) -> SandboxCfg {
+        SandboxCfg {
+            readable: entries.iter().map(|p| p.display().to_string()).collect(),
+            ..SandboxCfg::default()
+        }
+    }
+
+    #[test]
+    fn readable_file_inside_a_credential_dir_lifts_only_that_file() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".ssh/known_hosts", ".ssh/id_ed25519"]);
+        let known_hosts = home.join(".ssh/known_hosts");
+        let cfg = readable_cfg(std::slice::from_ref(&known_hosts));
+        let (deny, warnings) = read_deny(&cfg, &config_dir, &data_dir, &home, &[]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(deny.secrets.contains(&home.join(".ssh")), "{deny:?}");
+        assert_eq!(deny.lifted, vec![known_hosts]);
+    }
+
+    #[test]
+    fn readable_dir_inside_a_credential_dir_lifts_only_that_dir() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".aws/sso/cache/token.json", ".aws/credentials"]);
+        let sso = home.join(".aws/sso");
+        let cfg = readable_cfg(std::slice::from_ref(&sso));
+        let (deny, warnings) = read_deny(&cfg, &config_dir, &data_dir, &home, &[]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(deny.secrets.contains(&home.join(".aws")), "{deny:?}");
+        assert_eq!(deny.lifted, vec![sso]);
+    }
+
+    #[test]
+    fn readable_above_a_credential_dir_still_lifts_it_whole() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".ssh/known_hosts", ".aws/credentials"]);
+        let cfg = readable_cfg(std::slice::from_ref(&home));
+        let (deny, warnings) = read_deny(&cfg, &config_dir, &data_dir, &home, &[]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(deny.secrets.is_empty(), "{deny:?}");
+        assert!(deny.lifted.is_empty(), "{deny:?}");
+        assert_eq!(deny.always.len(), 2);
+    }
+
+    #[test]
+    fn a_writable_file_inside_a_credential_dir_is_lifted_and_says_so() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(&scratch, &[".ssh/known_hosts", ".ssh/id_ed25519"]);
+        let known_hosts = home.join(".ssh/known_hosts");
+        let (deny, warnings) = read_deny_with_files(
+            &SandboxCfg::default(),
+            &config_dir,
+            &data_dir,
+            &home,
+            std::slice::from_ref(&known_hosts),
+            std::slice::from_ref(&known_hosts),
+            &hotl_tools::rules::Containment::default(),
+        );
+        assert!(deny.secrets.contains(&home.join(".ssh")), "{deny:?}");
+        assert_eq!(deny.lifted, vec![known_hosts.clone()]);
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{}` sits inside {}, which sandboxed commands may not read \
+                 — this one file is readable as well as writable",
+                known_hosts.display(),
+                home.join(".ssh").display()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_lifted_path_that_overlaps_a_deny_rule_is_dropped() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let home = home_with(
+            &scratch,
+            &[".aws/sso/cache/token.json", ".aws/sso/keep/a.json"],
+        );
+        let sso = home.join(".aws/sso");
+        let cache = home.join(".aws/sso/cache");
+        for (lift, rule) in [(sso.clone(), cache.clone()), (cache.clone(), sso.clone())] {
+            let containment = hotl_tools::rules::Containment {
+                read_deny: vec![projected(&rule)],
+                unprojectable: Vec::new(),
+            };
+            let (deny, warnings) = read_deny_with_files(
+                &readable_cfg(std::slice::from_ref(&lift)),
+                &config_dir,
+                &data_dir,
+                &home,
+                &[],
+                &[],
+                &containment,
+            );
+            assert!(deny.lifted.is_empty(), "{deny:?}");
+            assert!(deny.secrets.contains(&home.join(".aws")), "{deny:?}");
+            assert_eq!(deny.rules, vec![rule.clone()]);
+            assert_eq!(
+                warnings,
+                vec![format!(
+                    "[sandbox] cannot lift the read-deny for {} — it overlaps {}, which is never \
+                     liftable",
+                    lift.display(),
+                    rule.display()
+                )]
+            );
+        }
     }
 
     /// The Tier A / Tier B split, and the fact that Tier A is not config.
@@ -3049,6 +3220,7 @@ path_prefix = "/Volumes/secrets"
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(!deny.secrets.contains(&home.join(".aws")), "{deny:?}");
         assert!(deny.secrets.contains(&home.join(".ssh")), "{deny:?}");
+        assert!(deny.lifted.is_empty(), "{deny:?}");
     }
 
     /// `writable` creates missing dirs because Landlock can only grant on an

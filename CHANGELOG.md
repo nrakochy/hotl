@@ -206,6 +206,14 @@ semver promise of their own.
   are shown as they are. ACP clients get the same in the ask detail's
   `command` and `diff`.
 
+- Security: a `[sandbox].readable` entry for one file or folder inside
+  `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure` or another credential
+  folder made the whole folder readable to sandboxed commands, private keys
+  included. If you had such an entry, your keys were readable. Now the
+  folder stays unreadable and `hotl doctor` lists the entry under it as
+  `readable inside it`. An entry that is the folder, or holds it, still
+  lifts all of it.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.

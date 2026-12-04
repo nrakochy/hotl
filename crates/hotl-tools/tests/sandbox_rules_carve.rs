@@ -75,6 +75,7 @@ async fn a_projected_deny_rule_denies_reads_to_a_sandboxed_command() {
             always: Vec::new(),
             secrets: Vec::new(),
             rules: containment.paths(),
+            lifted: Vec::new(),
         },
         pass_env: Vec::new(),
     });
