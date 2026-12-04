@@ -87,7 +87,7 @@ impl Tool for GuardedTool {
     }
 }
 
-fn guarded_session(tool: GuardedTool, input: Value) -> Session {
+fn guarded_session(tool: GuardedTool, input: Value, sandbox_enforced: bool) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
@@ -104,6 +104,7 @@ fn guarded_session(tool: GuardedTool, input: Value) -> Session {
     deps.rules = Arc::new(Rules::default());
     deps.system = "sys".into();
     deps.config = config;
+    deps.sandbox_enforced = sandbox_enforced;
     Session {
         handle: spawn_session(deps),
         ran,
@@ -119,6 +120,10 @@ struct Session {
 }
 
 fn session(host: &str, commands: &[&str], rules: Rules) -> Session {
+    session_with(host, commands, rules, true)
+}
+
+fn session_with(host: &str, commands: &[&str], rules: Rules, sandbox_enforced: bool) -> Session {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
@@ -141,6 +146,7 @@ fn session(host: &str, commands: &[&str], rules: Rules) -> Session {
     deps.rules = Arc::new(rules);
     deps.system = "sys".into();
     deps.config = config;
+    deps.sandbox_enforced = sandbox_enforced;
     Session {
         handle: spawn_session(deps),
         ran,
@@ -253,6 +259,7 @@ async fn a_session_grant_does_not_answer_a_protected_ask() {
             ran: Arc::default(),
         },
         input.clone(),
+        true,
     );
     s.handle.session_grants().add("bash", &input).unwrap();
     let seen = run_turn(&mut s, AskReply::Allow).await;
@@ -272,6 +279,7 @@ async fn a_session_grant_does_not_answer_a_file_change_in_plan_mode() {
             ran: Arc::default(),
         },
         input.clone(),
+        true,
     );
     s.handle.session_grants().add("edit", &input).unwrap();
     s.handle.set_plan(true).await;
@@ -442,6 +450,7 @@ async fn a_session_grant_does_not_survive_a_resume() {
     deps.system = "sys".into();
     deps.initial_items = items;
     deps.config = config;
+    deps.sandbox_enforced = true;
     let mut resumed = Session {
         handle: spawn_session(deps),
         ran,
@@ -456,4 +465,57 @@ async fn a_session_grant_does_not_survive_a_resume() {
     );
     assert!(seen.auto.is_empty(), "{seen:?}");
     assert!(resumed.ran.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_bash_session_grant_is_neither_offered_nor_used_without_the_sandbox() {
+    let mut s = session_with(
+        "grant-no-sandbox.invalid",
+        &["make test", "make test"],
+        Rules::default(),
+        false,
+    );
+    s.handle
+        .session_grants()
+        .add("bash", &json!({"command": "make test"}))
+        .unwrap();
+    let seen = run_turn(&mut s, AskReply::Allow).await;
+    assert_eq!(seen.offers, vec![None, None], "{seen:?}");
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert_eq!(s.ran.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_unoffered_session_answer_without_the_sandbox_adds_no_grant() {
+    let mut s = session_with(
+        "grant-no-sandbox-answer.invalid",
+        &["make test"],
+        Rules::default(),
+        false,
+    );
+    let seen = run_turn(&mut s, AskReply::AllowForSession).await;
+    assert_eq!(seen.offers, vec![None], "{seen:?}");
+    assert_eq!(seen.denied, 1, "{seen:?}");
+    assert!(s.ran.lock().unwrap().is_empty());
+    assert!(s.handle.session_grants().list().is_empty());
+}
+
+#[tokio::test]
+async fn a_file_session_grant_still_works_without_the_sandbox() {
+    let input = json!({"path": "notes.txt"});
+    let mut s = guarded_session(
+        GuardedTool {
+            name: "edit",
+            edits: true,
+            protected: false,
+            ran: Arc::default(),
+        },
+        input.clone(),
+        false,
+    );
+    s.handle.session_grants().add("edit", &input).unwrap();
+    let seen = run_turn(&mut s, AskReply::Deny { message: None }).await;
+    assert!(seen.offers.is_empty(), "{seen:?}");
+    assert_eq!(seen.auto, vec!["session: edit notes.txt".to_string()]);
+    assert_eq!(s.ran.lock().unwrap().len(), 1);
 }

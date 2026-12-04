@@ -168,6 +168,15 @@ semver promise of their own.
 
 ### Fixed
 
+- A session pass (`a`) for a shell command is no longer offered or used
+  while shell commands run without the sandbox (no sandbox on the machine,
+  `HOTL_SANDBOX=off`, `[behavior] sandbox = false`, a network limit that is
+  not enforced or a reachable container socket), unless the container
+  backend is in use. Before, `a` there let the same command run again with
+  no ask and nothing confining it, although allow rules and `bypass` both
+  refuse that. A pass given while the sandbox was on stops working if it is
+  lost. File passes are unchanged.
+
 - An approval card no longer hides text the shell runs. Escape
   sequences, carriage returns, other control characters, zero-width and
   direction-changing characters and spaces that are not plain spaces used

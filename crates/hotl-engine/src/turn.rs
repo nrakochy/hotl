@@ -2636,7 +2636,7 @@ impl Turn {
             // on which a human read the summary.
             Verdict::Ask => {
                 let plan = self.shared.effective_plan();
-                if class.is_none() && !(plan && facts.edits_files) {
+                if hotl_tools::rules::SessionGrants::may_use(&tu.name, facts, plan) {
                     if let Some(label) = self.shared.grants.matches(&tu.name, input) {
                         self.emit(EngineEvent::ToolAutoAllowed {
                             id: tu.id.clone(),

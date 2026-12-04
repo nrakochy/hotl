@@ -1940,8 +1940,14 @@ impl SessionGrants {
         }
     }
 
+    pub fn may_use(tool: &str, facts: CallFacts, plan: bool) -> bool {
+        facts.protected.is_none()
+            && !(plan && facts.edits_files)
+            && (tool != "bash" || facts.sandbox_enforced || facts.container_sandbox)
+    }
+
     pub fn offer(&self, tool: &str, input: &Value, facts: CallFacts, plan: bool) -> Option<String> {
-        if facts.protected.is_some() || (plan && facts.edits_files) {
+        if !Self::may_use(tool, facts, plan) {
             return None;
         }
         match grant_key(&self.root, tool, input)? {
@@ -2177,6 +2183,44 @@ mod session_grant_tests {
             g.offer("write", &json!({"path": "/etc/hosts"}), file_edit(), false),
             None
         );
+    }
+
+    #[test]
+    fn a_bash_session_grant_needs_the_sandbox_or_the_container() {
+        let g = grants();
+        let cmd = json!({"command": "make test"});
+        let no_floor = CallFacts {
+            sandbox_enforced: false,
+            ..plain()
+        };
+        let container = CallFacts {
+            sandbox_enforced: false,
+            container_sandbox: true,
+            ..plain()
+        };
+        assert!(g.offer("bash", &cmd, plain(), false).is_some());
+        assert!(SessionGrants::may_use("bash", plain(), false));
+        assert_eq!(g.offer("bash", &cmd, no_floor, false), None);
+        assert!(!SessionGrants::may_use("bash", no_floor, false));
+        assert!(g.offer("bash", &cmd, container, false).is_some());
+        assert!(SessionGrants::may_use("bash", container, false));
+        let edit = CallFacts {
+            sandbox_enforced: false,
+            ..file_edit()
+        };
+        assert!(g
+            .offer("edit", &json!({"path": "src/lib.rs"}), edit, false)
+            .is_some());
+        assert!(SessionGrants::may_use("edit", edit, false));
+        assert!(!SessionGrants::may_use("edit", edit, true));
+        assert!(!SessionGrants::may_use(
+            "bash",
+            CallFacts {
+                protected: Some(crate::ProtectedClass::ExecuteLater),
+                ..plain()
+            },
+            false
+        ));
     }
 
     #[test]
