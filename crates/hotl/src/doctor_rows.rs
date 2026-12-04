@@ -1,4 +1,4 @@
-pub(crate) const ROW_LABELS: &[&str] = &[
+pub const ROW_LABELS: &[&str] = &[
     "provider",
     "sandbox",
     "shell",
@@ -17,6 +17,6 @@ pub(crate) const ROW_LABELS: &[&str] = &[
     "colour",
 ];
 
-pub(crate) fn label_of(line: &str) -> &str {
+pub fn label_of(line: &str) -> &str {
     line.split_once(": ").map_or(line, |(label, _)| label)
 }

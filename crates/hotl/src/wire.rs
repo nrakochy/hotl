@@ -6,11 +6,6 @@
 //! tag, and attach handled 4 of 13 variants (evaluation §7). One renderer, one
 //! shape, one place to add a variant.
 //!
-//! Deliberately self-contained — it depends on `hotl-engine` and `serde_json`
-//! and nothing else in this crate — so `tests/json_stream_schema.rs` can pull
-//! it in by path the way the other integration tests reach `acp.rs`
-//! (`crates/hotl` is a binary crate with no lib target).
-//!
 //! INVARIANT: every `EngineEvent` variant produces a `type`-tagged object, and
 //! no payload is a `Debug` rendering. Enforced by
 //! `tests/json_stream_schema.rs::every_frame_is_tagged_and_versioned`.

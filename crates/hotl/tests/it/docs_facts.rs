@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use hotl_engine::{EngineConfig, Outcome};
 use serde_json::Value;
 
-use crate::{cli_tables, doctor_rows, exit_codes, wire};
+use hotl::{cli_tables, doctor_rows, exit_codes, wire};
 
 const REGENERATE: &str = "UPDATE_DOCS=1 cargo nextest run -p hotl --test it docs_facts";
 

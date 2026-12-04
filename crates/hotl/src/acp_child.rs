@@ -323,7 +323,6 @@ impl AcpChild {
     }
 
     /// Over arbitrary streams (tests use duplex pipes): no process.
-    #[cfg_attr(not(test), allow(dead_code))] // test and process-test seam
     pub fn from_streams(
         read: impl AsyncRead + Send + Unpin + 'static,
         write: impl AsyncWrite + Send + Unpin + 'static,
@@ -335,7 +334,6 @@ impl AcpChild {
     }
 
     /// Start and handshake in one call.
-    #[allow(dead_code)] // the process test's seam (tests/acp_subagent.rs)
     pub async fn spawn(spec: AcpSpawn) -> Result<Self, String> {
         let mut child = Self::new(spec);
         child.start().await?;
@@ -347,7 +345,6 @@ impl AcpChild {
     }
 
     /// The agent's process id, while it runs.
-    #[allow(dead_code)] // the process test's seam (tests/acp_subagent.rs)
     pub fn pid(&self) -> Option<u32> {
         lock(&self.shared.child)
             .as_ref()

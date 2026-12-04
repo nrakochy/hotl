@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp;
+use hotl::acp;
 
 type Events = Arc<Mutex<Option<mpsc::Sender<EngineEvent>>>>;
 

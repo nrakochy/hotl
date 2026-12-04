@@ -7,8 +7,7 @@ pub(crate) const EXIT_CANCELLED: i32 = 130;
 pub(crate) const EXIT_OUTPUT_CLOSED: i32 = 141;
 pub(crate) const EXIT_TERMINATED: i32 = 143;
 
-#[cfg(test)]
-pub(crate) const EXIT_CODES: &[(i32, &str)] = &[
+pub const EXIT_CODES: &[(i32, &str)] = &[
     (0, "done"),
     (1, "failed or refused"),
     (2, "usage"),
@@ -20,7 +19,7 @@ pub(crate) const EXIT_CODES: &[(i32, &str)] = &[
     (EXIT_TERMINATED, "terminated"),
 ];
 
-pub(crate) fn exit_code(outcome: &Outcome) -> i32 {
+pub fn exit_code(outcome: &Outcome) -> i32 {
     match outcome {
         Outcome::Done { .. } => 0,
         Outcome::Cancelled => EXIT_CANCELLED,

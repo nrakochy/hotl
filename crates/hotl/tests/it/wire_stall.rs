@@ -7,7 +7,7 @@ use hotl_store::{Masker, SessionLog};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::acp;
+use hotl::acp;
 
 type Script = Vec<Result<StreamEvent, ProviderError>>;
 type Lines = tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;

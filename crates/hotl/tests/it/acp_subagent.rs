@@ -13,7 +13,7 @@ use hotl_tools::net::EgressState;
 use hotl_tools::rules::Rules;
 use hotl_tools::sandbox::SandboxStatus;
 
-use crate::acp_child;
+use hotl::acp_child;
 
 use acp_child::{AcpChild, AcpSpawn};
 

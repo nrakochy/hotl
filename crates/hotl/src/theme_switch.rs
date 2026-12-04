@@ -51,7 +51,7 @@ impl PaletteAsk {
     }
 }
 
-pub(crate) fn apply(
+pub fn apply(
     state: &mut State,
     theme: &ThemeConfig,
     config_path: Option<&Path>,

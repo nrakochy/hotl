@@ -9,7 +9,7 @@ use hotl_engine::{EngineEvent, Outcome};
 use hotl_types::TokenUsage;
 use serde_json::{json, Value};
 
-use crate::{acp, acp_ext, acp_map, acp_types, features, schema_cli, wire};
+use hotl::{acp, acp_ext, acp_map, acp_types, features, schema_cli, wire};
 
 fn server_info() -> acp::ServerInfo {
     acp::ServerInfo {

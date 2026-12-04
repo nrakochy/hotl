@@ -503,7 +503,6 @@ pub const FEATURES: &[Feature] = &[
 /// Names that start with `HOTL_` but are not user switches: constants, the
 /// variable hotl sets for hooks, and test hooks. Entries ending in `_` are
 /// prefixes. The drift test tolerates exactly these.
-#[cfg_attr(not(test), allow(dead_code))] // read by the drift test below
 pub const INTERNAL_NAMES: &[&str] = &[
     "HOTL_HOOK_EVENT",
     "HOTL_SBX_REFUSED",

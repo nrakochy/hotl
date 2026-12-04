@@ -13,6 +13,10 @@ readme = "README.md"
 keywords = ["agent", "llm", "sandbox", "mcp", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 
+[lib]
+path = "src/lib.rs"
+doctest = false
+
 [[bin]]
 name = "hotl"
 path = "src/main.rs"

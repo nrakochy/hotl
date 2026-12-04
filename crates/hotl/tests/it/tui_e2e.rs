@@ -20,7 +20,7 @@ use ratatui::Terminal;
 use serde_json::{json, Value};
 use tokio::io::{DuplexStream, ReadHalf};
 
-use crate::acp;
+use hotl::acp;
 use hotl_testkit::session_deps;
 
 type Reader = FrameReader<ReadHalf<DuplexStream>>;
@@ -846,11 +846,10 @@ async fn run_theme_cmds(
             .expect("the duplex write succeeded");
         match rest {
             Some(Cmd::PreviewTheme(name)) => {
-                *palette =
-                    crate::theme_switch::apply(state, theme, Some(config_path), &name, false);
+                *palette = hotl::theme_switch::apply(state, theme, Some(config_path), &name, false);
             }
             Some(Cmd::SetTheme(name)) => {
-                *palette = crate::theme_switch::apply(state, theme, Some(config_path), &name, true);
+                *palette = hotl::theme_switch::apply(state, theme, Some(config_path), &name, true);
             }
             other => panic!("not a theme cmd: {other:?}"),
         }

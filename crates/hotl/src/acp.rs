@@ -561,7 +561,7 @@ pub enum KeepSpec {
 /// What `-w`/`--worktree` asked for (0065): a branch by name, or one derived
 /// from the session id (`hotl/<id>`), which only exists once the log does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorktreeArg {
+pub enum WorktreeArg {
     Derived,
     Named(String),
 }
@@ -746,9 +746,6 @@ pub struct WorkflowInfo {
 pub struct ServerInfo {
     pub skills: Vec<SkillInfo>,
     pub workflows: Vec<WorkflowInfo>,
-    /// The live `workflows_report` payload (`crate::workflow::report` in the
-    /// binary). A fn pointer, not a module path: this file is `#[path]`-
-    /// included by the protocol tests, which cannot reach the tool.
     pub workflows_report: fn() -> Value,
     /// The configured permission mode a new session starts in, already run
     /// through `enforced_mode`. Clients render it; they never infer it.
@@ -3151,7 +3148,7 @@ fn forked_from<'a>(
     chains.rows.contains(source).then_some(source)
 }
 
-pub(crate) fn list_sessions(
+pub fn list_sessions(
     dir: Option<&std::path::Path>,
     request: &ListSessionsRequest,
     ext: bool,
@@ -5650,7 +5647,6 @@ pub enum ReplayUpdate {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(untagged)]
-#[allow(dead_code)]
 pub enum ExtUpdate {
     Stream(crate::wire::Frame),
     Replay(ReplayUpdate),
@@ -5677,7 +5673,6 @@ pub struct RequestQuestionParams {
 /// What a client answers `_hotl/session/request_question` with. Schema only.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(untagged)]
-#[allow(dead_code)] // schema-only
 pub enum QuestionReply {
     /// Option labels, as shown.
     Selected { selected: Vec<String> },

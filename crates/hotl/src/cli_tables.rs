@@ -1,4 +1,4 @@
-pub(crate) const SUBCOMMANDS: [(&str, &str); 26] = [
+pub const SUBCOMMANDS: [(&str, &str); 26] = [
     ("watch", "tmux agent dashboard"),
     ("fleet", "reserved (orchestrate)"),
     (
@@ -36,8 +36,7 @@ pub(crate) const SUBCOMMANDS: [(&str, &str); 26] = [
     ("__sessions", "id<TAB>name lines for completion (internal)"),
 ];
 
-#[cfg(test)]
-pub(crate) const FLAGS: &[(&str, &str, bool)] = &[
+pub const FLAGS: &[(&str, &str, bool)] = &[
     ("console", "-r", false),
     ("console", "--resume", false),
     ("console", "--search", true),

@@ -3,10 +3,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-#[path = "../src/update.rs"]
-#[allow(dead_code)]
-mod update;
-
 use std::io::Write as _;
 use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,7 +77,7 @@ fn existing_binary(dir: &Path) -> std::path::PathBuf {
 #[allow(clippy::disallowed_methods)]
 async fn downloads_verifies_and_replaces_the_binary() {
     let archive = targz(&fake_binary("0.8.0"));
-    let artifact = update::Artifact {
+    let artifact = hotl::update::Artifact {
         name: "hotl-x86_64-unknown-linux-gnu.tar.gz".into(),
         sha256: sha256_of(&archive),
         exe_path: "hotl".into(),
@@ -91,7 +87,7 @@ async fn downloads_verifies_and_replaces_the_binary() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
+    hotl::update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
         .await
         .expect("installs");
 
@@ -122,7 +118,7 @@ async fn downloads_verifies_and_replaces_the_binary() {
 #[tokio::test]
 async fn a_corrupted_download_leaves_the_original_in_place() {
     let archive = targz(&fake_binary("0.8.0"));
-    let artifact = update::Artifact {
+    let artifact = hotl::update::Artifact {
         name: "hotl-x86_64-unknown-linux-gnu.tar.gz".into(),
         sha256: sha256_of(&archive),
         exe_path: "hotl".into(),
@@ -133,7 +129,7 @@ async fn a_corrupted_download_leaves_the_original_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    let err = update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
+    let err = hotl::update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
         .await
         .expect_err("must refuse");
     assert!(
@@ -152,7 +148,7 @@ async fn a_corrupted_download_leaves_the_original_in_place() {
 #[tokio::test]
 async fn a_binary_that_fails_its_probe_is_not_installed() {
     let archive = targz("#!/bin/sh\nexit 3\n");
-    let artifact = update::Artifact {
+    let artifact = hotl::update::Artifact {
         name: "hotl-x86_64-unknown-linux-gnu.tar.gz".into(),
         sha256: sha256_of(&archive),
         exe_path: "hotl".into(),
@@ -162,7 +158,7 @@ async fn a_binary_that_fails_its_probe_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    let err = update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
+    let err = hotl::update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
         .await
         .expect_err("must refuse");
     assert!(

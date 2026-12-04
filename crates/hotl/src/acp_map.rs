@@ -274,7 +274,6 @@ impl ToolCalls {
         }
     }
 
-    #[cfg(test)]
     pub fn ask(&mut self, ask: &AskView, caps: &ClientCaps) -> ToolCallUpdate {
         let before = read_before(&self.root, ask.tool, ask.input);
         self.asked(ask, before).wire(caps)
@@ -673,7 +672,6 @@ fn add_meta(update: &mut SessionUpdate, key: &str, value: Value) {
         .insert(key.to_string(), value);
 }
 
-#[cfg(test)]
 pub fn outgoing(event: &EngineEvent, caps: &ClientCaps, calls: &mut ToolCalls) -> Option<Outgoing> {
     outgoing_at(event, caps, calls, Instant::now())
 }

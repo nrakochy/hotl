@@ -10,7 +10,7 @@ use hotl_tools::Registry;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::{acp, acp_types};
+use hotl::{acp, acp_types};
 use hotl_testkit::session_deps;
 
 /// A session whose scripted model calls bash (a gated tool → a permission
@@ -4392,8 +4392,8 @@ async fn a_request_with_no_open_session_is_32002() {
 
 #[test]
 fn ext_names_carry_the_hotl_prefix() {
-    assert_eq!(crate::acp_ext::ext("session/steer"), "_hotl/session/steer");
-    assert_eq!(crate::acp_ext::META_EXT, "hotl.dev/extensions");
+    assert_eq!(hotl::acp_ext::ext("session/steer"), "_hotl/session/steer");
+    assert_eq!(hotl::acp_ext::META_EXT, "hotl.dev/extensions");
 }
 
 #[tokio::test]
@@ -7076,7 +7076,7 @@ fn a_row_held_by_a_live_run_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let held = logged_turn(dir.path(), None, false, "held", 1_700_000_000);
     let idle = logged_turn(dir.path(), None, false, "idle", 1_700_000_100);
-    let live = [crate::run_status::RunStatus {
+    let live = [hotl::run_status::RunStatus {
         run_id: "bg-7".into(),
         session_id: held.clone(),
         pid: std::process::id(),
@@ -7084,7 +7084,7 @@ fn a_row_held_by_a_live_run_names_it() {
         name: None,
         version: "0".into(),
         started_at_ms: 1,
-        state: crate::run_status::RunState::Idle,
+        state: hotl::run_status::RunState::Idle,
     }];
     let request = acp_types::ListSessionsRequest::default();
     let listed = acp::list_sessions(Some(dir.path()), &request, true, &live).unwrap();

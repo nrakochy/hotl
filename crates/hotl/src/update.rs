@@ -426,8 +426,6 @@ impl Options {
     }
 }
 
-/// `banner` is `main`'s version line, passed in so the two can't disagree and
-/// so this module stays `crate::`-free for `#[path]` include by a test.
 pub async fn update_main(args: &[String], banner: &str) -> i32 {
     let opts = match Options::parse(&args[1..]) {
         Ok(o) => o,
