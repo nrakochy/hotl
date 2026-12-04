@@ -109,11 +109,6 @@ windows-sys = "0.61"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 png = "0.18"
 proptest = { version = "1", default-features = false, features = ["std"] }
-sigstore = { version = "0.15.1", default-features = false, features = ["verify", "rustls-tls"] }
-x509-cert = { version = "0.3.1", default-features = false }
-base64 = "0.22"
-snap = "1"
-rustls-pki-types = "1"
 
 [profile.release]
 strip = true

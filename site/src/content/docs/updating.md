@@ -8,7 +8,6 @@ hotl update                  # install the latest release
 hotl update --check          # look, don't touch
 hotl update --version 0.8.0  # install a specific release (including older)
 hotl update -y               # don't ask before replacing the binary
-hotl update --allow-unattested  # skip the build attestation check (old releases)
 ```
 
 hotl contacts the release feed **only when you run this command**. There is no
@@ -50,58 +49,28 @@ installed this copy, and never writes.
 2. Downloads the archive and checks that SHA-256 **in process, before
    decompressing anything**. The gzip and tar readers only ever see bytes that
    already matched.
-3. Checks the archive's **build attestation** (below) before unpacking it.
-4. Unpacks only the executable, refusing absolute or `..` paths.
-5. Writes it beside the current binary, runs `--version` on it, and requires
+3. Unpacks only the executable, refusing absolute or `..` paths.
+4. Writes it beside the current binary, runs `--version` on it, and requires
    the expected version before going further. A truncated or wrong-architecture
    download is caught here, while your working binary is still in place.
-6. Renames the new file over the old one. The rename is atomic and safe while
+5. Renames the new file over the old one. The rename is atomic and safe while
    hotl is running — the live process keeps its own copy open.
 
 Any failure leaves the original binary untouched.
 
-### The build attestation
+### What the checksum does not prove
 
 The checksum travels in the same document, from the same host, over the same
-TLS connection as the archive. It catches a corrupted or truncated download,
-but anyone who could replace the archive could replace the hash next to it.
+TLS connection as the archive. It catches a corrupted or truncated download.
+It does **not** prove who built the release: anyone who could replace the
+archive could replace the hash next to it.
 
-So hotl also checks who built the archive. Every release archive gets a
-GitHub build attestation: a statement, signed during the release run, that
-names the archive's SHA-256. `hotl update` fetches it from `api.github.com`
-and checks it inside hotl, with no other tool needed:
-
-- the signature is valid and its certificate comes from Sigstore (the roots
-  are built into hotl);
-- the statement names the hash of the bytes just downloaded;
-- it was signed in the `nrakochy/hotl` repository by the release workflow
-  (`.github/workflows/release.yml`) for the tag being installed.
-
-Someone who controls only the download host cannot make such an attestation.
-If the check fails, nothing is installed:
-
-```
-update refused: the download has no valid build attestation from nrakochy/hotl (none published). Nothing was installed.
-```
-
-The reason in brackets is one of `none published`, `signature not valid`,
-`signed by a different repository or workflow`, or
-`could not reach api.github.com: <error>`.
-
-Releases made before attestations started have none, so updating to one of
-them needs `--allow-unattested`. That installs on the checksum alone and says
-so:
-
-```
-WARNING — installing without a build attestation; only the checksum was checked.
-```
-
-There is no config setting for it; it applies to the one run.
-
-What this does not cover: someone who takes over the repository's release
-workflow can still sign a release. A key kept offline would cover that, and
-it is not shipped. If Sigstore changes its roots, updates are refused until a
-hotl release carries the new ones; `--allow-unattested` gets you to it.
+Closing that needs a signature made with a key that never touches CI, checked
+against a public key compiled into hotl. That is not shipped yet. Until it is,
+`hotl update` trusts exactly what every other install path already trusts —
+GitHub over TLS — and no more. It is not a weaker channel than
+`curl … | sh`, `cargo install`, or `nix profile install`; it is the same
+trust, stated plainly.
 
 ## Refusals
 
@@ -115,8 +84,6 @@ hotl release carries the new ones; `--allow-unattested` gets you to it.
   says so and points at the installer script.
 - **An unwritable install directory.** hotl reports which directory needs to be
   writable. It never escalates privileges on its own.
-- **A download with no valid build attestation.** See above; `--allow-unattested`
-  overrides it for one run.
 
 ## Notes
 

@@ -43,8 +43,7 @@ path = "src/bin/hotl-sbx.rs"
 x86_64-pc-windows-msvc = ["hotl", "hotl-sbx"]
 
 [features]
-default = ["minify", "release-attestation"]
-release-attestation = ["dep:sigstore", "dep:x509-cert", "dep:base64", "dep:snap", "dep:rustls-pki-types"]
+default = ["minify"]
 # Forwarded compile-time permission enforcement: per-action asks cannot be
 # disabled by any config in a binary built with this.
 security-enforced = ["hotl-tools/security-enforced"]
@@ -97,11 +96,6 @@ arboard = { workspace = true }
 png = { workspace = true }
 ulid = { workspace = true }
 tempfile = { workspace = true }
-sigstore = { workspace = true, optional = true }
-x509-cert = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
-snap = { workspace = true, optional = true }
-rustls-pki-types = { workspace = true, optional = true }
 
 [build-dependencies]
 dunce = { workspace = true }

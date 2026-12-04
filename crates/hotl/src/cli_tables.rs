@@ -106,7 +106,6 @@ pub(crate) const FLAGS: &[(&str, &str, bool)] = &[
     ("update", "--version", true),
     ("update", "--yes", false),
     ("update", "-y", false),
-    ("update", "--allow-unattested", false),
     ("export", "--md", false),
     ("export", "--html", false),
     ("stats", "--days", true),
