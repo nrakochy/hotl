@@ -44,6 +44,8 @@ pub use mask::{is_secret_name, mask_token_shapes, Masker};
 pub use payload::{
     mask_json, prepare_payload, serialize_payload, EntryKind, MaskedBytes, PreparedPayload,
 };
-pub use replay::{ancestor_ids, replay, replay_chain, session_parent, Replayed, LINEAGE_DEPTH_CAP};
+pub use replay::{
+    ancestor_ids, replay, replay_chain, session_parent, ReplayError, Replayed, LINEAGE_DEPTH_CAP,
+};
 #[cfg(any(test, feature = "test-seams"))]
 pub use writer::WriteFault;

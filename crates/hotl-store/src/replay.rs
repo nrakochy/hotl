@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hotl_types::{Entry, EntryPayload, FORMAT_VERSION};
 
@@ -59,7 +59,7 @@ pub struct Replayed {
     pub tip_entry_id: Option<String>,
 }
 
-pub fn replay(path: &Path) -> Result<Replayed, String> {
+pub fn replay(path: &Path) -> Result<Replayed, ReplayError> {
     let mut state = Projection::default();
     let applied = apply_log(path, &mut state, None, false)?;
     if let Some(damaged) = applied.damaged {
@@ -256,48 +256,91 @@ impl Projection {
 
 /// Read just a log's header entry — the first line, never the whole file.
 /// Shared by the lineage walk and by retention's ancestor closure.
-fn read_header(path: &Path) -> Result<hotl_types::SessionHeader, HeaderError> {
-    let file = File::open(path).map_err(|e| {
-        let message = format!("read {}: {e}", path.display());
-        if e.kind() == std::io::ErrorKind::NotFound {
-            HeaderError::Missing(message)
-        } else {
-            HeaderError::Damaged(message)
-        }
-    })?;
+fn read_header(path: &Path) -> Result<hotl_types::SessionHeader, ReplayError> {
+    let file = File::open(path).map_err(|e| ReplayError::opening(path, e))?;
     let first_line = match byte_lines(BufReader::new(file)).next() {
         None => {
-            return Err(HeaderError::Damaged(format!(
-                "{}: empty log",
-                path.display()
-            )))
+            return Err(ReplayError::Corrupt {
+                path: path.to_path_buf(),
+                line: 1,
+                detail: "empty log".to_string(),
+            })
         }
-        Some(line) => {
-            line.map_err(|e| HeaderError::Damaged(format!("read {}: {e}", path.display())))?
-        }
+        Some(line) => line.map_err(|e| ReplayError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?,
     };
-    let first: Entry = serde_json::from_slice(&first_line)
-        .map_err(|e| HeaderError::Damaged(format!("{}: {e}", path.display())))?;
+    let first: Entry = serde_json::from_slice(&first_line).map_err(|e| ReplayError::Corrupt {
+        path: path.to_path_buf(),
+        line: 1,
+        detail: e.to_string(),
+    })?;
     match first.payload {
         EntryPayload::Header { header } => Ok(header),
-        _ => Err(HeaderError::NoHeader(format!(
-            "{}: first entry is not a header",
-            path.display()
-        ))),
+        _ => Err(ReplayError::NoHeader {
+            path: path.to_path_buf(),
+            detail: "first entry is not a header",
+        }),
     }
 }
 
-enum HeaderError {
-    Missing(String),
-    Damaged(String),
-    NoHeader(String),
+#[derive(Debug)]
+pub enum ReplayError {
+    Missing {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Corrupt {
+        path: PathBuf,
+        line: usize,
+        detail: String,
+    },
+    NoHeader {
+        path: PathBuf,
+        detail: &'static str,
+    },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
-impl HeaderError {
-    fn into_message(self) -> String {
-        match self {
-            HeaderError::Missing(m) | HeaderError::Damaged(m) | HeaderError::NoHeader(m) => m,
+impl ReplayError {
+    fn opening(path: &Path, source: std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        if source.kind() == std::io::ErrorKind::NotFound {
+            ReplayError::Missing { path, source }
+        } else {
+            ReplayError::Io { path, source }
         }
+    }
+}
+
+impl std::fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReplayError::Missing { path, source } | ReplayError::Io { path, source } => {
+                write!(f, "read {}: {source}", path.display())
+            }
+            ReplayError::Corrupt { path, detail, .. } => write!(f, "{}: {detail}", path.display()),
+            ReplayError::NoHeader { path, detail } => write!(f, "{}: {detail}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for ReplayError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ReplayError::Missing { source, .. } | ReplayError::Io { source, .. } => Some(source),
+            ReplayError::Corrupt { .. } | ReplayError::NoHeader { .. } => None,
+        }
+    }
+}
+
+impl From<ReplayError> for String {
+    fn from(error: ReplayError) -> Self {
+        error.to_string()
     }
 }
 
@@ -329,7 +372,7 @@ pub const LINEAGE_DEPTH_CAP: usize = 32;
 /// Enforced by `a_pinned_child_ignores_parent_entries_appended_after_the_fork`,
 /// `a_pinned_child_survives_a_post_fork_parent_compaction` and
 /// `a_pin_naming_a_missing_entry_applies_all_and_warns`.
-pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
+pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, ReplayError> {
     let mut warnings = Vec::new();
     let mut lineage = Vec::new();
     let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -352,11 +395,11 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
         let path = dir.join(format!("{current}.jsonl"));
         let header = match read_header(&path) {
             Ok(header) => header,
-            Err(e) if depth == 0 => return Err(e.into_message()),
+            Err(e) if depth == 0 => return Err(e),
             // The *requested* session must exist — there is nothing to show
             // without it. An **ancestor** that is gone (pruned by `hotl gc`,
             // or hand-deleted) costs older history, not this session (T2-5).
-            Err(HeaderError::Missing(e)) => {
+            Err(e @ ReplayError::Missing { .. }) => {
                 warnings.push(format!(
                     "an earlier session in this conversation is missing ({e}) — it was most \
                      likely removed by `hotl gc`. Everything from that point back is not in \
@@ -366,7 +409,7 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
                 stopped_early = true;
                 break;
             }
-            Err(HeaderError::Damaged(_) | HeaderError::NoHeader(_)) => {
+            Err(_) => {
                 warnings.push(damaged_ancestor_warning(&path, 1));
                 terminated = true;
                 stopped_early = true;
@@ -391,7 +434,13 @@ pub fn replay_chain(dir: &Path, session_id: &str) -> Result<Replayed, String> {
              context. Ask the user for anything you need from before that point."
         ));
     }
-    let (_, newest_header) = lineage.first().cloned().ok_or("empty lineage")?;
+    let (_, newest_header) = lineage
+        .first()
+        .cloned()
+        .ok_or_else(|| ReplayError::NoHeader {
+            path: dir.join(format!("{session_id}.jsonl")),
+            detail: "empty lineage",
+        })?;
     'apply: loop {
         // Parent-first, so a child's rename/mode-set/todos naturally overwrites
         // the parent's.
@@ -451,8 +500,8 @@ fn apply_log(
     state: &mut Projection,
     stop_after: Option<&str>,
     line_up: bool,
-) -> Result<Applied, String> {
-    let file = File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+) -> Result<Applied, ReplayError> {
+    let file = File::open(path).map_err(|e| ReplayError::opening(path, e))?;
     let mut header = None;
     let mut prev_id: Option<String> = None;
     let mut horizon_reached = false;
@@ -471,7 +520,10 @@ fn apply_log(
     // One-item lookahead so a parse failure can ask "was that the last line?".
     let mut lines = byte_lines(BufReader::new(file)).enumerate().peekable();
     while let Some((n, line)) = lines.next() {
-        let line = line.map_err(|e| format!("read {}: {e}", path.display()))?;
+        let line = line.map_err(|e| ReplayError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
         let entry: Entry = match serde_json::from_slice(&line) {
             Ok(entry) => entry,
             // A torn *final* line is the crash signature of a non-atomic append
@@ -657,7 +709,10 @@ fn apply_log(
             "an unanswered question was pending when the session stopped: {header}"
         ));
     }
-    let header = header.ok_or_else(|| format!("{}: no header entry", path.display()))?;
+    let header = header.ok_or_else(|| ReplayError::NoHeader {
+        path: path.to_path_buf(),
+        detail: "no header entry",
+    })?;
     Ok(Applied {
         header,
         last_entry_id: prev_id,
@@ -1453,7 +1508,10 @@ mod tests {
         let (id, path, _) = log_with_a_damaged_third_line(dir.path(), b"{\"id\":\n");
         std::fs::write(&path, b"{\"id\":\n").unwrap();
         let err = replay_chain(dir.path(), &id).expect_err("nothing to show without a header");
-        assert!(err.starts_with(&path.display().to_string()), "got {err}");
+        assert!(
+            err.to_string().starts_with(&path.display().to_string()),
+            "got {err}"
+        );
     }
 
     #[test]
@@ -1697,7 +1755,7 @@ mod tests {
     fn replay_chain_still_fails_when_the_requested_session_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let err = replay_chain(dir.path(), "01NOPE").expect_err("nothing to show is a hard error");
-        assert!(err.contains("01NOPE"), "got {err}");
+        assert!(err.to_string().contains("01NOPE"), "got {err}");
     }
 
     /// Append `text` as a user item; returns the entry id.
@@ -2553,5 +2611,69 @@ mod tests {
             EntryKind::from(&EntryPayload::Title { title: "x".into() }),
             EntryKind::Title
         );
+    }
+
+    #[test]
+    fn replay_errors_name_what_went_wrong_in_the_same_words_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.jsonl");
+        let err = replay_chain(dir.path(), "gone").unwrap_err();
+        assert!(matches!(err, ReplayError::Missing { .. }), "{err:?}");
+        assert!(err
+            .to_string()
+            .starts_with(&format!("read {}: ", missing.display())));
+        assert!(matches!(
+            replay(&missing).unwrap_err(),
+            ReplayError::Missing { .. }
+        ));
+
+        let empty = dir.path().join("empty.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        let err = replay_chain(dir.path(), "empty").unwrap_err();
+        assert!(
+            matches!(err, ReplayError::Corrupt { line: 1, .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), format!("{}: empty log", empty.display()));
+
+        let damaged = dir.path().join("damaged.jsonl");
+        std::fs::write(&damaged, "not json\n").unwrap();
+        let err = replay_chain(dir.path(), "damaged").unwrap_err();
+        assert!(
+            matches!(err, ReplayError::Corrupt { line: 1, .. }),
+            "{err:?}"
+        );
+        assert!(err
+            .to_string()
+            .starts_with(&format!("{}: ", damaged.display())));
+
+        let log = {
+            let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+            log.append(&EntryPayload::Rename { name: "n".into() }, 2)
+                .unwrap();
+            log.path().to_path_buf()
+        };
+        let headless = dir.path().join("headless.jsonl");
+        let second = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        std::fs::write(&headless, format!("{second}\n")).unwrap();
+        let err = replay_chain(dir.path(), "headless").unwrap_err();
+        assert!(matches!(err, ReplayError::NoHeader { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            format!("{}: first entry is not a header", headless.display())
+        );
+        let err = replay(&headless).unwrap_err();
+        assert!(matches!(err, ReplayError::NoHeader { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            format!("{}: no header entry", headless.display())
+        );
+        let as_text: String = err.into();
+        assert_eq!(as_text, format!("{}: no header entry", headless.display()));
     }
 }
