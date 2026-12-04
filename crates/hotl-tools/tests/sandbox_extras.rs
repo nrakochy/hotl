@@ -24,7 +24,7 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
     let file_sibling = home.join(format!(".hotl-extras-file-sibling-{}", std::process::id()));
     std::fs::write(&file, "old\n").unwrap();
     std::fs::write(&file_sibling, "old\n").unwrap();
-    let file = std::fs::canonicalize(&file).unwrap();
+    let file = dunce::canonicalize(&file).unwrap();
     let files_on = cfg!(unix);
 
     sandbox::init_extras(SandboxExtras {

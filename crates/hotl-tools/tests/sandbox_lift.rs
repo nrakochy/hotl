@@ -17,7 +17,7 @@ async fn a_lifted_file_reads_through_the_real_spawn_path_and_its_sibling_does_no
     let base = sandbox::probe_dir().expect("a dir outside the floor");
     let secrets = base.join(format!("hotl-lift-secrets-{}", std::process::id()));
     std::fs::create_dir_all(&secrets).unwrap();
-    let secrets = std::fs::canonicalize(&secrets).unwrap();
+    let secrets = dunce::canonicalize(&secrets).unwrap();
     let lifted = secrets.join("known_hosts");
     let sibling = secrets.join("id_ed25519");
     const CANARY: &str = "hotl-lift-canary-4b7e";
