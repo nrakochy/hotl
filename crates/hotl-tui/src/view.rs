@@ -5696,6 +5696,38 @@ mod tests {
     }
 
     #[test]
+    fn paging_reaches_the_end_of_a_wrapped_command() {
+        let command = format!("{}tail-of-the-command", "echo step; ".repeat(150));
+        let mut s = bash_ask(vec![command]);
+        let mut cache = TranscriptCache::default();
+        let first = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(
+            first.iter().any(|r| r.contains("more rows · pgdn")),
+            "{first:#?}"
+        );
+        assert!(!first.iter().any(|r| r.contains("of-the-command")));
+        let last = cache.modal_rows();
+        assert!(last > 0);
+        s.modal_scroll = last;
+        let end = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(
+            end.iter().any(|r| r.contains("of-the-command")),
+            "{end:#?}"
+        );
+        assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
+        assert!(
+            !end.iter().any(|r| r.contains("more rows · pgdn")),
+            "{end:#?}"
+        );
+        s.modal_scroll = last - 1;
+        let before = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(
+            before.iter().any(|r| r.contains("more rows · pgdn")),
+            "{before:#?}"
+        );
+    }
+
+    #[test]
     fn a_multi_line_script_keeps_its_lines() {
         let s = bash_ask(vec![
             "cd /tmp".into(),
