@@ -2748,4 +2748,34 @@ pub(crate) mod tests {
             (s1, Some(vec!["a".to_string()]))
         );
     }
+
+    #[tokio::test]
+    async fn a_protocol_version_hotl_cannot_hold_is_refused_with_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            (json!(1), None),
+            (json!(2), Some("the agent speaks ACP v2, hotl speaks v1")),
+            (
+                json!(65537),
+                Some("the agent speaks ACP v65537, hotl speaks v1"),
+            ),
+            (
+                json!(u64::MAX),
+                Some("the agent speaks ACP v18446744073709551615, hotl speaks v1"),
+            ),
+            (json!(1e20), Some("the agent speaks ACP v?, hotl speaks v1")),
+            (json!(-1), Some("the agent speaks ACP v?, hotl speaks v1")),
+        ];
+        for (version, want) in cases {
+            let handler: Handler = Box::new(move |m| match method(m) {
+                "initialize" => vec![reply(
+                    m,
+                    json!({"protocolVersion": version, "agentCapabilities": "odd", "authMethods": 5, "agentInfo": [1]}),
+                )],
+                _ => handshake(m).unwrap_or_default(),
+            });
+            let (_c, _f, started) = connect(handler, spec(dir.path(), None)).await;
+            assert_eq!(started.err().as_deref(), want);
+        }
+    }
 }
