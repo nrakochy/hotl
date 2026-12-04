@@ -5622,19 +5622,25 @@ fn later_lines(
     deadline: std::time::Instant,
     refused: &mut Option<String>,
 ) -> Vec<String> {
+    later_lines_if_read(run, deadline, refused).unwrap_or_default()
+}
+
+fn later_lines_if_read(
+    run: hotl_store::capped::Later,
+    deadline: std::time::Instant,
+    refused: &mut Option<String>,
+) -> Option<Vec<String>> {
     match run.finish(deadline) {
-        Ok(out) => out
-            .map(|out| {
-                String::from_utf8_lossy(&out)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        Ok(out) => out.map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        }),
         Err(why) => {
             refused.get_or_insert(why);
-            Vec::new()
+            None
         }
     }
 }
@@ -5679,7 +5685,7 @@ struct GitReads {
 #[derive(Debug, Default)]
 struct GitLines {
     branch: Option<String>,
-    status: Vec<String>,
+    status: Option<Vec<String>>,
     commits: Vec<String>,
     refused: Option<String>,
 }
@@ -5716,7 +5722,7 @@ impl GitReads {
             branch: later_lines(self.branch, self.deadline, &mut refused)
                 .into_iter()
                 .next(),
-            status: later_lines(self.status, self.deadline, &mut refused),
+            status: later_lines_if_read(self.status, self.deadline, &mut refused),
             commits: later_lines(self.commits, self.deadline, &mut refused),
             refused,
         }
@@ -5743,7 +5749,12 @@ fn workspace_orientation_item(cwd: &std::path::Path, git: GitLines) -> Option<ho
         })
         .unwrap_or_default();
     top.sort();
-    hotl_context::workspace_orientation(git.branch.as_deref(), &git.status, &git.commits, &top)
+    hotl_context::workspace_orientation(
+        git.branch.as_deref(),
+        git.status.as_deref(),
+        &git.commits,
+        &top,
+    )
 }
 
 /// Session default when the user sets nothing (0030; revises 0029 decision 1).
@@ -7489,6 +7500,40 @@ mod tests {
             .unwrap();
         let lines = session_git(Some(old), true, None, cwd.path()).unwrap();
         assert_eq!(lines.commits, ["now"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_status_that_misses_the_start_up_limit_reads_as_unknown_not_clean() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let run = hotl_store::capped::Later::start(
+            || {
+                let mut cmd = std::process::Command::new("sleep");
+                cmd.arg("2");
+                Ok(cmd)
+            },
+            deadline,
+        );
+        let mut refused = None;
+        let started = std::time::Instant::now();
+        assert_eq!(later_lines_if_read(run, deadline, &mut refused), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        let cwd = tempfile::tempdir().unwrap();
+        let git = GitLines {
+            branch: Some("main".into()),
+            status: None,
+            commits: Vec::new(),
+            refused: None,
+        };
+        let Some(hotl_types::Item::User { text, .. }) = workspace_orientation_item(cwd.path(), git)
+        else {
+            panic!("an orientation item")
+        };
+        assert!(
+            text.contains("branch: main (status could not be read)"),
+            "{text}"
+        );
+        assert!(!text.contains("clean"), "{text}");
     }
 
     #[cfg(unix)]

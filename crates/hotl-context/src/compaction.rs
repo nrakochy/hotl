@@ -850,7 +850,8 @@ mod tests {
     fn a_seed_that_starts_with_environment_is_kept_whole() {
         let env = crate::environment(std::path::Path::new("/w"), "m", "2026-12-02");
         let orientation =
-            crate::workspace_orientation(Some("main"), &[], &[], &["src/".into()]).expect("item");
+            crate::workspace_orientation(Some("main"), Some(&[]), &[], &["src/".into()])
+                .expect("item");
         let memory = Item::User {
             text: "<memory>prefer small commits</memory>".into(),
             synthetic: Some(SyntheticReason::Memory),

@@ -256,10 +256,11 @@ const ORIENTATION_MAX_TOP_LEVEL: usize = 40;
 /// Repo-derived text is untrusted — enveloped like project instructions.
 pub fn workspace_orientation(
     branch: Option<&str>,
-    status_lines: &[String],
+    status: Option<&[String]>,
     commit_subjects: &[String],
     top_level: &[String],
 ) -> Option<Item> {
+    let status_lines = status.unwrap_or_default();
     if branch.is_none()
         && status_lines.is_empty()
         && commit_subjects.is_empty()
@@ -269,10 +270,11 @@ pub fn workspace_orientation(
     }
     let mut body = String::new();
     if let Some(branch) = branch {
-        let dirt = match status_lines.len() {
-            0 => "clean".to_string(),
-            1 => "1 change".to_string(),
-            n => format!("{n} changes"),
+        let dirt = match status.map(<[String]>::len) {
+            None => "status could not be read".to_string(),
+            Some(0) => "clean".to_string(),
+            Some(1) => "1 change".to_string(),
+            Some(n) => format!("{n} changes"),
         };
         body.push_str(&format!("branch: {branch} ({dirt})\n"));
     }
@@ -752,7 +754,7 @@ mod tests {
         let top: Vec<String> = vec!["Cargo.toml".into(), "src/".into()];
         let Item::User {
             text, synthetic, ..
-        } = workspace_orientation(Some("main"), &status, &commits, &top).expect("item")
+        } = workspace_orientation(Some("main"), Some(&status), &commits, &top).expect("item")
         else {
             panic!()
         };
@@ -769,7 +771,7 @@ mod tests {
     #[test]
     fn workspace_orientation_reports_a_clean_branch() {
         let Item::User { text, .. } =
-            workspace_orientation(Some("main"), &[], &[], &[]).expect("item")
+            workspace_orientation(Some("main"), Some(&[]), &[], &[]).expect("item")
         else {
             panic!()
         };
@@ -779,12 +781,27 @@ mod tests {
     }
 
     #[test]
+    fn workspace_orientation_says_when_the_status_could_not_be_read() {
+        let Item::User { text, .. } =
+            workspace_orientation(Some("main"), None, &[], &[]).expect("item")
+        else {
+            panic!()
+        };
+        assert!(
+            text.contains("branch: main (status could not be read)"),
+            "{text}"
+        );
+        assert!(!text.contains("clean"), "{text}");
+        assert!(!text.contains("status:"), "{text}");
+    }
+
+    #[test]
     fn workspace_orientation_caps_every_section() {
         let status: Vec<String> = (1..=30).map(|i| format!(" M f{i:02}.rs")).collect();
         let commits: Vec<String> = (1..=9).map(|i| format!("subject {i}")).collect();
         let top: Vec<String> = (1..=50).map(|i| format!("entry-{i:02}")).collect();
         let Item::User { text, .. } =
-            workspace_orientation(Some("dev"), &status, &commits, &top).expect("item")
+            workspace_orientation(Some("dev"), Some(&status), &commits, &top).expect("item")
         else {
             panic!()
         };
@@ -800,10 +817,12 @@ mod tests {
 
     #[test]
     fn workspace_orientation_is_none_when_everything_is_empty() {
-        assert!(workspace_orientation(None, &[], &[], &[]).is_none());
+        assert!(workspace_orientation(None, Some(&[]), &[], &[]).is_none());
+        assert!(workspace_orientation(None, None, &[], &[]).is_none());
         // A readable non-git dir still orients: top-level alone earns the item.
         let top: Vec<String> = vec!["README.md".into()];
-        let Item::User { text, .. } = workspace_orientation(None, &[], &[], &top).expect("item")
+        let Item::User { text, .. } =
+            workspace_orientation(None, Some(&[]), &[], &top).expect("item")
         else {
             panic!()
         };

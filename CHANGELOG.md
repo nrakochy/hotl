@@ -137,6 +137,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A start-up `git status` that misses its 1.5-second limit or fails now
+  reaches the model as `branch: main (status could not be read)` instead of
+  `branch: main (clean)`.
+
 - A `--plan` run that started in a git repository and ends with `.git`
   gone now exits 3 (the check could not run) instead of 0 with "not a git
   repository".
