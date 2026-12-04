@@ -45,6 +45,72 @@ impl Tool for FakeBash {
     }
 }
 
+struct GuardedTool {
+    name: &'static str,
+    edits: bool,
+    protected: bool,
+    ran: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Tool for GuardedTool {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "test stand-in"
+    }
+    fn schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+    fn edits_files(&self) -> bool {
+        self.edits
+    }
+    fn permission(&self, input: &Value) -> Permission {
+        let summary = format!("{}: {input}", self.name);
+        if self.protected {
+            Permission::AskProtected {
+                summary,
+                why: "writes into a protected place".into(),
+                class: hotl_tools::ProtectedClass::ExecuteLater,
+            }
+        } else {
+            Permission::Ask { summary }
+        }
+    }
+    fn run<'a>(
+        &'a self,
+        _input: Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        self.ran.lock().unwrap().push(true);
+        Box::pin(std::future::ready(ToolOutcome::ok("ran")))
+    }
+}
+
+fn guarded_session(tool: GuardedTool, input: Value) -> Session {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let ran = tool.ran.clone();
+    let name = tool.name;
+    let mut registry = Registry::builtin();
+    registry.replace(Box::new(tool));
+    let script = vec![
+        ScriptedProvider::tool_call("t0", name, input),
+        ScriptedProvider::text_reply("done"),
+    ];
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(script)), log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(Rules::default());
+    deps.system = "sys".into();
+    deps.config = config;
+    Session {
+        handle: spawn_session(deps),
+        ran,
+        dir,
+    }
+}
+
 struct Session {
     handle: SessionHandle,
     ran: Arc<Mutex<Vec<bool>>>,
@@ -174,4 +240,43 @@ async fn a_denied_ask_adds_no_session_grant() {
     assert_eq!(seen.offers.len(), 1);
     assert!(s.ran.lock().unwrap().is_empty());
     assert!(s.handle.session_grants().list().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_grant_does_not_answer_a_protected_ask() {
+    let input = json!({"command": "cargo test"});
+    let mut s = guarded_session(
+        GuardedTool {
+            name: "bash",
+            edits: false,
+            protected: true,
+            ran: Arc::default(),
+        },
+        input.clone(),
+    );
+    s.handle.session_grants().add("bash", &input).unwrap();
+    let seen = run_turn(&mut s, AskReply::Allow).await;
+    assert_eq!(seen.offers, vec![None], "{seen:?}");
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert_eq!(s.ran.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_grant_does_not_answer_a_file_change_in_plan_mode() {
+    let input = json!({"path": "notes.txt"});
+    let mut s = guarded_session(
+        GuardedTool {
+            name: "edit",
+            edits: true,
+            protected: false,
+            ran: Arc::default(),
+        },
+        input.clone(),
+    );
+    s.handle.session_grants().add("edit", &input).unwrap();
+    s.handle.set_plan(true).await;
+    let seen = run_turn(&mut s, AskReply::Allow).await;
+    assert_eq!(seen.offers, vec![None], "{seen:?}");
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert_eq!(s.ran.lock().unwrap().len(), 1);
 }
