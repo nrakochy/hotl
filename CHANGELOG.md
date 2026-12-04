@@ -331,8 +331,9 @@ semver promise of their own.
   a second ask arriving used to clear the box on screen, and the waiting
   call then got no answer. Open asks now wait in line: the first one is on
   screen, and its title says how many are waiting, as in
-  `waiting on you (1 of 3)`. When a turn ends, its own asks are cleared;
-  a network ask from a background job stays until you answer it.
+  `waiting on you (1 of 3)`. When a turn ends, its own tool asks and
+  questions are cleared; a network ask stays until you answer it, even one
+  that came during the turn, since a background job may be waiting on it.
 - Answering a network ask or a question while nothing was running no longer
   makes the console say it is working, and the next line you send starts a
   turn instead of going in as a steer. `Esc` on such a network ask denies

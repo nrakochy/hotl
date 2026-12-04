@@ -4801,7 +4801,14 @@ fn answer_front(state: &mut State, reply: Cmd) -> Vec<Cmd> {
 
 fn drop_turn_cards(state: &mut State) -> Vec<Cmd> {
     let front = state.modals.front().map(Modal::req_id);
-    state.modals.retain(|m| !m.turn_bound());
+    state
+        .modals
+        .retain(|m| matches!(m, Modal::Egress(_)) || !m.turn_bound());
+    for m in &mut state.modals {
+        if let Modal::Egress(e) = m {
+            e.turn_bound = false;
+        }
+    }
     if state.modals.front().map(Modal::req_id) != front {
         return show_front(state);
     }
@@ -13305,7 +13312,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_result_drops_the_turns_asks_and_keeps_a_background_one() {
+    fn a_prompt_result_drops_the_turns_asks_and_keeps_every_network_ask() {
         let mut s = State::test_default();
         egress(&mut s, 27, "background.example");
         s.phase = Phase::Sampling { ticks: 0 };
@@ -13315,11 +13322,16 @@ mod tests {
         let cmds = on_result(&mut s, "cancelled", None, &json!({}));
         assert!(permission_replies(&cmds).is_empty(), "{cmds:?}");
         assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
-        assert_eq!(s.modals.len(), 1);
+        assert_eq!(s.modals.len(), 2);
         assert_eq!(front_req_id(&s), Some(27));
         assert!(s.waiting());
         let cmds = press(&mut s, KeyCode::Char('y'));
         assert_eq!(egress_replies(&cmds), [(27, true)], "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(28));
+        let cmds = press(&mut s, KeyCode::Esc);
+        assert_eq!(egress_replies(&cmds), [(28, false)], "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Cancel)), "{cmds:?}");
+        assert!(!s.waiting());
     }
 
     #[test]
