@@ -27,11 +27,13 @@ pub fn temp_owner(target: &Path, candidate: &str) -> Option<u32> {
 }
 
 struct Hooks {
+    sync_file: fn(&std::fs::File) -> io::Result<()>,
     before_rename: fn(&Path) -> io::Result<()>,
     sync_dir: fn(&Path) -> io::Result<()>,
 }
 
 const REAL: Hooks = Hooks {
+    sync_file: std::fs::File::sync_all,
     before_rename: |_| Ok(()),
     sync_dir,
 };
@@ -69,7 +71,7 @@ fn write_with(path: &Path, bytes: &[u8], options: AtomicOptions, hooks: &Hooks) 
     let written = (|| {
         let mut f = crate::PRIVATE_FS.create_file_new(&tmp, Writes::FromStart)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        (hooks.sync_file)(&f)?;
         drop(f);
         if let Some(permissions) = kept {
             std::fs::set_permissions(&tmp, permissions)?;
@@ -168,6 +170,7 @@ mod tests {
         let path = dir.path().join("state.json");
         std::fs::write(&path, "old\n").unwrap();
         let failing = Hooks {
+            sync_file: std::fs::File::sync_all,
             before_rename: |_| Err(io::Error::other("disk went away")),
             sync_dir,
         };
@@ -182,11 +185,51 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let no_sync = Hooks {
+            sync_file: std::fs::File::sync_all,
             before_rename: |_| Ok(()),
             sync_dir: |_| Err(io::Error::other("no folder sync here")),
         };
         write_with(&path, b"kept\n", AtomicOptions::default(), &no_sync).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept\n");
+    }
+
+    thread_local! {
+        static STEPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn step(what: String) {
+        STEPS.with(|s| s.borrow_mut().push(what));
+    }
+
+    #[test]
+    fn the_file_is_synced_before_the_rename_and_the_folder_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, "old\n").unwrap();
+        STEPS.with(|s| s.borrow_mut().clear());
+        let counting = Hooks {
+            sync_file: |f| {
+                step("sync file".into());
+                f.sync_all()
+            },
+            before_rename: |_| {
+                step("rename".into());
+                Ok(())
+            },
+            sync_dir: |d| {
+                let renamed = temps_left(d).is_empty();
+                step(format!("sync folder, renamed: {renamed}"));
+                sync_dir(d)
+            },
+        };
+        write_with(&path, b"new\n", AtomicOptions::default(), &counting).unwrap();
+        let steps = STEPS.with(|s| s.borrow().clone());
+        assert_eq!(
+            steps,
+            ["sync file", "rename", "sync folder, renamed: true"],
+            "{steps:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
     }
 
     #[test]
