@@ -3389,7 +3389,21 @@ pub fn fire_queued_submit(state: &mut State) -> Vec<Cmd> {
     on_key(state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
 }
 
+fn chorded_letter(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && key.modifiers.intersects(
+            KeyModifiers::CONTROL
+                | KeyModifiers::ALT
+                | KeyModifiers::SUPER
+                | KeyModifiers::META
+                | KeyModifiers::HYPER,
+        )
+}
+
 fn plan_card_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    if chorded_letter(key) {
+        return Vec::new();
+    }
     state.plan_focus = false;
     match key.code {
         KeyCode::Char('a' | 'A') => {
@@ -4547,7 +4561,7 @@ fn paste_into_modal(state: &mut State, text: &str) {
 }
 
 fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    if modal_page(state, key) {
+    if modal_page(state, key) || chorded_letter(key) {
         return Vec::new();
     }
     let Some(Modal::Ask(AskModal {
@@ -4715,6 +4729,9 @@ fn answer_question(
 /// default for a stray keypress. Esc takes the same interrupt-or-detach ladder
 /// the other modals use.
 fn on_egress_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    if chorded_letter(key) {
+        return Vec::new();
+    }
     let Some(Modal::Egress(EgressModal { req_id, host, .. })) = state.modals.front() else {
         return Vec::new();
     };
@@ -13617,6 +13634,69 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_letter_with_ctrl_or_alt_does_not_answer_a_card() {
+        let chords = [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ];
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        session_ask(&mut s, 5, Some("this exact command, until hotl exits"));
+        s.now_ms = 600;
+        for m in chords {
+            for c in ['y', 'Y', 'a', 'A', 'n', 's'] {
+                let cmds = update(&mut s, Msg::Key(KeyEvent::new(KeyCode::Char(c), m)));
+                assert!(session_replies(&cmds).is_empty(), "{c} {m:?} {cmds:?}");
+                assert!(permission_replies(&cmds).is_empty(), "{c} {m:?} {cmds:?}");
+            }
+        }
+        assert_eq!(front_req_id(&s), Some(5));
+        assert!(
+            matches!(
+                s.modals.front(),
+                Some(Modal::Ask(AskModal { denying: false, .. }))
+            ),
+            "a chord does not start a deny either"
+        );
+        key_at(&mut s, 2_000, KeyCode::Char('n'));
+        key_at(&mut s, 2_000, KeyCode::Enter);
+        assert!(s.modals.is_empty());
+
+        s.now_ms = 3_000;
+        egress(&mut s, 31, "chord.example");
+        s.now_ms = 3_600;
+        for m in chords {
+            for c in ['y', 'Y', 'n'] {
+                let cmds = update(&mut s, Msg::Key(KeyEvent::new(KeyCode::Char(c), m)));
+                assert!(egress_replies(&cmds).is_empty(), "{c} {m:?} {cmds:?}");
+            }
+        }
+        assert_eq!(front_req_id(&s), Some(31));
+    }
+
+    #[test]
+    fn a_letter_with_ctrl_or_alt_does_not_answer_the_plan_card() {
+        let mut s = State::test_default();
+        upd(
+            &mut s,
+            json!({"type":"plan_presented","summary":"swap the parser","path":"/p/current.md",
+                   "nodes":[{"content":"write the lexer","status":"pending","id":"n1"}]}),
+        );
+        assert!(press(&mut s, KeyCode::Tab).is_empty());
+        assert_eq!(focus(&s), Focus::PlanCard);
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            for c in ['a', 'r'] {
+                let cmds = update(&mut s, Msg::Key(KeyEvent::new(KeyCode::Char(c), m)));
+                assert!(cmds.is_empty(), "{c} {m:?} {cmds:?}");
+            }
+        }
+        assert!(live_plan(&s).is_some());
+        assert_eq!(focus(&s), Focus::PlanCard);
     }
 
     #[test]

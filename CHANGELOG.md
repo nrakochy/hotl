@@ -168,6 +168,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A letter typed with `Ctrl`, `Alt` or `Cmd` held (`Alt-y`, `Ctrl-a`, …)
+  no longer answers a permission ask, a network ask or the plan card; only
+  the plain letter does.
+
 - A session pass for `make test` no longer also covers `make test` with a
   no-break space or another unusual space before or after it, which the
   shell reads as part of a word: only plain spaces, tabs and line breaks
