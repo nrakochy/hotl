@@ -388,6 +388,7 @@ pub fn min_cacheable_prefix(model: &str) -> Option<u64> {
 ///
 /// Fails **towards** marking on an unknown model: a wasted mark costs the
 /// premium once, a skipped mark costs a full prefix rebuild every turn.
+#[cfg(test)]
 pub fn is_cacheable_prefix(model: &str, estimated_tokens: u64) -> bool {
     match min_cacheable_prefix(model) {
         Some(min) => estimated_tokens >= min,
@@ -397,8 +398,7 @@ pub fn is_cacheable_prefix(model: &str, estimated_tokens: u64) -> bool {
 
 /// May a request for `model` carry image content blocks?
 ///
-/// Fails **open** for an uncatalogued model — same philosophy as
-/// [`is_cacheable_prefix`]: hotl never allowlists model names, and the
+/// Fails **open** for an uncatalogued model: hotl never allowlists model names, and the
 /// OpenAI-compat family is deliberately uncatalogued. A non-vision endpoint
 /// answers with its own 400, which is surfaced honestly; silently dropping
 /// the user's image is the worse lie.

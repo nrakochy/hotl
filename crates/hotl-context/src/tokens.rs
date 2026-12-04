@@ -99,7 +99,7 @@ pub fn estimate_text_with(text: &str, profile: &TokenProfile) -> u64 {
     total.ceil() as u64
 }
 
-pub fn estimate_item(item: &Item) -> u64 {
+pub(crate) fn estimate_item(item: &Item) -> u64 {
     estimate_item_with(item, &TokenProfile::CONSERVATIVE)
 }
 

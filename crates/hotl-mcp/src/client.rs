@@ -322,6 +322,7 @@ impl Client {
         Ok(listing)
     }
 
+    #[cfg(test)]
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<(String, bool), String> {
         self.call_tool_inner(name, arguments, None).await
     }

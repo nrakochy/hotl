@@ -929,6 +929,7 @@ impl SessionLog {
     /// INVARIANT: the store owns masking, so a secret in the result never
     /// lands unmasked even in the blob. Enforced by
     /// `blob_is_masked_and_beside_the_log`.
+    #[cfg(test)]
     pub fn write_blob(&self, tool_use_id: &str, content: &str) -> std::io::Result<PathBuf> {
         let (dir, path, bytes) = self.blob_request(tool_use_id, content);
         let (tx, rx) = mpsc::sync_channel(1);
@@ -1202,6 +1203,7 @@ impl SessionLog {
         self.last_id.as_deref()
     }
 
+    #[cfg(test)]
     pub fn is_sealed(&self) -> bool {
         self.seal_reason().is_some()
     }
