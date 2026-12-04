@@ -354,6 +354,19 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
         .join(", ")
 }
 
+fn writable_note(dirs: &[std::path::PathBuf], files: &[std::path::PathBuf]) -> String {
+    match (dirs.is_empty(), files.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!(" · [sandbox].writable: {}", join_paths(dirs)),
+        (true, false) => format!(" · [sandbox].writable files: {}", join_paths(files)),
+        (false, false) => format!(
+            " · [sandbox].writable: {} · files: {}",
+            join_paths(dirs),
+            join_paths(files)
+        ),
+    }
+}
+
 /// The read-carve as a traced section: every denied path on its own line, with
 /// what put it there and whether anything can lift it. A containment set nobody
 /// can trace back to a rule is one nobody will trust or maintain (plan 0025
@@ -437,11 +450,7 @@ fn sandbox_check(
         .into_iter()
         .map(|w| warn(format!("sandbox: {w}")))
         .collect();
-    let extra_note = if extras.writable.is_empty() {
-        String::new()
-    } else {
-        format!(" · [sandbox].writable: {}", join_paths(&extras.writable))
-    };
+    let extra_note = writable_note(&extras.writable, &extras.writable_files);
     // The resolved read-carve, printed so `hotl doctor` describes the floor
     // children actually get rather than the one config asked for (plan 0022),
     // and traced back to what put each path there (plan 0025).
@@ -1021,6 +1030,34 @@ fn audit_check(sessions_dir: &Path, masker: &Masker) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sandbox_row_lists_file_entries_separately() {
+        let dirs: Vec<std::path::PathBuf> = vec!["/c/bazel".into(), "/c/npm".into()];
+        let files: Vec<std::path::PathBuf> = vec!["/home/u/.ssh/known_hosts".into()];
+        assert_eq!(writable_note(&[], &[]), "");
+        assert_eq!(
+            writable_note(&dirs, &[]),
+            " · [sandbox].writable: /c/bazel, /c/npm"
+        );
+        assert_eq!(
+            writable_note(&dirs, &files),
+            " · [sandbox].writable: /c/bazel, /c/npm · files: /home/u/.ssh/known_hosts"
+        );
+        assert_eq!(
+            writable_note(&[], &files),
+            " · [sandbox].writable files: /home/u/.ssh/known_hosts"
+        );
+        let row = sandbox_row(
+            sandbox::SandboxStatus::Enforced("seatbelt"),
+            false,
+            &writable_note(&dirs, &files),
+        );
+        assert_eq!(
+            row.line,
+            "sandbox: enforced (seatbelt) · [sandbox].writable: /c/bazel, /c/npm · files: /home/u/.ssh/known_hosts"
+        );
+    }
 
     #[test]
     fn the_read_deny_rows_show_what_is_readable_inside_a_credential_dir() {

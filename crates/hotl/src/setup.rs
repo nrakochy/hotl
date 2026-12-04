@@ -88,18 +88,22 @@ mode = \"bypass\"   # no per-action y/N; protected paths + sandbox still guard.
 # allow = [\"github.com\", \"*.crates.io\"]
 
 [sandbox]
-# Extra directories sandboxed commands (bash, grep, diagnostics, hooks) may
-# write to, on top of the working directory, temp, and /dev — for tools that
-# keep caches outside the workspace (bazel, ccache, …). `~/` expands; missing
-# dirs are created at startup. hotl's own config (~/.config/hotl) and state
+# Extra directories and files sandboxed commands (bash, grep, diagnostics,
+# hooks) may write to, on top of the working directory, temp, and /dev — for
+# tools that keep caches outside the workspace (bazel, ccache, …). `~/` expands.
+# A directory entry makes everything under it writable. A file entry makes only
+# that one file writable: commands may change what is in it, but may not delete
+# it, rename it, or create anything beside it. A missing entry that ends in `/`
+# is created as a directory at startup; a missing entry without `/` is skipped
+# with a warning. hotl's own config (~/.config/hotl) and state
 # (~/.local/share/hotl) are refused, so `~` and `/` can never be listed;
 # system roots like /etc or /usr are honored with a loud warning.
-# writable = [\"~/Library/Caches/bazel\", \"~/.bazel_disk_cache\"]
+# writable = [\"~/Library/Caches/bazel/\", \"~/.bazel_disk_cache/\", \"~/.ssh/known_hosts\"]
 #
-# How far the write/edit *file tools* follow those dirs:
+# How far the write/edit *file tools* follow those entries:
 #   \"workspace\" (default) — file tools stay confined to the working
 #                            directory; writable only widens bash & friends.
-#   \"writable\"            — write/edit may also touch the writable dirs
+#   \"writable\"            — write/edit may also touch the writable entries
 #                            (ordinary ask, same tier as in-workspace writes;
 #                            protected filenames still escalate).
 # Unknown values fall back to \"workspace\" with a warning.

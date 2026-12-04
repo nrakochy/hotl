@@ -25,6 +25,21 @@ semver promise of their own.
   `/status` now ends with `· /permissions /cost /context for more`. ACP
   clients get the same through `_hotl/session/permissions` and
   `_hotl/session/permissions/forget`.
+- `[sandbox].writable` takes a single file as well as a directory, for
+  example `writable = ["~/.ssh/known_hosts"]`. Sandboxed commands may change
+  what is in that file and nothing else in its folder: they cannot delete
+  it, rename it, or create a file beside it, so a tool that saves by
+  writing a new copy and renaming it (`sed -i`, `ssh-keygen -R`) still
+  needs the folder listed. A listed file inside a folder sandboxed commands
+  may not read, such as `~/.ssh`, is readable as well, and start-up says
+  so. With `file_tools = "writable"`, `write` and `edit` change a listed
+  file in place, without a temporary copy, so a crash mid-write can leave
+  it half-written. `hotl doctor` prints listed files after the directories,
+  as `· files: …`, and when a sandboxed command is refused a write, the
+  note the model gets says to add that directory, or that one file. A
+  file or directory entry inside a path a `[[deny]]` rule makes unreadable
+  is now refused with a warning.
+
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the
@@ -135,6 +150,15 @@ semver promise of their own.
 - `/mode <name>` says what the mode means (`mode bypass — tool calls now run
   without asking`), and a bare `/mode` names the mode in use. `/exit` leaves
   the console like `/quit`, and `/color random` picks a color.
+- A `[sandbox].writable` entry that does not exist is created as a
+  directory only when it ends in `/`. Before, every missing entry was made
+  a directory, which turned a file entry such as `~/.ssh/known_hosts` on a
+  fresh machine into a folder and broke `ssh`. A missing entry without the
+  `/` is now skipped with the warning ``does not exist — create the file,
+  or end the entry with `/` to have hotl create it as a directory``, and
+  gives no grant. If your config lists a cache folder that may be missing,
+  such as `"~/.cache"`, write it as `"~/.cache/"`.
+
 - Start-up runs the slow steps side by side. The `api_key_helper` command
   runs while hotl reads your rules, skills, plugins and MCP settings, and
   the `git` reads about your folder start as soon as hotl knows the folder

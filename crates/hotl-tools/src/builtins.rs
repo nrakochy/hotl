@@ -3161,8 +3161,10 @@ fn sandbox_denial_hint(
          allowed only under the workspace, the temp dir, and [sandbox].writable \
          entries. If this failed on a denied write outside those (toolchain caches \
          like ~/.cargo, ~/.npm, ~/.cache are common), do not work around it — tell \
-         the user to add that directory to [sandbox].writable in \
-         ~/.config/hotl/config.toml and re-run.</system-hint>",
+         the user to add that directory, or that one file, to [sandbox].writable in \
+         ~/.config/hotl/config.toml and re-run. A command that saves a listed file by \
+         writing a new copy and renaming it over the old one needs the directory \
+         listed.</system-hint>",
     )
 }
 
@@ -7611,6 +7613,7 @@ mod tests {
         )
         .expect("an enforced-sandbox denial must name the policy");
         assert!(hint.contains("[sandbox].writable"), "{hint}");
+        assert!(hint.contains("that directory, or that one file"), "{hint}");
     }
 
     #[test]

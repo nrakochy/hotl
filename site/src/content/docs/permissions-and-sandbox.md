@@ -185,6 +185,8 @@ Tier B is the ordinary credential class. **This does not break agent-run `git pu
 readable = ["~/.aws"]   # standing; needs a session restart
 ```
 
+An entry that is a credential directory lifts all of it. An entry inside one, such as `~/.ssh/known_hosts`, lifts only that file or folder; the keys beside it stay unreadable. An entry that overlaps a `[[deny]]` rule's path is not lifted. A `[sandbox].writable` file inside a credential directory is readable as well as writable, and start-up says so.
+
 …or press **`s`** instead of `y` at a `bash` ask, which lifts Tier B for **that one command only**. The `s` option appears only where it would do something. Once config has lifted the tier, every ask says `reads:open`; the hardened default stays silent.
 
 **Tier C is your own deny rules, enforced at the kernel too.** A `[[deny]]` over
@@ -272,7 +274,7 @@ A container protects the machine outside it. It does not protect what you mount 
 
 ### Widening the floor deliberately (`[sandbox].writable`)
 
-Some tools keep their caches outside the workspace — bazel writes `~/Library/Caches/bazel` and `~/.bazel_disk_cache`, ccache has `~/.ccache` — and the default floor refuses those writes. `[sandbox].writable` in `config.toml` re-allows the directories you name, for everything that runs under the floor: `bash`, `grep`, post-edit diagnostics, and shell hooks. Full syntax and validation rules: [configuration.md](../configuration/#sandbox-write-floor-sandbox).
+Some tools keep their caches outside the workspace — bazel writes `~/Library/Caches/bazel` and `~/.bazel_disk_cache`, ccache has `~/.ccache` — and the default floor refuses those writes. `[sandbox].writable` in `config.toml` re-allows the directories you name, for everything that runs under the floor: `bash`, `grep`, post-edit diagnostics, and shell hooks. An entry can also name one file, such as `~/.ssh/known_hosts`: commands may then change what is in that file, and nothing else in its folder. They cannot delete it, rename it, or create files beside it, so a tool that saves by writing a new copy and renaming it over the old one (`sed -i`, `ssh-keygen -R`) needs the folder listed instead. An entry that does not exist yet must end in `/` to be created as a directory; without the `/` it is skipped with a warning. Full syntax and validation rules: [configuration.md](../configuration/#sandbox-write-floor-sandbox).
 
 The widening cannot be turned against hotl itself: an entry that would expose hotl's own config dir (allow-rules, hooks, the `api_key_helper` command) or data dir (session logs, snapshots) is refused with a warning — which is also why `~` and `/` can never be made writable, since they contain the config dir. Refusal is per-entry; the rest of the list still applies. The startup probe picks its target outside the widened set, so `sandboxed:` still means *proven* — including your extra directories. By default the widening applies only to spawned processes; the `write`/`edit` file tools follow it only if you additionally set `file_tools = "writable"` (next section).
 
@@ -440,10 +442,14 @@ so nothing is unreachable — only gated.
 boundary above ignores `[sandbox].writable` — those directories are writable
 to *bash*, not to the file tools. `file_tools = "writable"` in `[sandbox]`
 is the deliberate, documented step that extends the boundary: a `write` or
-`edit` whose path lands under a listed directory becomes an **ordinary** ask
+`edit` whose path lands under a listed directory, or is exactly a listed
+file, becomes an **ordinary** ask
 (the same tier as an in-workspace write, so `mode = "bypass"` approves it)
 instead of a protected one, and runs through the same fd-descent,
-symlink-refusing guard as workspace writes — anchored at that directory. Two
+symlink-refusing guard as workspace writes — anchored at that directory. A
+listed file is changed in place, with no temporary copy and no rename, so it
+stays the file the sandbox grant names; a crash mid-write can leave it
+half-written. Two
 things never change: a path outside both the workspace and the listed
 directories stays a protected ask, and a protected filename (a `Makefile`,
 a `.zshrc`) under a listed directory still escalates — the grant widens

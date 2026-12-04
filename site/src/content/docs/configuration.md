@@ -130,8 +130,9 @@ ca_file = "~/certs/company-root.pem"   # extra root certificates for provider
                                        # connections (a company proxy's root)
 
 [sandbox]                  # widen the kernel write floor (see below)
-writable = ["~/Library/Caches/bazel", "~/.bazel_disk_cache"]
-file_tools = "workspace"   # "workspace" | "writable" — how far write/edit follow those dirs
+writable = ["~/Library/Caches/bazel/", "~/.bazel_disk_cache/", "~/.ssh/known_hosts"]
+                           # a directory, or one file; end a directory with /
+file_tools = "workspace"   # "workspace" | "writable" — how far write/edit follow those entries
 
 [web.search]                # optional: enables web_search (absent by default)
 url = "https://s.example/api"   # a JSON search API you run/subscribe to
@@ -545,28 +546,41 @@ Why not the system store: reading it costs 180–450 ms on macOS each time hotl 
 
 ### Sandbox write floor (`[sandbox]`)
 
-Widens the kernel write floor — the "deny all file writes, then re-allow the working directory, temp, and `/dev`" confinement every sandboxed command runs under — with directories you name. This is for tools that keep their caches outside the workspace: bazel, ccache, sccache, and friends fail under the default floor because their first write lands in `~/.cache`-style paths.
+Widens the kernel write floor — the "deny all file writes, then re-allow the working directory, temp, and `/dev`" confinement every sandboxed command runs under — with directories and single files you name. This is for tools that keep their caches outside the workspace: bazel, ccache, sccache, and friends fail under the default floor because their first write lands in `~/.cache`-style paths. A single file is for a tool that adds to one file outside the workspace, such as `ssh` recording a new host in `~/.ssh/known_hosts`.
 
 ```toml
 [sandbox]
-writable = ["~/Library/Caches/bazel", "~/.bazel_disk_cache"]
+writable = ["~/Library/Caches/bazel/", "~/.bazel_disk_cache/", "~/.ssh/known_hosts"]
 file_tools = "workspace"   # optional; see below
 ```
 
-When a sandboxed command fails on one of these denied writes, and the refusal names a path outside the workspace, the temp directory and your `writable` entries, the result the model sees names the sandbox and points here — you'll be asked to add the directory rather than watching the agent work around it. Ready-to-paste set for the common toolchain caches:
+When a sandboxed command fails on one of these denied writes, and the refusal names a path outside the workspace, the temp directory and your `writable` entries, the result the model sees names the sandbox and points here — you'll be asked to add the directory, or the one file, rather than watching the agent work around it. Ready-to-paste set for the common toolchain caches:
 
 ```toml
 # [sandbox]
-# writable = ["~/.cargo", "~/.npm", "~/.cache", "~/go", "~/.gradle", "~/.m2"]
+# writable = ["~/.cargo/", "~/.npm/", "~/.cache/", "~/go/", "~/.gradle/", "~/.m2/"]
 ```
 
-`writable` entries are absolute paths (`~/` expands). Each is created if missing (Landlock can only grant access to a directory that exists when the sandbox is built), canonicalized (symlinks resolved), and validated:
+**A directory entry** makes everything under it writable: commands may create, change, rename and delete files there.
+
+**A file entry** makes only that one file writable. A command may change what is in it — write to it, add to the end, empty it. It may not delete the file, rename it, put another file in its place, or create anything beside it, because those need the folder that holds the file, and that folder is not listed. Many tools save a file by writing a new copy beside it and renaming it over the old one (`sed -i`, `ssh-keygen -R`, most editors); with a file entry those fail, and you need to list the folder instead. On macOS a file entry also does not let a command change the file's permissions or its dates (`chmod`, `touch`). A file entry inside a folder sandboxed commands may not read, such as `~/.ssh/known_hosts`, also makes that one file readable, and start-up says so; the files beside it stay unreadable.
+
+**Missing entries and the trailing `/`.** An entry that does not exist yet and ends in `/` is created as a directory at start-up (Landlock can only grant access to a directory that exists when the sandbox is built). An entry that does not exist and has no `/` at the end is skipped with a warning, and nothing is created — hotl cannot tell whether you meant a file or a directory. Create the file, or end the entry with `/` to have hotl make it a directory. An entry that exists is used as it is, with or without the `/`, except a file written with a `/` at the end, which is skipped.
+
+`writable` entries are absolute paths (`~/` expands). Each is canonicalized (symlinks resolved; a link to a file grants the file it points to) and validated:
 
 - **Refused — hotl's own directories.** An entry that is, contains, or sits inside the config dir (`~/.config/hotl`, or `%LOCALAPPDATA%\hotl\config`) or data dir (`~/.local/share/hotl`, or `%LOCALAPPDATA%\hotl\data`) is dropped with a warning, and the rest are honored. A writable config dir would let a sandboxed command rewrite the allow-rules, hooks, and `api_key_helper` that govern it — self-granted privilege escalation. This is also why `~` and `/` can never be listed: they contain the config dir.
 - **Warned but honored — system roots.** `/etc`, `/usr`, `/bin`, `/opt`, `/Library`, and similar are accepted with a loud warning: binaries and configuration living there become writable to every sandboxed command.
-- **Skipped** — relative paths, entries that are files, entries that cannot be created or resolved. Each with its own warning; a bad entry never takes the rest down.
+- **Refused — inside a `[[deny]]` path.** An entry that is or sits inside a path one of your [`[[deny]]`](#deny-rules-deny) rules makes unreadable is dropped with ``sits inside a path a [[deny]] rule makes unreadable (…) — entry refused``. A deny is a "never", and on Linux a write grant would make the path readable again.
+- **Warned but honored — files that run or grant access later.** A file entry such as a shell start-up file or `authorized_keys` is honored with ``is a file that runs or grants access later (…) — honored, but every sandboxed command can now change it``.
+- **Skipped** — each with its own warning, and a bad entry never takes the rest down:
+  - a relative path (`is not an absolute path`);
+  - a missing entry without a `/` at the end (``does not exist — create the file, or end the entry with `/` to have hotl create it as a directory``);
+  - a file written with a `/` at the end (``ends in `/` but is a file``);
+  - something that is neither a file nor a directory, such as a socket (`is not a file or a directory`);
+  - an entry that cannot be created or resolved.
 
-The startup probe that certifies the sandbox stays honest: its outside-the-floor target is chosen outside the *widened* set, so an `Enforced` verdict always describes the floor your commands actually get. `hotl doctor` prints the resolved list and every validation warning.
+The startup probe that certifies the sandbox stays honest: its outside-the-floor target is chosen outside the *widened* set, so an `Enforced` verdict always describes the floor your commands actually get. `hotl doctor` prints the resolved list and every validation warning, directories first and files after them: `[sandbox].writable: <directories> · files: <files>`.
 
 #### `readable` — lifting the credential read-deny
 
@@ -576,6 +590,12 @@ Sandboxed commands cannot read `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.azure
 [sandbox]
 readable = ["~/.aws"]
 ```
+
+How much an entry lifts depends on where it sits:
+
+- **An entry that is a credential directory, or contains one,** lifts the whole directory. `readable = ["~/.aws"]` makes all of `~/.aws` readable.
+- **An entry inside a credential directory** lifts only itself. `readable = ["~/.ssh/known_hosts"]` makes that one file readable; the keys beside it stay unreadable. A directory inside one, such as `~/.aws/sso`, lifts that directory and nothing beside it. `hotl doctor` lists these under their credential directory as `readable inside it: <path>`.
+- **An entry that overlaps a `[[deny]]` rule's path** — the same path, inside it, or containing it — is not lifted. It is dropped with ``cannot lift the read-deny for … — it overlaps …, which is never liftable``. The same goes for hotl's own directories.
 
 Validation mirrors `writable` — absolute paths, `~/` expands, symlinks resolved, and an entry that is, contains, or sits inside hotl's config or data dir is **refused** (that tier is never liftable, by config or by prompt). Two deliberate differences:
 
@@ -602,7 +622,7 @@ pass_env = ["GITHUB_TOKEN", "NPM_TOKEN"]
 
 Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the rest) are removed even when listed. `HOTL_SCRUB_ENV_STRICT=0` turns the name test off for one run. Changing `pass_env` needs a session restart.
 
-`file_tools` is a separate, deliberate step. By default (`"workspace"`) the `write`/`edit` file tools stay confined to the working directory — `writable` only widens what *spawned processes* (bash, grep, diagnostics, hooks) may write. Set `file_tools = "writable"` to let `write`/`edit` operate under the `writable` roots too: those writes become ordinary asks (the same tier as an in-workspace write, so `mode = "bypass"` approves them), they go through the same symlink-refusing descent as workspace writes, and protected filenames ([protected paths](../permissions-and-sandbox/#protected-paths)) still escalate. An unknown value falls back to `"workspace"` with a warning.
+`file_tools` is a separate, deliberate step. By default (`"workspace"`) the `write`/`edit` file tools stay confined to the working directory — `writable` only widens what *spawned processes* (bash, grep, diagnostics, hooks) may write. Set `file_tools = "writable"` to let `write`/`edit` operate under the `writable` directories and on the `writable` files too: those writes become ordinary asks (the same tier as an in-workspace write, so `mode = "bypass"` approves them), they go through the same symlink-refusing descent as workspace writes, and protected filenames ([protected paths](../permissions-and-sandbox/#protected-paths)) still escalate. A listed file is matched by its exact path only. `write` and `edit` change a listed file in place, with no temporary copy and no rename, so the file stays the same file the sandbox grant names; the cost is that a crash in the middle of the write can leave it half-written, which a workspace write cannot. Every file under `~/.ssh` counts as a protected name, so a `write` to `~/.ssh/known_hosts` still asks the stronger question. An unknown value falls back to `"workspace"` with a warning.
 
 ### Web tools (`web_fetch` / `web_search`, `[web]`)
 
