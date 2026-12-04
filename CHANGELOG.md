@@ -201,6 +201,14 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A key typed for something else can no longer answer an ask. A new
+  permission ask, network ask or question ignores keys until you have
+  stopped typing for half a second, and each ignored key starts the wait
+  again; the box says `hold on · keys are ignored until you stop typing for
+  a moment` until then. Ignored keys are dropped, not typed into the draft.
+  `Ctrl-C`, `PgUp`, `PgDn`, `↑` and `↓` always work. The next ask in line
+  waits the same way. The keys read `y allow once · n deny`, and `Y`, `N`
+  and `S` work like `y`, `n` and `s`.
 - A paste while an ask is on screen no longer lands in the hidden draft
   under it. With a question open it goes into your typed answer, and while
   you type a reason after `n` it goes into the reason, line breaks turned

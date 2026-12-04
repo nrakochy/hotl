@@ -2,6 +2,8 @@ use hotl_tools::ask::QuestionOption;
 
 use crate::app::DiffLine;
 
+pub const ASK_QUIET_MS: u64 = 500;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
     Ask(AskModal),
@@ -18,6 +20,7 @@ pub struct AskModal {
     pub denying: bool,
     pub diff: Vec<DiffLine>,
     pub turn_bound: bool,
+    pub shown_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub struct QuestionModal {
     pub input: String,
     pub selected: usize,
     pub turn_bound: bool,
+    pub shown_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +40,7 @@ pub struct EgressModal {
     pub req_id: u64,
     pub host: String,
     pub turn_bound: bool,
+    pub shown_ms: u64,
 }
 
 impl Modal {
@@ -52,6 +57,22 @@ impl Modal {
             Modal::Ask(m) => m.turn_bound,
             Modal::Question(m) => m.turn_bound,
             Modal::Egress(m) => m.turn_bound,
+        }
+    }
+
+    pub fn shown_ms(&self) -> u64 {
+        match self {
+            Modal::Ask(m) => m.shown_ms,
+            Modal::Question(m) => m.shown_ms,
+            Modal::Egress(m) => m.shown_ms,
+        }
+    }
+
+    pub fn set_shown_ms(&mut self, at: u64) {
+        match self {
+            Modal::Ask(m) => m.shown_ms = at,
+            Modal::Question(m) => m.shown_ms = at,
+            Modal::Egress(m) => m.shown_ms = at,
         }
     }
 }

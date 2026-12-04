@@ -136,7 +136,20 @@ The first time, hotl asks you to pick a colour palette; press enter to keep the 
 fix the typo in README.md
 ```
 
-The agent reads freely, then asks before it edits: a box titled "waiting on you" appears, showing edit README.md, the change, and y allow · n deny. Press y; no enter is needed. It applies the edit and reports what it changed. Confirm with `git diff`.
+The agent reads freely, then asks before it edits. A box like this appears:
+
+```
+┌ waiting on you ───────────────────────────────┐
+│ edit README.md                                │
+│                                               │
+│ - teh quick start                             │
+│ + the quick start                             │
+│                                               │
+│ y allow once · n deny · type a reason after n │
+└───────────────────────────────────────────────┘
+```
+
+For the first half second, and while you are still typing, the last line reads `hold on · keys are ignored until you stop typing for a moment`, so a key you meant for something else does not answer. Then press `y`; it acts at once, with no `Enter`. The agent applies the edit and reports what it changed. Confirm with `git diff`.
 
 ## You've now seen the whole loop
 

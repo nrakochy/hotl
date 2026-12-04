@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use hotl_platform::KnownPaths as _;
 use hotl_theme::Palette;
-use hotl_tui::app::{update, Cmd, Msg, State};
+use hotl_tui::app::{Cmd, Msg, State};
 use hotl_tui::client::{
     exec_wire_cmd, read_server_msg, translate, AcpClient, FrameReader, ServerMsg,
 };
@@ -777,6 +777,25 @@ fn recover_from_panic(taken: Option<String>, screen: &mut impl Retake, state: &m
     true
 }
 
+fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    state.now_ms = clock_ms();
+    hotl_tui::app::update(state, msg)
+}
+
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn later_wake(
+    current: Option<tokio::time::Instant>,
+    after_ms: u64,
+) -> Option<tokio::time::Instant> {
+    let at = tokio::time::Instant::now() + Duration::from_millis(after_ms);
+    Some(current.map_or(at, |c| c.max(at)))
+}
+
 fn ticker_armed(state: &State) -> bool {
     state.wants_tick()
 }
@@ -836,6 +855,7 @@ async fn run_loop(
     // is armed exactly when deltas can arrive; everything else draws now.
     let mut needs_draw = true;
     let mut held_draw = false;
+    let mut wake_at: Option<tokio::time::Instant> = None;
     let program_status_on = hotl_tui::program_status::enabled(
         std::env::var("HOTL_PROGRAM_STATUS").ok().as_deref(),
         std::env::var("TMUX").ok().as_deref(),
@@ -898,6 +918,7 @@ async fn run_loop(
                     }
                 }
                 Cmd::AppendHistory(text) => history.append(&text),
+                Cmd::Wake { after_ms } => wake_at = later_wake(wake_at, after_ms),
                 // The three arms that feed `update` back: whatever they
                 // changed has to reach the screen before the next `select!`.
                 Cmd::CopySelection(sel) => {
@@ -1079,6 +1100,7 @@ async fn run_loop(
             read_viewports(&mut state, &cache);
         }
         let mut first_key = None;
+        let mut woke = false;
         let msg = tokio::select! {
             ev = keys.recv() => match ev {
                 Some(ev) => {
@@ -1109,6 +1131,13 @@ async fn run_loop(
                 )),
             },
             _ = ticker.tick(), if ticker_armed(&state) => Some(Msg::Tick),
+            _ = tokio::time::sleep_until(wake_at.unwrap_or_else(tokio::time::Instant::now)),
+                if wake_at.is_some() =>
+            {
+                wake_at = None;
+                woke = true;
+                Some(Msg::Tick)
+            }
             _ = crate::term::panicked() => None,
             pasted = pastes.next() => paste_result(&mut state, pasted),
             sends = outbox.next_ready(), if !outbox.is_empty() => {
@@ -1144,6 +1173,7 @@ async fn run_loop(
         let defer = defers_draw(&msg);
         queue = update(&mut state, stamp_finished(msg)).into();
         (needs_draw, held_draw) = draw_after(tick, defer, held_draw, &state);
+        needs_draw |= woke;
     }
 }
 
@@ -1701,6 +1731,7 @@ fn waits_for_earlier_sends(cmd: &Cmd) -> bool {
             | Cmd::CancelShell
             | Cmd::OpenEditor(_)
             | Cmd::ReloadSettings
+            | Cmd::Wake { .. }
     )
 }
 

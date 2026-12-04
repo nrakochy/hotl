@@ -549,7 +549,7 @@ async fn a_running_card_wanders_and_settles_to_the_hand_off_glyph() {
     let mut first: Option<String> = None;
     while std::time::Instant::now() < deadline {
         let rows = smoke.tmux.capture();
-        if rows[STRIP].contains("waiting on you") {
+        if rows[STRIP].contains("waiting on you") && !rows.iter().any(|r| r.contains("hold on")) {
             smoke.tmux.send_keys(&["y"]);
         }
         if let Some(r) = rows[..STRIP].iter().find(|r| working_row(r)) {
@@ -584,7 +584,7 @@ fn wait_allowing(smoke: &Smoke, what: &str, needle: &str, within: Duration) -> V
         if rows.iter().any(|r| r.contains(needle)) {
             return rows;
         }
-        if rows[STRIP].contains("waiting on you") {
+        if rows[STRIP].contains("waiting on you") && !rows.iter().any(|r| r.contains("hold on")) {
             smoke.tmux.send_keys(&["y"]);
         }
         if std::time::Instant::now() > deadline {
@@ -826,7 +826,7 @@ async fn ask_user_and_permission_modals_look_different() {
         return;
     };
     smoke.tmux.type_line("decide");
-    let question = smoke.wait_any_row("the question modal", "How far?", s(15));
+    let question = smoke.wait_any_row("the question modal", "1-3 pick", s(15));
     assert!(
         question.iter().any(|r| r.contains("Scope")),
         "{question:#?}"
@@ -834,7 +834,11 @@ async fn ask_user_and_permission_modals_look_different() {
     smoke.tmux.send_keys(&["Down", "Down", "Enter"]);
     let ask = smoke.tmux.wait_for(
         "the permission modal",
-        |rows| rows.iter().any(|r| r.contains("echo hi")) && rows[STRIP].contains("waiting on you"),
+        |rows| {
+            rows.iter().any(|r| r.contains("echo hi"))
+                && rows.iter().any(|r| r.contains("y allow once"))
+                && rows[STRIP].contains("waiting on you")
+        },
         s(15),
     );
     assert_ne!(question, ask, "the two modals must look different");
@@ -869,6 +873,7 @@ async fn idle_shows_a_stop_glyph_and_no_interrupt_hint() {
     };
     smoke.tmux.type_line("try");
     smoke.wait_any_row("the ask", "echo no", s(15));
+    smoke.wait_any_row("the ask's keys", "y allow once", s(5));
     smoke.tmux.send_keys(&["n"]);
     smoke.wait_any_row("the deny-reason field", "deny reason", s(5));
     smoke.tmux.send_keys(&["Enter"]);

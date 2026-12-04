@@ -373,6 +373,7 @@ fn frozen_wave() -> String {
 }
 
 fn press(state: &mut State, code: KeyCode) -> Vec<Cmd> {
+    state.now_ms += 1_000;
     update(state, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
 }
 

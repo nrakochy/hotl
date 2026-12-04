@@ -3225,6 +3225,16 @@ fn draw_modal(
     max_top
 }
 
+const HELD_KEY_LINE: &str = "hold on · keys are ignored until you stop typing for a moment";
+
+fn key_line(state: &State, keys: &str) -> String {
+    if state.card_held() {
+        HELD_KEY_LINE.to_string()
+    } else {
+        keys.to_string()
+    }
+}
+
 fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
     let Some(Modal::Ask(AskModal {
         summary,
@@ -3279,11 +3289,14 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
         // An option that is a no-op is worse than no option.
         body.push((
             Line::styled(
-                if crate::app::secret_read_grant_applies(summary) {
-                    "y allow · s allow + credential reads (this command only) · n deny"
-                } else {
-                    "y allow · n deny · type a reason after n"
-                },
+                key_line(
+                    state,
+                    if crate::app::secret_read_grant_applies(summary) {
+                        "y allow once · s allow + credential reads (this command only) · n deny"
+                    } else {
+                        "y allow once · n deny · type a reason after n"
+                    },
+                ),
                 Style::new().fg(p.faint),
             ),
             Fold::Prose,
@@ -3411,9 +3424,12 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
     if input.is_empty() {
         body.push((
             Line::styled(
-                format!(
-                    "↑↓ or 1-{} pick · enter choose · type for free text",
-                    options.len()
+                key_line(
+                    state,
+                    &format!(
+                        "↑↓ or 1-{} pick · enter choose · type for free text",
+                        options.len()
+                    ),
                 ),
                 Style::new().fg(p.faint),
             ),
@@ -3590,7 +3606,7 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
         (Line::raw(""), Fold::Prose),
         (
             Line::styled(
-                "y allow for this session · n deny",
+                key_line(state, "y allow this host for the session · n deny"),
                 Style::new().fg(p.faint),
             ),
             Fold::Prose,
@@ -4121,6 +4137,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let hint = draw(&s)[HINT].clone();
         assert!(hint.starts_with("esc interrupt"), "{hint:?}");
@@ -4141,6 +4158,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let ask_out = draw(&ask).join("\n");
 
@@ -4149,6 +4167,7 @@ mod tests {
             req_id: 2,
             host: "registry.npmjs.org".into(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let out = draw(&egress).join("\n");
 
@@ -4221,6 +4240,7 @@ mod tests {
                 },
             ],
             turn_bound: true,
+            shown_ms: 0,
         }));
         let out = draw(&s).join("\n");
         assert!(out.contains("- ") && out.contains("old();"), "{out}");
@@ -4240,6 +4260,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         assert!(rows.join("\n").contains("write ./x"));
@@ -4289,6 +4310,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let hint = draw(&s)[HINT].clone();
         assert!(hint.starts_with("esc interrupt"), "got: {hint}");
@@ -5052,6 +5074,7 @@ mod tests {
 
     fn ask_with_diff(n_lines: usize) -> State {
         let mut s = State::new(true, "m".into());
+        s.now_ms = 1_000;
         s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "edit crates/gw/src/send.rs".into(),
@@ -5066,9 +5089,70 @@ mod tests {
                     ),
                 })
                 .collect(),
-            turn_bound: true,
+            turn_bound: true, shown_ms: 0,
         }));
         s
+    }
+
+    #[test]
+    fn a_held_card_says_so_and_an_armed_card_shows_its_keys() {
+        let held = "hold on · keys are ignored until you stop typing for a moment";
+        let mut s = State::test_default();
+        s.modals.push_back(Modal::Ask(AskModal {
+            req_id: 1,
+            summary: "bash [sandboxed:seatbelt]: cat ~/.ssh/id_ed25519".into(),
+            protected_why: None,
+            input: String::new(),
+            denying: false,
+            diff: Vec::new(),
+            turn_bound: true,
+            shown_ms: 0,
+        }));
+        let out = draw_at(&s, 120, 30).join("\n");
+        assert!(out.contains(held), "{out}");
+        assert!(!out.contains("y allow once"), "{out}");
+        s.now_ms = 500;
+        let out = draw_at(&s, 120, 30).join("\n");
+        assert!(
+            out.contains("y allow once · s allow + credential reads (this command only) · n deny"),
+            "{out}"
+        );
+        assert!(!out.contains(held), "{out}");
+
+        let mut s = State::test_default();
+        s.modals.push_back(Modal::Ask(AskModal {
+            req_id: 1,
+            summary: "write ./x.rs".into(),
+            protected_why: None,
+            input: String::new(),
+            denying: false,
+            diff: Vec::new(),
+            turn_bound: true,
+            shown_ms: 0,
+        }));
+        s.now_ms = 500;
+        let out = draw_at(&s, 120, 30).join("\n");
+        assert!(
+            out.contains("y allow once · n deny · type a reason after n"),
+            "{out}"
+        );
+
+        let mut s = State::test_default();
+        s.modals.push_back(Modal::Egress(EgressModal {
+            req_id: 2,
+            host: "example.com".into(),
+            turn_bound: true,
+            shown_ms: 0,
+        }));
+        s.last_key_ms = 300;
+        s.now_ms = 700;
+        assert!(draw_at(&s, 120, 30).join("\n").contains(held));
+        s.now_ms = 800;
+        let out = draw_at(&s, 120, 30).join("\n");
+        assert!(
+            out.contains("│ y allow this host for the session · n deny "),
+            "{out}"
+        );
     }
 
     #[test]
@@ -5141,6 +5225,7 @@ mod tests {
     #[test]
     fn the_question_modal_lists_options_with_descriptions_below() {
         let mut s = State::new(true, "m".into());
+        s.now_ms = 1_000;
         s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 1,
             header: "h".into(),
@@ -5158,6 +5243,7 @@ mod tests {
                 },
             ],
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         let a = rows.iter().position(|r| r.contains("› 1  A")).unwrap();
@@ -5187,6 +5273,7 @@ mod tests {
                 description: Some("word ".repeat(30).trim().into()),
             }],
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         let a = rows.iter().position(|r| r.contains("› 1  A")).unwrap();
@@ -5558,6 +5645,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         let all = rows.join("\n");
@@ -5576,12 +5664,14 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         });
         let egress = |req_id| {
             Modal::Egress(EgressModal {
                 req_id,
                 host: "example.com".into(),
                 turn_bound: true,
+                shown_ms: 0,
             })
         };
         let question = Modal::Question(QuestionModal {
@@ -5592,6 +5682,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         });
 
         let mut s = State::new(true, "m".into());
@@ -5637,6 +5728,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         let all = rows.join("\n");
@@ -5665,6 +5757,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         }));
         let buf = draw_buffer(&s);
         let rows: Vec<String> = (0..buf.area.height)
@@ -6500,6 +6593,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let all = draw_raw(&s, 100, 24).join("\n");
         assert!(
@@ -7117,6 +7211,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let all = draw(&s).join("\n").replace('\n', " ");
         assert!(
@@ -7208,6 +7303,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         let rows = draw(&s);
         assert!(
@@ -8906,6 +9002,7 @@ mod tests {
             denying,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         })
     }
 
@@ -8936,6 +9033,7 @@ mod tests {
                         req_id: 2,
                         host: "example.com".into(),
                         turn_bound: true,
+                        shown_ms: 0,
                     }))
                 },
                 "y allow this host for the session · n deny · esc interrupt · ctrl-c",

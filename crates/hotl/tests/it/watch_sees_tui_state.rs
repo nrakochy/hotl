@@ -130,6 +130,7 @@ fn watch_sees_blocked_while_a_question_is_up() {
 fn watch_extracts_the_ask_from_the_rendered_card() {
     let mut state = session();
     let cmds = ask(&mut state);
+    state.now_ms = 1_000;
     let prompt = watch_tmux::extract_prompt("hotl", &pane_title(&cmds), &captured_tail(&state))
         .expect("a blocked pane with the card on screen yields a prompt");
     assert!(
@@ -142,6 +143,7 @@ fn watch_extracts_the_ask_from_the_rendered_card() {
 fn watch_sees_working_once_the_ask_is_answered() {
     let mut state = session();
     ask(&mut state);
+    state.now_ms = 1_000;
     let cmds = update(
         &mut state,
         Msg::Key(crossterm::event::KeyEvent::new(

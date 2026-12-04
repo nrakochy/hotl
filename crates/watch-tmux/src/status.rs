@@ -93,7 +93,10 @@ impl StatusDetector for ClaudeDetector {
 // it; the question picker names its own keys the same way.
 fn tail_is_hotl_ask(tail: &str) -> bool {
     let t = tail.to_lowercase();
-    t.contains("[y/n") || t.contains("y allow · n deny") || t.contains("1-9 pick an option")
+    t.contains("[y/n")
+        || t.contains("y allow · n deny")
+        || t.contains("y allow once · n deny")
+        || t.contains("1-9 pick an option")
 }
 
 /// The console TUI names its phase in the terminal title — `hotl` or
@@ -187,7 +190,9 @@ impl StatusDetector for HotlDetector {
         // above it. A hint-only tail has nothing worth extracting.
         let hint_at = lines.iter().position(|l| {
             let t = l.to_lowercase();
-            t.contains("y allow · n deny") || t.contains("1-9 pick an option")
+            t.contains("y allow · n deny")
+                || t.contains("y allow once · n deny")
+                || t.contains("1-9 pick an option")
         })?;
         lines[..hint_at]
             .iter()
@@ -321,6 +326,17 @@ allow bash: cargo test? [y/N — add a reason after 'n' to tell the model why] "
     // The TUI's hint row, which sits on the bottom screen line while an ask
     // is up — so the captured tail reaches it however long the session is.
     const TUI_ASK_HINT: &str = "y allow · n deny · type a reason after n · ctrl-c cancel";
+    const TUI_NEW_ASK_HINT: &str = "y allow once · n deny · type a reason after n";
+
+    #[test]
+    fn hotl_blocked_on_the_new_key_line() {
+        assert_eq!(classify("hotl", "zsh", TUI_NEW_ASK_HINT), Status::Blocked);
+        let tail = format!("run bash: cargo test\n{TUI_NEW_ASK_HINT}");
+        assert_eq!(
+            extract_prompt("hotl", "zsh", &tail).as_deref(),
+            Some("run bash: cargo test")
+        );
+    }
 
     #[test]
     fn hotl_blocked_on_permission_ask() {

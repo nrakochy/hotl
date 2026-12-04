@@ -543,6 +543,9 @@ pub struct State {
     /// user now, and nothing the dead turn says may take it back.
     pub detached_turns: u32,
     pub modals: std::collections::VecDeque<Modal>,
+    pub now_ms: u64,
+    pub last_key_ms: u64,
+    pub front_armed: bool,
     /// `tool_auto_allowed` arrives before its `tool_start`; each rule parks
     /// here, keyed by call id, until its card exists — a parallel chunk
     /// resolves every gate before any call starts, so several can be pending
@@ -759,6 +762,9 @@ impl State {
             interrupt_sent: false,
             detached_turns: 0,
             modals: VecDeque::new(),
+            now_ms: 0,
+            last_key_ms: 0,
+            front_armed: false,
             pending_auto_rules: std::collections::HashMap::new(),
             session_name: None,
             session_title: None,
@@ -823,6 +829,14 @@ impl State {
 
     pub fn waiting(&self) -> bool {
         !self.modals.is_empty()
+    }
+
+    pub fn card_held(&self) -> bool {
+        let Some(front) = self.modals.front() else {
+            return false;
+        };
+        !self.front_armed
+            && self.now_ms < front.shown_ms().max(self.last_key_ms) + crate::modal::ASK_QUIET_MS
     }
 
     pub fn wants_tick(&self) -> bool {
@@ -1204,6 +1218,9 @@ pub enum Cmd {
     CopySelection(select::Selection),
     CopyText(String),
     Bell,
+    Wake {
+        after_ms: u64,
+    },
     Quit,
 }
 
@@ -1364,6 +1381,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     denying: false,
                     diff,
                     turn_bound,
+                    shown_ms: 0,
                 }),
             )
         }
@@ -1379,6 +1397,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     input: String::new(),
                     selected: 0,
                     turn_bound,
+                    shown_ms: 0,
                 }),
             )
         }
@@ -1390,6 +1409,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     req_id,
                     host,
                     turn_bound,
+                    shown_ms: 0,
                 }),
             )
         }
@@ -1445,9 +1465,14 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             notice(state, format!("steer rejected: {why}"));
             Vec::new()
         }
-        Msg::Key(key) => on_key(state, key),
+        Msg::Key(key) => {
+            let cmds = on_key(state, key);
+            state.last_key_ms = state.now_ms;
+            cmds
+        }
         Msg::Paste(text) => match focus(state) {
             Focus::ThemePicker | Focus::Help => Vec::new(),
+            Focus::Modal if state.card_held() => Vec::new(),
             Focus::Modal => {
                 paste_into_modal(state, &text);
                 Vec::new()
@@ -2736,9 +2761,11 @@ fn on_prompt_result(
     state.retry = None;
     state.compacting = false;
     state.goal_evaluating = false;
-    drop_turn_cards(state);
+    let wake = drop_turn_cards(state);
     if state.waiting() {
-        return title_cmds(state, phase_suffix(state));
+        let mut cmds = wake;
+        cmds.extend(title_cmds(state, phase_suffix(state)));
+        return cmds;
     }
     vec![
         Cmd::SetTitle(title(state, "")),
@@ -2936,6 +2963,12 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         // names the second press — a transcript item said it a third time.
         cmds.push(Cmd::Cancel);
         return cmds;
+    }
+    if focus(state) == Focus::Modal {
+        if state.card_held() {
+            return held_key(state, key);
+        }
+        state.front_armed = true;
     }
     // Ctrl-T expands model reasoning. Above the editor for the same reason as
     // the scroll keys: `Editor::handle` swallows every Ctrl chord it does not
@@ -3326,7 +3359,7 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     }
     state.detached_turns += 1;
     state.phase = Phase::Idle;
-    drop_turn_cards(state);
+    let wake = drop_turn_cards(state);
     state.retry = None;
     state.compacting = false;
     band_tidy(state);
@@ -3339,6 +3372,7 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     // One more cancel for the road: harmless if the turn is already dead,
     // decisive if the first one raced the wire.
     let mut cmds = vec![Cmd::Cancel];
+    cmds.extend(wake);
     cmds.extend(title_cmds(state, phase_suffix(state)));
     cmds
 }
@@ -4298,12 +4332,14 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         return Vec::new();
     }
     match key.code {
-        KeyCode::Char('y') => answer_ask(state, req_id, true, false, None),
+        KeyCode::Char('y' | 'Y') => answer_ask(state, req_id, true, false, None),
         // Plan 0022: approve *and* lift the credential read-deny, for this one
         // command. Ignored unless the ask is one the grant can reach, so the
         // key never silently does nothing.
-        KeyCode::Char('s') if offers_secret_reads => answer_ask(state, req_id, true, true, None),
-        KeyCode::Char('n') => {
+        KeyCode::Char('s' | 'S') if offers_secret_reads => {
+            answer_ask(state, req_id, true, true, None)
+        }
+        KeyCode::Char('n' | 'N') => {
             *denying = true;
             Vec::new()
         }
@@ -4462,29 +4498,59 @@ fn esc_on_card(state: &mut State, deny: impl FnOnce(&mut State) -> Vec<Cmd>) -> 
 }
 
 fn push_modal(state: &mut State, modal: Modal) -> Vec<Cmd> {
-    if state.modals.is_empty() {
-        state.modal_scroll = 0;
-    }
+    let first = state.modals.is_empty();
     state.modals.push_back(modal);
     state.completion = None;
     state.editor.clear_search();
-    title_cmds(state, " — waiting on you")
+    let mut cmds = if first { show_front(state) } else { Vec::new() };
+    cmds.extend(title_cmds(state, " — waiting on you"));
+    cmds
+}
+
+fn show_front(state: &mut State) -> Vec<Cmd> {
+    state.modal_scroll = 0;
+    state.front_armed = false;
+    let now = state.now_ms;
+    match state.modals.front_mut() {
+        Some(front) => {
+            front.set_shown_ms(now);
+            vec![Cmd::Wake {
+                after_ms: crate::modal::ASK_QUIET_MS,
+            }]
+        }
+        None => Vec::new(),
+    }
 }
 
 fn answer_front(state: &mut State, reply: Cmd) -> Vec<Cmd> {
     state.modals.pop_front();
-    state.modal_scroll = 0;
     let mut cmds = vec![reply];
+    cmds.extend(show_front(state));
     cmds.extend(title_cmds(state, phase_suffix(state)));
     cmds
 }
 
-fn drop_turn_cards(state: &mut State) {
+fn drop_turn_cards(state: &mut State) -> Vec<Cmd> {
     let front = state.modals.front().map(Modal::req_id);
     state.modals.retain(|m| !m.turn_bound());
     if state.modals.front().map(Modal::req_id) != front {
-        state.modal_scroll = 0;
+        return show_front(state);
     }
+    Vec::new()
+}
+
+fn held_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    match key.code {
+        KeyCode::PageUp | KeyCode::PageDown => {
+            modal_page(state, key);
+        }
+        KeyCode::Up => modal_wheel(state, crate::scroll::Intent::Up(1)),
+        KeyCode::Down => modal_wheel(state, crate::scroll::Intent::Down(1)),
+        _ => {}
+    }
+    vec![Cmd::Wake {
+        after_ms: crate::modal::ASK_QUIET_MS,
+    }]
 }
 
 fn phase_suffix(state: &State) -> &'static str {
@@ -4863,6 +4929,12 @@ mod tests {
     }
 
     fn press(s: &mut State, code: KeyCode) -> Vec<Cmd> {
+        s.now_ms += 1_000;
+        update(s, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    fn key_at(s: &mut State, at: u64, code: KeyCode) -> Vec<Cmd> {
+        s.now_ms = at;
         update(s, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
     }
 
@@ -6328,6 +6400,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         update(&mut s, Msg::Tick);
         assert_eq!(s.since_frame, 1, "an ask ticks nothing");
@@ -8560,6 +8633,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         update(&mut s, Msg::Tick);
         assert_eq!(s.work_ticks, 3, "a blocked prompt freezes the cycle");
@@ -12069,6 +12143,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         })
     }
 
@@ -12086,6 +12161,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         }));
         assert!(!s.wants_tick(), "a question");
         s.modals.clear();
@@ -12444,6 +12520,7 @@ mod tests {
     fn paste_into_a_question_goes_to_the_answer_not_the_draft() {
         let mut s = State::test_default();
         question(&mut s);
+        s.now_ms = 1_000;
         let cmds = update(&mut s, Msg::Paste("keep it\r\nsmall\nplease".into()));
         assert!(cmds.is_empty(), "{cmds:?}");
         assert!(s.editor.is_empty(), "draft: {:?}", s.editor.text());
@@ -12528,5 +12605,189 @@ mod tests {
         assert_eq!(s.modal_scroll, 3, "the help table scrolls");
         assert!(s.help_open);
         assert_eq!(s.scroll, before);
+    }
+
+    #[test]
+    fn a_y_typed_mid_steer_does_not_approve_the_ask() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        key_at(&mut s, 0, KeyCode::Char('t'));
+        key_at(&mut s, 50, KeyCode::Char('r'));
+        s.now_ms = 60;
+        ask(&mut s);
+        let cmds = key_at(&mut s, 80, KeyCode::Char('y'));
+        assert!(permission_replies(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(7));
+        assert_eq!(s.editor.text(), "tr");
+    }
+
+    #[test]
+    fn typing_keeps_the_ask_held() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        for at in (200..=3_000).step_by(200) {
+            let cmds = key_at(&mut s, at, KeyCode::Char('y'));
+            assert!(permission_replies(&cmds).is_empty(), "at {at}: {cmds:?}");
+        }
+        assert_eq!(front_req_id(&s), Some(7));
+    }
+
+    #[test]
+    fn a_y_after_a_pause_approves() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        let cmds = key_at(&mut s, 600, KeyCode::Char('y'));
+        assert_eq!(permission_replies(&cmds), [(7, true)], "{cmds:?}");
+    }
+
+    #[test]
+    fn the_next_card_in_the_queue_starts_held() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        egress(&mut s, 30, "example.com");
+        let cmds = key_at(&mut s, 600, KeyCode::Char('y'));
+        assert_eq!(permission_replies(&cmds), [(7, true)], "{cmds:?}");
+        let cmds = key_at(&mut s, 700, KeyCode::Char('y'));
+        assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(30));
+        let cmds = key_at(&mut s, 1_300, KeyCode::Char('y'));
+        assert_eq!(egress_replies(&cmds), [(30, true)], "{cmds:?}");
+    }
+
+    #[test]
+    fn a_stray_y_does_not_allow_a_host() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        key_at(&mut s, 0, KeyCode::Char('o'));
+        s.now_ms = 100;
+        egress(&mut s, 31, "example.com");
+        for code in [KeyCode::Char('y'), KeyCode::Char('Y'), KeyCode::Esc] {
+            let cmds = key_at(&mut s, 150, code);
+            assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
+            assert!(!cmds.contains(&Cmd::Cancel), "{cmds:?}");
+        }
+        assert_eq!(front_req_id(&s), Some(31));
+    }
+
+    #[test]
+    fn a_stray_digit_does_not_answer_a_question() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        question(&mut s);
+        for code in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Char('x')] {
+            let cmds = key_at(&mut s, 100, code);
+            assert!(
+                !cmds.iter().any(|c| matches!(c, Cmd::ReplyQuestion { .. })),
+                "{cmds:?}"
+            );
+        }
+        assert!(matches!(
+            s.modals.front(),
+            Some(Modal::Question(QuestionModal { input, .. })) if input.is_empty()
+        ));
+        let cmds = key_at(&mut s, 700, KeyCode::Char('2'));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::ReplyQuestion { req_id: 9, .. })),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_and_page_keys_work_while_an_ask_is_held() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        s.modal_rows = 20;
+        key_at(&mut s, 10, KeyCode::PageDown);
+        assert_eq!(s.modal_scroll, MODAL_PAGE);
+        key_at(&mut s, 20, KeyCode::Down);
+        assert_eq!(s.modal_scroll, MODAL_PAGE + 1);
+        key_at(&mut s, 30, KeyCode::Up);
+        key_at(&mut s, 40, KeyCode::PageUp);
+        assert_eq!(s.modal_scroll, 0);
+        assert!(s.card_held());
+        s.now_ms = 50;
+        let cmds = ctrl(&mut s, 'c');
+        assert_eq!(cmds, [Cmd::Cancel]);
+        assert_eq!(front_req_id(&s), Some(7));
+    }
+
+    #[test]
+    fn upper_case_answers_work_on_the_tool_ask() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        let cmds = key_at(&mut s, 600, KeyCode::Char('Y'));
+        assert_eq!(permission_replies(&cmds), [(7, true)], "{cmds:?}");
+
+        s.now_ms = 1_000;
+        ask(&mut s);
+        key_at(&mut s, 1_600, KeyCode::Char('N'));
+        type_str(&mut s, "no");
+        let cmds = press(&mut s, KeyCode::Enter);
+        assert!(
+            matches!(&cmds[..], [Cmd::ReplyPermission { req_id: 7, allow: false, message: Some(m), .. }, ..] if m == "no"),
+            "{cmds:?}"
+        );
+
+        s.now_ms = 10_000;
+        update(
+            &mut s,
+            Msg::PermissionRequest {
+                req_id: 8,
+                summary: "bash [sandboxed:seatbelt]: cat ~/.ssh/id_ed25519".into(),
+                protected_why: None,
+                diff: Vec::new(),
+            },
+        );
+        let cmds = key_at(&mut s, 10_600, KeyCode::Char('S'));
+        assert!(
+            matches!(
+                cmds[..],
+                [
+                    Cmd::ReplyPermission {
+                        req_id: 8,
+                        allow: true,
+                        secret_reads: true,
+                        ..
+                    },
+                    ..
+                ]
+            ),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_front_card_asks_for_a_wake() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        let wake = Cmd::Wake { after_ms: 500 };
+        let cmds = update(
+            &mut s,
+            Msg::PermissionRequest {
+                req_id: 7,
+                summary: "run bash: ls".into(),
+                protected_why: None,
+                diff: Vec::new(),
+            },
+        );
+        assert!(cmds.contains(&wake), "{cmds:?}");
+        let cmds = update(
+            &mut s,
+            Msg::EgressRequest {
+                req_id: 40,
+                host: "example.com".into(),
+            },
+        );
+        assert!(!cmds.contains(&wake), "a card behind the front: {cmds:?}");
+        let cmds = key_at(&mut s, 100, KeyCode::Char('q'));
+        assert_eq!(cmds, std::slice::from_ref(&wake), "an ignored key");
+        let cmds = key_at(&mut s, 700, KeyCode::Char('y'));
+        assert!(cmds.contains(&wake), "the next card: {cmds:?}");
     }
 }

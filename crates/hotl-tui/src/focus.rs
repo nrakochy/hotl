@@ -57,6 +57,7 @@ mod tests {
             req_id: 1,
             host: "example.com".into(),
             turn_bound: false,
+            shown_ms: 0,
         }));
         assert_eq!(focus(&s), Focus::Modal);
         s.help_open = true;

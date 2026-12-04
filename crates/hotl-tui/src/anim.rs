@@ -878,6 +878,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         for work in [0u64, 3, TRAVEL, 99_999] {
             asked.work_ticks = work;
@@ -945,6 +946,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         }));
         let blocked = snake_ramp(&asked, &p);
         assert_eq!(blocked.first(), Some(&p.faint));
@@ -998,6 +1000,7 @@ mod tests {
             denying: false,
             diff: Vec::new(),
             turn_bound: true,
+            shown_ms: 0,
         }));
         assert_eq!(strip_line(&s), format!("{w} waiting on you"));
     }
@@ -1243,6 +1246,7 @@ mod tests {
             input: String::new(),
             selected: 0,
             turn_bound: true,
+            shown_ms: 0,
         }));
         assert_eq!(strip_text(&s), "waiting on you");
     }
