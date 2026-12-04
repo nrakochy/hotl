@@ -28,7 +28,7 @@ use std::ptr;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FileRenameInformation, NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
-    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE_IF,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE, FILE_OVERWRITE_IF,
     FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
@@ -248,6 +248,7 @@ impl DirHandle for WindowsDirHandle {
         let disposition = match excl {
             Excl::Truncate => FILE_OVERWRITE_IF,
             Excl::MustNotExist => FILE_CREATE,
+            Excl::MustExist => FILE_OVERWRITE,
         };
         let h = nt_open(
             Some(self.0.as_raw_handle() as HANDLE),

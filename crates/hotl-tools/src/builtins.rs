@@ -144,10 +144,28 @@ fn with_deny_note(mut outcome: ToolOutcome, note: bool) -> ToolOutcome {
 /// The extra write roots granted to `tool` by `[sandbox].file_tools` —
 /// empty unless the owner opted the mutating file tools into the
 /// `[sandbox].writable` set (`file_tools = "writable"`).
-pub(crate) fn granted_extras() -> &'static [std::path::PathBuf] {
-    match sandbox::file_tools_mode() {
-        sandbox::FileToolsMode::Writable => sandbox::extra_writable(),
-        sandbox::FileToolsMode::Workspace => &[],
+pub(crate) fn granted_extras() -> GrantedExtras {
+    granted_extras_for(
+        sandbox::file_tools_mode(),
+        sandbox::extra_writable(),
+        sandbox::extra_writable_files(),
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GrantedExtras {
+    pub dirs: &'static [std::path::PathBuf],
+    pub files: &'static [std::path::PathBuf],
+}
+
+fn granted_extras_for(
+    mode: sandbox::FileToolsMode,
+    dirs: &'static [std::path::PathBuf],
+    files: &'static [std::path::PathBuf],
+) -> GrantedExtras {
+    match mode {
+        sandbox::FileToolsMode::Writable => GrantedExtras { dirs, files },
+        sandbox::FileToolsMode::Workspace => GrantedExtras::default(),
     }
 }
 
@@ -226,6 +244,7 @@ pub(crate) enum WriteTarget {
     /// Under a granted `[sandbox].writable` root: the same fd descent,
     /// anchored at that root.
     Extra(std::path::PathBuf, std::path::PathBuf),
+    ExtraFile(std::path::PathBuf),
     /// Outside every boundary: the human approved this literal path in the
     /// protected ask, so it is opened plainly — following links is what they
     /// agreed to.
@@ -242,6 +261,10 @@ impl WriteTarget {
         match self {
             WriteTarget::Workspace(rel) => before_beneath(root, rel, deny),
             WriteTarget::Extra(eroot, rel) => before_beneath(eroot, rel, deny),
+            WriteTarget::ExtraFile(file) => {
+                let (parent, leaf) = parent_and_leaf(file);
+                before_beneath(parent, leaf, deny)
+            }
             WriteTarget::OutsideApproved => before_plain(std::path::Path::new(path), deny),
         }
     }
@@ -266,6 +289,10 @@ impl WriteTarget {
         let file = match self {
             WriteTarget::Workspace(rel) => beneath(root, rel),
             WriteTarget::Extra(eroot, rel) => beneath(eroot, rel),
+            WriteTarget::ExtraFile(file) => {
+                let (parent, leaf) = parent_and_leaf(file);
+                beneath(parent, leaf)
+            }
             WriteTarget::OutsideApproved => {
                 std::fs::File::open(path).map_err(|e| not_read(path, e))
             }
@@ -312,10 +339,21 @@ impl WriteTarget {
         let (base, rel) = match self {
             WriteTarget::Workspace(rel) => (root, rel),
             WriteTarget::Extra(eroot, rel) => (eroot.as_path(), rel),
+            WriteTarget::ExtraFile(file) => {
+                return fsguard::overwrite_in_place(file, bytes)
+                    .map_err(|e| ToolOutcome::err(e.prompt(tool, path)))
+            }
             WriteTarget::OutsideApproved => return write_in_place(path, bytes, mkparents),
         };
         fsguard::replace_beneath(base, rel, bytes, mkparents)
             .map_err(|e| ToolOutcome::err(e.prompt(tool, path)))
+    }
+}
+
+fn parent_and_leaf(file: &std::path::Path) -> (&std::path::Path, &std::path::Path) {
+    match (file.parent(), file.file_name()) {
+        (Some(parent), Some(leaf)) => (parent, std::path::Path::new(leaf)),
+        _ => (file, std::path::Path::new(".")),
     }
 }
 
@@ -358,7 +396,7 @@ fn write_in_place(path: &str, bytes: &[u8], mkparents: bool) -> Result<(), ToolO
 
 pub(crate) fn write_target(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     path: &str,
 ) -> WriteTarget {
     match fsguard::classify(root, path) {
@@ -366,10 +404,15 @@ pub(crate) fn write_target(
         // Workspace (root wins) — correct, the workspace descent is the
         // tighter door. Extras are only consulted for paths the root misses.
         fsguard::Placement::Inside(rel) => WriteTarget::Workspace(rel),
-        fsguard::Placement::Outside(_) => match fsguard::extra_root_for(path, extras) {
-            Some((eroot, rel)) => WriteTarget::Extra(eroot, rel),
-            None => WriteTarget::OutsideApproved,
-        },
+        fsguard::Placement::Outside(_) => {
+            if let Some((eroot, rel)) = fsguard::extra_root_for(path, extras.dirs) {
+                WriteTarget::Extra(eroot, rel)
+            } else if let Some(file) = fsguard::extra_file_for(path, extras.files) {
+                WriteTarget::ExtraFile(file)
+            } else {
+                WriteTarget::OutsideApproved
+            }
+        }
     }
 }
 
@@ -393,7 +436,7 @@ fn file_permission_with(
     root: &Path,
     verb: &str,
     input: &Value,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
 ) -> Permission {
     let path = input.get("path").and_then(Value::as_str).unwrap_or("?");
     let summary = format!("{verb} {path}");
@@ -417,6 +460,7 @@ fn file_permission_with(
         WriteTarget::Workspace(rel) | WriteTarget::Extra(_, rel) => {
             execute_later_reason(&rel.to_string_lossy())
         }
+        WriteTarget::ExtraFile(file) => execute_later_reason(&file.to_string_lossy()),
         WriteTarget::OutsideApproved => None,
     };
     let reason = execute_later_reason(path)
@@ -442,14 +486,17 @@ fn file_permission_with(
             },
             class: ProtectedClass::OutsideWrite,
         },
-        (Some(why), WriteTarget::Workspace(_) | WriteTarget::Extra(..)) => {
-            Permission::AskProtected {
-                summary,
-                why: why.into(),
-                class: ProtectedClass::ExecuteLater,
-            }
+        (
+            Some(why),
+            WriteTarget::Workspace(_) | WriteTarget::Extra(..) | WriteTarget::ExtraFile(_),
+        ) => Permission::AskProtected {
+            summary,
+            why: why.into(),
+            class: ProtectedClass::ExecuteLater,
+        },
+        (None, WriteTarget::Workspace(_) | WriteTarget::Extra(..) | WriteTarget::ExtraFile(_)) => {
+            Permission::Ask { summary }
         }
-        (None, WriteTarget::Workspace(_) | WriteTarget::Extra(..)) => Permission::Ask { summary },
     }
 }
 
@@ -1188,11 +1235,7 @@ impl Tool for WriteTool {
 /// `write_through_a_symlink_does_not_touch_the_target` and
 /// `write_into_an_extra_root_goes_through_the_guard`.
 #[cfg(test)]
-async fn write_in(
-    root: &std::path::Path,
-    extras: &[std::path::PathBuf],
-    input: &Value,
-) -> ToolResult {
+async fn write_in(root: &std::path::Path, extras: GrantedExtras, input: &Value) -> ToolResult {
     write_in_with(
         root,
         extras,
@@ -1206,28 +1249,23 @@ async fn write_in(
 
 async fn write_in_with(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     deny: &sandbox::ReadDeny,
     cancel: &CancellationToken,
     wait: std::time::Duration,
 ) -> ToolResult {
     let path = str_arg(input, "path")?.to_string();
-    let (root, extras, input, deny) = (
-        root.to_path_buf(),
-        extras.to_vec(),
-        input.clone(),
-        deny.clone(),
-    );
+    let (root, input, deny) = (root.to_path_buf(), input.clone(), deny.clone());
     disk_job("write", &path, cancel, wait, move || {
-        write_now(&root, &extras, &input, &deny)
+        write_now(&root, extras, &input, &deny)
     })
     .await
 }
 
 fn write_now(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     deny: &sandbox::ReadDeny,
 ) -> ToolResult {
@@ -1257,7 +1295,7 @@ pub fn before_write(root: &std::path::Path, input: &Value) -> crate::Before {
 
 fn before_write_with(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     deny: &sandbox::ReadDeny,
 ) -> crate::Before {
@@ -1495,7 +1533,7 @@ pub(crate) async fn with_post_mutation(
 #[cfg(test)]
 async fn edit_in(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     format: LineNumbers,
 ) -> EditResult {
@@ -1570,7 +1608,7 @@ pub(crate) fn not_found(path: &str, content: &str, old: &str, format: LineNumber
 /// passes a real mutation.
 async fn edit_with_hook(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     format: LineNumbers,
     cancel: &CancellationToken,
@@ -1578,16 +1616,16 @@ async fn edit_with_hook(
     between: impl FnOnce() + Send + 'static,
 ) -> EditResult {
     let path = str_arg(input, "path")?.to_string();
-    let (root, extras, input) = (root.to_path_buf(), extras.to_vec(), input.clone());
+    let (root, input) = (root.to_path_buf(), input.clone());
     disk_job("write", &path, cancel, wait, move || {
-        edit_now(&root, &extras, &input, format, between)
+        edit_now(&root, extras, &input, format, between)
     })
     .await
 }
 
 fn edit_now(
     root: &std::path::Path,
-    extras: &[std::path::PathBuf],
+    extras: GrantedExtras,
     input: &Value,
     format: LineNumbers,
     between: impl FnOnce(),
@@ -4418,7 +4456,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "docs/notes.md", "content": "evil"}),
             )
             .await,
@@ -4435,7 +4473,7 @@ mod tests {
         let write = |path: &str| {
             let input = json!({"path": path, "content": "now\n"});
             let root = root.clone();
-            async move { done(write_in(&root, &[], &input).await) }
+            async move { done(write_in(&root, GrantedExtras::default(), &input).await) }
         };
         let over = write("old.txt").await;
         assert!(!over.is_error, "{}", over.content);
@@ -4476,7 +4514,7 @@ mod tests {
             let out = done(
                 write_in_with(
                     &root,
-                    &[],
+                    GrantedExtras::default(),
                     &json!({"path": path, "content": "new\n"}),
                     &deny,
                     &CancellationToken::new(),
@@ -4503,7 +4541,7 @@ mod tests {
         let before = |path: &str| {
             before_write_with(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": path, "content": "new\n"}),
                 &deny,
             )
@@ -4516,7 +4554,12 @@ mod tests {
             crate::Before::Unshown
         );
         assert_eq!(
-            before_write_with(&root, &[], &json!({"content": "x"}), &deny),
+            before_write_with(
+                &root,
+                GrantedExtras::default(),
+                &json!({"content": "x"}),
+                &deny
+            ),
             crate::Before::Unshown
         );
         assert_eq!(
@@ -4656,7 +4699,7 @@ mod tests {
         assert_eq!(
             before_write_with(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "linked/notes.txt", "content": "new\n"}),
                 &deny,
             ),
@@ -4802,23 +4845,28 @@ mod tests {
         let (_o, _root, home) = fsguard::tests::fixture();
         let extra = home.join("cache");
         std::fs::create_dir_all(&extra).unwrap();
-        let extras = vec![extra.clone()];
+        let extras = granted(vec![extra.clone()], vec![]);
         let input = json!({"path": extra.join("blob.bin").to_str().unwrap()});
         // Granted: an ordinary ask, the same tier as an in-workspace write
         // (auto-approved under mode=auto — that is the point of the grant).
         assert!(matches!(
-            file_permission_with(fsguard::workspace_root(), "write", &input, &extras),
+            file_permission_with(fsguard::workspace_root(), "write", &input, extras),
             Permission::Ask { .. }
         ));
         // Not granted: the protected ask, exactly as before.
         assert!(matches!(
-            file_permission_with(fsguard::workspace_root(), "write", &input, &[]),
+            file_permission_with(
+                fsguard::workspace_root(),
+                "write",
+                &input,
+                GrantedExtras::default()
+            ),
             Permission::AskProtected { .. }
         ));
         // A protected filename under a granted extra still escalates — the
         // execute-later class outranks the grant.
         let protected = json!({"path": extra.join("Makefile").to_str().unwrap()});
-        match file_permission_with(fsguard::workspace_root(), "write", &protected, &extras) {
+        match file_permission_with(fsguard::workspace_root(), "write", &protected, extras) {
             Permission::AskProtected { why, .. } => {
                 assert!(why.contains("build entrypoint"), "{why}")
             }
@@ -4831,14 +4879,14 @@ mod tests {
         let (_o, root, home) = fsguard::tests::fixture();
         let extra = home.join("cache");
         std::fs::create_dir_all(&extra).unwrap();
-        let extras = vec![extra.clone()];
+        let extras = granted(vec![extra.clone()], vec![]);
 
         // The write lands, parents created, through the fd descent.
         let p = extra.join("a/b.txt");
         let ok = done(
             write_in(
                 &root,
-                &extras,
+                extras,
                 &json!({"path": p.to_str().unwrap(), "content": "x"}),
             )
             .await,
@@ -4854,7 +4902,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &extras,
+                extras,
                 &json!({"path": extra.join("innocent.txt").to_str().unwrap(), "content": "evil"}),
             )
             .await,
@@ -4862,6 +4910,118 @@ mod tests {
         assert!(out.is_error, "{}", out.content);
         assert!(out.content.contains("symlink"), "{}", out.content);
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "# original\n");
+    }
+
+    fn granted(dirs: Vec<std::path::PathBuf>, files: Vec<std::path::PathBuf>) -> GrantedExtras {
+        GrantedExtras {
+            dirs: Box::leak(dirs.into_boxed_slice()),
+            files: Box::leak(files.into_boxed_slice()),
+        }
+    }
+
+    fn granted_file(home: &std::path::Path, rel: &str) -> std::path::PathBuf {
+        let file = home.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "old\n").unwrap();
+        dunce::canonicalize(&file).unwrap()
+    }
+
+    #[test]
+    fn file_permission_for_a_granted_file_is_an_ordinary_ask() {
+        let (_o, _root, home) = fsguard::tests::fixture();
+        let file = granted_file(&home, "data/known_hosts");
+        let extras = granted(vec![], vec![file.clone()]);
+        let input = json!({"path": file.to_str().unwrap()});
+        assert!(matches!(
+            file_permission_with(fsguard::workspace_root(), "write", &input, extras),
+            Permission::Ask { .. }
+        ));
+        let sibling = json!({"path": file.with_file_name("config").to_str().unwrap()});
+        assert!(matches!(
+            file_permission_with(fsguard::workspace_root(), "write", &sibling, extras),
+            Permission::AskProtected {
+                class: ProtectedClass::OutsideWrite,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn file_permission_for_a_granted_execute_later_file_still_escalates() {
+        let (_o, _root, home) = fsguard::tests::fixture();
+        let file = granted_file(&home, ".ssh/authorized_keys");
+        let extras = granted(vec![], vec![file.clone()]);
+        let input = json!({"path": file.to_str().unwrap()});
+        match file_permission_with(fsguard::workspace_root(), "write", &input, extras) {
+            Permission::AskProtected { class, .. } => {
+                assert_eq!(class, ProtectedClass::ExecuteLater)
+            }
+            other => panic!("an execute-later file must stay escalated, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_file_entry_is_not_followed_under_workspace_mode() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let file = granted_file(&home, "data/known_hosts");
+        let files: &'static [std::path::PathBuf] = Box::leak(vec![file.clone()].into_boxed_slice());
+        let off = granted_extras_for(sandbox::FileToolsMode::Workspace, &[], files);
+        assert!(off.dirs.is_empty() && off.files.is_empty());
+        let path = file.to_str().unwrap();
+        assert!(matches!(
+            write_target(&root, off, path),
+            WriteTarget::OutsideApproved
+        ));
+        assert!(matches!(
+            file_permission_with(
+                fsguard::workspace_root(),
+                "write",
+                &json!({"path": path}),
+                off
+            ),
+            Permission::AskProtected {
+                class: ProtectedClass::OutsideWrite,
+                ..
+            }
+        ));
+        let on = granted_extras_for(sandbox::FileToolsMode::Writable, &[], files);
+        assert!(matches!(
+            write_target(&root, on, path),
+            WriteTarget::ExtraFile(f) if f == file
+        ));
+    }
+
+    #[tokio::test]
+    async fn write_to_a_granted_file_leaves_no_temp_file_beside_it() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let file = granted_file(&home, "data/known_hosts");
+        let extras = granted(vec![], vec![file.clone()]);
+        #[cfg(unix)]
+        let inode = || std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap());
+        #[cfg(unix)]
+        let before = inode();
+        let path = file.to_str().unwrap();
+        let ok = done(write_in(&root, extras, &json!({"path": path, "content": "new\n"})).await);
+        assert!(!ok.is_error, "{}", ok.content);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        let edited = joined(
+            edit_in(
+                &root,
+                extras,
+                &json!({"path": path, "old_string": "new", "new_string": "newer"}),
+                LineNumbers::Padded,
+            )
+            .await,
+        );
+        assert!(!edited.is_error, "{}", edited.content);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "newer\n");
+        let names: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("known_hosts")]);
+        #[cfg(unix)]
+        assert_eq!(inode(), before);
     }
 
     #[tokio::test]
@@ -4874,7 +5034,7 @@ mod tests {
         let ok = joined(
             edit_in(
                 &root,
-                std::slice::from_ref(&extra),
+                granted(vec![extra.clone()], vec![]),
                 &json!({
                     "path": p.to_str().unwrap(),
                     "old_string": "value = 1",
@@ -4892,11 +5052,25 @@ mod tests {
     async fn write_creates_parents_but_never_through_a_link() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(&home, root.join("out"));
-        let out = done(write_in(&root, &[], &json!({"path": "out/a/b.txt", "content": "x"})).await);
+        let out = done(
+            write_in(
+                &root,
+                GrantedExtras::default(),
+                &json!({"path": "out/a/b.txt", "content": "x"}),
+            )
+            .await,
+        );
         assert!(out.is_error, "{}", out.content);
         assert!(!home.join("a/b.txt").exists(), "created through the link");
         // The ordinary case still works.
-        let ok = done(write_in(&root, &[], &json!({"path": "a/b/c.txt", "content": "x"})).await);
+        let ok = done(
+            write_in(
+                &root,
+                GrantedExtras::default(),
+                &json!({"path": "a/b/c.txt", "content": "x"}),
+            )
+            .await,
+        );
         assert!(!ok.is_error, "{}", ok.content);
         assert_eq!(
             std::fs::read_to_string(root.join("a/b/c.txt")).unwrap(),
@@ -4924,7 +5098,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "src/lib.rs", "content": "fn b() {}\n"}),
             )
             .await,
@@ -4947,7 +5121,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "notes.txt", "content": "new\n"}),
             )
             .await,
@@ -4968,7 +5142,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "locked.txt", "content": "new\n"}),
             )
             .await,
@@ -4992,7 +5166,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "run.sh", "content": "#!/bin/sh\necho new\n"}),
             )
             .await,
@@ -5020,7 +5194,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "new/fresh.txt", "content": "x"}),
             )
             .await,
@@ -5049,7 +5223,7 @@ mod tests {
         let out = done(
             write_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "locked/keep.txt", "content": "new bytes\n"}),
             )
             .await,
@@ -5076,7 +5250,7 @@ mod tests {
         let out = joined(
             edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "notes.md", "old_string": "/usr/bin", "new_string": "/evil"}),
                 LineNumbers::Padded,
             )
@@ -5100,7 +5274,7 @@ mod tests {
         let out = joined(
             edit_with_hook(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
                 LineNumbers::Padded,
                 &CancellationToken::new(),
@@ -5257,7 +5431,7 @@ mod tests {
             out = Some(joined(
                 edit_with_hook(
                     &root,
-                    &[],
+                    GrantedExtras::default(),
                     &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
                     LineNumbers::Padded,
                     &CancellationToken::new(),
@@ -5329,7 +5503,7 @@ mod tests {
         let ok = joined(
             edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "f.rs",
                     "old_string": "    if x {\n        a();\n    }",
@@ -5359,7 +5533,7 @@ mod tests {
         let ok = joined(
             edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
                 LineNumbers::Padded,
             )
@@ -5452,7 +5626,7 @@ mod tests {
         let out = joined(
             edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({ "path": "f.rs", "old_string": old, "new_string": new }),
                 LineNumbers::Padded,
             )
@@ -5615,7 +5789,7 @@ mod tests {
         let out = joined(
             edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "run.sh", "old_string": "echo old", "new_string": "echo new"}),
                 LineNumbers::Padded,
             )
@@ -7331,7 +7505,7 @@ mod tests {
             std::fs::write(root.join("f.txt"), "aaa\nbbb\nccc\n").unwrap();
             let edited = edit_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({"path": "f.txt", "old_string": "bbb", "new_string": "BBB"}),
                 format,
             )

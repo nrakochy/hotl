@@ -69,7 +69,7 @@ mod disabled {
 
     pub(crate) async fn edit_minified_with(
         _root: &Path,
-        _extras: &[std::path::PathBuf],
+        _extras: crate::builtins::GrantedExtras,
         _input: &Value,
         _cfg: &MinifyConfig,
         _cancel: &tokio_util::sync::CancellationToken,
@@ -90,7 +90,7 @@ pub(crate) use disabled::{available, edit_minified_with, read_minified_in};
 #[cfg(feature = "minify")]
 mod enabled {
     use super::MinifyConfig;
-    use crate::builtins::{self, EditResult, Edited, ToolResult};
+    use crate::builtins::{self, EditResult, Edited, GrantedExtras, ToolResult};
     use crate::ToolOutcome;
     use hotl_minify::{language_for_path, minify, Lang};
     use serde_json::Value;
@@ -283,7 +283,7 @@ mod enabled {
     #[cfg(test)]
     pub(crate) async fn edit_minified_in(
         root: &Path,
-        extras: &[std::path::PathBuf],
+        extras: GrantedExtras,
         input: &Value,
         cfg: &MinifyConfig,
     ) -> EditResult {
@@ -292,27 +292,22 @@ mod enabled {
 
     pub(crate) async fn edit_minified_with(
         root: &Path,
-        extras: &[std::path::PathBuf],
+        extras: GrantedExtras,
         input: &Value,
         cfg: &MinifyConfig,
         cancel: &CancellationToken,
     ) -> EditResult {
         let path = builtins::str_arg(input, "path")?.to_string();
-        let (root, extras, input, cfg) = (
-            root.to_path_buf(),
-            extras.to_vec(),
-            input.clone(),
-            cfg.clone(),
-        );
+        let (root, input, cfg) = (root.to_path_buf(), input.clone(), cfg.clone());
         builtins::disk_job("write", &path, cancel, builtins::DISK_WAIT, move || {
-            edit_minified_now(&root, &extras, &input, &cfg)
+            edit_minified_now(&root, extras, &input, &cfg)
         })
         .await
     }
 
     fn edit_minified_now(
         root: &Path,
-        extras: &[std::path::PathBuf],
+        extras: GrantedExtras,
         input: &Value,
         cfg: &MinifyConfig,
     ) -> EditResult {
@@ -688,7 +683,7 @@ mod enabled {
             write(&root, "src/m.rs", src);
             let out = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "a+b", "new_string": "a.wrapping_add(b)"
@@ -716,7 +711,7 @@ mod enabled {
             );
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "->u32{1}", "new_string": "->u64{1}"
@@ -733,7 +728,7 @@ mod enabled {
             let (_o, root, _home) = fsguard::tests::fixture();
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/lib.rs", "minified": true,
                     "old_string": "nope", "new_string": "x"
@@ -758,7 +753,7 @@ mod enabled {
             write(&root, "src/m.rs", "fn f() -> u32 {\n    // sum\n    1\n}\n");
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "\n", "new_string": " "
@@ -788,7 +783,7 @@ mod enabled {
             );
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "let x=1;x", "new_string": "1"
@@ -818,7 +813,7 @@ mod enabled {
             };
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "41", "new_string": "42"
@@ -841,7 +836,7 @@ mod enabled {
             );
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "\"héllo wörld\"", "new_string": "\"日本語\""
@@ -864,7 +859,7 @@ mod enabled {
             );
             let spaced = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/a.rs", "minified": true,
                     "old_string": "\"VERDICT: maybe\\n REASON: unsure\"",
@@ -881,7 +876,7 @@ mod enabled {
             );
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/a.rs", "minified": true,
                     "old_string": "\"VERDICT: maybe\\nREASON: unsure\"",
@@ -908,7 +903,7 @@ mod enabled {
                 async move {
                     edit_minified_in(
                         &root,
-                        &[],
+                        GrantedExtras::default(),
                         &json!({
                             "path": "src/m.rs", "minified": true,
                             "old_string": old, "new_string": new
@@ -934,7 +929,7 @@ mod enabled {
             write(&root, "notes.md", "# hi\n");
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "notes.md", "minified": true,
                     "old_string": "hi", "new_string": "bye"
@@ -958,7 +953,7 @@ mod enabled {
             write(&root, "src/m.rs", src);
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "{1}", "new_string": "{ 1"
@@ -981,7 +976,7 @@ mod enabled {
             write(&root, "src/m.py", "def f(a):\n    return a\n");
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.py", "minified": true,
                     "old_string": "return a", "new_string": "x = a\n return x"
@@ -1007,7 +1002,7 @@ mod enabled {
         async fn edit_one(root: &Path, rel: &str, old: &str, new: &str) -> EditResult {
             edit_minified_in(
                 root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": rel, "minified": true,
                     "old_string": old, "new_string": new
@@ -1145,7 +1140,7 @@ mod enabled {
             write(&root, "src/b.rs", SAFETY_RS);
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/b.rs", "minified": true,
                     "old_string": "let a=1;let b=2;", "new_string": "let a=1;let b=3;"
@@ -1173,7 +1168,7 @@ mod enabled {
             write(&root, "src/b.rs", SAFETY_RS);
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/b.rs", "minified": true,
                     "old_string": "let b=2", "new_string": "let b=3"
@@ -1201,7 +1196,7 @@ mod enabled {
                 async move {
                     edit_minified_in(
                         &root,
-                        &[],
+                        GrantedExtras::default(),
                         &json!({
                             "path": "src/g.rs", "minified": true,
                             "old_string": old, "new_string": new
@@ -1234,7 +1229,7 @@ mod enabled {
             write(&root, "src/c.rs", &src);
             let err = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/c.rs", "minified": true,
                     "old_string": "let a=1;a", "new_string": "let a=2;a"
@@ -1297,7 +1292,7 @@ mod enabled {
             write(&root, "src/m.rs", "fn f() -> u32 {\n    1\n}\n");
             edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/m.rs", "minified": true,
                     "old_string": "1", "new_string": "{\n        let x = 1;\n        x\n    }"
@@ -1318,7 +1313,7 @@ mod enabled {
             symlink_or_skip!(&secret, root.join("src/link.rs"));
             let _ = edit_minified_in(
                 &root,
-                &[],
+                GrantedExtras::default(),
                 &json!({
                     "path": "src/link.rs", "minified": true,
                     "old_string": "1", "new_string": "2"

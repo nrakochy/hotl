@@ -190,12 +190,13 @@ impl DirHandle for UnixDirHandle {
 
     fn create_child_file(&self, name: &OsStr, excl: Excl) -> Result<File, GuardIo> {
         let extra = match excl {
-            Excl::Truncate => libc::O_TRUNC,
-            Excl::MustNotExist => libc::O_EXCL,
+            Excl::Truncate => libc::O_CREAT | libc::O_TRUNC,
+            Excl::MustNotExist => libc::O_CREAT | libc::O_EXCL,
+            Excl::MustExist => libc::O_TRUNC | libc::O_NONBLOCK,
         };
         // `O_NOFOLLOW` on the leaf is what makes an existing symlink there fail
         // with `ELOOP` instead of writing through to its target.
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW | extra;
+        let flags = libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | extra;
         let c = cstr(name)?;
         // SAFETY: `self.0` is an open directory fd we own; `c` is
         // NUL-terminated; `openat` is variadic and takes the mode as its third

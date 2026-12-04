@@ -197,6 +197,7 @@ pub enum Excl {
     Truncate,
     /// `O_EXCL` — fail if anything is there at all.
     MustNotExist,
+    MustExist,
 }
 
 static FORCE_DESCEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -466,6 +467,21 @@ mod tests {
             .unwrap();
         new.write_all(b"g").unwrap();
         drop(new);
+        drop(f);
+
+        assert!(sub
+            .create_child_file(OsStr::new("missing.txt"), Excl::MustExist)
+            .is_err());
+        assert_eq!(sub.child_kind(OsStr::new("missing.txt")), None);
+        let mut same = sub
+            .create_child_file(OsStr::new("f.txt"), Excl::MustExist)
+            .unwrap();
+        same.write_all(b"hi").unwrap();
+        drop(same);
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("sub").join("f.txt")).unwrap(),
+            "hi"
+        );
 
         // Rename and unlink are relative to the handle, both ways.
         sub.rename_child(OsStr::new("g.txt"), OsStr::new("h.txt"))

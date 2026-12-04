@@ -65,6 +65,28 @@ pub(crate) fn workspace_root() -> &'static Path {
 /// starts from. The root itself maps to `.` (which no write path accepts —
 /// `split_parent` refuses a bare `.`).
 pub(crate) fn extra_root_for(path: &str, extras: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
+    let norm = lexical_absolute(path)?;
+    let root = extras
+        .iter()
+        .filter(|root| norm.starts_with(root))
+        .max_by_key(|root| root.components().count())?;
+    let rel = norm.strip_prefix(root).ok()?;
+    Some((
+        root.clone(),
+        if rel.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            rel.to_path_buf()
+        },
+    ))
+}
+
+pub(crate) fn extra_file_for(path: &str, files: &[PathBuf]) -> Option<PathBuf> {
+    let norm = lexical_absolute(path)?;
+    files.iter().find(|file| **file == norm).cloned()
+}
+
+fn lexical_absolute(path: &str) -> Option<PathBuf> {
     let given = Path::new(path);
     if !given.is_absolute() {
         return None;
@@ -82,19 +104,44 @@ pub(crate) fn extra_root_for(path: &str, extras: &[PathBuf]) -> Option<(PathBuf,
             Component::Normal(s) => norm.push(s),
         }
     }
-    let root = extras
-        .iter()
-        .filter(|root| norm.starts_with(root))
-        .max_by_key(|root| root.components().count())?;
-    let rel = norm.strip_prefix(root).ok()?;
-    Some((
-        root.clone(),
-        if rel.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            rel.to_path_buf()
-        },
-    ))
+    Some(norm)
+}
+
+pub(crate) fn overwrite_in_place(file: &Path, bytes: &[u8]) -> Result<(), GuardError> {
+    use std::io::Write;
+    let (Some(parent), Some(leaf)) = (file.parent(), file.file_name()) else {
+        return Err(GuardError::Escape {
+            at: file.to_path_buf(),
+        });
+    };
+    let named = Path::new(leaf);
+    components_of(named)?;
+    let dir = Dir::open_root(parent).map_err(|e| at(e, parent))?;
+    match dir.child_kind(leaf) {
+        Some(NodeKind::RegularFile) => {}
+        None => {
+            return Err(GuardError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the file is not there, and hotl does not create a file listed in \
+                 [sandbox].writable",
+            )))
+        }
+        Some(NodeKind::NotFollowable { .. }) => {
+            return Err(GuardError::Escape {
+                at: named.to_path_buf(),
+            })
+        }
+        Some(_) => return Err(GuardError::NotRegular),
+    }
+    let mut f = dir
+        .create_child_file(leaf, Excl::MustExist)
+        .map_err(|e| at(e, named))?;
+    if !f.metadata().map_err(GuardError::Io)?.is_file() {
+        return Err(GuardError::NotRegular);
+    }
+    hotl_platform::openat::unblock(&f).map_err(GuardError::Io)?;
+    f.write_all(bytes).map_err(GuardError::Io)?;
+    f.sync_all().map_err(GuardError::Io)
 }
 
 /// Where a model-supplied path lands, **by lexical inspection alone**.
@@ -948,6 +995,74 @@ pub(crate) mod tests {
         assert!(extra_root_for("cache/x", &extras).is_none());
         assert!(extra_root_for("/srv/cachette/x", &extras).is_none());
         assert!(extra_root_for("/srv/cache/a", &[]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_file_for_matches_only_the_exact_path() {
+        let file = PathBuf::from("/home/u/.ssh/known_hosts");
+        let files = vec![file.clone()];
+        assert_eq!(
+            extra_file_for("/home/u/.ssh/known_hosts", &files),
+            Some(file.clone())
+        );
+        assert_eq!(
+            extra_file_for("/home/u/.ssh/a/../known_hosts", &files),
+            Some(file.clone())
+        );
+        assert_eq!(
+            extra_file_for("/home/u/./.ssh/known_hosts", &files),
+            Some(file.clone())
+        );
+        assert!(extra_file_for("/home/u/.ssh/config", &files).is_none());
+        assert!(extra_file_for("/home/u/.ssh/known_hosts/x", &files).is_none());
+        assert!(extra_file_for("/home/u/.ssh/known_hosts2", &files).is_none());
+        assert!(extra_file_for("/home/u/.ssh", &files).is_none());
+        assert!(extra_file_for(".ssh/known_hosts", &files).is_none());
+        assert!(extra_file_for("known_hosts", &files).is_none());
+        assert!(extra_file_for("/home/u/.ssh/known_hosts", &[]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_in_place_keeps_the_same_file() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let file = base.join("known_hosts");
+        std::fs::write(&file, "old contents that are longer\n").unwrap();
+        let before = std::fs::metadata(&file).unwrap().ino();
+        overwrite_in_place(&file, b"new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), before);
+        let names: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("known_hosts")]);
+    }
+
+    #[test]
+    fn overwrite_in_place_refuses_a_symlink_at_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let target = base.join("real");
+        std::fs::write(&target, "keep\n").unwrap();
+        let link = base.join("known_hosts");
+        symlink_or_skip!(&target, &link);
+        let err = overwrite_in_place(&link, b"evil\n").unwrap_err();
+        assert!(matches!(err, GuardError::Escape { .. }), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn overwrite_in_place_does_not_create_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let file = base.join("known_hosts");
+        assert!(overwrite_in_place(&file, b"x").is_err());
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
     }
 
     #[test]
