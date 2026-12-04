@@ -2687,54 +2687,31 @@ async fn aside_sample(
     request: SamplingRequest,
     events: &mpsc::Sender<EngineEvent>,
 ) -> Result<(String, TokenUsage), String> {
-    let mut stream = shared.active().provider.stream(request);
-    while let Some(event) = stream.next().await {
-        match event {
-            Ok(StreamEvent::Completed {
-                stop,
-                blocks,
-                usage,
-            }) => {
-                let mut text = assistant_text(&blocks);
-                if stop == hotl_types::StopReason::ToolUse {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(
-                        "(the aside wanted to run a tool — asides can't; ask in the main prompt)",
-                    );
+    let mut usage = TokenUsage::default();
+    match sample_once(
+        shared,
+        request,
+        Some(events),
+        crate::RetryScope::Aside,
+        &mut usage,
+        None,
+    )
+    .await
+    {
+        Sampled::Answered { stop, mut text } => {
+            if stop == hotl_types::StopReason::ToolUse {
+                if !text.is_empty() {
+                    text.push('\n');
                 }
-                return Ok((text, usage));
+                text.push_str(
+                    "(the aside wanted to run a tool — asides can't; ask in the main prompt)",
+                );
             }
-            Ok(StreamEvent::Retrying {
-                attempt,
-                max,
-                reason,
-                delay_ms,
-                status,
-                request_id,
-            }) => {
-                let _ = events
-                    .send(EngineEvent::Retrying {
-                        attempt,
-                        max,
-                        reason,
-                        delay_ms,
-                        status,
-                        request_id,
-                        scope: crate::RetryScope::Aside,
-                        discarded_partial: false,
-                    })
-                    .await;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                crate::turn::drain_to_end(&mut stream).await;
-                return Err(e.to_string());
-            }
+            Ok((text, usage))
         }
+        Sampled::Failed(e) => Err(e),
+        Sampled::Ended => Err("the aside's stream ended without an answer".into()),
     }
-    Err("the aside's stream ended without an answer".into())
 }
 
 /// Spawn the one auto-title call after the first completed turn, detached
@@ -2764,7 +2741,7 @@ fn spawn_title(shared: &Arc<SharedDeps>, cmd_tx: &mpsc::WeakSender<SessionCmd>, 
     let shared = Arc::clone(shared);
     let cmd_tx = cmd_tx.clone();
     tokio::spawn(async move {
-        let (text, usage) = one_shot_text(&shared, request, None, crate::RetryScope::Title).await;
+        let (text, usage) = title_sample(&shared, request, None).await;
         let title = text
             .as_deref()
             .and_then(|t| t.lines().next())
@@ -2773,6 +2750,23 @@ fn spawn_title(shared: &Arc<SharedDeps>, cmd_tx: &mpsc::WeakSender<SessionCmd>, 
             let _ = tx.send(SessionCmd::SetTitle { title, usage }).await;
         }
     });
+}
+
+async fn title_sample(
+    shared: &SharedDeps,
+    request: SamplingRequest,
+    events: Option<&mpsc::Sender<EngineEvent>>,
+) -> (Option<String>, TokenUsage) {
+    one_shot_text(
+        shared,
+        request,
+        events,
+        crate::RetryScope::Title,
+        SUMMARIZE_ATTEMPTS,
+        None,
+        |t| (!t.trim().is_empty()).then_some(t),
+    )
+    .await
 }
 
 /// The active `/goal` (0034). In-memory only (the condition is separately
@@ -4388,135 +4382,128 @@ pub(crate) async fn summarize(
         cache_key: None,
         output_format: None,
     };
-    let mut spent = TokenUsage::default();
-    let publish = |usage: TokenUsage| {
-        *billed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage;
-    };
-    for _ in 0..SUMMARIZE_ATTEMPTS {
-        let mut stream = shared.active().provider.stream(request.clone());
-        let mut text: Option<String> = None;
-        let mut so_far = None;
-        while let Some(event) = stream.next().await {
-            match event {
-                Ok(StreamEvent::UsageSoFar { usage }) => {
-                    so_far = Some(usage);
-                    let mut total = spent;
-                    total += usage;
-                    publish(total);
-                }
-                Ok(StreamEvent::Completed { blocks, usage, .. }) => {
-                    so_far = None;
-                    spent += usage;
-                    publish(spent);
-                    text = Some(assistant_text(&blocks));
-                }
-                // The utility model's ladder is a wait like any other, and
-                // used to be swallowed here (0061 T16).
-                Ok(StreamEvent::Retrying {
-                    attempt,
-                    max,
-                    reason,
-                    delay_ms,
-                    status,
-                    request_id,
-                }) => {
-                    if let Some(events) = events {
-                        let _ = events
-                            .send(EngineEvent::Retrying {
-                                attempt,
-                                max,
-                                reason,
-                                delay_ms,
-                                status,
-                                request_id,
-                                scope: crate::RetryScope::Summarize,
-                                discarded_partial: false,
-                            })
-                            .await;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    text = None;
-                    // Finish the stream rather than abandoning it
-                    // mid-flight: an error event is terminal for the
-                    // provider's own generator, so this is one more poll,
-                    // and it is what marks the attempt as really consumed
-                    // rather than left in flight.
-                    crate::turn::drain_to_end(&mut stream).await;
-                    break;
-                }
+    one_shot_text(
+        shared,
+        request,
+        events,
+        crate::RetryScope::Summarize,
+        SUMMARIZE_ATTEMPTS,
+        Some(billed),
+        |t| {
+            if t.trim().is_empty() {
+                return None;
             }
-        }
-        if let Some(usage) = so_far {
-            spent += usage;
-            publish(spent);
-        }
-        if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             // 0075 D4: the FILES section is the harness's list or it is
             // replaced. Here, so the speculative digest gets it too.
             let block = compaction::files_block(folded);
-            return (Some(compaction::enforce_files(&t, block.as_deref())), spent);
-        }
-    }
-    (None, spent)
+            Some(compaction::enforce_files(&t, block.as_deref()))
+        },
+    )
+    .await
 }
 
-/// One bounded, retried text sample for a housekeeping call (0071 T4): the
-/// loop `summarize` and `evaluate_goal` each carry, lifted so the title and
-/// aside calls do not grow a fourth copy. Returns the first non-empty text
-/// and everything the attempts cost.
-pub(crate) async fn one_shot_text(
+enum Sampled {
+    Answered {
+        stop: hotl_types::StopReason,
+        text: String,
+    },
+    Failed(String),
+    Ended,
+}
+
+async fn sample_once(
     shared: &SharedDeps,
     request: SamplingRequest,
     events: Option<&mpsc::Sender<EngineEvent>>,
     scope: crate::RetryScope,
-) -> (Option<String>, TokenUsage) {
-    let mut spent = TokenUsage::default();
-    for _ in 0..SUMMARIZE_ATTEMPTS {
-        let mut stream = shared.active().provider.stream(request.clone());
-        let mut text: Option<String> = None;
-        while let Some(event) = stream.next().await {
-            match event {
-                Ok(StreamEvent::Completed { blocks, usage, .. }) => {
-                    spent += usage;
-                    text = Some(assistant_text(&blocks));
-                }
-                Ok(StreamEvent::Retrying {
-                    attempt,
-                    max,
-                    reason,
-                    delay_ms,
-                    status,
-                    request_id,
-                }) => {
-                    if let Some(events) = events {
-                        let _ = events
-                            .send(EngineEvent::Retrying {
-                                attempt,
-                                max,
-                                reason,
-                                delay_ms,
-                                status,
-                                request_id,
-                                scope,
-                                discarded_partial: false,
-                            })
-                            .await;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    text = None;
-                    crate::turn::drain_to_end(&mut stream).await;
-                    break;
+    spent: &mut TokenUsage,
+    billed: Option<&std::sync::Mutex<TokenUsage>>,
+) -> Sampled {
+    let publish = |usage: TokenUsage| {
+        if let Some(billed) = billed {
+            *billed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = usage;
+        }
+    };
+    let mut stream = shared.active().provider.stream(request);
+    let mut sampled = Sampled::Ended;
+    let mut so_far = None;
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(StreamEvent::UsageSoFar { usage }) if billed.is_some() => {
+                so_far = Some(usage);
+                let mut total = *spent;
+                total += usage;
+                publish(total);
+            }
+            Ok(StreamEvent::Completed {
+                stop,
+                blocks,
+                usage,
+            }) => {
+                so_far = None;
+                *spent += usage;
+                publish(*spent);
+                sampled = Sampled::Answered {
+                    stop,
+                    text: assistant_text(&blocks),
+                };
+            }
+            Ok(StreamEvent::Retrying {
+                attempt,
+                max,
+                reason,
+                delay_ms,
+                status,
+                request_id,
+            }) => {
+                if let Some(events) = events {
+                    let _ = events
+                        .send(EngineEvent::Retrying {
+                            attempt,
+                            max,
+                            reason,
+                            delay_ms,
+                            status,
+                            request_id,
+                            scope,
+                            discarded_partial: false,
+                        })
+                        .await;
                 }
             }
+            Ok(_) => {}
+            Err(e) => {
+                sampled = Sampled::Failed(e.to_string());
+                crate::turn::drain_to_end(&mut stream).await;
+                break;
+            }
         }
-        if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
-            return (Some(t), spent);
+    }
+    if let Some(usage) = so_far {
+        *spent += usage;
+        publish(*spent);
+    }
+    sampled
+}
+
+pub(crate) async fn one_shot_text<T>(
+    shared: &SharedDeps,
+    request: SamplingRequest,
+    events: Option<&mpsc::Sender<EngineEvent>>,
+    scope: crate::RetryScope,
+    attempts: u32,
+    billed: Option<&std::sync::Mutex<TokenUsage>>,
+    mut accept: impl FnMut(String) -> Option<T>,
+) -> (Option<T>, TokenUsage) {
+    let mut spent = TokenUsage::default();
+    for _ in 0..attempts {
+        let sampled = sample_once(shared, request.clone(), events, scope, &mut spent, billed).await;
+        if let Sampled::Answered { text, .. } = sampled {
+            if let Some(value) = accept(text) {
+                return (Some(value), spent);
+            }
         }
     }
     (None, spent)
@@ -4557,54 +4544,16 @@ async fn evaluate_goal(
     };
     // The evaluator is not free: its tokens are the goal loop's, and every
     // attempt counts even when the reply is unparseable (0051 decision 6).
-    let mut spent = TokenUsage::default();
-    for _ in 0..GOAL_EVAL_ATTEMPTS {
-        let mut stream = shared.active().provider.stream(request.clone());
-        let mut text: Option<String> = None;
-        while let Some(event) = stream.next().await {
-            match event {
-                Ok(StreamEvent::Completed { blocks, usage, .. }) => {
-                    spent += usage;
-                    text = Some(assistant_text(&blocks));
-                }
-                // Same as `summarize`: the human is waiting on this ladder
-                // too (0061 T16).
-                Ok(StreamEvent::Retrying {
-                    attempt,
-                    max,
-                    reason,
-                    delay_ms,
-                    status,
-                    request_id,
-                }) => {
-                    let _ = events
-                        .send(EngineEvent::Retrying {
-                            attempt,
-                            max,
-                            reason,
-                            delay_ms,
-                            status,
-                            request_id,
-                            scope: crate::RetryScope::GoalEval,
-                            discarded_partial: false,
-                        })
-                        .await;
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    text = None;
-                    // Finish the stream rather than abandoning it mid-flight
-                    // — same reasoning as `summarize`.
-                    crate::turn::drain_to_end(&mut stream).await;
-                    break;
-                }
-            }
-        }
-        if let Some(v) = text.as_deref().and_then(hotl_context::goal::parse_verdict) {
-            return (Some(v), spent);
-        }
-    }
-    (None, spent)
+    one_shot_text(
+        shared,
+        request,
+        Some(events),
+        crate::RetryScope::GoalEval,
+        GOAL_EVAL_ATTEMPTS,
+        None,
+        |t| hotl_context::goal::parse_verdict(&t),
+    )
+    .await
 }
 
 /// A prompt waiting its turn (one-at-a-time promotion), with everything the
@@ -6858,7 +6807,7 @@ pub(crate) mod tests {
     }
 
     mod one_shot_calls {
-        use super::super::{aside_sample, evaluate_goal, one_shot_text, summarize};
+        use super::super::{aside_sample, evaluate_goal, summarize, title_sample};
         use super::test_shared_with;
         use crate::{EngineEvent, RetryScope};
         use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
@@ -7118,12 +7067,7 @@ pub(crate) mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::channel(16);
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
-                one_shot_text(
-                    &shared,
-                    request(),
-                    forward.then_some(&tx),
-                    RetryScope::Title,
-                ),
+                title_sample(&shared, request(), forward.then_some(&tx)),
             )
             .await
             .expect("the call ends within 10 s");
