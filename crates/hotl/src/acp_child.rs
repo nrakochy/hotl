@@ -2720,4 +2720,32 @@ pub(crate) mod tests {
         assert_eq!(offer(json!([{"availableModes": []}])), None);
         assert_eq!(offer(json!("auto")), None);
     }
+
+    #[test]
+    fn a_session_new_reply_an_agent_sends_reads_to_the_same_session_and_modes() {
+        let read = |v: Value| -> (Option<String>, Option<Vec<String>>) {
+            let new = Field::<NewSessionResponse>::from_value(v);
+            let new = new.valid();
+            (
+                new.and_then(|n| n.session_id.valid().cloned()),
+                new.and_then(|n| n.modes.valid())
+                    .map(|m| m.available_modes.iter().map(|m| m.id.clone()).collect()),
+            )
+        };
+        let s1 = Some("s1".to_string());
+        assert_eq!(read(json!({"sessionId": "s1"})), (s1.clone(), None));
+        assert_eq!(read(json!({"sessionId": 5})), (None, None));
+        assert_eq!(read(json!(null)), (None, None));
+        assert_eq!(read(json!([{"sessionId": "s1"}])), (None, None));
+        assert_eq!(
+            read(json!({"sessionId": "s1", "modes": [1]})),
+            (s1.clone(), None)
+        );
+        assert_eq!(
+            read(
+                json!({"sessionId": "s1", "modes": {"availableModes": [{"id": "a"}]}, "configOptions": "x", "_meta": 5})
+            ),
+            (s1, Some(vec!["a".to_string()]))
+        );
+    }
 }
