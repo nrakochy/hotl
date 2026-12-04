@@ -1305,6 +1305,7 @@ dependencies = [
  "hotl-rpc",
  "hotl-theme",
  "hotl-types",
+ "hotl-wire",
  "ratatui",
  "serde_json",
  "tokio",

@@ -1,0 +1,49 @@
+tool t0 read "src/lib.rs" Done [ToolCall { id: "t0", ok: Some(true), lines: Some(3), bytes: Some(40) }] [] "" None
+assistant: hello
+thinking: hm
+tool t1 bash "ls" Failed [ToolCall { id: "t1", ok: Some(false), lines: Some(1), bytes: Some(9) }] [] "" None
+tool t2 write "write" Denied [ToolCall { id: "t2", ok: Some(false), lines: None, bytes: None }] [] "" None
+notice: ⚑ refused: rm -rf build — deletes files
+tool s1 spawn "look around" Running [ToolCall { id: "s1", ok: None, lines: None, bytes: None }] [ChildCall { id: "c1", name: "grep", summary: "TODO", ok: Some(true), started_at: 0, settled_at: Some(0), tokens: Some(77) }] "found two" None
+notice: ◎ goal check (turn 1): not yet — tests fail
+aside: why? because
+notice: aside failed — offline
+notice: retrying (attempt 2) — overloaded · request-id req_1
+notice: model fallback → small
+notice: model → big · prefix cache cold: ~1.5k tok rebuild on the next turn
+notice: model not switched: turn failed
+notice: plain notice
+notice: cleared 4 results
+notice: history folded · focus: the parser · digest 1.0k in / 200 out
+notice: nothing to fold — too short
+notice: session spend 80% of budget ($4.00 of $5.00) — raise [behavior] max_cost_usd or start a new session
+notice: remembered — loads next session: use nextest
+notice: job j1 ended · exit 0 · 9s
+Plan(PresentedPlan { summary: "two steps", steps: [PlanStep { content: "step one", proof: None, after: [] }], path: Some("/plan.md"), live: true })
+notice: ask skipped — no human was attached to answer: bash: make
+notice: question skipped — no human was attached to answer: Pick one
+notice: … 3 earlier turns not shown · hotl export <id> prints them
+user: earlier ask
+steer: a steer false
+assistant: earlier answer
+tool r1 read "a.rs" Done [ToolCall { id: "r1", ok: Some(true), lines: Some(2), bytes: Some(10) }] [] "" None
+Shell { command: "ls", output: "a\n", end: Some(Exited(0)), running: false, ticks: 0 }
+notice: a standard notice
+notice: model → huge · prefix cache cold: ~2.0k tok rebuild on the next turn
+notice: - 2026-12-04: use nextest
+notice: /m.md · 20/4000 B · mode on
+Report(ContextReport { model: "huge", window: 400000, reported: Some(1234), estimated: 1200, rows: [(Messages, 1200)], free: 398766 })
+job j1 done Some("0") 9 sleep 9 true
+child a1 explore running None 4 look around true
+PermissionsReport(PermissionsReport { mode: "ask", plan: false, rules: [PermissionRule { kind: "allow", source: "user", text: "bash(ls)" }], grants: [PermissionGrant { id: 1, tool: "bash", text: "make" }], hosts: [("example.com", true)] })
+notice: forgot session pass 1 (bash make)
+notice: config reload failed: bad toml — the previous config is still live
+WorkflowsReport([WorkflowRun { name: "review", status: "done", tokens: 10, elapsed_ms: 2000, phases: [WorkflowPhase { title: "read", settled: 2, started: 2, failed: 1 }] }])
+notice: a warning
+notice: config reloaded — model m2 · mode ask · 1 skill(s). [sandbox], [network] and the thread pools are process-wide — restart to change those.
+model m2 mode ask plan true effort Some("high") window 300000 live Some(1234)
+goal Some("ship it") turns 1 reason Some("tests fail") evidence ["cargo test"] evaluating false goal usage SessionUsage { input: 10, output: 2, cache_read: 0, cache_written: 0, last_input: 10, last_cache_read: 0, cost_usd: None, warm_pings: 0, warm_cost_usd: None }
+todos 1 jobs 0 flags 1 budget Some((4.0, 5.0)) title Some("fix the build") compacting false input None
+retry Some(Retry { attempt: 2, max: Some(5), status: "HTTP 529", delay_ticks: Some(60), ticks: 0 })
+usage SessionUsage { input: 8, output: 2, cache_read: 0, cache_written: 0, last_input: 0, last_cache_read: 0, cost_usd: None, warm_pings: 1, warm_cost_usd: Some(0.01) } line Some("folded 1.2k · rewrite ~30.0k")
+skills ["review"]

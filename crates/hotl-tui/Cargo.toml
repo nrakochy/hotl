@@ -18,6 +18,7 @@ hotl_theme = { workspace = true, features = ["ratatui"] }
 # `normalize_session_name`, not to reach the engine (§7).
 hotl-types = { workspace = true }
 hotl-rpc = { workspace = true }
+hotl-wire = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 serde_json = { workspace = true }
