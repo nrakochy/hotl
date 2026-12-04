@@ -2645,4 +2645,16 @@ pub(crate) mod tests {
             r#"{"sessionId":"s1","prompt":[{"type":"text","text":"go"}]}"#
         );
     }
+
+    #[test]
+    fn a_new_session_request_carries_the_root_and_no_mcp_servers() {
+        let sent = NewSessionRequest {
+            cwd: PathBuf::from("/w"),
+            mcp_servers: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"cwd":"/w","mcpServers":[]}"#
+        );
+    }
 }
