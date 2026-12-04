@@ -124,8 +124,32 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"line\n");
     }
 
+    const ALONE: &str = "HOTL_FILELOCK_TEST_ALONE";
+
+    fn runs_alone(test: &str) -> bool {
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let name = format!("filelock::tests::{test}");
+        let mut rerun = std::process::Command::new(std::env::current_exe().unwrap());
+        rerun
+            .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+            .env(ALONE, "1");
+        let run = crate::git::run_within(rerun, std::time::Duration::from_secs(60)).unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{name} failed in its own process:\n{stdout}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        false
+    }
+
     #[test]
     fn the_lock_is_free_again_after_the_first_handle_closes() {
+        if !runs_alone("the_lock_is_free_again_after_the_first_handle_closes") {
+            return;
+        }
         let (_dir, path) = a_file("free");
         let first = File::open(&path).unwrap();
         assert!(try_lock_exclusive(&first).unwrap());
