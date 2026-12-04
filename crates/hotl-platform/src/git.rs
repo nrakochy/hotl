@@ -29,9 +29,24 @@ pub fn command(dir: Option<&Path>) -> Command {
     cmd
 }
 
+const TRANSPORTS: [&str; 6] = ["file", "git", "ssh", "http", "https", "ext"];
+
 pub fn local_command(dir: &Path) -> std::io::Result<Command> {
-    let names = repo_filter_names(dir)?;
+    let keys = repo_config_keys(dir, LISTING_LIMIT)?;
+    let names = filter_names(&keys);
     let mut cmd = command(Some(dir));
+    cmd.env("GIT_NO_LAZY_FETCH", "1")
+        .args(["-c", "protocol.allow=never"]);
+    let mut transports: Vec<Vec<u8>> = TRANSPORTS.iter().map(|t| t.as_bytes().to_vec()).collect();
+    transports.extend(keys.iter().filter_map(|k| protocol_name(k)));
+    transports.sort();
+    transports.dedup();
+    for name in transports {
+        let mut setting = b"protocol.".to_vec();
+        setting.extend_from_slice(&name);
+        setting.extend_from_slice(b".allow=never");
+        cmd.arg("-c").arg(os_text(setting)?);
+    }
     if names.is_empty() {
         return Ok(cmd);
     }
@@ -99,14 +114,7 @@ pub fn status(dir: &Path) -> std::io::Result<Command> {
 
 const LISTING_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn repo_filter_names(dir: &Path) -> std::io::Result<Vec<Vec<u8>>> {
-    repo_filter_names_within(dir, LISTING_LIMIT)
-}
-
-fn repo_filter_names_within(
-    dir: &Path,
-    limit: std::time::Duration,
-) -> std::io::Result<Vec<Vec<u8>>> {
+fn repo_config_keys(dir: &Path, limit: std::time::Duration) -> std::io::Result<Vec<Vec<u8>>> {
     let mut keys = config_keys(dir, "--local", limit)?;
     if keys
         .iter()
@@ -114,10 +122,20 @@ fn repo_filter_names_within(
     {
         keys.extend(config_keys(dir, "--worktree", limit)?);
     }
+    Ok(keys)
+}
+
+fn filter_names(keys: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut names: Vec<Vec<u8>> = keys.iter().filter_map(|k| filter_name(k)).collect();
     names.sort();
     names.dedup();
-    Ok(names)
+    names
+}
+
+fn protocol_name(key: &[u8]) -> Option<Vec<u8>> {
+    let rest = key.strip_prefix(b"protocol.")?;
+    let name = rest.strip_suffix(b".allow")?;
+    (!name.is_empty() && !name.contains(&b'=')).then(|| name.to_vec())
 }
 
 fn config_keys(
@@ -406,6 +424,68 @@ mod tests {
         assert!(!repo.marker("clean").exists());
     }
 
+    fn make_it_a_partial_clone_missing_a_blob(repo: &Repo, extra: &[(&str, &str)]) {
+        let blob = crate::testing::git::git(&repo.root, &["rev-parse", "HEAD:a.txt"]);
+        let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
+        std::fs::remove_file(
+            repo.root
+                .join(".git/objects")
+                .join(&blob[..2])
+                .join(&blob[2..]),
+        )
+        .unwrap();
+        let nowhere = repo.markers.join("nowhere");
+        let fetch = format!("touch '{}'; false", slashed(&repo.marker("fetch")));
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", slashed(&nowhere).as_str()),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+            ("remote.origin.uploadpack", fetch.as_str()),
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        {
+            repo.plain(&["config", key, value]);
+        }
+    }
+
+    #[test]
+    fn a_partial_clone_cannot_make_hotls_git_fetch_and_run_its_upload_pack() {
+        let Some(repo) = Repo::new() else { return };
+        make_it_a_partial_clone_missing_a_blob(&repo, &[]);
+        std::fs::write(repo.root.join("a.txt"), "x1\nx2\nx3\n").unwrap();
+        for args in [
+            &["reset", "--hard", "-q", "HEAD"][..],
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD"][..],
+            &["--no-optional-locks", "status", "--porcelain"][..],
+        ] {
+            let _ = repo.local(args);
+            assert!(!repo.marker("fetch").exists(), "{args:?} fetched");
+        }
+    }
+
+    #[test]
+    fn a_partial_clone_cannot_fetch_on_a_git_that_ignores_the_no_lazy_fetch_variable() {
+        let Some(repo) = Repo::new() else { return };
+        make_it_a_partial_clone_missing_a_blob(
+            &repo,
+            &[
+                ("protocol.file.allow", "always"),
+                ("protocol.allow", "always"),
+            ],
+        );
+        std::fs::write(repo.root.join("a.txt"), "x1\nx2\nx3\n").unwrap();
+        let mut cmd = isolated(local_command(&repo.root).unwrap(), &repo.global);
+        cmd.env_remove("GIT_NO_LAZY_FETCH");
+        let _ = cmd
+            .args(["reset", "--hard", "-q", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(!repo.marker("fetch").exists());
+    }
+
     #[test]
     fn a_repo_local_filter_does_not_run_on_a_git_that_ignores_the_environment_entries() {
         let Some(repo) = Repo::new() else { return };
@@ -545,8 +625,7 @@ mod tests {
             .success());
         repo.plain(&["config", "include.path", &slashed(&pipe)]);
         let started = std::time::Instant::now();
-        let err = repo_filter_names_within(&repo.root, std::time::Duration::from_millis(300))
-            .unwrap_err();
+        let err = repo_config_keys(&repo.root, std::time::Duration::from_millis(300)).unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(err.to_string().contains("did not finish"), "{err}");
         assert!(err.to_string().contains("did not run git"), "{err}");

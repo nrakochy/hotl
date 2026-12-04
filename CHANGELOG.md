@@ -128,6 +128,14 @@ semver promise of their own.
 
 ### Fixed
 
+- hotl's own git calls on a repository never fetch. A repo marked as a
+  partial clone with a missing object made hotl's `status` at start-up, the
+  plan check, and a sub-agent's worktree `diff` and `reset` start a fetch,
+  which ran the `uploadpack` or `core.sshCommand` the repo's config names,
+  outside the sandbox. hotl now sets `GIT_NO_LAZY_FETCH=1` and allows no
+  transport on those calls; such a call fails with git's missing-object
+  error instead. `docs/SECURITY.md` has a table of the git settings a repo
+  could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
 - The console scrolls by screen rows, not by transcript items. The first
