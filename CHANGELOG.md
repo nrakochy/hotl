@@ -291,6 +291,12 @@ semver promise of their own.
 - A background job's exit code file is flushed to disk before it is put
   in place, so a power cut cannot leave it empty.
 
+- A temporary file that a killed hotl left beside one of its files (the
+  prompt history, a run's status file, a job's exit code file,
+  `config.toml`, a memory file or the MCP approval file) is now removed the
+  next time hotl writes that file. Before, only the plan files cleaned up
+  after a crash, and the other leftovers stayed for good.
+
 - On Windows, a file or folder name longer than 32,767 characters is
   refused. The name used to be cut short without a word, so a write could
   land on a different file whose name was the start of the one asked for.

@@ -116,8 +116,13 @@ pub fn write_artifact(dir: &Path, artifact: &PlanArtifact) -> std::io::Result<()
     hotl_platform::PRIVATE_FS.create_dir_all(dir)?;
     let json = serde_json::to_string_pretty(artifact)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&dir.join("current.json"), json.as_bytes())?;
-    atomic_write(&dir.join("current.md"), artifact.markdown().as_bytes())
+    let options = hotl_platform::AtomicOptions::default();
+    hotl_platform::atomic_write(&dir.join("current.json"), json.as_bytes(), options)?;
+    hotl_platform::atomic_write(
+        &dir.join("current.md"),
+        artifact.markdown().as_bytes(),
+        options,
+    )
 }
 
 /// The repo mirror (`[plan] repo_dir`): the markdown only. The JSON is
@@ -212,32 +217,6 @@ impl PlanWriter {
     }
 }
 
-fn remove_stale_scratch(path: &Path, alive: impl Fn(u32) -> bool) {
-    let Some(dir) = path.parent() else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| hotl_platform::atomic::temp_owner(path, n))
-        else {
-            continue;
-        };
-        if pid != std::process::id() && !alive(pid) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    remove_stale_scratch(path, hotl_platform::process::pid_alive);
-    hotl_platform::atomic_write(path, bytes, hotl_platform::AtomicOptions::default())
-}
-
 /// Read a project's artifact back, if one parses.
 pub fn read_artifact(dir: &Path) -> Option<PlanArtifact> {
     let text = std::fs::read_to_string(dir.join("current.json")).ok()?;
@@ -287,38 +266,6 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    #[test]
-    fn a_save_removes_scratch_files_left_by_dead_processes_only() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let json = dir.path().join("current.json");
-        let own = std::process::id();
-        let names = [
-            ".current.json.4001.0.tmp".to_string(),
-            ".current.json.4002.7.tmp".to_string(),
-            format!(".current.json.{own}.3.tmp"),
-            ".current.md.4001.0.tmp".to_string(),
-            "notes.tmp".to_string(),
-        ];
-        for name in &names {
-            std::fs::write(dir.path().join(name), "x").expect("write");
-        }
-        remove_stale_scratch(&json, |pid| pid == 4002);
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        let mut want = vec![
-            ".current.json.4002.7.tmp".to_string(),
-            format!(".current.json.{own}.3.tmp"),
-            ".current.md.4001.0.tmp".to_string(),
-            "notes.tmp".to_string(),
-        ];
-        want.sort();
-        assert_eq!(left, want);
     }
 
     #[test]

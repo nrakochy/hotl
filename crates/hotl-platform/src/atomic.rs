@@ -25,13 +25,33 @@ pub fn temp_owner(target: &Path, candidate: &str) -> Option<u32> {
     pid.parse().ok()
 }
 
+pub fn remove_stale_temps(target: &Path, alive: impl Fn(u32) -> bool) {
+    let Some(dir) = target.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| temp_owner(target, n)) else {
+            continue;
+        };
+        if pid != std::process::id() && !alive(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 struct Hooks {
+    alive: fn(u32) -> bool,
     sync_file: fn(&std::fs::File) -> io::Result<()>,
     before_rename: fn(&Path) -> io::Result<()>,
     sync_dir: fn(&Path) -> io::Result<()>,
 }
 
 const REAL: Hooks = Hooks {
+    alive: crate::process::pid_alive,
     sync_file: std::fs::File::sync_all,
     before_rename: |_| Ok(()),
     sync_dir,
@@ -62,6 +82,7 @@ fn temp_path(path: &Path) -> io::Result<PathBuf> {
 
 fn write_with(path: &Path, bytes: &[u8], _options: AtomicOptions, hooks: &Hooks) -> io::Result<()> {
     let tmp = temp_path(path)?;
+    remove_stale_temps(path, hooks.alive);
     let written = (|| {
         let mut f = crate::PRIVATE_FS.create_file_new(&tmp, Writes::FromStart)?;
         f.write_all(bytes)?;
@@ -161,6 +182,7 @@ mod tests {
         let path = dir.path().join("state.json");
         std::fs::write(&path, "old\n").unwrap();
         let failing = Hooks {
+            alive: |_| true,
             sync_file: std::fs::File::sync_all,
             before_rename: |_| Err(io::Error::other("disk went away")),
             sync_dir,
@@ -176,6 +198,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let no_sync = Hooks {
+            alive: |_| true,
             sync_file: std::fs::File::sync_all,
             before_rename: |_| Ok(()),
             sync_dir: |_| Err(io::Error::other("no folder sync here")),
@@ -199,6 +222,7 @@ mod tests {
         std::fs::write(&path, "old\n").unwrap();
         STEPS.with(|s| s.borrow_mut().clear());
         let counting = Hooks {
+            alive: |_| true,
             sync_file: |f| {
                 step("sync file".into());
                 f.sync_all()
@@ -221,6 +245,60 @@ mod tests {
             "{steps:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    fn left_in(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        left
+    }
+
+    fn plant(dir: &Path, own: u32) -> Vec<String> {
+        let names = [
+            ".current.json.4001.0.tmp".to_string(),
+            ".current.json.4002.7.tmp".to_string(),
+            format!(".current.json.{own}.3.tmp"),
+            ".current.md.4001.0.tmp".to_string(),
+            "notes.tmp".to_string(),
+        ];
+        for name in &names {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let mut kept = vec![
+            ".current.json.4002.7.tmp".to_string(),
+            format!(".current.json.{own}.3.tmp"),
+            ".current.md.4001.0.tmp".to_string(),
+            "notes.tmp".to_string(),
+        ];
+        kept.sort();
+        kept
+    }
+
+    #[test]
+    fn remove_stale_temps_removes_only_temp_files_of_dead_processes_for_that_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = plant(dir.path(), std::process::id());
+        remove_stale_temps(&dir.path().join("current.json"), |pid| pid == 4002);
+        assert_eq!(left_in(dir.path()), kept);
+    }
+
+    #[test]
+    fn a_write_removes_temp_files_a_dead_process_left_for_that_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.json");
+        let mut kept = plant(dir.path(), std::process::id());
+        let only_4002 = Hooks {
+            alive: |pid| pid == 4002,
+            ..REAL
+        };
+        write_with(&path, b"{}", AtomicOptions::default(), &only_4002).unwrap();
+        kept.push("current.json".to_string());
+        kept.sort();
+        assert_eq!(left_in(dir.path()), kept);
     }
 
     #[test]
