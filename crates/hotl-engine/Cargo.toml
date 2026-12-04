@@ -32,7 +32,6 @@ dunce = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-thiserror = { workspace = true }
 # LoopLedger's RSS column (§S1): `getrusage(RUSAGE_SELF)` — not a workspace
 # dependency yet outside hotl-tools/hotl, so pinned locally here too.
 

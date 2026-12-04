@@ -87,7 +87,6 @@ serde_ignored = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures-util = { workspace = true }
-anyhow = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
 flate2 = { workspace = true }

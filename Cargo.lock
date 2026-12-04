@@ -989,7 +989,6 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hotl"
 version = "0.36.0"
 dependencies = [
- "anyhow",
  "arboard",
  "crossterm",
  "dunce",
@@ -1065,7 +1064,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.19",
  "tokio",
  "tokio-util",
  "windows-sys 0.61.2",
@@ -1075,7 +1073,6 @@ dependencies = [
 name = "hotl-mcp"
 version = "0.36.0"
 dependencies = [
- "bytes",
  "dunce",
  "futures-util",
  "hotl-platform",
