@@ -364,19 +364,9 @@ impl SessionLog {
     /// blocks this thread on the writer's ack instead of awaiting it. Takes
     /// the payload by reference — the entry only ever needs a serialized view.
     pub fn append(&mut self, payload: &EntryPayload, now_ms: u64) -> std::io::Result<String> {
-        if let Some(reason) = self.seal_reason() {
-            return Err(sealed_error(&reason));
-        }
+        self.ensure_open()?;
         let (id, bytes) = self.build_line(payload, now_ms)?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(WriterCmd::Append {
-                line: bytes,
-                tier: AckTier::Durable,
-                ack: AckSink::Blocking(tx),
-            })
-            .map_err(|_| self.writer_gone())?;
-        rx.recv().map_err(|_| self.writer_gone())??;
+        self.commit_blocking(bytes)?;
         self.last_id = Some(id.clone());
         Ok(id)
     }
@@ -389,9 +379,7 @@ impl SessionLog {
         if payloads.is_empty() {
             return Ok(Vec::new());
         }
-        if let Some(reason) = self.seal_reason() {
-            return Err(sealed_error(&reason));
-        }
+        self.ensure_open()?;
         let previous = self.last_id.clone();
         let mut ids = Vec::with_capacity(payloads.len());
         let mut bytes = Vec::new();
@@ -408,17 +396,7 @@ impl SessionLog {
                 }
             }
         }
-        let (tx, rx) = mpsc::sync_channel(1);
-        let committed = self
-            .tx
-            .send(WriterCmd::Append {
-                line: bytes,
-                tier: AckTier::Durable,
-                ack: AckSink::Blocking(tx),
-            })
-            .map_err(|_| self.writer_gone())
-            .and_then(|()| rx.recv().map_err(|_| self.writer_gone())?);
-        if let Err(e) = committed {
+        if let Err(e) = self.commit_blocking(bytes) {
             self.last_id = previous;
             return Err(e);
         }
@@ -442,18 +420,10 @@ impl SessionLog {
         now_ms: u64,
         tier: AckTier,
     ) -> std::io::Result<Ack> {
-        if let Some(reason) = self.seal_reason() {
-            return Err(sealed_error(&reason));
-        }
+        self.ensure_open()?;
         let (id, bytes) = self.build_line(payload, now_ms)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(WriterCmd::Append {
-                line: bytes,
-                tier,
-                ack: AckSink::Async(tx),
-            })
-            .map_err(|_| self.writer_gone())?;
+        self.send_line(bytes, tier, AckSink::Async(tx))?;
         let ack = rx.await.map_err(|_| self.writer_gone())??;
         // Only a committed entry advances the chain: a sealed log must not
         // leave `last_id` pointing at a line that was truncated away.
@@ -506,9 +476,7 @@ impl SessionLog {
         prepared: PreparedPayload,
         now_ms: u64,
     ) -> std::io::Result<Forwarded> {
-        if let Some(reason) = self.seal_reason() {
-            return Err(sealed_error(&reason));
-        }
+        self.ensure_open()?;
         let (id, bytes) = self.splice_prepared(prepared.bytes(), now_ms)?;
         self.forward_line(id, bytes)
     }
@@ -533,9 +501,7 @@ impl SessionLog {
         if group.is_empty() {
             return Err(std::io::Error::other("an entry group cannot be empty"));
         }
-        if let Some(reason) = self.seal_reason() {
-            return Err(sealed_error(&reason));
-        }
+        self.ensure_open()?;
         // The chain is built against a local parent and only committed to
         // `last_id` by `forward_line` below, so a mid-group splice failure
         // leaves the queued leaf exactly where it was.
@@ -552,15 +518,28 @@ impl SessionLog {
 
     fn forward_line(&mut self, id: String, bytes: Vec<u8>) -> std::io::Result<Forwarded> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(WriterCmd::Append {
-                line: bytes,
-                tier: AckTier::Durable,
-                ack: AckSink::Async(tx),
-            })
-            .map_err(|_| self.writer_gone())?;
+        self.send_line(bytes, AckTier::Durable, AckSink::Async(tx))?;
         self.last_id = Some(id.clone());
         Ok(Forwarded { id, ack: rx })
+    }
+
+    fn ensure_open(&self) -> std::io::Result<()> {
+        match self.seal_reason() {
+            Some(reason) => Err(sealed_error(&reason)),
+            None => Ok(()),
+        }
+    }
+
+    fn send_line(&self, line: Vec<u8>, tier: AckTier, ack: AckSink<Ack>) -> std::io::Result<()> {
+        self.tx
+            .send(WriterCmd::Append { line, tier, ack })
+            .map_err(|_| self.writer_gone())
+    }
+
+    fn commit_blocking(&self, line: Vec<u8>) -> std::io::Result<Ack> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.send_line(line, AckTier::Durable, AckSink::Blocking(tx))?;
+        rx.recv().map_err(|_| self.writer_gone())?
     }
 
     /// The writer thread is gone (it panicked, or it died mid-commit). Same
