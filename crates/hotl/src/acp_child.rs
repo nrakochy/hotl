@@ -2610,4 +2610,16 @@ pub(crate) mod tests {
         let ids: Vec<&str> = modes.valid().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["auto", "ask", "plan"]);
     }
+
+    #[test]
+    fn a_set_mode_request_carries_the_session_and_the_mode() {
+        let sent = hotl_wire::acp::client::SetSessionModeRequest {
+            session_id: "s1".into(),
+            mode_id: "ask".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"sessionId":"s1","modeId":"ask"}"#
+        );
+    }
 }
