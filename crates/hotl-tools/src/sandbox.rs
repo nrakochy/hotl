@@ -4705,23 +4705,34 @@ mod linux_tests {
         let creds = dir.join("creds");
         std::fs::create_dir_all(&creds).unwrap();
         let file = creds.join("known_hosts");
-        std::fs::write(&file, "entry-canary").unwrap();
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "entry-canary\n").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
         let noread = std::slice::from_ref(&creds);
+        let entry = std::slice::from_ref(&file);
         let cat = format!("cat {}", file.display());
+        let script = format!("echo x >> {0} && cat {0}", file.display());
 
         let control = ll_sh(&[], noread, &[], &cat).await;
-        let read = ll_sh(std::slice::from_ref(&file), noread, &[], &cat).await;
+        let read = ll_sh(entry, noread, &[], &script).await;
+        let beside = ll_sh(entry, noread, &[], &format!("cat {}", sibling.display())).await;
         std::fs::remove_dir_all(&dir).ok();
 
         assert!(
             !control.status.success(),
             "without the entry the file must not read"
         );
+        let seen = String::from_utf8_lossy(&read.stdout);
         assert!(
-            read.status.success() && String::from_utf8_lossy(&read.stdout).contains("entry-canary"),
-            "a writable file inside a read-denied directory must read: {}",
+            read.status.success() && seen.contains("entry-canary") && seen.contains("x\n"),
+            "a writable file inside a read-denied directory must write and read: {}",
             String::from_utf8_lossy(&read.stderr)
         );
+        assert!(
+            !beside.status.success(),
+            "a sibling of the file entry must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
     #[tokio::test]
