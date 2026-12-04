@@ -6,13 +6,13 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/hotl-engine/src/plan_state.rs", 5),
     ("crates/hotl-mcp/src/client.rs", 1),
     ("crates/hotl-mcp/src/config.rs", 1),
-    ("crates/hotl-mcp/src/trust.rs", 4),
+    ("crates/hotl-mcp/src/trust.rs", 5),
     ("crates/hotl-retrieval/src/session_log.rs", 2),
     ("crates/hotl-tools/src/agents.rs", 2),
     ("crates/hotl-tools/src/builtins.rs", 26),
     ("crates/hotl-tools/src/formatters.rs", 2),
     ("crates/hotl-tools/src/fsguard.rs", 1),
-    ("crates/hotl-tools/src/jobs.rs", 2),
+    ("crates/hotl-tools/src/jobs.rs", 3),
     ("crates/hotl-tools/src/minified.rs", 1),
     ("crates/hotl-tools/src/plugins.rs", 5),
     ("crates/hotl-tools/src/report_tool.rs", 1),
@@ -39,7 +39,7 @@ const FILES: &[&str] = &[
     "crates/hotl/src/agent.rs",
 ];
 
-const PATTERNS: &[&str] = &["std::fs::", "Command::new"];
+const PATTERNS: &[&str] = &["std::fs::", "Command::new", "atomic_write("];
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it")).join("../..")
