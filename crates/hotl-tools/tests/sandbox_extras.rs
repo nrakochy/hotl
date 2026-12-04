@@ -20,10 +20,20 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
     };
     let extra = home.join(format!(".hotl-extras-itest-{}", std::process::id()));
     std::fs::create_dir_all(&extra).unwrap();
+    let file = home.join(format!(".hotl-extras-file-itest-{}", std::process::id()));
+    let file_sibling = home.join(format!(".hotl-extras-file-sibling-{}", std::process::id()));
+    std::fs::write(&file, "old\n").unwrap();
+    std::fs::write(&file_sibling, "old\n").unwrap();
+    let file = std::fs::canonicalize(&file).unwrap();
+    let files_on = cfg!(unix);
 
     sandbox::init_extras(SandboxExtras {
         writable: vec![extra.clone()],
-        writable_files: Vec::new(),
+        writable_files: if files_on {
+            vec![file.clone()]
+        } else {
+            Vec::new()
+        },
         file_tools: FileToolsMode::Workspace,
         // The read-carve has its own integration binary (`sandbox_read_carve`);
         // an empty set here keeps this test about the write widening alone.
@@ -37,6 +47,8 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
         // verdict/host agreement is sandbox_probe.rs's job; here only assert
         // the probe still fails loudly rather than certifying nonsense.
         std::fs::remove_dir_all(&extra).ok();
+        std::fs::remove_file(&file).ok();
+        std::fs::remove_file(&file_sibling).ok();
         if std::env::var("HOTL_SANDBOX_TESTS").as_deref() == Ok("required") {
             panic!("HOTL_SANDBOX_TESTS=required but the sandbox is {status:?}");
         }
@@ -53,6 +65,7 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
         probe_dir.display(),
         extra.display()
     );
+    assert_ne!(probe_dir, file, "the probe target is the listed file");
 
     // A write under the extra is allowed, through the real spawn path.
     let inside = extra.join("cache-file");
@@ -82,6 +95,30 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
     .await
     .expect("spawn");
     let leaked = outside.exists();
+    let appended = sandbox::build_command(
+        &format!("echo x >> {}", file.display()),
+        &status,
+        &EgressState::Open,
+    )
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .output()
+    .await
+    .expect("spawn");
+    let file_after = std::fs::read_to_string(&file).unwrap_or_default();
+    let beside = sandbox::build_command(
+        &format!("echo x >> {}", file_sibling.display()),
+        &status,
+        &EgressState::Open,
+    )
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .output()
+    .await
+    .expect("spawn");
+    let sibling_after = std::fs::read_to_string(&file_sibling).unwrap_or_default();
+    std::fs::remove_file(&file).ok();
+    std::fs::remove_file(&file_sibling).ok();
     if leaked {
         std::fs::remove_file(&outside).ok();
     }
@@ -98,4 +135,17 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
         "write outside the widened floor must still be denied"
     );
     assert!(!leaked, "no file may land outside the widened floor");
+    if files_on {
+        assert!(
+            appended.status.success(),
+            "append to the listed file must be allowed: {}",
+            String::from_utf8_lossy(&appended.stderr)
+        );
+        assert_eq!(file_after, "old\nx\n");
+    }
+    assert!(
+        !beside.status.success(),
+        "append to a file beside the listed file must be denied"
+    );
+    assert_eq!(sibling_after, "old\n");
 }
