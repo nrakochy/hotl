@@ -61,6 +61,14 @@ fn push_keyboard_flags(out: &mut impl io::Write) {
     );
 }
 
+fn pop_keyboard_flags_bytes(pushed: bool) -> &'static [u8] {
+    if pushed {
+        POP_KEYBOARD_FLAGS
+    } else {
+        b""
+    }
+}
+
 fn write_bytes(out: &mut impl io::Write, bytes: &[u8]) {
     let _ = out.write_all(bytes);
     let _ = out.flush();
@@ -148,7 +156,7 @@ impl TerminalGuard {
             }
             Err(e) => {
                 let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture);
-                write_bytes(&mut io::stdout(), POP_KEYBOARD_FLAGS);
+                write_bytes(&mut io::stdout(), pop_keyboard_flags_bytes(keyboard_flags));
                 let _ = execute!(io::stdout(), LeaveAlternateScreen);
                 write_bytes(&mut io::stdout(), POP_TITLE);
                 let _ = disable_raw_mode();
@@ -220,7 +228,10 @@ impl TerminalGuard {
         if self.mouse {
             let _ = execute!(self.terminal.backend_mut(), DisableMouseCapture);
         }
-        write_bytes(self.terminal.backend_mut(), POP_KEYBOARD_FLAGS);
+        write_bytes(
+            self.terminal.backend_mut(),
+            pop_keyboard_flags_bytes(self.keyboard_flags),
+        );
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
         write_bytes(self.terminal.backend_mut(), POP_TITLE);
     }
@@ -479,6 +490,12 @@ mod tests {
             pop > leave,
             "the title comes back after the main screen does"
         );
+    }
+
+    #[test]
+    fn the_keyboard_flags_are_popped_only_when_they_were_pushed() {
+        assert_eq!(pop_keyboard_flags_bytes(true), POP_KEYBOARD_FLAGS);
+        assert!(pop_keyboard_flags_bytes(false).is_empty());
     }
 
     #[test]

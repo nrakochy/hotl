@@ -88,8 +88,6 @@ pub async fn tui_main(
     let mut palette_ask =
         crate::theme_switch::PaletteAsk::new(first_palette, &crate::agent::data_dir());
 
-    let keys_gate = Arc::new(KeyGate::default());
-    let mut keys = spawn_key_reader(keys_gate.clone());
     // Armed before the screen is taken: a signal or panic between here and
     // the guard's `Drop` must not strand the terminal in raw mode.
     crate::term::restore_on_panic();
@@ -101,6 +99,8 @@ pub async fn tui_main(
             return 1;
         }
     };
+    let keys_gate = Arc::new(KeyGate::default());
+    let mut keys = spawn_key_reader(keys_gate.clone());
 
     // 0033 Task 8b: paint the composer NOW and hydrate behind it. Nothing
     // about session hydration is a render dependency — the one true
@@ -2791,6 +2791,19 @@ mod tests {
             let at = body.find(later).expect(later);
             assert!(check < at, "the key check runs after {later}");
         }
+    }
+
+    #[test]
+    fn the_key_reader_starts_after_the_terminal_query() {
+        let src = include_str!("tui.rs").replace("\r\n", "\n");
+        let start = src.find("pub async fn tui_main").expect("tui_main");
+        let body = &src[start..];
+        let enter = body.find("TerminalGuard::enter").expect("enter");
+        let reader = body.find("spawn_key_reader(").expect("reader");
+        assert!(
+            enter < reader,
+            "the key reader holds the terminal's reader during the query"
+        );
     }
 
     #[test]
