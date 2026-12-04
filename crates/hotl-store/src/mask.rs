@@ -396,7 +396,7 @@ fn json_body(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::*;
-    use hotl_types::Item;
+    use hotl_types::{EntryPayload, Item};
 
     #[test]
     fn with_value_masks_runtime_secret() {

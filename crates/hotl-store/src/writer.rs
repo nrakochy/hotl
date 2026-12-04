@@ -415,7 +415,7 @@ fn seal_and_truncate(file: &mut File, good_offset: u64, seal_now: &impl Fn(Strin
 mod tests {
     use super::*;
     use crate::*;
-    use hotl_types::Entry;
+    use hotl_types::{Entry, EntryPayload};
 
     #[test]
     #[allow(clippy::disallowed_methods)]

@@ -719,6 +719,7 @@ mod tests {
     use super::*;
     use crate::*;
     use hotl_types::{Item, Todo, TodoStatus, ToolResultItem};
+    use std::path::PathBuf;
 
     #[test]
     fn replay_applies_items_compaction_and_branch_moves() {
