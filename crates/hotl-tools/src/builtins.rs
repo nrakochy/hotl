@@ -5332,29 +5332,65 @@ mod tests {
     }
 
     fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
+        use std::sync::{Arc, Mutex, MutexGuard};
         use std::time::{Duration, Instant};
+        struct Watch {
+            since_tick: Instant,
+            parked_at: Option<Instant>,
+            parked: Duration,
+            held: Duration,
+        }
+        impl Watch {
+            fn tick(&mut self) {
+                let busy = self.since_tick.elapsed().saturating_sub(self.parked);
+                self.held = self.held.max(busy);
+                self.since_tick = Instant::now();
+                self.parked = Duration::ZERO;
+            }
+        }
+        fn lock(watch: &Mutex<Watch>) -> MutexGuard<'_, Watch> {
+            watch.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        let watch = Arc::new(Mutex::new(Watch {
+            since_tick: Instant::now(),
+            parked_at: None,
+            parked: Duration::ZERO,
+            held: Duration::ZERO,
+        }));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .on_thread_park({
+                let watch = Arc::clone(&watch);
+                move || lock(&watch).parked_at = Some(Instant::now())
+            })
+            .on_thread_unpark({
+                let watch = Arc::clone(&watch);
+                move || {
+                    let mut watch = lock(&watch);
+                    if let Some(at) = watch.parked_at.take() {
+                        watch.parked += at.elapsed();
+                    }
+                }
+            })
             .build()
             .expect("a test runtime");
         runtime.block_on(async {
-            let wakes = Arc::new(std::sync::Mutex::new((Instant::now(), Duration::ZERO)));
+            lock(&watch).since_tick = Instant::now();
             let ticker = tokio::spawn({
-                let wakes = Arc::clone(&wakes);
+                let watch = Arc::clone(&watch);
                 async move {
                     loop {
                         tokio::time::sleep(Duration::from_millis(5)).await;
-                        let mut wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
-                        let gap = wakes.0.elapsed();
-                        *wakes = (Instant::now(), wakes.1.max(gap));
+                        lock(&watch).tick();
                     }
                 }
             });
             tokio::task::yield_now().await;
             future.await;
             ticker.abort();
-            let wakes = wakes.lock().unwrap_or_else(|e| e.into_inner());
-            wakes.1.max(wakes.0.elapsed())
+            let mut watch = lock(&watch);
+            watch.tick();
+            watch.held
         })
     }
 
