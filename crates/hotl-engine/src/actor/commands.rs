@@ -563,4 +563,33 @@ impl Actor {
             }
         }
     }
+
+    pub(super) async fn shut_down(&self) {
+        // Jobs and children die with the session (0064 D5, 0072 D6), before the
+        // hook sees the end.
+        self.shared.jobs.jobs.kill_all();
+        self.shared.children.stop_all();
+        if let Some(writer) = self.shared.plan_writer.as_ref() {
+            writer.settle(PLAN_SETTLE_LIMIT).await;
+        }
+        // SessionEnd (Finding 1 fix): AWAITED, not fire-and-forget — the command
+        // channel closed (every `SessionHandle`/turn task dropped its sender), so
+        // this actor is shutting down for good and nothing needs it responsive
+        // any more. Blocking here (bounded by `call_session_end`'s own timeout)
+        // is what actually guarantees the hook runs to completion: this task is
+        // itself the one `SessionHandle::finish` awaits before the one-shot
+        // CLI's `block_on` drops its runtime, so a detached spawn here would
+        // just move the same race somewhere else.
+        // §S1 HookRouter gate: a masked-off (or hook-less) session skips the
+        // call (and its timeout registration) entirely.
+        crate::hooks::hook_gate!(
+            self.shared.hooks,
+            self.shared.hook_mask(),
+            crate::hooks::EventMask::SESSION_END,
+            |hooks| {
+                crate::hooks::call_session_end(hooks, crate::hooks::ACTOR_MAIN).await;
+            },
+            else {}
+        );
+    }
 }
