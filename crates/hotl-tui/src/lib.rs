@@ -10,6 +10,7 @@ pub mod anim;
 pub mod app;
 pub mod client;
 pub mod complete;
+pub mod focus;
 pub mod modal;
 pub mod paste;
 pub mod program_status;

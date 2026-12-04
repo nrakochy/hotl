@@ -201,6 +201,14 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A paste while an ask is on screen no longer lands in the hidden draft
+  under it. With a question open it goes into your typed answer, and while
+  you type a reason after `n` it goes into the reason, line breaks turned
+  into spaces. On the yes/no state of a permission ask, on a network ask,
+  in the help table and in the colour picker it is dropped. The mouse wheel
+  scrolls the open ask or the help table instead of the transcript behind
+  it, and the text cursor sits at the end of the reason or answer you are
+  typing instead of blinking in the hidden draft.
 - A permission ask, a network ask or a question no longer vanishes from the
   console while it is still waiting. A tool finishing, the model writing or
   a second ask arriving used to clear the box on screen, and the waiting

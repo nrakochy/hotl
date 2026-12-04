@@ -11,6 +11,7 @@ use hotl_types::{ContextKind, ContextRow};
 use serde_json::Value;
 
 use crate::complete::{self, Completion};
+use crate::focus::{focus, Focus};
 use crate::modal::{AskModal, EgressModal, Modal, QuestionModal};
 use crate::paste;
 use crate::select;
@@ -1445,48 +1446,19 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             Vec::new()
         }
         Msg::Key(key) => on_key(state, key),
-        Msg::Paste(_) if state.theme_picker.is_some() => Vec::new(),
-        Msg::Paste(text) => {
-            // A dropped image path or a 3+-line paste compacts to a token;
-            // the content parks in the side table until submit. Numbering is
-            // per-kind and per-draft. Everything else inserts literally —
-            // `insert_text`'s never-submits invariant carries over either
-            // way (tokens contain no newline).
-            match paste::classify(&text) {
-                paste::PasteKind::Image { path, media_type } => {
-                    let n = 1 + state
-                        .attachments
-                        .iter()
-                        .filter(|a| matches!(a, paste::Attachment::Image { .. }))
-                        .count();
-                    state.editor.insert_text(&paste::image_marker(n));
-                    state
-                        .attachments
-                        .push(paste::Attachment::Image { path, media_type });
-                }
-                paste::PasteKind::Text { text, lines } => {
-                    let n = 1 + state
-                        .attachments
-                        .iter()
-                        .filter(|a| matches!(a, paste::Attachment::Paste { .. }))
-                        .count();
-                    state.editor.insert_text(&paste::paste_marker(n, lines));
-                    state
-                        .attachments
-                        .push(paste::Attachment::Paste { text, lines });
-                }
-                paste::PasteKind::Literal => state.editor.insert_text(&text),
+        Msg::Paste(text) => match focus(state) {
+            Focus::ThemePicker | Focus::Help => Vec::new(),
+            Focus::Modal => {
+                paste_into_modal(state, &text);
+                Vec::new()
             }
-            // INVARIANT: the editor's live-token set matches `State.attachments`.
-            // Enforced by `backspace_swallows_a_token_only_while_its_attachment_lives`.
-            state
-                .editor
-                .set_live_tokens(paste::live_tokens(&state.attachments));
-            refresh(state);
-            Vec::new()
-        }
+            _ => paste_into_draft(state, text),
+        },
         Msg::Scroll(intent) => {
-            scroll_route(state, intent);
+            match focus(state) {
+                Focus::Modal | Focus::Help => modal_wheel(state, intent),
+                _ => scroll_route(state, intent),
+            }
             Vec::new()
         }
         Msg::Tick => {
@@ -1551,6 +1523,46 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             Vec::new()
         }
     }
+}
+
+fn paste_into_draft(state: &mut State, text: String) -> Vec<Cmd> {
+    // A dropped image path or a 3+-line paste compacts to a token;
+    // the content parks in the side table until submit. Numbering is
+    // per-kind and per-draft. Everything else inserts literally —
+    // `insert_text`'s never-submits invariant carries over either
+    // way (tokens contain no newline).
+    match paste::classify(&text) {
+        paste::PasteKind::Image { path, media_type } => {
+            let n = 1 + state
+                .attachments
+                .iter()
+                .filter(|a| matches!(a, paste::Attachment::Image { .. }))
+                .count();
+            state.editor.insert_text(&paste::image_marker(n));
+            state
+                .attachments
+                .push(paste::Attachment::Image { path, media_type });
+        }
+        paste::PasteKind::Text { text, lines } => {
+            let n = 1 + state
+                .attachments
+                .iter()
+                .filter(|a| matches!(a, paste::Attachment::Paste { .. }))
+                .count();
+            state.editor.insert_text(&paste::paste_marker(n, lines));
+            state
+                .attachments
+                .push(paste::Attachment::Paste { text, lines });
+        }
+        paste::PasteKind::Literal => state.editor.insert_text(&text),
+    }
+    // INVARIANT: the editor's live-token set matches `State.attachments`.
+    // Enforced by `backspace_swallows_a_token_only_while_its_attachment_lives`.
+    state
+        .editor
+        .set_live_tokens(paste::live_tokens(&state.attachments));
+    refresh(state);
+    Vec::new()
 }
 
 /// A card's merge identity (0039 D3): the first ` · `-separated summary
@@ -2856,27 +2868,19 @@ fn format_usage(state: &State, usage: &Value) -> String {
     parts.join(" · ")
 }
 
-/// True while something else must own the keyboard and the screen: a live
-/// reverse-i-search (the input box is showing its prompt, not the buffer),
-/// or a permission ask / structured question (`on_ask_key` / `on_question_key`
-/// intercept every key before it ever reaches here). The popup must not be
-/// shown, and must not intercept keys, in either case.
-fn modal_active(state: &State) -> bool {
-    state.editor.search_prompt().is_some() || state.waiting()
-}
-
 /// Recompute the popup from the editor buffer. Called after every key that
 /// reaches the editor and after a splice, so the popup is always a function
 /// of what is actually typed. A buffer that is no longer a `/` command
-/// re-arms `dismissed` — that is the only thing that clears it. While
-/// something else owns the keyboard (`modal_active`) the popup stays closed
-/// regardless of what the buffer says.
+/// re-arms `dismissed` — that is the only thing that clears it.
 fn refresh(state: &mut State) {
     // 0043: typing disengages the band cursor.
     if !state.editor.is_empty() {
         state.band_cursor = None;
     }
-    if modal_active(state) {
+    if matches!(
+        focus(state),
+        Focus::ThemePicker | Focus::Help | Focus::Modal | Focus::Search
+    ) {
         state.completion = None;
         return;
     }
@@ -2933,26 +2937,6 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         cmds.push(Cmd::Cancel);
         return cmds;
     }
-    if state.theme_picker.is_some() {
-        return theme_picker_key(state, key);
-    }
-    // The help table scrolls on the arrow and page keys (0049 T7); every
-    // other key closes it.
-    if state.help_open {
-        match key.code {
-            KeyCode::PageUp | KeyCode::PageDown => {
-                modal_page(state, key);
-            }
-            KeyCode::Up => {
-                state.modal_scroll = state.modal_scroll.min(state.modal_rows).saturating_sub(1)
-            }
-            KeyCode::Down => {
-                state.modal_scroll = state.modal_scroll.saturating_add(1).min(state.modal_rows)
-            }
-            _ => state.help_open = false,
-        }
-        return Vec::new();
-    }
     // Ctrl-T expands model reasoning. Above the editor for the same reason as
     // the scroll keys: `Editor::handle` swallows every Ctrl chord it does not
     // itself bind.
@@ -2965,11 +2949,23 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         state.tools_expanded = !state.tools_expanded;
         return Vec::new();
     }
-    match state.modals.front() {
-        Some(Modal::Ask(_)) => return on_ask_key(state, key),
-        Some(Modal::Question(_)) => return on_question_key(state, key),
-        Some(Modal::Egress(_)) => return on_egress_key(state, key),
-        None => {}
+    match focus(state) {
+        Focus::ThemePicker => return theme_picker_key(state, key),
+        Focus::Help => return help_key(state, key),
+        Focus::Modal => {
+            return match state.modals.front() {
+                Some(Modal::Ask(_)) => on_ask_key(state, key),
+                Some(Modal::Question(_)) => on_question_key(state, key),
+                Some(Modal::Egress(_)) => on_egress_key(state, key),
+                None => Vec::new(),
+            }
+        }
+        Focus::Search
+        | Focus::Completion
+        | Focus::PlanCard
+        | Focus::BandCursor
+        | Focus::AgentStream
+        | Focus::Editor => {}
     }
     // Transcript scrolling, unconditional — not gated on vim mode, which is
     // the whole defect (`vim.rs::vertical` was the only emitter and needs
@@ -4218,6 +4214,53 @@ fn modal_page(state: &mut State, key: KeyEvent) -> bool {
         _ => return false,
     }
     true
+}
+
+// The help table scrolls on the arrow and page keys (0049 T7); every
+// other key closes it.
+fn help_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    match key.code {
+        KeyCode::PageUp | KeyCode::PageDown => {
+            modal_page(state, key);
+        }
+        KeyCode::Up => {
+            state.modal_scroll = state.modal_scroll.min(state.modal_rows).saturating_sub(1)
+        }
+        KeyCode::Down => {
+            state.modal_scroll = state.modal_scroll.saturating_add(1).min(state.modal_rows)
+        }
+        _ => state.help_open = false,
+    }
+    Vec::new()
+}
+
+fn modal_wheel(state: &mut State, intent: crate::scroll::Intent) {
+    use crate::scroll::Intent;
+    let at = state.modal_scroll.min(state.modal_rows);
+    state.modal_scroll = match intent {
+        Intent::Up(n) => at.saturating_sub(n),
+        Intent::Down(n) => at.saturating_add(n).min(state.modal_rows),
+        Intent::PageUp => at.saturating_sub(MODAL_PAGE),
+        Intent::PageDown => at.saturating_add(MODAL_PAGE).min(state.modal_rows),
+        Intent::Top => 0,
+        Intent::Bottom => state.modal_rows,
+    };
+}
+
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+fn paste_into_modal(state: &mut State, text: &str) {
+    match state.modals.front_mut() {
+        Some(Modal::Question(QuestionModal { input, .. }))
+        | Some(Modal::Ask(AskModal {
+            input,
+            denying: true,
+            ..
+        })) => input.push_str(&one_line(text)),
+        _ => {}
+    }
 }
 
 fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
@@ -12395,5 +12438,95 @@ mod tests {
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::Cancel)), "{cmds:?}");
         assert!(!s.waiting());
         assert_eq!(s.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn paste_into_a_question_goes_to_the_answer_not_the_draft() {
+        let mut s = State::test_default();
+        question(&mut s);
+        let cmds = update(&mut s, Msg::Paste("keep it\r\nsmall\nplease".into()));
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(s.editor.is_empty(), "draft: {:?}", s.editor.text());
+        assert!(s.attachments.is_empty());
+        assert!(matches!(
+            s.modals.front(),
+            Some(Modal::Question(QuestionModal { input, .. })) if input == "keep it small please"
+        ));
+        let cmds = press(&mut s, KeyCode::Enter);
+        assert!(matches!(
+            &cmds[..],
+            [Cmd::ReplyQuestion { req_id: 9, free_text: Some(t), .. }, ..] if t == "keep it small please"
+        ));
+    }
+
+    #[test]
+    fn paste_into_a_deny_reason_goes_to_the_reason() {
+        let mut s = State::test_default();
+        ask(&mut s);
+        press(&mut s, KeyCode::Char('n'));
+        type_str(&mut s, "no: ");
+        update(&mut s, Msg::Paste("wrong\nfolder".into()));
+        assert!(s.editor.is_empty(), "draft: {:?}", s.editor.text());
+        let cmds = press(&mut s, KeyCode::Enter);
+        assert!(
+            matches!(&cmds[..], [Cmd::ReplyPermission { req_id: 7, allow: false, message: Some(m), .. }, ..]
+            if m == "no: wrong folder"),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn paste_on_a_yes_no_ask_is_dropped() {
+        let mut s = State::test_default();
+        type_str(&mut s, "draft");
+        ask(&mut s);
+        let cmds = update(&mut s, Msg::Paste("y".into()));
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(s.editor.text(), "draft");
+        assert!(matches!(
+            s.modals.front(),
+            Some(Modal::Ask(AskModal { input, denying: false, .. })) if input.is_empty()
+        ));
+
+        let mut s = State::test_default();
+        update(
+            &mut s,
+            Msg::EgressRequest {
+                req_id: 11,
+                host: "example.com".into(),
+            },
+        );
+        assert!(update(&mut s, Msg::Paste("y".into())).is_empty());
+        assert!(s.editor.is_empty());
+        assert!(matches!(s.modals.front(), Some(Modal::Egress(_))));
+
+        let mut s = State::test_default();
+        press(&mut s, KeyCode::Char('?'));
+        assert!(update(&mut s, Msg::Paste("text".into())).is_empty());
+        assert!(s.help_open, "help stays open");
+        assert!(s.editor.is_empty());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_card_not_the_transcript() {
+        let mut s = State::test_default();
+        ask(&mut s);
+        s.modal_rows = 20;
+        let before = s.scroll;
+        update(&mut s, Msg::Scroll(crate::scroll::Intent::Down(3)));
+        assert_eq!(s.modal_scroll, 3);
+        assert_eq!(s.scroll, before, "the transcript stays put");
+        update(&mut s, Msg::Scroll(crate::scroll::Intent::Down(30)));
+        assert_eq!(s.modal_scroll, 20, "the card stops at its last window");
+        update(&mut s, Msg::Scroll(crate::scroll::Intent::Up(1)));
+        assert_eq!(s.modal_scroll, 19);
+
+        let mut s = State::test_default();
+        press(&mut s, KeyCode::Char('?'));
+        s.modal_rows = 10;
+        update(&mut s, Msg::Scroll(crate::scroll::Intent::Down(3)));
+        assert_eq!(s.modal_scroll, 3, "the help table scrolls");
+        assert!(s.help_open);
+        assert_eq!(s.scroll, before);
     }
 }

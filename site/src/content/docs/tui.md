@@ -291,6 +291,13 @@ the input box; the full text is held aside and reaches the model verbatim
 when you submit. The transcript keeps the token — what you see
 is what you typed, not a wall of paste.
 
+While a question is on screen, a paste goes into your typed answer; while
+you type a reason after `n` on a permission ask, it goes into the reason.
+Line breaks become spaces there. A paste on a permission ask waiting for
+`y` or `n`, on a network ask, in the help table or in the colour picker is
+dropped, so nothing lands in the draft hidden under it. The mouse wheel
+scrolls the open ask or the help table the same way.
+
 Drag an image file onto the terminal and the pasted path becomes an
 `[Image #1]` token the same way. On submit, hotl reads the file and sends it
 to the model as a real image (png, jpg/jpeg, gif, webp — case-insensitive;

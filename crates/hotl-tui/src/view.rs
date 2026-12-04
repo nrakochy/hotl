@@ -15,6 +15,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::anim;
 use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
+use crate::focus::{focus, Focus};
 use crate::modal::{AskModal, EgressModal, Modal, QuestionModal};
 use crate::scroll::Viewport;
 use crate::select::RowInfo;
@@ -411,29 +412,43 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
         None => render_transcript(state, p, cache, frame, transcript),
     }
     render_strip(state, p, frame, strip);
-    render_input(state, p, frame, input, input_rows, input_cursor);
+    let owner = focus(state);
+    render_input(
+        state,
+        p,
+        frame,
+        input,
+        input_rows,
+        input_cursor,
+        owner != Focus::Modal,
+    );
     render_selector(state, &spawns, p, frame, selector);
     render_hint(state, p, frame, hint);
-    render_completion(state, p, frame, transcript);
     cache.modal_rows = 0;
-    match state.modals.front() {
-        Some(Modal::Ask(_)) => cache.modal_rows = render_ask(state, p, frame, transcript),
-        Some(Modal::Question(_)) => cache.modal_rows = render_question(state, p, frame, transcript),
-        Some(Modal::Egress(_)) => cache.modal_rows = render_egress(state, p, frame, transcript),
-        None => {}
+    match owner {
+        Focus::Completion => render_completion(state, p, frame, transcript),
+        Focus::Modal => {
+            cache.modal_rows = match state.modals.front() {
+                Some(Modal::Ask(_)) => render_ask(state, p, frame, transcript),
+                Some(Modal::Question(_)) => render_question(state, p, frame, transcript),
+                Some(Modal::Egress(_)) => render_egress(state, p, frame, transcript),
+                None => 0,
+            }
+        }
+        // Over the whole frame (0049 T7): the table is wider and taller than
+        // the transcript band alone can hold at 80×24.
+        Focus::Help => cache.modal_rows = render_help(state, p, frame, area),
+        Focus::ThemePicker => render_theme_picker(state, p, frame, area),
+        Focus::Search
+        | Focus::PlanCard
+        | Focus::BandCursor
+        | Focus::AgentStream
+        | Focus::Editor => {}
     }
-    // Over the whole frame (0049 T7): the table is wider and taller than
-    // the transcript band alone can hold at 80×24.
-    if state.help_open {
-        cache.modal_rows = render_help(state, p, frame, area);
-    }
-    if state.theme_picker.is_some() {
-        render_theme_picker(state, p, frame, area);
-    }
-    let covered = state.completion.is_some()
-        || state.help_open
-        || state.theme_picker.is_some()
-        || state.waiting();
+    let covered = matches!(
+        owner,
+        Focus::Completion | Focus::Help | Focus::ThemePicker | Focus::Modal
+    );
     if covered {
         cache.pane_rows = vec![plain_row(state.density.gutter()); transcript.height as usize];
     }
@@ -2936,6 +2951,7 @@ fn render_input(
     area: Rect,
     rows: Vec<String>,
     (row, col): (usize, usize),
+    place_cursor: bool,
 ) {
     let border = state
         .session_color
@@ -2968,7 +2984,9 @@ fn render_input(
         let head = format!("(reverse-i-search)'{query}': ");
         frame.render_widget(Paragraph::new(format!("{head}{matched}")), inner);
         let col = (head.chars().count() as u16).min(inner.width.saturating_sub(1));
-        frame.set_cursor_position((inner.x + col, inner.y));
+        if place_cursor {
+            frame.set_cursor_position((inner.x + col, inner.y));
+        }
         return;
     }
     let height = inner.height as usize;
@@ -2981,11 +2999,18 @@ fn render_input(
         .map(|r| token_line(r, Style::new(), Style::new().fg(p.accent)))
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
-    let x = inner.x + (col as u16).min(inner.width - 1);
-    frame.set_cursor_position((x, inner.y + (row - top) as u16));
+    if place_cursor {
+        let x = inner.x + (col as u16).min(inner.width - 1);
+        frame.set_cursor_position((x, inner.y + (row - top) as u16));
+    }
 }
 
 fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
+    let hint = fit_hint(&hint_text(state), area.width as usize);
+    frame.render_widget(Paragraph::new(hint).style(Style::new().fg(p.faint)), area);
+}
+
+fn hint_text(state: &State) -> String {
     // Order is the contract, and it is one-directional: a permission ask or
     // structured question owns the keyboard (`on_ask_key`/`on_question_key`
     // intercept every key at `app::on_key`), so their hints outrank both the
@@ -3001,28 +3026,37 @@ fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
         format!("copied {n} line{plural} · any key clears")
     });
     let front = state.modals.front();
-    let hint = match (&state.phase, state.vim_mode, state.editor.mode()) {
+    let hint = match focus(state) {
+        Focus::ThemePicker => "↑↓ move · enter choose · esc keep",
+        Focus::Help => "↑↓ pgup/pgdn scroll · any other key closes",
         // The modal's own key line names y/n/s (0049 T6); the row keeps
         // the keys that leave it.
-        _ if matches!(front, Some(Modal::Ask(_))) => "esc interrupt · ctrl-c",
-        _ if matches!(front, Some(Modal::Question(_))) => {
-            "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
-        }
-        _ if matches!(front, Some(Modal::Egress(_))) => {
-            "y allow this host for the session · n deny · esc interrupt · ctrl-c"
-        }
-        _ if state.editor.search_prompt().is_some() => {
-            "type to search · ctrl-r older · enter accept · esc cancel"
-        }
-        _ if state.completion.is_some() => "↑↓ pick · tab complete · enter run · esc dismiss",
+        Focus::Modal => match front {
+            Some(Modal::Question(_)) => {
+                "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
+            }
+            Some(Modal::Egress(_)) => {
+                "y allow this host for the session · n deny · esc interrupt · ctrl-c"
+            }
+            _ => "esc interrupt · ctrl-c",
+        },
+        Focus::Search => "type to search · ctrl-r older · enter accept · esc cancel",
+        Focus::Completion => "↑↓ pick · tab complete · enter run · esc dismiss",
         _ if copied.is_some() => copied.as_deref().unwrap_or_default(),
         // 0043: the engaged band cursor (requires an empty buffer, so it can
         // never collide with the popup's hint above).
-        (_, true, Mode::Normal) if state.band_cursor.is_some() => {
+        Focus::BandCursor if state.vim_mode && state.editor.mode() == Mode::Normal => {
             "j/k move · enter open · esc back"
         }
-        _ if state.band_cursor.is_some() => "↑↓ move · enter open · esc back",
-        _ if selected_spawn(state).is_some() => "↑↓ agents · esc back to main · pgup/pgdn scroll",
+        Focus::BandCursor => "↑↓ move · enter open · esc back",
+        Focus::AgentStream => "↑↓ agents · esc back to main · pgup/pgdn scroll",
+        Focus::PlanCard | Focus::Editor => editor_hint(state),
+    };
+    hint.to_string()
+}
+
+fn editor_hint(state: &State) -> &'static str {
+    match (&state.phase, state.vim_mode, state.editor.mode()) {
         // 0061 T20: the first Esc is spent; say what the second one does.
         // Below the modal hints, whose handlers own the keyboard outright.
         _ if state.interrupt_sent => "esc again takes control back · ctrl-c quits",
@@ -3031,9 +3065,7 @@ fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
         (_, true, Mode::Normal) => "esc interrupt · i insert · ? help",
         (Phase::Idle, ..) => "? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor",
         _ => "esc interrupt · enter steer · ? help",
-    };
-    let hint = fit_hint(hint, area.width as usize);
-    frame.render_widget(Paragraph::new(hint).style(Style::new().fg(p.faint)), area);
+    }
 }
 
 /// Cut a hint at the last ` · ` that fits `width`, so a narrow terminal
@@ -3071,6 +3103,7 @@ struct Chrome<'a> {
     title: &'a str,
     border: Style,
     max_pct: u16,
+    cursor_at_end: bool,
 }
 
 /// Content width plus padding, clamped to 60–`max_pct`% of `over`; centered.
@@ -3157,9 +3190,11 @@ fn draw_modal(
     } else {
         0
     };
+    let mut cut_below = false;
     if rows.len() > avail && avail > 0 {
         let top = scroll.min(rows.len() - avail);
         let below = rows.len() - top - avail;
+        cut_below = below > 0;
         rows = rows.into_iter().skip(top).take(avail).collect();
         if below > 0 {
             rows.pop();
@@ -3181,7 +3216,12 @@ fn draw_modal(
         width: inner.width.saturating_sub(2),
         ..inner
     };
+    let end = rows.last().map(Line::width).unwrap_or(0) as u16;
+    let last = rows.len().saturating_sub(1) as u16;
     frame.render_widget(Paragraph::new(rows), inner);
+    if chrome.cursor_at_end && !cut_below && inner.width > 0 && last < inner.height {
+        frame.set_cursor_position((inner.x + end.min(inner.width - 1), inner.y + last));
+    }
     max_top
 }
 
@@ -3230,7 +3270,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
     body.push((Line::raw(""), Fold::Prose));
     if *denying {
         body.push((
-            Line::styled(format!("deny reason: {input}▏"), Style::new().fg(p.ink)),
+            Line::styled(format!("deny reason: {input}"), Style::new().fg(p.ink)),
             Fold::Prose,
         ));
     } else {
@@ -3257,6 +3297,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
             title: &card_title(state, "waiting on you"),
             border: Style::new().fg(p.blocked),
             max_pct: MODAL_MAX_PCT,
+            cursor_at_end: *denying,
         },
         &body,
         state.modal_scroll,
@@ -3303,6 +3344,7 @@ fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect
             title: " Pick a color palette ",
             border: Style::new().fg(p.accent),
             max_pct: 100,
+            cursor_at_end: false,
         },
         &body,
         0,
@@ -3379,7 +3421,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
         ));
     } else {
         body.push((
-            Line::styled(format!("free text: {input}▏"), Style::new().fg(p.ink)),
+            Line::styled(format!("free text: {input}"), Style::new().fg(p.ink)),
             Fold::Prose,
         ));
     }
@@ -3391,6 +3433,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
             title: &card_title(state, "a question for you"),
             border: Style::new().fg(p.accent),
             max_pct: MODAL_MAX_PCT,
+            cursor_at_end: !input.is_empty(),
         },
         &body,
         state.modal_scroll,
@@ -3513,6 +3556,7 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usi
             border: Style::new().fg(p.accent),
             // Wider than the other modals: the table is 78 cells by design.
             max_pct: 100,
+            cursor_at_end: false,
         },
         &body,
         state.modal_scroll,
@@ -3560,6 +3604,7 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
             title: &card_title(state, "network egress"),
             border: Style::new().fg(p.blocked),
             max_pct: MODAL_MAX_PCT,
+            cursor_at_end: false,
         },
         &body,
         state.modal_scroll,
@@ -3577,13 +3622,6 @@ fn card_title(state: &State, base: &str) -> String {
 /// transcript area, so it reads as rising out of the input box rather than
 /// floating like the ask/question modals do.
 fn render_completion(state: &State, p: &Palette, frame: &mut Frame, over: Rect) {
-    // A permission ask / structured question owns the screen; never draw
-    // the menu underneath its "waiting on you" card even if `state.completion`
-    // were somehow left populated (belt-and-braces alongside the clear in
-    // `app::update`).
-    if state.waiting() {
-        return;
-    }
     let Some(c) = &state.completion else {
         return;
     };
@@ -8856,6 +8894,128 @@ mod tests {
         assert_eq!(
             cache.fingerprints() - before,
             10 * (s.transcript.len() - turn) as u64
+        );
+    }
+
+    fn ask_modal(denying: bool, input: &str) -> Modal {
+        Modal::Ask(AskModal {
+            req_id: 1,
+            summary: "bash [seatbelt]: rm -rf ./x".into(),
+            protected_why: None,
+            input: input.into(),
+            denying,
+            diff: Vec::new(),
+            turn_bound: true,
+        })
+    }
+
+    #[test]
+    fn the_hint_row_follows_focus() {
+        use crate::focus::{focus, Focus};
+        type Setup = fn(&mut State);
+        let cases: Vec<(Focus, Setup, &str)> = vec![
+            (
+                Focus::ThemePicker,
+                |s| s.theme_picker = Some(crate::app::ThemePicker::open("tokyo-night", false)),
+                "↑↓ move · enter choose · esc keep",
+            ),
+            (
+                Focus::Help,
+                |s| s.help_open = true,
+                "↑↓ pgup/pgdn scroll · any other key closes",
+            ),
+            (
+                Focus::Modal,
+                |s| s.modals.push_back(ask_modal(false, "")),
+                "esc interrupt · ctrl-c",
+            ),
+            (
+                Focus::Modal,
+                |s| {
+                    s.modals.push_back(Modal::Egress(EgressModal {
+                        req_id: 2,
+                        host: "example.com".into(),
+                        turn_bound: true,
+                    }))
+                },
+                "y allow this host for the session · n deny · esc interrupt · ctrl-c",
+            ),
+            (
+                Focus::Search,
+                |s| {
+                    s.editor.load_history(vec!["cargo test".into()]);
+                    s.editor
+                        .handle(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+                },
+                "type to search · ctrl-r older · enter accept · esc cancel",
+            ),
+            (
+                Focus::Completion,
+                |s| {
+                    s.editor.set_text("/");
+                    s.completion = crate::complete::recompute(&s.commands, "/", (0, 1), false);
+                },
+                "↑↓ pick · tab complete · enter run · esc dismiss",
+            ),
+            (
+                Focus::BandCursor,
+                |s| s.band_cursor = Some(BandRow::Main),
+                "↑↓ move · enter open · esc back",
+            ),
+            (
+                Focus::AgentStream,
+                |s| {
+                    s.transcript
+                        .push(tool_item("s1", "spawn", "spawn", ToolStatus::Running, 0));
+                    s.selected_agent = Some("s1".into());
+                },
+                "↑↓ agents · esc back to main · pgup/pgdn scroll",
+            ),
+            (
+                Focus::Editor,
+                |s| s.phase = Phase::Idle,
+                "? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor",
+            ),
+        ];
+        for (want, setup, hint) in cases {
+            let mut s = State::test_default();
+            setup(&mut s);
+            assert_eq!(focus(&s), want, "for {hint:?}");
+            assert_eq!(hint_text(&s), hint, "for {want:?}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_sits_in_the_deny_reason_while_it_is_typed() {
+        let mut s = State::test_default();
+        s.editor.set_text("a draft under the card");
+        s.modals.push_back(ask_modal(true, "wrong dir"));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| view(&s, &Palette::default(), &mut TranscriptCache::default(), f))
+            .unwrap();
+        let rows = rows_of(terminal.backend().buffer());
+        let y = rows
+            .iter()
+            .position(|r| r.contains("deny reason: wrong dir"))
+            .expect("the reason row is drawn");
+        assert!(!rows[y].contains('▏'), "{:?}", rows[y]);
+        let at_byte = rows[y].find("deny reason: wrong dir").unwrap();
+        let x = rows[y][..at_byte].chars().count() + "deny reason: wrong dir".len();
+        assert!(terminal.backend().cursor_visible());
+        let at = terminal.get_cursor_position().unwrap();
+        assert_eq!((at.x as usize, at.y as usize), (x, y));
+
+        let mut s = State::test_default();
+        s.editor.set_text("a draft under the card");
+        s.modals.push_back(ask_modal(false, ""));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| view(&s, &Palette::default(), &mut TranscriptCache::default(), f))
+            .unwrap();
+        assert!(
+            !terminal.backend().cursor_visible(),
+            "no text cursor while a y/n card owns the keyboard"
         );
     }
 }
