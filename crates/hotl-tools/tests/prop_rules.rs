@@ -131,6 +131,14 @@ fn layer() -> impl Strategy<Value = Layer> {
             ("cat <<\"A;B\"\n\"\nA;B\nX=';' ", "\nA"),
             (": # '\ncat <<E\\\nF\nEF\nX=';' ", "\nE"),
             (": # '\n((a=1<<b))\nX=\";\" ", "\nb"),
+            ("cat <<\"E\\\\F\"\n'\nE\\F\nX=\";\" ", "\nE\\\\F"),
+            ("cat <<A <<\"B\\\\C\"\n'\nA\n'\nB\\C\nX=\";\" ", "\nB\\\\C"),
+            ("cat <<\"E\\\"F\"\n'\nE\"F\nX=\";\" ", "\nE\\\"F"),
+            ("cat <<\"E\\$F\"\n'\nE$F\nX=\";\" ", "\nE\\$F"),
+            ("cat <<\"E\\`F\"\n'\nE`F\nX=\";\" ", "\nE\\`F"),
+            ("cat <<\"E\\F\"\n'\nE\\F\nX=\";\" ", "\nEF"),
+            ("cat <<E\\\\F\n'\nE\\F\nX=\";\" ", "\nE\\\\F"),
+            ("cat <<'E\\F'\n'\nE\\F\nX=\";\" ", "\nE"),
         ])
         .prop_map(|(before, after)| Layer::Around(before, after)),
     ]
