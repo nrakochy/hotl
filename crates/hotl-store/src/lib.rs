@@ -1102,70 +1102,16 @@ fn seal_and_truncate(file: &mut File, good_offset: u64, seal_now: &impl Fn(Strin
 
 mod replay;
 pub use audit::audit_secrets;
-pub use catalog::{list_sessions, summaries, SessionSummary};
+pub use catalog::{
+    list_sessions, log_head, newest_continuation, session_label_from_tail, session_name,
+    session_title, session_worktree, summaries, LogHead, SessionSummary,
+};
 pub use mask::{is_secret_name, mask_token_shapes, Masker};
 use payload::splice_onto;
 pub use payload::{
     mask_json, prepare_payload, serialize_payload, EntryKind, MaskedBytes, PreparedPayload,
 };
 pub use replay::{ancestor_ids, replay, replay_chain, session_parent, Replayed, LINEAGE_DEPTH_CAP};
-
-pub fn session_name(path: &Path) -> Option<String> {
-    catalog::scan_one(path)?.name
-}
-
-pub fn session_title(path: &Path) -> Option<String> {
-    catalog::scan_one(path)?.title
-}
-
-pub fn session_worktree(path: &Path) -> Option<(String, String)> {
-    catalog::scan_one(path)?.worktree
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LogHead {
-    pub parent: Option<String>,
-    pub fork: bool,
-    pub cwd: Option<String>,
-    pub label: Option<String>,
-}
-
-pub fn log_head(path: &Path) -> Option<LogHead> {
-    let scanned = catalog::scan_one(path)?;
-    Some(LogHead {
-        parent: scanned.parent,
-        fork: scanned.fork,
-        cwd: scanned.cwd,
-        label: scanned.name.or(scanned.title),
-    })
-}
-
-pub fn session_label_from_tail(path: &Path) -> Option<String> {
-    let scanned = catalog::scan_one(path)?;
-    scanned.name.or(scanned.title)
-}
-
-pub fn newest_continuation(dir: &Path, session_id: &str) -> String {
-    let mut continuations: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-    for summary in catalog::summaries(dir) {
-        if let (Some(parent), false) = (summary.parent, summary.fork) {
-            continuations.entry(parent).or_default().push(summary.id);
-        }
-    }
-    let mut visited = std::collections::HashSet::from([session_id.to_string()]);
-    let mut current = session_id.to_string();
-    for _ in 0..LINEAGE_DEPTH_CAP {
-        let Some(next) = continuations.get(&current).and_then(|c| c.first()) else {
-            break;
-        };
-        if !visited.insert(next.clone()) {
-            break;
-        }
-        current = next.clone();
-    }
-    current
-}
 
 #[cfg(test)]
 mod tests {
@@ -1225,67 +1171,6 @@ mod tests {
         ] {
             assert_eq!(fnv1a64(input), want, "{input:?}");
         }
-    }
-
-    fn seeded(dir: &Path, parent: Option<&str>, fork: bool, cwd: &str, secs: u64) -> String {
-        let path = {
-            let mut log = SessionLog::create(
-                dir,
-                "m",
-                parent.map(|p| ParentRef {
-                    session_id: p.to_string(),
-                    tip_entry_id: None,
-                    inherited_items: None,
-                }),
-                Masker::empty(),
-                1,
-            )
-            .unwrap();
-            if fork {
-                log.append(&EntryPayload::BranchMove { keep_items: 0 }, 2)
-                    .unwrap();
-            }
-            log.append(&EntryPayload::CwdSet { path: cwd.into() }, 3)
-                .unwrap();
-            log.append(&EntryPayload::Rename { name: "n".into() }, 4)
-                .unwrap();
-            log.path().to_path_buf()
-        };
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
-            .unwrap();
-        path.file_stem().unwrap().to_str().unwrap().to_string()
-    }
-
-    #[test]
-    fn log_head_reads_parent_fork_cwd_and_label() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seeded(dir.path(), None, false, "/a", 10);
-        let fork = seeded(dir.path(), Some(&root), true, "/b", 20);
-        let head = log_head(&dir.path().join(format!("{fork}.jsonl"))).unwrap();
-        assert_eq!(head.parent.as_deref(), Some(root.as_str()));
-        assert!(head.fork);
-        assert_eq!(head.cwd.as_deref(), Some("/b"));
-        assert_eq!(head.label.as_deref(), Some("n"));
-        let head = log_head(&dir.path().join(format!("{root}.jsonl"))).unwrap();
-        assert_eq!(head.parent, None);
-        assert!(!head.fork);
-    }
-
-    #[test]
-    fn newest_continuation_follows_resumes_but_not_forks() {
-        let dir = tempfile::tempdir().unwrap();
-        let s1 = seeded(dir.path(), None, false, "/a", 10);
-        let c1 = seeded(dir.path(), Some(&s1), false, "/a", 20);
-        let old = seeded(dir.path(), Some(&s1), false, "/a", 15);
-        let c2 = seeded(dir.path(), Some(&c1), false, "/a", 30);
-        seeded(dir.path(), Some(&c2), true, "/a", 40);
-        assert_eq!(newest_continuation(dir.path(), &s1), c2);
-        assert_eq!(newest_continuation(dir.path(), &old), old);
-        assert_eq!(newest_continuation(dir.path(), "missing"), "missing");
     }
 
     #[test]
@@ -1572,14 +1457,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
         assert_eq!(replay(log.path()).unwrap().mode, None);
-    }
-
-    #[test]
-    fn unnamed_session_has_no_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        assert_eq!(session_name(log.path()), None);
-        assert_eq!(replay(log.path()).unwrap().name, None);
     }
 
     #[tokio::test]
@@ -2166,24 +2043,6 @@ mod tests {
         assert!(!blobs.exists(), ".blobs outlived the ephemeral log");
     }
 
-    #[test]
-    fn session_name_ignores_items_that_mention_rename() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        log.append(
-            &EntryPayload::Item {
-                item: Item::User {
-                    text: "please rename the file".into(),
-                    synthetic: None,
-                    images: Vec::new(),
-                },
-            },
-            2,
-        )
-        .unwrap();
-        assert_eq!(session_name(log.path()), None);
-    }
-
     /// 0071 T4: a `Title` is log-only like `Rename`, the last one wins, and
     /// it never touches the projection or the name.
     #[test]
@@ -2215,139 +2074,6 @@ mod tests {
             EntryKind::from(&EntryPayload::Title { title: "x".into() }),
             EntryKind::Title
         );
-    }
-
-    #[test]
-    fn session_title_finds_the_last_title_in_a_large_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        log.append(
-            &EntryPayload::Title {
-                title: "early".into(),
-            },
-            2,
-        )
-        .unwrap();
-        let filler = "x".repeat(4096);
-        for _ in 0..128 {
-            log.append(
-                &EntryPayload::Item {
-                    item: Item::User {
-                        text: filler.clone(),
-                        synthetic: None,
-                        images: Vec::new(),
-                    },
-                },
-                3,
-            )
-            .unwrap();
-        }
-        log.append(
-            &EntryPayload::Title {
-                title: "late".into(),
-            },
-            4,
-        )
-        .unwrap();
-        assert_eq!(session_title(log.path()).as_deref(), Some("late"));
-        assert_eq!(replay(log.path()).unwrap().title.as_deref(), Some("late"));
-    }
-
-    #[test]
-    fn session_title_falls_back_to_a_full_scan_when_the_tail_has_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        log.append(
-            &EntryPayload::Title {
-                title: "only".into(),
-            },
-            2,
-        )
-        .unwrap();
-        let filler = "x".repeat(4096);
-        for _ in 0..128 {
-            log.append(
-                &EntryPayload::Item {
-                    item: Item::User {
-                        text: filler.clone(),
-                        synthetic: None,
-                        images: Vec::new(),
-                    },
-                },
-                3,
-            )
-            .unwrap();
-        }
-        assert_eq!(session_title(log.path()).as_deref(), Some("only"));
-    }
-
-    #[test]
-    fn session_name_finds_the_last_rename_in_a_large_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        let path = log.path().to_path_buf();
-        // A rename buried at the very start, then enough bulk to push past the
-        // tail window, then the rename that must win.
-        log.append(
-            &EntryPayload::Rename {
-                name: "early".into(),
-            },
-            2,
-        )
-        .unwrap();
-        let filler = "x".repeat(4096);
-        for _ in 0..128 {
-            log.append(
-                &EntryPayload::Item {
-                    item: Item::User {
-                        text: filler.clone(),
-                        synthetic: None,
-                        images: Vec::new(),
-                    },
-                },
-                3,
-            )
-            .unwrap();
-        }
-        log.append(
-            &EntryPayload::Rename {
-                name: "late".into(),
-            },
-            4,
-        )
-        .unwrap();
-
-        assert_eq!(session_name(&path).as_deref(), Some("late"));
-        assert_eq!(replay(&path).unwrap().name.as_deref(), Some("late"));
-    }
-
-    #[test]
-    fn session_name_falls_back_to_a_full_scan_when_the_tail_has_no_rename() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
-        let path = log.path().to_path_buf();
-        log.append(
-            &EntryPayload::Rename {
-                name: "only".into(),
-            },
-            2,
-        )
-        .unwrap();
-        let filler = "y".repeat(4096);
-        for _ in 0..128 {
-            log.append(
-                &EntryPayload::Item {
-                    item: Item::User {
-                        text: filler.clone(),
-                        synthetic: None,
-                        images: Vec::new(),
-                    },
-                },
-                3,
-            )
-            .unwrap();
-        }
-        assert_eq!(session_name(&path).as_deref(), Some("only"));
     }
 
     fn user_says(text: &str) -> EntryPayload {
