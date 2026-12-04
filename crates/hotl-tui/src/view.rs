@@ -3029,12 +3029,12 @@ fn input_rows(text: &str, cursor: (usize, usize), width: usize) -> (Vec<String>,
     (out, at)
 }
 
-/// The box grows with the wrapped buffer instead of clipping it — bounded so
-/// the transcript keeps its 3-row minimum. `area` is the whole frame.
 fn cells(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX)
 }
 
+/// The box grows with the wrapped buffer instead of clipping it — bounded so
+/// the transcript keeps its 3-row minimum. `area` is the whole frame.
 fn input_height(rows: usize, area: Rect) -> u16 {
     let body = rows.clamp(1, draft_cap(area)) as u16;
     (body + 2).min(area.height.saturating_sub(5)).max(3)
