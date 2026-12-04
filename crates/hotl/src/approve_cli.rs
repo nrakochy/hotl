@@ -143,7 +143,7 @@ async fn until_ready<R: tokio::io::AsyncRead + Unpin>(
             Ok(Some(None)) => continue,
             Ok(None) => return Err(Unready::Closed),
         };
-        if msg.get("method").and_then(Value::as_str) == Some(crate::acp_ext::SIDE_READY) {
+        if msg.get("method").and_then(Value::as_str) == Some(hotl_wire::ext::SIDE_READY) {
             return Ok(parked);
         }
         match hotl_tui::client::decode(&msg) {

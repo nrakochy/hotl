@@ -22,7 +22,6 @@ pub mod acp;
 pub mod acp_child;
 pub mod acp_ext;
 pub mod acp_map;
-pub use hotl_wire::acp as acp_types;
 pub(crate) mod agent;
 pub(crate) mod approve_cli;
 pub(crate) mod arg_audit;

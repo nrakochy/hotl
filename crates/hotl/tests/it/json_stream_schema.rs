@@ -199,7 +199,10 @@ fn every_frame_is_tagged_and_versioned() {
             &hotl_provider::catalog::PriceBook::default(),
         );
         assert!(f["type"].is_string(), "untagged frame: {f}");
-        assert_eq!(f["schema_version"], json!(wire::JSON_STREAM_SCHEMA_VERSION));
+        assert_eq!(
+            f["schema_version"],
+            json!(hotl_wire::stream::JSON_STREAM_SCHEMA_VERSION)
+        );
         // No frame value may be a Rust Debug rendering.
         let text = f.to_string();
         assert!(!text.contains(" { "), "Debug-formatted payload in {f}");
@@ -894,7 +897,10 @@ fn cache_warm_frames_are_streamable_and_versioned() {
         "test-model",
         &hotl_provider::catalog::PriceBook::default(),
     );
-    assert_eq!(f["schema_version"], json!(wire::JSON_STREAM_SCHEMA_VERSION));
+    assert_eq!(
+        f["schema_version"],
+        json!(hotl_wire::stream::JSON_STREAM_SCHEMA_VERSION)
+    );
     // No price, no key — the additive rule `UsageFrame::of` follows.
     let unpriced = wire::update_frame(&EngineEvent::CacheWarmed {
         usage: Default::default(),

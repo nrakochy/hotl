@@ -19,7 +19,7 @@ const FULL_DIFF_LINES: usize = 2_000;
 /// Unchanged lines kept either side of a change.
 const CONTEXT_LINES: usize = 3;
 
-pub use hotl_wire::diff::{DiffLine, Op};
+use hotl_wire::diff::{DiffLine, Op};
 
 /// Split into lines, dropping the single empty element a trailing newline
 /// produces — `"a\n"` is one line, not two.

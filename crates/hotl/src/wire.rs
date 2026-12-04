@@ -15,7 +15,7 @@ use hotl_provider::catalog;
 use hotl_types::TokenUsage;
 use serde_json::{json, Value};
 
-pub use hotl_wire::stream::{
+use hotl_wire::stream::{
     ChildPhase, Frame, GoalVerdictTag, JsonStreamLine, OutcomeFrame, RetryScopeTag, UsageFrame,
     JSON_STREAM_SCHEMA_ID, JSON_STREAM_SCHEMA_VERSION,
 };

@@ -6,8 +6,8 @@ use hotl_engine::{AskReply, EngineEvent, Outcome};
 use hotl_types::{Item, SyntheticReason, TodoStatus, UserImage};
 use serde_json::Value;
 
-use crate::acp::{ClientCaps, SessionOpen, SessionOpenExtras, WorktreeInfo};
-use crate::acp_types::{
+use crate::acp::{ClientCaps, SessionOpen};
+use hotl_wire::acp::{
     AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CompactionStatus,
     CompactionUpdate, Content, ContentBlock, ContentChunk, CreateElicitationRequest,
     CreateElicitationResponse, Diff, ElicitationAction, ElicitationContentValue,
@@ -22,6 +22,7 @@ use crate::acp_types::{
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
     UnstructuredCommandInput,
 };
+use hotl_wire::ext::{SessionOpenExtras, WorktreeInfo};
 
 pub const META_FRAME: &str = "hotl.dev/frame";
 pub const META_DENIED: &str = "hotl.dev/denied";
@@ -331,11 +332,11 @@ impl Asked {
             _ => summary.clone(),
         };
         let meta = caps.ext.then(|| {
-            let rows: Vec<crate::acp_ext::DiffRow> = match &diff {
+            let rows: Vec<hotl_wire::ext::DiffRow> = match &diff {
                 Some(ToolCallContent::Diff(d)) => {
                     crate::diffgen::unified(d.old_text.as_deref().unwrap_or(""), &d.new_text)
                         .iter()
-                        .map(crate::diffgen::DiffLine::to_row)
+                        .map(hotl_wire::diff::DiffLine::to_row)
                         .collect()
                 }
                 _ => Vec::new(),
@@ -346,7 +347,7 @@ impl Asked {
             }
             m.insert(
                 META_ASK.into(),
-                serde_json::to_value(crate::acp_ext::AskDetail {
+                serde_json::to_value(hotl_wire::ext::AskDetail {
                     summary: summary.clone(),
                     protected_why: self.protected_why.clone(),
                     diff: rows,
@@ -529,7 +530,7 @@ fn retry_scope_name(scope: hotl_engine::RetryScope) -> &'static str {
 }
 
 fn egress_meta(host: &str) -> Value {
-    serde_json::to_value(crate::acp_ext::Egress {
+    serde_json::to_value(hotl_wire::ext::Egress {
         host: hotl_types::sanitize::show_hidden(host),
     })
     .unwrap_or_default()
@@ -829,7 +830,7 @@ fn standard(
         } => {
             let meta = ext_meta(
                 META_FLAGGED,
-                serde_json::to_value(crate::acp_ext::Flagged {
+                serde_json::to_value(hotl_wire::ext::Flagged {
                     why: why.clone(),
                     denied: *denied,
                 })
@@ -1153,7 +1154,7 @@ fn replay_item(item: &Item, ext: bool, open: &mut Vec<OpenTool>, out: &mut Vec<O
             if ext && *synthetic == Some(SyntheticReason::ShellCommand) {
                 if let Some(note) = hotl_engine::parse_shell_note_text(text) {
                     out.push(Outgoing::Ext(
-                        serde_json::to_value(crate::acp::ReplayUpdate::ShellReplay {
+                        serde_json::to_value(hotl_wire::ext::ReplayUpdate::ShellReplay {
                             command: note.command,
                             output: note.output,
                             exit_code: note.exit_code,
@@ -1245,7 +1246,7 @@ fn is_prompt(item: &Item) -> bool {
     )
 }
 
-fn replay_value(update: crate::acp::ReplayUpdate) -> Value {
+fn replay_value(update: hotl_wire::ext::ReplayUpdate) -> Value {
     serde_json::to_value(update).expect("a replay update always serializes")
 }
 
@@ -1255,7 +1256,7 @@ fn tool_replay(tool: OpenTool, result: Option<(bool, &str)>) -> Value {
         Some((ok, content)) => (ok, content.lines().count() as u64, content.len() as u64),
         None => (false, 0, 0),
     };
-    replay_value(crate::acp::ReplayUpdate::ToolReplay {
+    replay_value(hotl_wire::ext::ReplayUpdate::ToolReplay {
         id: tool.id,
         name: tool.name,
         summary,
@@ -1279,7 +1280,7 @@ pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
     };
     let mut out = Vec::new();
     if left_out > 0 {
-        out.push(replay_value(crate::acp::ReplayUpdate::ReplayGap {
+        out.push(replay_value(hotl_wire::ext::ReplayUpdate::ReplayGap {
             turns: left_out,
         }));
     }
@@ -1296,7 +1297,7 @@ pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
                 match synthetic {
                     Some(SyntheticReason::ShellCommand) => {
                         if let Some(note) = hotl_engine::parse_shell_note_text(text) {
-                            out.push(replay_value(crate::acp::ReplayUpdate::ShellReplay {
+                            out.push(replay_value(hotl_wire::ext::ReplayUpdate::ShellReplay {
                                 command: note.command,
                                 output: note.output,
                                 exit_code: note.exit_code,
@@ -1305,7 +1306,7 @@ pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
                         }
                     }
                     None | Some(SyntheticReason::Steer) if !text.is_empty() => {
-                        out.push(replay_value(crate::acp::ReplayUpdate::UserReplay {
+                        out.push(replay_value(hotl_wire::ext::ReplayUpdate::UserReplay {
                             text: text.clone(),
                             steer: synthetic.is_some(),
                         }));
@@ -1323,9 +1324,11 @@ pub fn replay_frames(items: &[Item], turns: usize) -> Vec<Value> {
                                 .and_then(Value::as_str)
                                 .filter(|t| !t.is_empty())
                             {
-                                out.push(replay_value(crate::acp::ReplayUpdate::AssistantReplay {
-                                    text: t.into(),
-                                }));
+                                out.push(replay_value(
+                                    hotl_wire::ext::ReplayUpdate::AssistantReplay {
+                                        text: t.into(),
+                                    },
+                                ));
                             }
                         }
                         Some("tool_use") => open.push(OpenTool {
@@ -1992,7 +1995,7 @@ mod tests {
     #[test]
     fn the_two_option_updates_serialize_with_their_tags() {
         let mode = serde_json::to_value(SessionUpdate::CurrentModeUpdate(
-            crate::acp_types::CurrentModeUpdate {
+            hotl_wire::acp::CurrentModeUpdate {
                 current_mode_id: "ask".into(),
             },
         ))
@@ -2002,7 +2005,7 @@ mod tests {
             json!({"sessionUpdate": "current_mode_update", "currentModeId": "ask"})
         );
         let options = serde_json::to_value(SessionUpdate::ConfigOptionUpdate(
-            crate::acp_types::ConfigOptionUpdate {
+            hotl_wire::acp::ConfigOptionUpdate {
                 config_options: config_options(&state()),
                 meta: None,
             },
@@ -3391,7 +3394,7 @@ mod tests {
     }
 
     fn selected(id: &str) -> RequestPermissionOutcome {
-        RequestPermissionOutcome::Selected(crate::acp_types::SelectedPermissionOutcome {
+        RequestPermissionOutcome::Selected(hotl_wire::acp::SelectedPermissionOutcome {
             option_id: id.into(),
             meta: None,
         })

@@ -10,7 +10,7 @@ use hotl_tools::Registry;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use hotl::{acp, acp_types};
+use hotl::acp;
 use hotl_testkit::session_deps;
 
 /// A session whose scripted model calls bash (a gated tool → a permission
@@ -4185,7 +4185,7 @@ async fn initialize_meta_only_for_opted_in_clients() {
 
 #[test]
 fn client_caps_read_what_the_client_announced() {
-    let req: acp_types::InitializeRequest = serde_json::from_value(json!({
+    let req: hotl_wire::acp::InitializeRequest = serde_json::from_value(json!({
         "protocolVersion": 1,
         "clientCapabilities": {
             "_meta": {"hotl.dev/extensions": 1},
@@ -4392,8 +4392,8 @@ async fn a_request_with_no_open_session_is_32002() {
 
 #[test]
 fn ext_names_carry_the_hotl_prefix() {
-    assert_eq!(hotl::acp_ext::ext("session/steer"), "_hotl/session/steer");
-    assert_eq!(hotl::acp_ext::META_EXT, "hotl.dev/extensions");
+    assert_eq!(hotl_wire::ext::ext("session/steer"), "_hotl/session/steer");
+    assert_eq!(hotl_wire::ext::META_EXT, "hotl.dev/extensions");
 }
 
 #[tokio::test]
@@ -7086,7 +7086,7 @@ fn a_row_held_by_a_live_run_names_it() {
         started_at_ms: 1,
         state: hotl::run_status::RunState::Idle,
     }];
-    let request = acp_types::ListSessionsRequest::default();
+    let request = hotl_wire::acp::ListSessionsRequest::default();
     let listed = acp::list_sessions(Some(dir.path()), &request, true, &live).unwrap();
     let meta_of = |id: &str| {
         serde_json::to_value(listed.sessions.iter().find(|s| s.session_id == id).unwrap())
@@ -7111,7 +7111,7 @@ fn the_second_page_of_session_list_reads_no_log() {
     let ids = seed_sessions(dir.path(), "/work/a", 53, 1_700_000_000);
     let first = acp::list_sessions(
         Some(dir.path()),
-        &acp_types::ListSessionsRequest::default(),
+        &hotl_wire::acp::ListSessionsRequest::default(),
         false,
         &[],
     )
@@ -7124,7 +7124,7 @@ fn the_second_page_of_session_list_reads_no_log() {
     for log in &logs {
         std::fs::set_permissions(log, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
-    let request = acp_types::ListSessionsRequest {
+    let request = hotl_wire::acp::ListSessionsRequest {
         cursor: first.next_cursor.clone(),
         ..Default::default()
     };

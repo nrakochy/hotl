@@ -19,7 +19,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp_ext::codes;
-use crate::acp_types::{
+use crate::wire::{OutcomeFrameOf, UsageFrameOf};
+use hotl_rpc::ErrorObject;
+use hotl_wire::acp::{
     AgentCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, CloseSessionRequest,
     ConfigOptionUpdate, Cost, CurrentModeUpdate, Implementation, InitializeRequest,
     InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
@@ -30,13 +32,10 @@ use crate::acp_types::{
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     TurnErrorData, UsageUpdate,
 };
-use crate::wire::{OutcomeFrameOf, UsageFrameOf};
-use hotl_rpc::ErrorObject;
-pub use hotl_wire::ext::{
-    Ack, AcpOnlyUpdate, ChildRow, ExtSessionUpdateParams, ExtUpdate, GoalAck, GrantRow, HostRow,
-    HotlInit, JobRow, MemoryEntryRow, ModelAck, QuestionReply, Queued, ReloadAck, ReloadSessionAck,
-    ReplayUpdate, RequestQuestionParams, RosterEntry, RuleRow, SessionOpenExtras, StoppedAck,
-    TurnMeta, WorktreeInfo, META_INIT, META_MODEL, META_OPEN, META_OUTPUT, META_OUTPUT_SCHEMA,
+use hotl_wire::ext::{
+    Ack, AcpOnlyUpdate, ChildRow, GoalAck, GrantRow, HostRow, HotlInit, JobRow, MemoryEntryRow,
+    ModelAck, Queued, ReloadAck, ReloadSessionAck, RequestQuestionParams, RosterEntry, RuleRow,
+    StoppedAck, TurnMeta, META_INIT, META_MODEL, META_OPEN, META_OUTPUT, META_OUTPUT_SCHEMA,
     META_SESSION, META_TURN,
 };
 
@@ -185,7 +184,7 @@ pub(crate) enum Request {
     Ask {
         session_id: String,
         asked: Box<crate::acp_map::Asked>,
-        options: Vec<crate::acp_types::PermissionOption>,
+        options: Vec<hotl_wire::acp::PermissionOption>,
     },
     Question {
         session_id: String,
@@ -326,7 +325,7 @@ impl Sent {
 
 pub(crate) struct AskSlot {
     pub(crate) reply: oneshot::Sender<AskReply>,
-    offered: Vec<crate::acp_types::PermissionOption>,
+    offered: Vec<hotl_wire::acp::PermissionOption>,
     ext: bool,
     pub(crate) sent: Sent,
 }
@@ -394,8 +393,7 @@ fn question_reply_of(msg: &Value, slot: &QuestionSlot) -> hotl_types::QuestionAn
         Some(form) => msg
             .get("result")
             .and_then(|r| {
-                serde_json::from_value::<crate::acp_types::CreateElicitationResponse>(r.clone())
-                    .ok()
+                serde_json::from_value::<hotl_wire::acp::CreateElicitationResponse>(r.clone()).ok()
             })
             .map_or(hotl_types::QuestionAnswer::NoHuman, |r| {
                 crate::acp_map::question_answer(&r, &form.offered, form.multi)
@@ -407,7 +405,7 @@ pub(crate) struct EgressSlot {
     pub(crate) sent: Sent,
 }
 
-fn permission_response(msg: &Value) -> Option<crate::acp_types::RequestPermissionResponse> {
+fn permission_response(msg: &Value) -> Option<hotl_wire::acp::RequestPermissionResponse> {
     serde_json::from_value(msg.get("result")?.clone()).ok()
 }
 
@@ -471,7 +469,7 @@ struct SchemaAsk {
 }
 
 fn output_schema(
-    meta: Option<&crate::acp_types::Meta>,
+    meta: Option<&hotl_wire::acp::Meta>,
 ) -> Result<Option<(Value, jsonschema::Validator)>, String> {
     let Some(schema) = meta.and_then(|m| m.get(META_OUTPUT_SCHEMA)) else {
         return Ok(None);
@@ -545,7 +543,7 @@ async fn reply_cancelled(writer: &Writer, id: Value) {
         writer,
         id,
         &PromptResponse {
-            stop_reason: crate::acp_types::StopReason::Cancelled,
+            stop_reason: hotl_wire::acp::StopReason::Cancelled,
             meta: None,
         },
     )
@@ -1241,8 +1239,8 @@ impl Connection {
     }
 
     pub(crate) async fn notice_closing(&mut self, text: String, closed: Vec<u64>) {
-        let mut meta = crate::acp_types::Meta::new();
-        meta.insert(crate::acp_ext::META_CLOSED.to_string(), json!(closed));
+        let mut meta = hotl_wire::acp::Meta::new();
+        meta.insert(hotl_wire::ext::META_CLOSED.to_string(), json!(closed));
         let Some(session_id) = self.session_id() else {
             return;
         };
@@ -2901,7 +2899,7 @@ fn session_name_param(v: Option<&Value>, field: &str) -> Result<Option<String>, 
     }
 }
 
-fn open_meta(meta: Option<&crate::acp_types::Meta>) -> Result<OpenMeta, String> {
+fn open_meta(meta: Option<&hotl_wire::acp::Meta>) -> Result<OpenMeta, String> {
     let Some(open) = meta.and_then(|m| m.get(META_OPEN)) else {
         return Ok(OpenMeta::default());
     };
@@ -3543,7 +3541,7 @@ async fn drain_events(
                 let mut m = serde_json::Map::new();
                 m.insert(
                     META_MODEL.into(),
-                    to_json(&crate::acp_ext::ModelChange {
+                    to_json(&hotl_wire::ext::ModelChange {
                         model: model.clone(),
                         previous: previous.clone(),
                         context_tokens: *context_tokens,
@@ -3790,8 +3788,8 @@ async fn drain_events(
                         }
                     }
                     let turn = TurnMeta {
-                        outcome: crate::wire::OutcomeFrame::of(&outcome),
-                        usage: crate::wire::UsageFrame::of(&prices, &model, &total),
+                        outcome: hotl_wire::stream::OutcomeFrame::of(&outcome),
+                        usage: hotl_wire::stream::UsageFrame::of(&prices, &model, &total),
                         mispredictions: misses,
                     };
                     match invalid {
@@ -3872,7 +3870,7 @@ async fn reply_turn_end(
             .insert(META_OUTPUT.into(), output);
     }
     let stop = if cancelled {
-        Ok(crate::acp_types::StopReason::Cancelled)
+        Ok(hotl_wire::acp::StopReason::Cancelled)
     } else {
         crate::acp_map::stop_reason(outcome)
     };
@@ -3936,7 +3934,7 @@ struct ReplayParams<'a, U> {
 }
 
 async fn replay(writer: &Writer, session_id: &str, history: &[hotl_types::Item], ext: bool) {
-    let ext_method = crate::acp_ext::ext("session/update");
+    let ext_method = hotl_wire::ext::ext("session/update");
     for out in crate::acp_map::replay_updates(history, ext) {
         let line = match &out {
             crate::acp_map::Outgoing::Update(update) => hotl_rpc::encode(
@@ -3956,7 +3954,7 @@ async fn replay(writer: &Writer, session_id: &str, history: &[hotl_types::Item],
 }
 
 async fn notify_ext(writer: &Writer, session_id: &str, update: Value) {
-    let method = crate::acp_ext::ext("session/update");
+    let method = hotl_wire::ext::ext("session/update");
     send(
         writer,
         &hotl_rpc::Notification::new(&method, ExtParams { session_id, update }),
@@ -4196,13 +4194,13 @@ mod drain_tests {
 
         before.push(json!({
             "jsonrpc": "2.0",
-            "method": crate::acp_ext::ext("session/update"),
+            "method": hotl_wire::ext::ext("session/update"),
             "params": {"sessionId": "acp-test", "update": {"kind": "job_done", "n": 1}},
         }));
         notify_ext(&writer, "acp-test", json!({"kind": "job_done", "n": 1})).await;
 
         let done = PromptResponse {
-            stop_reason: crate::acp_types::StopReason::EndTurn,
+            stop_reason: hotl_wire::acp::StopReason::EndTurn,
             meta: None,
         };
         before.push(json!({"jsonrpc": "2.0", "id": 7, "result": to_json(&done)}));
@@ -5270,7 +5268,7 @@ pub fn client_caps_of(req: &InitializeRequest) -> ClientCaps {
     let caps = &req.client_capabilities;
     let session = caps.session.as_ref();
     let meta = |key: &str| caps.meta.as_ref().and_then(|m| m.get(key));
-    let ext = meta(crate::acp_ext::META_EXT).and_then(Value::as_u64) == Some(1);
+    let ext = meta(hotl_wire::ext::META_EXT).and_then(Value::as_u64) == Some(1);
     ClientCaps {
         ext,
         notices: session.is_some_and(|s| s.notices.is_some()),
@@ -5278,7 +5276,7 @@ pub fn client_caps_of(req: &InitializeRequest) -> ClientCaps {
         elicitation_form: caps.elicitation.as_ref().is_some_and(|e| e.form.is_some()),
         auth_terminal: caps.auth.terminal,
         frames_only: ext
-            && meta(crate::acp_ext::META_FRAMES).and_then(Value::as_str) == Some("only"),
+            && meta(hotl_wire::ext::META_FRAMES).and_then(Value::as_str) == Some("only"),
     }
 }
 

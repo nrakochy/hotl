@@ -76,9 +76,9 @@ pub(crate) fn live_json() -> Vec<String> {
 }
 
 pub(crate) fn initialize_params(token: &str, client: &str, side: bool) -> Value {
-    let mut caps_meta = json!({crate::acp_ext::META_EXT: 1});
+    let mut caps_meta = json!({hotl_wire::ext::META_EXT: 1});
     if side {
-        caps_meta[crate::acp_ext::META_SIDE] = json!(true);
+        caps_meta[hotl_wire::ext::META_SIDE] = json!(true);
     }
     json!({
         "protocolVersion": 1,
@@ -451,7 +451,7 @@ impl Attached {
         }
         let closes_parked = msg
             .pointer("/params/update/_meta")
-            .and_then(|meta| meta.get(crate::acp_ext::META_CLOSED))
+            .and_then(|meta| meta.get(hotl_wire::ext::META_CLOSED))
             .and_then(Value::as_array)
             .zip(self.pending_ask.as_ref())
             .is_some_and(|(ids, parked)| ids.iter().any(|id| id.as_u64() == Some(parked.id)));

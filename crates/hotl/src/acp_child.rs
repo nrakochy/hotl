@@ -16,13 +16,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp_types::client::{
+use hotl_wire::acp::client::{
     CancelNotification, ClientCapabilities, Field, FileSystemCapability, InitializeRequest,
     InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     RequestPermissionRequest, SessionNotification, SessionUpdate, SetSessionModeRequest,
     ToolCallUpdate,
 };
-use crate::acp_types::{ContentBlock, Implementation, StopReason, ToolCallStatus};
+use hotl_wire::acp::{ContentBlock, Implementation, StopReason, ToolCallStatus};
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
                                stopping it may leave its own child processes running";
@@ -1004,8 +1004,8 @@ pub mod gate {
     use hotl_tools::{Permission, Tool as _};
     use serde_json::{json, Value};
 
-    use crate::acp_types::client::{RequestPermissionRequest, ToolCallContent, ToolCallUpdate};
-    use crate::acp_types::{
+    use hotl_wire::acp::client::{RequestPermissionRequest, ToolCallContent, ToolCallUpdate};
+    use hotl_wire::acp::{
         PermissionOptionKind, RequestPermissionOutcome, RequestPermissionResponse,
         SelectedPermissionOutcome,
     };
@@ -2170,11 +2170,11 @@ pub(crate) mod tests {
         json!({"sessionId": "s1", "toolCall": tool_call, "options": options()})
     }
 
-    fn ask(v: Value) -> crate::acp_types::client::RequestPermissionRequest {
+    fn ask(v: Value) -> hotl_wire::acp::client::RequestPermissionRequest {
         serde_json::from_value(v).unwrap()
     }
 
-    fn call(v: Value) -> crate::acp_types::client::ToolCallUpdate {
+    fn call(v: Value) -> hotl_wire::acp::client::ToolCallUpdate {
         serde_json::from_value(v).unwrap()
     }
 

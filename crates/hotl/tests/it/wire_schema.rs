@@ -10,7 +10,7 @@ use hotl_types::TokenUsage;
 use serde_json::{json, Value};
 
 use hotl::wire::{OutcomeFrameOf, UsageFrameOf};
-use hotl::{acp, acp_ext, acp_map, acp_types, features, schema_cli, wire};
+use hotl::{acp, acp_map, features, schema_cli, wire};
 
 fn server_info() -> acp::ServerInfo {
     acp::ServerInfo {
@@ -266,16 +266,16 @@ fn every_hotl_meta_payload_validates_against_the_published_schema() {
     let mut calls = acp_map::ToolCalls::rooted(std::env::temp_dir());
     let mut sent = vec![
         serde_json::to_value(acp::initialize_response(&server_info(), caps)).unwrap(),
-        json!({"stopReason": "end_turn", "_meta": {acp::META_TURN: acp::TurnMeta {
-            outcome: wire::OutcomeFrame::of(&Outcome::Done { text: "x".into() }),
-            usage: wire::UsageFrame::of(&hotl_provider::catalog::PriceBook::default(), "claude-opus-5", &TokenUsage { input_tokens: 3, ..Default::default() }),
+        json!({"stopReason": "end_turn", "_meta": {hotl_wire::ext::META_TURN: hotl_wire::ext::TurnMeta {
+            outcome: hotl_wire::stream::OutcomeFrame::of(&Outcome::Done { text: "x".into() }),
+            usage: hotl_wire::stream::UsageFrame::of(&hotl_provider::catalog::PriceBook::default(), "claude-opus-5", &TokenUsage { input_tokens: 3, ..Default::default() }),
             mispredictions: Some(1),
-        }, acp::META_OUTPUT: {"n": 3}}}),
-        json!({"prompt": [], "_meta": {acp::META_OUTPUT_SCHEMA: {"type": "object"}}}),
-        json!({"_meta": {acp::META_MODEL: acp_ext::ModelChange {
+        }, hotl_wire::ext::META_OUTPUT: {"n": 3}}}),
+        json!({"prompt": [], "_meta": {hotl_wire::ext::META_OUTPUT_SCHEMA: {"type": "object"}}}),
+        json!({"_meta": {hotl_wire::ext::META_MODEL: hotl_wire::ext::ModelChange {
             model: "a".into(), previous: "b".into(), context_tokens: 1, context_window: 2,
         }}}),
-        json!({"_meta": {acp::META_MODEL: acp::ModelAck {
+        json!({"_meta": {hotl_wire::ext::META_MODEL: hotl_wire::ext::ModelAck {
             ok: true, model: "m".into(), applied: false, warnings: vec![],
         }}}),
         serde_json::to_value(acp_map::egress_tool_call(3, "example.com", &caps)).unwrap(),
@@ -306,20 +306,20 @@ fn every_hotl_meta_payload_validates_against_the_published_schema() {
         ))
         .unwrap(),
         json!({"outcome": {"outcome": "selected", "optionId": "deny"}, "_meta": {acp_map::META_REPLY: {"message": "no"}}}),
-        json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_SOCKET_TOKEN: "t"}}),
-        json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_FRAMES: "only"}}),
-        json!({"_meta": {acp_ext::META_EXT: 1, acp_ext::META_SIDE: true}}),
-        json!({"sessionUpdate": "notice", "severity": "warning", "title": "t", "_meta": {acp_ext::META_CLOSED: [1, 2]}}),
-        json!({"_meta": {acp::META_OPEN: {"name": "n", "worktree": "w"}}}),
-        json!({"_meta": {acp::META_OPEN: {"ephemeral": true}}}),
-        json!({"_meta": {acp_map::META_RETRY: acp_types::RetryMeta {
+        json!({"_meta": {hotl_wire::ext::META_EXT: 1, hotl_wire::ext::META_SOCKET_TOKEN: "t"}}),
+        json!({"_meta": {hotl_wire::ext::META_EXT: 1, hotl_wire::ext::META_FRAMES: "only"}}),
+        json!({"_meta": {hotl_wire::ext::META_EXT: 1, hotl_wire::ext::META_SIDE: true}}),
+        json!({"sessionUpdate": "notice", "severity": "warning", "title": "t", "_meta": {hotl_wire::ext::META_CLOSED: [1, 2]}}),
+        json!({"_meta": {hotl_wire::ext::META_OPEN: {"name": "n", "worktree": "w"}}}),
+        json!({"_meta": {hotl_wire::ext::META_OPEN: {"ephemeral": true}}}),
+        json!({"_meta": {acp_map::META_RETRY: hotl_wire::acp::RetryMeta {
             attempt: 1,
             max: 3,
             status: Some(429),
             delay_ms: 100,
             scope: "sample".into(),
         }}}),
-        json!({"sessionId": "s", "cwd": "/w", "_meta": {acp::META_SESSION: acp_types::SessionRowMeta {
+        json!({"sessionId": "s", "cwd": "/w", "_meta": {hotl_wire::ext::META_SESSION: hotl_wire::acp::SessionRowMeta {
             parent_id: Some("p".into()),
             run_id: Some("bg-1".into()),
         }}}),
@@ -421,7 +421,10 @@ fn extension_results_validate_against_the_published_schema() {
         &json!({"ok": "yes"})
     )
     .is_err());
-    ext_valid("Ack", &serde_json::to_value(acp::Ack { ok: true }).unwrap());
+    ext_valid(
+        "Ack",
+        &serde_json::to_value(hotl_wire::ext::Ack { ok: true }).unwrap(),
+    );
     ext_valid(
         "ModelAck",
         &json!({"ok": true, "model": "m", "applied": false, "warnings": []}),
@@ -430,17 +433,19 @@ fn extension_results_validate_against_the_published_schema() {
     ext_valid("StoppedAck", &json!({"ok": true, "stopped": false}));
     ext_valid(
         "JobsReport",
-        &serde_json::to_value(acp::AcpOnlyUpdate::JobsReport { jobs: vec![] }).unwrap(),
+        &serde_json::to_value(hotl_wire::ext::AcpOnlyUpdate::JobsReport { jobs: vec![] }).unwrap(),
     );
     ext_valid(
         "ConfigReloadFailed",
-        &serde_json::to_value(acp::AcpOnlyUpdate::ConfigReloadFailed { reason: "r".into() })
-            .unwrap(),
+        &serde_json::to_value(hotl_wire::ext::AcpOnlyUpdate::ConfigReloadFailed {
+            reason: "r".into(),
+        })
+        .unwrap(),
     );
     ext_valid("QuestionReply", &json!({"freeText": "later"}));
     ext_valid(
         "RequestQuestionParams",
-        &serde_json::to_value(acp::RequestQuestionParams {
+        &serde_json::to_value(hotl_wire::ext::RequestQuestionParams {
             session_id: "s".into(),
             header: "h".into(),
             prompt: "p".into(),

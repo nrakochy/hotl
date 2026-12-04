@@ -10,16 +10,13 @@ pub mod codes {
     pub const NOT_QUEUED: i64 = -32004;
 }
 
-pub use hotl_wire::ext::{
-    ext, AskDetail, DiffRow, Egress, Flagged, ModelChange, EXT_PREFIX, META_CLOSED, META_EXT,
-    META_FRAMES, META_SIDE, META_SOCKET_TOKEN, SIDE_READY,
-};
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{json, Value};
 
-use crate::acp::{
-    Ack, ExtSessionUpdateParams, GoalAck, HotlInit, ModelAck, Queued, ReloadAck, ReloadSessionAck,
-    RequestQuestionParams, SessionOpenExtras, StoppedAck, TurnMeta,
+use hotl_wire::ext::{
+    Ack, AskDetail, Egress, ExtSessionUpdateParams, Flagged, GoalAck, HotlInit, ModelAck,
+    ModelChange, Queued, ReloadAck, ReloadSessionAck, RequestQuestionParams, SessionOpenExtras,
+    StoppedAck, TurnMeta, META_CLOSED, META_EXT, META_FRAMES, META_SIDE, META_SOCKET_TOKEN,
 };
 
 pub const SCHEMA_ID: &str =
@@ -260,7 +257,7 @@ pub fn schema() -> Value {
     let ack = sub::<Ack>(g);
     let queued = sub::<Queued>(g);
     let stopped = sub::<StoppedAck>(g);
-    sub::<crate::acp::AcpOnlyUpdate>(g);
+    sub::<hotl_wire::ext::AcpOnlyUpdate>(g);
     let mut reload = request(
         "client",
         session.clone(),
@@ -288,34 +285,34 @@ pub fn schema() -> Value {
         "_hotl/session/permissions/forget": request("client", sub::<PermissionsForgetParams>(g), def("PermissionsForgot")),
         "_hotl/session/stop": request("client", session, ack),
         "_hotl/session/update": {"from": "agent", "notification": true, "params": sub::<ExtSessionUpdateParams>(g)},
-        "_hotl/session/request_question": request("agent", sub::<RequestQuestionParams>(g), sub::<crate::acp::QuestionReply>(g)),
+        "_hotl/session/request_question": request("agent", sub::<RequestQuestionParams>(g), sub::<hotl_wire::ext::QuestionReply>(g)),
     });
     let at = |on: &str, schema: Value| json!({"on": on, "schema": schema});
-    let frame = sub::<crate::wire::Frame>(g);
+    let frame = sub::<hotl_wire::stream::Frame>(g);
     let meta = json!({
         (META_EXT): [at("initialize params: clientCapabilities._meta", json!({"const": 1}))],
         (META_FRAMES): [at("initialize params: clientCapabilities._meta (with hotl.dev/extensions)", json!({"const": "only", "description": "Send each event that has a frame as a _hotl/session/update holding the frame alone, not as a standard session/update"}))],
         (META_SOCKET_TOKEN): [at("initialize params: _meta (hotl serve socket only)", json!({"type": "string"}))],
         (META_SIDE): [at("initialize params: clientCapabilities._meta (hotl serve socket only)", json!({"const": true, "description": "Answer one parked item without taking over the session: hotl sends the parked items, then _hotl/side/ready with params.parked, reads at most one reply within 2 s, and closes the connection"}))],
-        (crate::acp::META_INIT): [at("initialize result: agentCapabilities._meta", sub::<HotlInit>(g))],
+        (hotl_wire::ext::META_INIT): [at("initialize result: agentCapabilities._meta", sub::<HotlInit>(g))],
         (crate::acp::META_METHODS): [at("initialize result: agentCapabilities._meta", json!({"type": "array", "items": {"type": "string"}}))],
-        (crate::acp::META_OPEN): [
+        (hotl_wire::ext::META_OPEN): [
             at("session/new, session/load, session/resume params: _meta", sub::<OpenParams>(g)),
             at("session/new, session/load, session/resume, _hotl/session/fork result: _meta", sub::<SessionOpenExtras>(g)),
         ],
         (META_CLOSED): [at("session/update notice: _meta (hotl serve socket only)", json!({"type": "array", "items": {"type": "integer"}, "description": "The ids of the parked requests this notice closes, because another terminal answered them or they expired. A client still waiting on one of them stops waiting and reads the next line as new input"}))],
-        (crate::acp_map::META_RETRY): [at("session/update notice: _meta (client offered session.notices)", sub::<crate::acp_types::RetryMeta>(g))],
-        (crate::acp::META_SESSION): [at("session/list result: sessions[]._meta", sub::<crate::acp_types::SessionRowMeta>(g))],
-        (crate::acp::META_MODEL): [
+        (crate::acp_map::META_RETRY): [at("session/update notice: _meta (client offered session.notices)", sub::<hotl_wire::acp::RetryMeta>(g))],
+        (hotl_wire::ext::META_SESSION): [at("session/list result: sessions[]._meta", sub::<hotl_wire::acp::SessionRowMeta>(g))],
+        (hotl_wire::ext::META_MODEL): [
             at("session/update config_option_update: _meta", sub::<ModelChange>(g)),
             at("session/set_config_option result: _meta", sub::<ModelAck>(g)),
         ],
-        (crate::acp::META_OUTPUT_SCHEMA): [
+        (hotl_wire::ext::META_OUTPUT_SCHEMA): [
             at("initialize result: agentCapabilities._meta", json!({"const": true})),
             at("session/prompt params: _meta", json!({"type": "object", "description": "A JSON Schema the answer must fit; the reply carries the parsed answer in hotl.dev/output"})),
         ],
-        (crate::acp::META_OUTPUT): [at("session/prompt result: _meta (every client)", json!({"description": "The answer as JSON, valid against the request's hotl.dev/outputSchema"}))],
-        (crate::acp::META_TURN): [
+        (hotl_wire::ext::META_OUTPUT): [at("session/prompt result: _meta (every client)", json!({"description": "The answer as JSON, valid against the request's hotl.dev/outputSchema"}))],
+        (hotl_wire::ext::META_TURN): [
             at("session/prompt result: _meta", sub::<TurnMeta>(g)),
             at("session/prompt error: error.data._meta", sub::<TurnMeta>(g)),
         ],

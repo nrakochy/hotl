@@ -40,7 +40,7 @@ type Lines = hotl_rpc::LineReader<ReadHalf>;
 const FIRST_LINE_MAX: usize = 64 * 1024;
 const HANDSHAKES_MAX: usize = 8;
 
-pub const META_SOCKET_TOKEN: &str = crate::acp_ext::META_SOCKET_TOKEN;
+pub const META_SOCKET_TOKEN: &str = hotl_wire::ext::META_SOCKET_TOKEN;
 
 /// What a surface prints after a human allows a host: the grant is
 /// session-scoped, and hotl does not write `config.toml` for you.
@@ -646,7 +646,7 @@ const SIDE_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn is_side(init: &Value) -> bool {
     init.pointer("/params/clientCapabilities/_meta")
-        .and_then(|m| m.get(crate::acp_ext::META_SIDE))
+        .and_then(|m| m.get(hotl_wire::ext::META_SIDE))
         .and_then(Value::as_bool)
         == Some(true)
 }
@@ -661,7 +661,7 @@ async fn serve_side(
     use tokio::io::AsyncWriteExt as _;
     let ready = json!({
         "jsonrpc": "2.0",
-        "method": crate::acp_ext::SIDE_READY,
+        "method": hotl_wire::ext::SIDE_READY,
         "params": {"parked": requests.len()},
     });
     let mut out = Vec::new();
@@ -724,7 +724,7 @@ async fn on_line(msg: Value, connection: &mut Connection) -> ClientAction {
             let request = msg
                 .get("params")
                 .cloned()
-                .map(serde_json::from_value::<crate::acp_types::ResumeSessionRequest>);
+                .map(serde_json::from_value::<hotl_wire::acp::ResumeSessionRequest>);
             match request {
                 Some(Ok(r)) if r.session_id == session_id => {
                     crate::acp::reply_ok(&writer, id, &connection.resume_result()).await;
@@ -1425,7 +1425,7 @@ mod tests {
             "{notice}"
         );
         assert_eq!(
-            notice["params"]["update"]["_meta"][crate::acp_ext::META_CLOSED],
+            notice["params"]["update"]["_meta"][hotl_wire::ext::META_CLOSED],
             json!([asked["id"]]),
             "{notice}"
         );
@@ -2112,7 +2112,7 @@ mod tests {
         let mut items = Vec::new();
         loop {
             let msg = client.next().await.expect("the side connection hung up");
-            if msg["method"] == crate::acp_ext::SIDE_READY {
+            if msg["method"] == hotl_wire::ext::SIDE_READY {
                 return (client, items, msg);
             }
             items.push(msg);
@@ -2187,7 +2187,7 @@ mod tests {
         let notice = first.until(|m| m.to_string().contains(&want)).await;
         assert_eq!(notice["method"], "session/update", "{notice}");
         assert_eq!(
-            notice["params"]["update"]["_meta"][crate::acp_ext::META_CLOSED],
+            notice["params"]["update"]["_meta"][hotl_wire::ext::META_CLOSED],
             json!([asked["id"]]),
             "{notice}"
         );

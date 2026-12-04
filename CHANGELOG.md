@@ -2188,6 +2188,12 @@ hotl does.
   can name them without the engine. `hotl_engine::Phase` and
   `hotl_engine::PhaseDeltaSummary` still name the same items for one
   release.
+- New crate `hotl-wire` holds the shapes hotl sends and reads, as plain
+  data types: `hotl_wire::acp` (the ACP v1 messages), `hotl_wire::ext`
+  (hotl's `_hotl/` replies and updates and the `hotl.dev/` keys),
+  `hotl_wire::stream` (the `-p --json` frames) and `hotl_wire::diff` (the
+  rows of an ask's diff). Before, they were inside the `hotl` program, so
+  no other crate could name them.
 - `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
   drop `hotl-tui/minify` from any feature list that names it.
   `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.
