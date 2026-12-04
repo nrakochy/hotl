@@ -8,6 +8,15 @@
 use hotl_tools::net::EgressState;
 use hotl_tools::sandbox::{self, FileToolsMode, SandboxExtras, SandboxStatus};
 
+async fn output(mut cmd: tokio::process::Command) -> std::process::Output {
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
+        .await
+        .expect("the child must exit within 30 s")
+        .expect("spawn")
+}
+
 #[tokio::test]
 async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
     // An extra outside the default floor (a tempdir would sit under TMPDIR,
@@ -69,53 +78,37 @@ async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
 
     // A write under the extra is allowed, through the real spawn path.
     let inside = extra.join("cache-file");
-    let ok = sandbox::build_command(
+    let ok = output(sandbox::build_command(
         &format!("echo x > {}", inside.display()),
         &status,
         &EgressState::Open,
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .output()
-    .await
-    .expect("spawn");
+    ))
+    .await;
     let landed = std::fs::read_to_string(&inside).unwrap_or_default();
 
     // A write beside the extra (outside every root) still fails, and leaves
     // nothing on disk.
     let outside = home.join(format!(".hotl-extras-denied-{}", std::process::id()));
-    let denied = sandbox::build_command(
+    let denied = output(sandbox::build_command(
         &format!("echo x > {}", outside.display()),
         &status,
         &EgressState::Open,
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .output()
-    .await
-    .expect("spawn");
+    ))
+    .await;
     let leaked = outside.exists();
-    let appended = sandbox::build_command(
+    let appended = output(sandbox::build_command(
         &format!("echo x >> {}", file.display()),
         &status,
         &EgressState::Open,
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .output()
-    .await
-    .expect("spawn");
+    ))
+    .await;
     let file_after = std::fs::read_to_string(&file).unwrap_or_default();
-    let beside = sandbox::build_command(
+    let beside = output(sandbox::build_command(
         &format!("echo x >> {}", file_sibling.display()),
         &status,
         &EgressState::Open,
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .output()
-    .await
-    .expect("spawn");
+    ))
+    .await;
     let sibling_after = std::fs::read_to_string(&file_sibling).unwrap_or_default();
     std::fs::remove_file(&file).ok();
     std::fs::remove_file(&file_sibling).ok();

@@ -3394,9 +3394,10 @@ mod tests {
         };
         cmd.arg("sh").arg("-c").arg(script);
         cmd.stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
+            .stderr(std::process::Stdio::piped());
+        tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
             .await
+            .expect("the child must exit within 30 s")
             .expect("spawn")
     }
 

@@ -3,13 +3,17 @@
 use hotl_tools::net::EgressState;
 use hotl_tools::sandbox::{self, FileToolsMode, ReadDeny, SandboxExtras, SandboxStatus};
 
-async fn run(script: &str, status: &SandboxStatus) -> std::process::Output {
-    sandbox::build_command(script, status, &EgressState::Open)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+async fn output(mut cmd: tokio::process::Command) -> std::process::Output {
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
         .await
+        .expect("the child must exit within 30 s")
         .expect("spawn")
+}
+
+async fn run(script: &str, status: &SandboxStatus) -> std::process::Output {
+    output(sandbox::build_command(script, status, &EgressState::Open)).await
 }
 
 #[tokio::test]
