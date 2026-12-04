@@ -2598,4 +2598,24 @@ pub(crate) mod tests {
             r#"{"sessionId":"s1"}"#
         );
     }
+
+    #[test]
+    fn the_modes_an_agent_offers_read_to_the_same_ids() {
+        let modes: hotl_wire::acp::client::Items<hotl_wire::acp::client::SessionMode> =
+            serde_json::from_value(json!([
+                {"id": "auto"},
+                5,
+                {"id": 7},
+                {"name": "x"},
+                {"id": "ask", "extra": 1},
+                {"id": "plan", "name": 5, "description": ["x"]},
+                ["code"],
+            ]))
+            .unwrap();
+        let ids: Vec<&str> = modes
+            .valid()
+            .filter_map(|m| m.id.valid().map(String::as_str))
+            .collect();
+        assert_eq!(ids, ["auto", "ask", "plan"]);
+    }
 }
