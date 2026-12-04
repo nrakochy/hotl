@@ -185,12 +185,16 @@ fn folder_sync_result(synced: std::io::Result<()>) -> std::io::Result<()> {
 }
 
 pub(crate) fn sealed_error(reason: &str) -> std::io::Error {
-    std::io::Error::other(format!(
+    std::io::Error::other(sealed_message(reason))
+}
+
+pub(crate) fn sealed_message(reason: &str) -> String {
+    format!(
         "session log is sealed: {reason}. Everything committed before the failure is \
          intact on disk and replays normally; this session accepts no further writes. \
          Free space (or fix the disk) and start a new session with `hotl -r <id>` to \
          continue from this log."
-    ))
+    )
 }
 
 /// The one thread that touches the log file — a dedicated OS thread, not a

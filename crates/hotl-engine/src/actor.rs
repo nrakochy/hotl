@@ -1311,7 +1311,7 @@ impl SharedDeps {
         &self,
         log: &mut SessionLog,
         prepared: hotl_store::PreparedPayload,
-    ) -> std::io::Result<hotl_store::Forwarded> {
+    ) -> Result<hotl_store::Forwarded, hotl_store::AppendError> {
         log.forward_prepared(prepared, self.clock.now_ms())
     }
 
@@ -1322,7 +1322,7 @@ impl SharedDeps {
         &self,
         log: &mut SessionLog,
         group: Vec<hotl_store::PreparedPayload>,
-    ) -> std::io::Result<hotl_store::Forwarded> {
+    ) -> Result<hotl_store::Forwarded, hotl_store::AppendError> {
         log.forward_group(group, self.clock.now_ms())
     }
 }

@@ -11,7 +11,7 @@ use hotl_types::{new_ulid, EntryPayload, SessionHeader, FORMAT_VERSION};
 
 use crate::payload::{mask_json, serialize_payload, splice_onto, PreparedPayload};
 use crate::writer::{
-    create_owner_lock, sealed_error, sync_folder, writer_loop, AckSink, WriterCmd, WriterCtx,
+    create_owner_lock, sealed_message, sync_folder, writer_loop, AckSink, WriterCmd, WriterCtx,
 };
 #[cfg(any(test, feature = "test-seams"))]
 use crate::writer::{fault_to_u8, Seams, WriteFault};
@@ -84,6 +84,33 @@ pub struct SessionLog {
     /// Set by `create_ephemeral`: the log's own temp dir, removed after the
     /// writer joins (`Drop` joins first; this field drops last).
     _dir: Option<tempfile::TempDir>,
+}
+
+#[derive(Debug)]
+pub enum AppendError {
+    Sealed { reason: String },
+    WriterGone,
+    Serialize { detail: String },
+}
+
+const WRITER_GONE: &str = "the log writer stopped before the entry was committed";
+
+impl std::fmt::Display for AppendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AppendError::Sealed { reason } => f.write_str(&sealed_message(reason)),
+            AppendError::WriterGone => f.write_str(&sealed_message(WRITER_GONE)),
+            AppendError::Serialize { detail } => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for AppendError {}
+
+impl From<AppendError> for std::io::Error {
+    fn from(error: AppendError) -> Self {
+        std::io::Error::other(error)
+    }
 }
 
 /// Who a new session descends from, and *how far*. The pair is one value
@@ -351,9 +378,10 @@ impl SessionLog {
         &mut self,
         payload: &EntryPayload,
         now_ms: u64,
-    ) -> std::io::Result<(String, Vec<u8>)> {
-        let json = serialize_payload(payload)
-            .map_err(|e| std::io::Error::other(format!("serialize entry: {e}")))?;
+    ) -> Result<(String, Vec<u8>), AppendError> {
+        let json = serialize_payload(payload).map_err(|e| AppendError::Serialize {
+            detail: format!("serialize entry: {e}"),
+        })?;
         let masked = mask_json(&self.masker, json);
         splice_onto(self.last_id.as_deref(), masked.as_bytes(), now_ms)
     }
@@ -363,7 +391,7 @@ impl SessionLog {
     /// (`hotl/src/agent.rs`). Same `Durable` tier as the actor's path; it
     /// blocks this thread on the writer's ack instead of awaiting it. Takes
     /// the payload by reference — the entry only ever needs a serialized view.
-    pub fn append(&mut self, payload: &EntryPayload, now_ms: u64) -> std::io::Result<String> {
+    pub fn append(&mut self, payload: &EntryPayload, now_ms: u64) -> Result<String, AppendError> {
         self.ensure_open()?;
         let (id, bytes) = self.build_line(payload, now_ms)?;
         self.commit_blocking(bytes)?;
@@ -375,7 +403,7 @@ impl SessionLog {
         &mut self,
         payloads: &[EntryPayload],
         now_ms: u64,
-    ) -> std::io::Result<Vec<String>> {
+    ) -> Result<Vec<String>, AppendError> {
         if payloads.is_empty() {
             return Ok(Vec::new());
         }
@@ -410,7 +438,7 @@ impl SessionLog {
         &mut self,
         payload: &EntryPayload,
         now_ms: u64,
-    ) -> std::io::Result<Ack> {
+    ) -> Result<Ack, AppendError> {
         self.append_tiered(payload, now_ms, AckTier::Durable).await
     }
 
@@ -419,12 +447,15 @@ impl SessionLog {
         payload: &EntryPayload,
         now_ms: u64,
         tier: AckTier,
-    ) -> std::io::Result<Ack> {
+    ) -> Result<Ack, AppendError> {
         self.ensure_open()?;
         let (id, bytes) = self.build_line(payload, now_ms)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.send_line(bytes, tier, AckSink::Async(tx))?;
-        let ack = rx.await.map_err(|_| self.writer_gone())??;
+        let ack = rx
+            .await
+            .map_err(|_| self.writer_gone())?
+            .map_err(|e| self.writer_failed(e))?;
         // Only a committed entry advances the chain: a sealed log must not
         // leave `last_id` pointing at a line that was truncated away.
         self.last_id = Some(id);
@@ -435,7 +466,7 @@ impl SessionLog {
         &mut self,
         payload_bytes: &Bytes,
         now_ms: u64,
-    ) -> std::io::Result<(String, Vec<u8>)> {
+    ) -> Result<(String, Vec<u8>), AppendError> {
         splice_onto(self.last_id.as_deref(), payload_bytes, now_ms)
     }
 
@@ -449,11 +480,11 @@ impl SessionLog {
         &mut self,
         prepared: PreparedPayload,
         now_ms: u64,
-    ) -> std::io::Result<Ack> {
+    ) -> Result<Ack, AppendError> {
         let previous = self.last_id.clone();
         let forwarded = self.forward_prepared(prepared, now_ms)?;
         let acked = match forwarded.ack.await {
-            Ok(result) => result,
+            Ok(result) => result.map_err(|e| self.writer_failed(e)),
             Err(_) => Err(self.writer_gone()),
         };
         if acked.is_err() {
@@ -475,7 +506,7 @@ impl SessionLog {
         &mut self,
         prepared: PreparedPayload,
         now_ms: u64,
-    ) -> std::io::Result<Forwarded> {
+    ) -> Result<Forwarded, AppendError> {
         self.ensure_open()?;
         let (id, bytes) = self.splice_prepared(prepared.bytes(), now_ms)?;
         self.forward_line(id, bytes)
@@ -497,9 +528,11 @@ impl SessionLog {
         &mut self,
         group: Vec<PreparedPayload>,
         now_ms: u64,
-    ) -> std::io::Result<Forwarded> {
+    ) -> Result<Forwarded, AppendError> {
         if group.is_empty() {
-            return Err(std::io::Error::other("an entry group cannot be empty"));
+            return Err(AppendError::Serialize {
+                detail: "an entry group cannot be empty".to_string(),
+            });
         }
         self.ensure_open()?;
         // The chain is built against a local parent and only committed to
@@ -516,41 +549,53 @@ impl SessionLog {
         self.forward_line(last, bytes)
     }
 
-    fn forward_line(&mut self, id: String, bytes: Vec<u8>) -> std::io::Result<Forwarded> {
+    fn forward_line(&mut self, id: String, bytes: Vec<u8>) -> Result<Forwarded, AppendError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.send_line(bytes, AckTier::Durable, AckSink::Async(tx))?;
         self.last_id = Some(id.clone());
         Ok(Forwarded { id, ack: rx })
     }
 
-    fn ensure_open(&self) -> std::io::Result<()> {
+    fn ensure_open(&self) -> Result<(), AppendError> {
         match self.seal_reason() {
-            Some(reason) => Err(sealed_error(&reason)),
+            Some(reason) => Err(AppendError::Sealed { reason }),
             None => Ok(()),
         }
     }
 
-    fn send_line(&self, line: Vec<u8>, tier: AckTier, ack: AckSink<Ack>) -> std::io::Result<()> {
+    fn send_line(
+        &self,
+        line: Vec<u8>,
+        tier: AckTier,
+        ack: AckSink<Ack>,
+    ) -> Result<(), AppendError> {
         self.tx
             .send(WriterCmd::Append { line, tier, ack })
             .map_err(|_| self.writer_gone())
     }
 
-    fn commit_blocking(&self, line: Vec<u8>) -> std::io::Result<Ack> {
+    fn commit_blocking(&self, line: Vec<u8>) -> Result<Ack, AppendError> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.send_line(line, AckTier::Durable, AckSink::Blocking(tx))?;
-        rx.recv().map_err(|_| self.writer_gone())?
+        rx.recv()
+            .map_err(|_| self.writer_gone())?
+            .map_err(|e| self.writer_failed(e))
+    }
+
+    fn writer_failed(&self, error: std::io::Error) -> AppendError {
+        AppendError::Sealed {
+            reason: self.seal_reason().unwrap_or_else(|| error.to_string()),
+        }
     }
 
     /// The writer thread is gone (it panicked, or it died mid-commit). Same
     /// terminal shape as any other seal, so callers have one failure mode.
-    fn writer_gone(&self) -> std::io::Error {
-        let reason = "the log writer stopped before the entry was committed";
+    fn writer_gone(&self) -> AppendError {
         *self
             .sealed
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason.to_string());
-        sealed_error(reason)
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WRITER_GONE.to_string());
+        AppendError::WriterGone
     }
 
     /// The **queued leaf**: the id of the last entry this handle minted
@@ -661,6 +706,7 @@ impl Drop for SessionLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::writer::sealed_error;
     use crate::*;
     use hotl_types::{Entry, Item};
 
@@ -1327,5 +1373,44 @@ mod tests {
             before,
             "no half-group survives the rollback"
         );
+    }
+
+    #[tokio::test]
+    async fn append_errors_say_sealed_or_writer_gone_in_the_same_words_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        log.inject_fault(WriteFault::FailBeforeWrite);
+        let rename = EntryPayload::Rename { name: "x".into() };
+        let err = log.append(&rename, 2).unwrap_err();
+        assert!(
+            matches!(&err, AppendError::Sealed { reason } if reason == "no space left on device"),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            sealed_error("no space left on device").to_string()
+        );
+        let again = log.append_acked(&rename, 3).await.unwrap_err();
+        assert!(matches!(again, AppendError::Sealed { .. }), "{again:?}");
+        let as_io: std::io::Error = again.into();
+        assert_eq!(as_io.to_string(), err.to_string());
+        let Err(empty) = log.forward_group(Vec::new(), 4) else {
+            panic!("an empty group is refused");
+        };
+        assert!(matches!(empty, AppendError::Serialize { .. }), "{empty:?}");
+        assert_eq!(empty.to_string(), "an entry group cannot be empty");
+
+        let mut gone = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        gone.inject_fault(WriteFault::DropAckBeforeFsync);
+        let err = gone.append(&rename, 2).unwrap_err();
+        assert!(matches!(err, AppendError::WriterGone), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            sealed_error("the log writer stopped before the entry was committed").to_string()
+        );
+        assert!(matches!(
+            gone.append(&rename, 3).unwrap_err(),
+            AppendError::Sealed { .. }
+        ));
     }
 }

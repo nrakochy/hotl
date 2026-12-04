@@ -39,7 +39,7 @@ pub use catalog::{
     session_title, session_worktree, summaries, LogHead, SessionSummary,
 };
 pub(crate) use log::fnv1a64;
-pub use log::{Ack, AckTier, Forwarded, ParentRef, SessionLog};
+pub use log::{Ack, AckTier, AppendError, Forwarded, ParentRef, SessionLog};
 pub use mask::{is_secret_name, mask_token_shapes, Masker};
 pub use payload::{
     mask_json, prepare_payload, serialize_payload, EntryKind, MaskedBytes, PreparedPayload,

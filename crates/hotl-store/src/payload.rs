@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use bytes::Bytes;
 use hotl_types::{new_ulid, EntryPayload};
 
-use crate::Masker;
+use crate::{AppendError, Masker};
 
 /// Discriminant mirroring [`EntryPayload`]'s `#[serde(tag = "kind")]`
 /// variants — small enough for validation/telemetry, carries no payload data
@@ -208,11 +208,11 @@ pub(crate) fn splice_onto(
     parent: Option<&str>,
     payload_bytes: &Bytes,
     now_ms: u64,
-) -> std::io::Result<(String, Vec<u8>)> {
+) -> Result<(String, Vec<u8>), AppendError> {
     if !(payload_bytes.starts_with(b"{") && payload_bytes.ends_with(b"}")) {
-        return Err(std::io::Error::other(
-            "prepared payload is not a json object",
-        ));
+        return Err(AppendError::Serialize {
+            detail: "prepared payload is not a json object".to_string(),
+        });
     }
     let id = new_ulid();
     let quoted = |text: &str| serde_json::Value::String(text.to_string()).to_string();
