@@ -778,27 +778,31 @@ async fn slash_completion_and_help_name_the_right_things() {
     smoke.wait_any_row("the completed copy command", "/copy", s(5));
     smoke.tmux.send_keys(&["C-a", "C-k"]);
     smoke.tmux.type_text("?");
-    // Wait for the whole box: a capture can land mid-redraw, after `/goal`'s
-    // row and before `/workflows`'.
-    let rows = smoke.tmux.wait_for(
+    smoke.tmux.wait_for(
         "the help box",
         |rows| {
             let all = rows.join("\n");
-            all.contains("/goal")
-                && all.contains("/copy")
-                && all.contains("/workflows")
-                && all.contains("ctrl-g")
+            all.contains("┌ help") && all.contains("ctrl-g") && all.contains("docs: ")
+        },
+        s(5),
+    );
+    smoke
+        .tmux
+        .send_keys(&["NPage", "NPage", "NPage", "NPage", "NPage", "NPage"]);
+    let rows = smoke.tmux.wait_for(
+        "the help box scrolled to its end",
+        |rows| {
+            let all = rows.join("\n");
+            all.contains("/copy") && all.contains("/workflows") && all.contains("/btw")
         },
         s(5),
     );
     let all = rows.join("\n");
-    assert!(all.contains("/workflows"), "{all}");
-    assert!(all.contains("/copy"), "{all}");
-    assert!(all.contains("ctrl-g"), "{all}");
+    assert!(all.contains("/copy  "), "{all}");
     smoke.tmux.send_keys(&["Escape"]);
     smoke.tmux.wait_for(
         "the help box closed",
-        |rows| !rows.iter().any(|r| r.contains("/goal")),
+        |rows| !rows.iter().any(|r| r.contains("┌ help")),
         s(5),
     );
 }

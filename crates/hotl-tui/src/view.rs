@@ -3727,19 +3727,13 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
     )
 }
 
-/// Columns the slash-command list wraps at inside the help table.
-const HELP_SLASH_COLS: usize = 58;
-
 /// The help table's label column: the widest label plus one space.
-const HELP_LABEL_COLS: usize = 11;
+const HELP_LABEL_COLS: usize = 13;
 
-/// Help content assembled from the live command table and the mode flags —
-/// never a hand-maintained list (it drifted: /goal and /workflows were
-/// missing, and a rebind made two lines false). `(label, text)` rows, the
-/// label empty on continuation rows (0049 T7): a table 78 cells wide that
-/// fits 80×24 with vim off and scrolls when it must.
-pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
-    let row = |label: &'static str, text: &str| (label, text.to_string());
+pub const DOCS_URL: Option<&str> = Some("https://nrakochy.github.io/hotl/");
+
+pub(crate) fn help_lines(state: &State) -> Vec<(String, String)> {
+    let row = |label: &str, text: &str| (label.to_string(), text.to_string());
     let mut rows = if state.shift_enter {
         vec![row(
             "composer",
@@ -3794,37 +3788,20 @@ pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
             "interrupt",
             "esc · esc again takes control back · ctrl-c, twice to quit",
         ),
-        row("plan", "tab (empty draft) answers a live plan card"),
-        row(
-            "asks",
-            "y allow · n deny + reason · s allow + credential reads",
-        ),
+        row("shell", "!cmd runs it here and shares the output"),
+        row("plan", "tab answers a plan card · a approve · r revise"),
+        row("asks", "y once · a this session · s + credential reads"),
+        row("", "d whole diff · n deny + reason"),
     ]);
-    let commands: Vec<String> = crate::complete::builtins()
-        .into_iter()
-        .map(|c| format!("/{}", c.name))
-        .collect();
-    for (i, line) in pack(&commands, HELP_SLASH_COLS).into_iter().enumerate() {
-        rows.push((if i == 0 { "slash" } else { "" }, line));
+    for cmd in crate::complete::builtins() {
+        rows.push((format!("/{}", cmd.name), cmd.description));
     }
     rows.push(row("", ""));
     rows.push(row("", "any key closes this help"));
-    rows
-}
-
-/// Greedy word-wrap of `words` into lines no wider than `cols` chars.
-fn pack(words: &[String], cols: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for w in words {
-        match out.last_mut() {
-            Some(line) if line.chars().count() + 1 + w.chars().count() <= cols => {
-                line.push(' ');
-                line.push_str(w);
-            }
-            _ => out.push(w.clone()),
-        }
+    if let Some(url) = DOCS_URL {
+        rows.push(row("", &format!("docs: {url}")));
     }
-    out
+    rows
 }
 
 /// The help table over the whole frame (0049 T7): label column muted, text
@@ -3845,15 +3822,16 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usi
             )
         })
         .collect();
-    let split = body.len().saturating_sub(2);
+    let split = body
+        .len()
+        .saturating_sub(2 + usize::from(DOCS_URL.is_some()));
     draw_modal(
         frame,
         p,
         over,
         Chrome {
-            title: " keys ",
+            title: " help ",
             border: Style::new().fg(p.accent),
-            // Wider than the other modals: the table is 78 cells by design.
             max_pct: 100,
             cursor_at_end: false,
         },
@@ -6758,7 +6736,7 @@ mod tests {
     fn help_text(state: &State) -> String {
         help_lines(state)
             .into_iter()
-            .map(|(_, t)| t)
+            .map(|(l, t)| format!("{l} {t}"))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -6818,26 +6796,62 @@ mod tests {
         assert!(all.contains("ctrl-a/e"), "{all}");
     }
 
-    /// 0049 T7: every row of the table is on screen, whole, at 80×24 — vim
-    /// on and off — and the labels sit in their own column.
     #[test]
-    fn every_help_row_is_whole_at_80x24_in_both_modes() {
+    fn help_fits_80_columns() {
         for vim in [false, true] {
             let mut s = State::new(vim, "m".into());
             s.help_open = true;
-            let rows = draw(&s);
+            let rows = draw_at(&s, 80, 80);
             let all = rows.join("\n");
-            for (_, text) in help_lines(&s) {
+            for (label, text) in help_lines(&s) {
                 assert!(all.contains(&text), "vim={vim}: clipped: {text}");
+                assert!(all.contains(label.as_str()), "vim={vim}: clipped: {label}");
+                assert!(
+                    HELP_LABEL_COLS + text.chars().count() <= 76,
+                    "vim={vim}: wider than 80 columns: {label} {text}"
+                );
             }
             let composer = rows.iter().find(|r| r.contains("composer")).unwrap();
-            assert!(composer.contains("composer   enter send"), "{composer:?}");
-            // Sized from its widest row: past the 90% the other modals get,
-            // never past 78 (the table's design width).
-            let top = rows.iter().find(|r| r.contains("┌ keys")).unwrap();
+            assert!(composer.contains("composer     enter send"), "{composer:?}");
+            let top = rows.iter().find(|r| r.contains("┌ help")).unwrap();
             let width = top.trim().chars().count();
-            assert!((73..=78).contains(&width), "{width}: {top:?}");
+            assert!((73..=79).contains(&width), "{width}: {top:?}");
+            assert!(draw(&s).iter().any(|r| r.contains("┌ help")));
         }
+    }
+
+    #[test]
+    fn help_lists_each_command_with_its_description() {
+        let s = State::new(false, "m".into());
+        let rows = help_lines(&s);
+        for cmd in crate::complete::builtins() {
+            let label = format!("/{}", cmd.name);
+            assert!(
+                rows.iter()
+                    .any(|(l, t)| *l == label && *t == cmd.description),
+                "{label} missing: {rows:#?}"
+            );
+        }
+        let text_of = |label: &str| {
+            rows.iter()
+                .position(|(l, _)| l == label)
+                .map(|at| rows[at].1.clone())
+                .unwrap_or_else(|| panic!("{label}: {rows:#?}"))
+        };
+        assert_eq!(text_of("shell"), "!cmd runs it here and shares the output");
+        assert_eq!(
+            text_of("plan"),
+            "tab answers a plan card · a approve · r revise"
+        );
+        let at = rows.iter().position(|(l, _)| l == "asks").unwrap();
+        assert_eq!(
+            format!("{} · {}", rows[at].1, rows[at + 1].1),
+            "y once · a this session · s + credential reads · d whole diff · n deny + reason"
+        );
+        assert_eq!(
+            rows.last().unwrap().1,
+            format!("docs: {}", DOCS_URL.expect("the site sets a url"))
+        );
     }
 
     #[test]
@@ -6853,6 +6867,11 @@ mod tests {
         assert!(draw_at(&s, 80, 14)
             .iter()
             .any(|r| r.contains("any key closes")));
+        s.modal_scroll = 30;
+        let end = draw_at(&s, 80, 24).join("\n");
+        for name in ["/workflows", "/copy", "/btw", "docs: "] {
+            assert!(end.contains(name), "{name}: {end}");
+        }
     }
 
     /// 0043: the help overlay names the agent band.
@@ -6862,7 +6881,7 @@ mod tests {
         s.help_open = true;
         let all = draw(&s).join("\n");
         assert!(
-            all.contains("agents     ↑↓ (j/k normal) band · enter open · esc back"),
+            all.contains("agents       ↑↓ (j/k normal) band · enter open · esc back"),
             "{all}"
         );
     }

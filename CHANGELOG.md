@@ -121,6 +121,12 @@ semver promise of their own.
 
 ### Changed
 
+- The help overlay is titled `help`. After the keys it lists every command
+  with what it does, names `!cmd`, the plan card's `tab`, `a` and `r` and
+  every key an ask takes, and ends with the address of these docs.
+- `/mode <name>` says what the mode means (`mode bypass — tool calls now run
+  without asking`), and a bare `/mode` names the mode in use. `/exit` leaves
+  the console like `/quit`, and `/color random` picks a color.
 - Start-up runs the slow steps side by side. The `api_key_helper` command
   runs while hotl reads your rules, skills, plugins and MCP settings, and
   the `git` reads about your folder start as soon as hotl knows the folder
@@ -227,6 +233,11 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A prompt that starts with a path, such as `/etc/hosts has a duplicate
+  entry`, is sent as a prompt instead of being refused as an unknown
+  command. A mistyped command keeps what you typed in the input and names
+  the nearest command (`did you mean /exit?`), and `/color` with a name it
+  does not know changes nothing instead of picking a color at random.
 - `Option-←`, `Alt-d` and other `Alt` + letter keys no longer type a stray
   letter into the composer; a letter typed with `AltGr` on Windows is still
   typed.

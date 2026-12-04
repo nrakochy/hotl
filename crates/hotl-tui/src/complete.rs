@@ -70,6 +70,55 @@ const BUILTINS: [(&str, &str); 25] = [
     ),
 ];
 
+const ALIASES: [(&str, &str); 1] = [("exit", "quit")];
+
+pub fn is_builtin(name: &str) -> bool {
+    known_names().any(|n| n == name)
+}
+
+pub fn known_names() -> impl Iterator<Item = &'static str> {
+    BUILTINS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(ALIASES.iter().map(|(alias, _)| *alias))
+}
+
+pub fn nearest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    if word.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &'a str)> = None;
+    for name in names {
+        let distance = edit_distance(word, &name.to_lowercase());
+        if distance > 2 && !name.to_lowercase().starts_with(word) {
+            continue;
+        }
+        if best.is_none_or(|(d, _)| distance < d) {
+            best = Some((distance, name));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if ca == *cb {
+                diagonal
+            } else {
+                1 + diagonal.min(above).min(row[j])
+            };
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
 pub fn builtins() -> Vec<Command> {
     BUILTINS
         .iter()
@@ -382,6 +431,18 @@ mod tests {
 
     /// Char indices, not bytes: a multibyte prefix must not split a codepoint
     /// or miscount where the word ends.
+    #[test]
+    fn nearest_takes_the_smallest_distance_then_table_order() {
+        let names = ["rename", "mode", "model", "quit", "exit"];
+        assert_eq!(nearest("mdoe", names), Some("mode"));
+        assert_eq!(nearest("exti", names), Some("exit"));
+        assert_eq!(nearest("mod", names), Some("mode"));
+        assert_eq!(nearest("ren", names), Some("rename"));
+        assert_eq!(nearest("zzzzzz", names), None);
+        assert_eq!(nearest("", names), None);
+        assert!(is_builtin("exit") && is_builtin("quit") && !is_builtin("etc"));
+    }
+
     #[test]
     fn accept_counts_characters_not_bytes() {
         assert_eq!(accept("/né", (0, 3), "rename"), "/rename ");

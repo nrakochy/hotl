@@ -472,6 +472,44 @@ fn every_documented_command_and_flag_exists() {
 }
 
 #[test]
+fn the_help_docs_row_points_at_the_site() {
+    let config = std::fs::read_dir(repo().join("site"))
+        .expect("site folder")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("astro.config."))
+        })
+        .map(|p| read(&p))
+        .unwrap_or_default();
+    let value = |name: &str| {
+        config.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix(&format!("const {name} = "))?;
+            let quote = rest.chars().next()?;
+            let inner = rest.strip_prefix(quote)?;
+            Some(inner[..inner.find(quote)?].to_string())
+        })
+    };
+    let expected = value("site").map(|site| {
+        let base = value("base").unwrap_or_default();
+        let base = base.trim_matches('/');
+        let site = site.trim_end_matches('/');
+        if base.is_empty() {
+            format!("{site}/")
+        } else {
+            format!("{site}/{base}/")
+        }
+    });
+    assert_eq!(
+        hotl_tui::view::DOCS_URL.map(str::to_string),
+        expected,
+        "DOCS_URL in crates/hotl-tui/src/view.rs must match site and base in site/astro.config.*"
+    );
+}
+
+#[test]
 fn retired_claims_stay_out() {
     let mut problems = Vec::new();
     for (finding, page, phrase) in RETIRED_CLAIMS {

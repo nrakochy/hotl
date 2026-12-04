@@ -3270,6 +3270,16 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 .set_live_tokens(paste::live_tokens(&state.attachments));
             Vec::new()
         }
+        EditorEvent::Submit(text)
+            if command_word(&text)
+                .is_some_and(|w| !w.contains('/') && !is_known_command(state, w)) =>
+        {
+            let word = command_word(&text).unwrap_or_default().to_string();
+            unknown_command(state, &word);
+            state.editor.set_text(&text);
+            refresh(state);
+            Vec::new()
+        }
         EditorEvent::Submit(text) => {
             // Expand while the side table is alive — it dies with this
             // draft. The wire gets paste content + image paths; disk history
@@ -3301,7 +3311,7 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 .trim_start()
                 .strip_prefix('/')
                 .is_some_and(|r| r.split_whitespace().next() == Some("plan"));
-            if (starts_turn && (plan_task || !text.trim_start().starts_with('/'))) || runs_shell {
+            if (starts_turn && (plan_task || !is_command(state, &text))) || runs_shell {
                 let mut out = vec![Cmd::AppendHistory(history_text)];
                 out.extend(cmds);
                 out
@@ -3567,6 +3577,9 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
 /// re-uses its images.
 fn submit(state: &mut State, text: String, payload: paste::PromptPayload) -> Vec<Cmd> {
     if let Some(rest) = text.trim().strip_prefix('/') {
+        if !is_command(state, &text) {
+            return send_text(state, text, payload);
+        }
         return slash_command(state, rest, payload);
     }
     if text.trim_start().starts_with('!') {
@@ -3835,14 +3848,14 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             } else if let Some(c) = hotl_theme::session_color(arg) {
                 notice(state, format!("session color: {c}"));
                 Some(c)
-            } else {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos())
-                    .unwrap_or(0);
-                let c = hotl_theme::SESSION_COLORS[nanos as usize % 8].0;
-                notice(state, format!("no color \"{arg}\" — picked {c}"));
+            } else if arg.eq_ignore_ascii_case("random") {
+                let colors = &hotl_theme::SESSION_COLORS;
+                let c = colors[(state.now_ms % colors.len() as u64) as usize].0;
+                notice(state, format!("session color: {c}"));
                 Some(c)
+            } else {
+                notice(state, format!("no color \"{arg}\" — /color lists them"));
+                return Vec::new();
             };
             state.session_color = color.map(String::from);
             let suffix = if state.phase == Phase::Idle {
@@ -3899,6 +3912,11 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             // rather than calling their old muscle memory a typo.
             if hotl_tools::rules::is_legacy_plan_word(arg.trim()) {
                 notice(state, "plan is now its own toggle — use /plan".into());
+                return Vec::new();
+            }
+            if arg.trim().is_empty() {
+                let report = format!("mode {} — /mode <ask|bypass|dontask> to change", state.mode);
+                notice(state, report);
                 return Vec::new();
             }
             let Some(mode) = hotl_tools::rules::PermissionMode::from_str(arg.trim()) else {
@@ -4302,7 +4320,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             }
             vec![Cmd::Resume(arg.to_string())]
         }
-        "quit" => vec![Cmd::Quit],
+        "quit" | "exit" => vec![Cmd::Quit],
         // `/btw <question>` (0071 T5): a side question over the cached
         // prefix, answered as a card, never remembered. Allowed mid-turn.
         "btw" => {
@@ -4417,10 +4435,39 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             submit(state, text, payload)
         }
         other => {
-            notice(state, format!("unknown command: /{other}"));
+            unknown_command(state, other);
             Vec::new()
         }
     }
+}
+
+fn command_word(text: &str) -> Option<&str> {
+    text.trim()
+        .strip_prefix('/')
+        .map(|rest| rest.split(char::is_whitespace).next().unwrap_or(""))
+}
+
+fn is_known_command(state: &State, word: &str) -> bool {
+    complete::is_builtin(word)
+        || state.skills.iter().any(|s| s == word)
+        || state.workflows.iter().any(|w| w == word)
+}
+
+fn is_command(state: &State, text: &str) -> bool {
+    command_word(text).is_some_and(|w| !w.contains('/') || is_known_command(state, w))
+}
+
+fn unknown_command(state: &mut State, word: &str) {
+    let mut names: Vec<&str> = complete::known_names().collect();
+    names.extend(state.skills.iter().map(String::as_str));
+    names.extend(state.workflows.iter().map(String::as_str));
+    let text = match complete::nearest(&word.to_lowercase(), names) {
+        Some(near) => {
+            format!("unknown command /{word} — did you mean /{near}? (/help lists commands)")
+        }
+        None => format!("unknown command /{word} (/help lists commands)"),
+    };
+    notice(state, text);
 }
 
 /// Rows a PageUp/PageDown moves a modal body (0049 T6).
@@ -5084,7 +5131,13 @@ fn clear_newest_queued_steer(state: &mut State) {
 /// switch is session bookkeeping, not a prompt.
 fn set_mode(state: &mut State, mode: &str) -> Vec<Cmd> {
     state.mode = mode.to_string();
-    notice(state, format!("permission mode set to {mode}"));
+    let what = match mode {
+        "ask" => "hotl asks before a tool call that changes something",
+        "bypass" => "tool calls now run without asking",
+        "dontask" => "a call no rule allows is refused without asking",
+        _ => "",
+    };
+    notice(state, format!("mode {mode} — {what}"));
     vec![Cmd::SetMode(mode.to_string())]
 }
 
@@ -9520,21 +9573,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_color_picks_one_of_the_eight() {
-        let mut s = State::test_default();
-        let cmds = type_and_submit(&mut s, "/color surprise");
-        let Some(Cmd::SetColor(Some(c))) = cmds.first() else {
-            panic!("{cmds:?}");
-        };
-        assert_eq!(hotl_theme::session_color(c), Some(c.as_str()));
-        assert_eq!(s.session_color.as_deref(), Some(c.as_str()));
-        assert_eq!(
-            last_notice(&s),
-            format!("no color \"surprise\" — picked {c}")
-        );
-    }
-
-    #[test]
     fn bare_slash_theme_opens_the_picker_on_the_active_preset() {
         let mut s = State::test_default();
         s.theme_name = "nord".into();
@@ -11146,6 +11184,140 @@ mod tests {
         assert!(last_notice(&s).contains("unknown command"));
     }
 
+    #[test]
+    fn a_prompt_starting_with_a_path_is_sent_as_a_prompt() {
+        let mut s = State::test_default();
+        let cmds = type_and_submit(&mut s, "/etc/hosts has a duplicate");
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::SendPrompt(p) if p.text == "/etc/hosts has a duplicate")),
+            "{cmds:?}"
+        );
+        assert!(
+            cmds.contains(&Cmd::AppendHistory("/etc/hosts has a duplicate".into())),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_command_keeps_the_draft_and_suggests_one() {
+        let mut s = State::test_default();
+        let cmds = type_and_submit(&mut s, "/exti");
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            last_notice(&s),
+            "unknown command /exti — did you mean /exit? (/help lists commands)"
+        );
+        assert_eq!(s.editor.text(), "/exti");
+        assert_eq!(s.editor.cursor(), (0, 5));
+    }
+
+    #[test]
+    fn an_unknown_command_with_no_near_match_points_at_help() {
+        let mut s = State::test_default();
+        let cmds = type_and_submit(&mut s, "/zzzzzz now");
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            last_notice(&s),
+            "unknown command /zzzzzz (/help lists commands)"
+        );
+        assert_eq!(s.editor.text(), "/zzzzzz now");
+    }
+
+    #[test]
+    fn a_word_a_command_starts_with_counts_as_near() {
+        let mut s = State::test_default();
+        type_and_submit(&mut s, "/permis x");
+        assert_eq!(
+            last_notice(&s),
+            "unknown command /permis — did you mean /permissions? (/help lists commands)"
+        );
+    }
+
+    #[test]
+    fn slash_exit_quits() {
+        let mut s = State::test_default();
+        let cmds = type_and_submit(&mut s, "/exit");
+        assert!(cmds.contains(&Cmd::Quit), "{cmds:?}");
+        assert!(
+            !crate::complete::builtins().iter().any(|c| c.name == "exit"),
+            "/exit stays out of the popup"
+        );
+    }
+
+    #[test]
+    fn a_skill_named_like_a_path_segment_still_runs() {
+        let mut s = with_skills(&[("etc", "a skill")]);
+        let cmds = type_and_submit(&mut s, "/etc run");
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::SendPrompt(p) if p.text.contains("skill `etc`"))),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn bare_mode_reports_the_current_mode() {
+        let mut s = State::test_default();
+        s.mode = "dontask".into();
+        let cmds = slash(&mut s, "mode");
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            last_notice(&s),
+            "mode dontask — /mode <ask|bypass|dontask> to change"
+        );
+    }
+
+    #[test]
+    fn mode_bypass_says_what_changed() {
+        let mut s = State::test_default();
+        assert_eq!(
+            slash(&mut s, "mode bypass"),
+            vec![Cmd::SetMode("bypass".into())]
+        );
+        assert_eq!(
+            last_notice(&s),
+            "mode bypass — tool calls now run without asking"
+        );
+        slash(&mut s, "mode ask");
+        assert_eq!(
+            last_notice(&s),
+            "mode ask — hotl asks before a tool call that changes something"
+        );
+        slash(&mut s, "mode dontask");
+        assert_eq!(
+            last_notice(&s),
+            "mode dontask — a call no rule allows is refused without asking"
+        );
+    }
+
+    #[test]
+    fn an_unknown_color_changes_nothing() {
+        let mut s = State::test_default();
+        s.session_color = Some("blue".into());
+        let cmds = slash(&mut s, "color bleu");
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(s.session_color.as_deref(), Some("blue"));
+        assert_eq!(last_notice(&s), "no color \"bleu\" — /color lists them");
+    }
+
+    #[test]
+    fn color_random_picks_one() {
+        let names: Vec<&str> = hotl_theme::SESSION_COLORS.iter().map(|(n, _)| *n).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for at in 0..16 {
+            let mut s = State::test_default();
+            s.now_ms = at;
+            let cmds = slash(&mut s, "color random");
+            let picked = s.session_color.clone().expect("a color");
+            assert!(names.contains(&picked.as_str()), "{picked}");
+            assert_eq!(cmds[0], Cmd::SetColor(Some(picked.clone())));
+            assert_eq!(last_notice(&s), format!("session color: {picked}"));
+            seen.insert(picked);
+        }
+        assert!(seen.len() > 1, "{seen:?}");
+    }
+
     /// 0066: `/compact` asks the engine to fold and is never a prompt.
     #[test]
     fn slash_compact_asks_the_engine_to_fold_and_never_prompts() {
@@ -11305,22 +11477,14 @@ mod tests {
         assert_eq!(s.model, model);
     }
 
-    /// Finding 4 (minor): `complete::BUILTINS` and `slash_command`'s match
-    /// arms are two unpinned sources of truth for the same list — nothing
-    /// enforces that a name in one exists in the other. This pins them: a
-    /// name only `slash_command` recognizes just doesn't show up in the
-    /// popup (silently missable), but a name only `BUILTINS` advertises is
-    /// worse — the popup completes it and then Enter dispatches to the
-    /// `unknown command: /<name>` notice. Add a 4th entry to `BUILTINS`
-    /// without a matching arm and this test catches it.
     #[test]
     fn every_builtin_name_dispatches_to_something_other_than_unknown_command() {
         for cmd in complete::builtins() {
             let mut s = State::test_default();
             type_and_submit(&mut s, &format!("/{}", cmd.name));
-            let unknown = format!("unknown command: /{}", cmd.name);
+            let unknown = format!("unknown command /{} ", cmd.name);
             assert!(
-                !matches!(s.transcript.last(), Some(TranscriptItem::Notice { text }) if *text == unknown),
+                !matches!(s.transcript.last(), Some(TranscriptItem::Notice { text }) if text.starts_with(&unknown)),
                 "BUILTINS lists `{}` but slash_command has no matching dispatch arm for it",
                 cmd.name
             );
