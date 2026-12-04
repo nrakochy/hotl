@@ -19,48 +19,7 @@ const FULL_DIFF_LINES: usize = 2_000;
 /// Unchanged lines kept either side of a change.
 const CONTEXT_LINES: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Op {
-    Ctx,
-    Add,
-    Del,
-    /// The `[+N more lines]` trailer; never part of the file's content.
-    Trailer,
-}
-
-impl Op {
-    /// The wire spelling. `hotl-tui` decodes these back into its own `Op`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Op::Ctx => "ctx",
-            Op::Add => "add",
-            Op::Del => "del",
-            Op::Trailer => "trailer",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLine {
-    pub op: Op,
-    pub text: String,
-}
-
-impl DiffLine {
-    fn new(op: Op, text: impl Into<String>) -> Self {
-        DiffLine {
-            op,
-            text: text.into(),
-        }
-    }
-
-    pub fn to_row(&self) -> crate::acp_ext::DiffRow {
-        crate::acp_ext::DiffRow {
-            op: self.op.as_str().to_string(),
-            text: hotl_types::sanitize::show_hidden(&self.text),
-        }
-    }
-}
+pub use hotl_wire::diff::{DiffLine, Op};
 
 /// Split into lines, dropping the single empty element a trailing newline
 /// produces — `"a\n"` is one line, not two.
