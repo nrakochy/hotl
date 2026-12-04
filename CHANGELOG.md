@@ -158,8 +158,10 @@ semver promise of their own.
   from your environment, which on git older than 2.45 undid their rule
   never to fetch, nor the SSH, proxy, password, editor, diff-option, index
   and object-store variables. `GIT_EXTERNAL_DIFF` and `GIT_PAGER` are
-  cleared on every git call hotl makes. `docs/SECURITY.md` lists each
-  variable and what hotl does with it.
+  cleared on every git call hotl makes, and so are Git for Windows'
+  `GIT_REDIRECT_*`; the shallow, graft, replace and attribute-source
+  variables are cleared on repository calls. `docs/SECURITY.md` lists these
+  variables and the ones hotl keeps.
 
 - A repo's `diff.srcPrefix`, `diff.dstPrefix` or `diff.relative` no longer
   changes the patch hotl copies into a sub-agent's worktree: hotl's own git

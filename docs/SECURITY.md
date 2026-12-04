@@ -395,11 +395,13 @@ Git also reads environment variables. No repository can set hotl's environment, 
 | Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) | Removed on every call | git and anything it starts never need them |
 | `GIT_DIR`, `GIT_WORK_TREE` | Removed on every call | They would point the call at another repository or folder |
 | `GIT_EXTERNAL_DIFF`, `GIT_PAGER` | Removed on every call | One starts a program for each diff, the other would page output; neither is wanted |
+| `GIT_REDIRECT_STDIN`, `GIT_REDIRECT_STDOUT`, `GIT_REDIRECT_STDERR` (Git for Windows) | Removed on every call | They send git's input or output to a file, so hotl would read nothing and could take an empty status for a clean one |
 | `GIT_ALLOW_PROTOCOL`, `GIT_PROTOCOL_FROM_USER` | Removed on calls on a repository | On git older than 2.45, `GIT_ALLOW_PROTOCOL` replaces every `protocol.*.allow` setting, which would undo the no-fetch rule above |
 | `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS` | Removed on calls on a repository | They start programs for a network fetch or a password, and these calls never fetch |
 | `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` | Removed on calls on a repository | They start an editor, and these calls never open one |
 | `GIT_DIFF_OPTS` | Removed on calls on a repository | It changes the shape of the patch copied into a sub-agent's worktree |
 | `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE` | Removed on calls on a repository | They would point the call at another index, object store or set of refs |
+| `GIT_SHALLOW_FILE`, `GIT_GRAFT_FILE`, `GIT_REPLACE_REF_BASE`, `GIT_NO_REPLACE_OBJECTS`, `GIT_ATTR_SOURCE` | Removed on calls on a repository | They change which history, replacement objects or attributes the call reads, so the repository is read as it stands |
 | `GIT_EXEC_PATH` | Kept | Some git installs need it to find their own parts |
 | `GIT_TEMPLATE_DIR` | Kept | Read only by `git init` and `git clone`, which hotl's repository calls never run |
 | `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`/`KEY_<n>`/`VALUE_<n>`, `GIT_CONFIG_PARAMETERS` | Kept | They are your own config, like `~/.gitconfig`; hotl's `-c` settings are read after them, so they still win |

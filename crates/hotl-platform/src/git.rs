@@ -35,14 +35,17 @@ pub fn command(dir: Option<&Path>) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_EXTERNAL_DIFF")
-        .env_remove("GIT_PAGER");
+        .env_remove("GIT_PAGER")
+        .env_remove("GIT_REDIRECT_STDIN")
+        .env_remove("GIT_REDIRECT_STDOUT")
+        .env_remove("GIT_REDIRECT_STDERR");
     for name in crate::PROVIDER_CREDENTIAL_VARS {
         cmd.env_remove(name);
     }
     cmd
 }
 
-const NOT_FOR_REPOSITORY_CALLS: [&str; 16] = [
+const NOT_FOR_REPOSITORY_CALLS: [&str; 21] = [
     "GIT_ALLOW_PROTOCOL",
     "GIT_PROTOCOL_FROM_USER",
     "GIT_SSH",
@@ -59,6 +62,11 @@ const NOT_FOR_REPOSITORY_CALLS: [&str; 16] = [
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_ATTR_SOURCE",
 ];
 
 const TRANSPORTS: [&str; 6] = ["file", "git", "ssh", "http", "https", "ext"];
@@ -908,7 +916,15 @@ mod tests {
             cmd.get_envs()
                 .any(|(k, v)| k == std::ffi::OsStr::new(name) && v.is_none())
         };
-        for name in ["GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_DIR", "GIT_WORK_TREE"] {
+        for name in [
+            "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_REDIRECT_STDIN",
+            "GIT_REDIRECT_STDOUT",
+            "GIT_REDIRECT_STDERR",
+        ] {
             assert!(removed(&every, name), "{name} reaches every git call");
             assert!(removed(&local, name), "{name} reaches a repository call");
         }
@@ -929,6 +945,11 @@ mod tests {
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_NAMESPACE",
+            "GIT_SHALLOW_FILE",
+            "GIT_GRAFT_FILE",
+            "GIT_REPLACE_REF_BASE",
+            "GIT_NO_REPLACE_OBJECTS",
+            "GIT_ATTR_SOURCE",
         ] {
             assert!(removed(&local, name), "{name} reaches a repository call");
         }
