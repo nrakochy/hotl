@@ -5640,6 +5640,13 @@ pub(crate) mod tests {
     /// take the head, so the published projection is exercised by every test
     /// below rather than simulated.
     fn test_shared(dir: &std::path::Path) -> (Arc<SharedDeps>, SessionLog, super::Head) {
+        test_shared_with(dir, Arc::new(hotl_provider::ScriptedProvider::new(vec![])))
+    }
+
+    fn test_shared_with(
+        dir: &std::path::Path,
+        provider: Arc<hotl_provider::ScriptedProvider>,
+    ) -> (Arc<SharedDeps>, SessionLog, super::Head) {
         let log = SessionLog::create(dir, "m", None, hotl_store::Masker::empty(), 0).expect("log");
         let (head_tx, head_rx) = super::head_channel();
         let head = super::Head::new(
@@ -5649,8 +5656,10 @@ pub(crate) mod tests {
             Vec::new(),
             hotl_context::TokenProfile::CONSERVATIVE,
         );
+        let mut deps = test_deps(dir, log);
+        deps.provider = provider;
         let (shared, log) = SharedDeps::new(
-            test_deps(dir, log),
+            deps,
             crate::hooks::NotificationDrain::new(),
             head_rx,
             hotl_tools::jobs::JobContext::new(dir.join("s.jobs"), 8, Arc::new(|_| {})),
@@ -6846,5 +6855,379 @@ pub(crate) mod tests {
         })
         .await;
         assert_eq!(*written.lock().unwrap(), ["one", "three"]);
+    }
+
+    mod one_shot_calls {
+        use super::super::{aside_sample, evaluate_goal, one_shot_text, summarize};
+        use super::test_shared_with;
+        use crate::{EngineEvent, RetryScope};
+        use hotl_provider::{ProviderError, ScriptedProvider, StreamEvent};
+        use hotl_types::TokenUsage;
+        use std::sync::Arc;
+
+        type Script = Vec<Result<StreamEvent, ProviderError>>;
+
+        #[derive(Debug, PartialEq)]
+        struct Seen {
+            attempt: u32,
+            max: u32,
+            reason: String,
+            delay_ms: u64,
+            status: Option<u16>,
+            request_id: Option<String>,
+            scope: RetryScope,
+            discarded_partial: bool,
+        }
+
+        fn retrying(attempt: u32) -> Result<StreamEvent, ProviderError> {
+            Ok(StreamEvent::Retrying {
+                attempt,
+                max: 5,
+                reason: format!("busy {attempt}"),
+                delay_ms: 7,
+                status: Some(529),
+                request_id: Some(format!("req-{attempt}")),
+            })
+        }
+
+        fn seen(attempt: u32, scope: RetryScope) -> Seen {
+            Seen {
+                attempt,
+                max: 5,
+                reason: format!("busy {attempt}"),
+                delay_ms: 7,
+                status: Some(529),
+                request_id: Some(format!("req-{attempt}")),
+                scope,
+                discarded_partial: false,
+            }
+        }
+
+        fn partial(input: u64) -> Result<StreamEvent, ProviderError> {
+            Ok(StreamEvent::UsageSoFar {
+                usage: TokenUsage {
+                    input_tokens: input,
+                    ..Default::default()
+                },
+            })
+        }
+
+        fn failed() -> Result<StreamEvent, ProviderError> {
+            Err(ProviderError::Transport("wire cut".into()))
+        }
+
+        fn reply(text: &str) -> Script {
+            ScriptedProvider::text_reply(text)
+        }
+
+        fn with_retry(attempt: u32, mut rest: Script) -> Script {
+            rest.insert(0, retrying(attempt));
+            rest
+        }
+
+        fn request() -> hotl_provider::SamplingRequest {
+            hotl_provider::SamplingRequest {
+                model: "m".into(),
+                max_tokens: 64,
+                system: "sys".into(),
+                items: Arc::new(Vec::new()),
+                ephemeral_tail: super::super::empty_tail(),
+                tools: Vec::new().into(),
+                thinking: false,
+                effort: None,
+                cache: hotl_provider::CachePolicy::Off,
+                turn_context: None,
+                cache_key: None,
+                output_format: None,
+            }
+        }
+
+        fn drain(rx: &mut tokio::sync::mpsc::Receiver<EngineEvent>) -> Vec<Seen> {
+            let mut out = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    EngineEvent::Retrying {
+                        attempt,
+                        max,
+                        reason,
+                        delay_ms,
+                        status,
+                        request_id,
+                        scope,
+                        discarded_partial,
+                    } => out.push(Seen {
+                        attempt,
+                        max,
+                        reason,
+                        delay_ms,
+                        status,
+                        request_id,
+                        scope,
+                        discarded_partial,
+                    }),
+                    _ => panic!("a one-shot call sends only Retrying events"),
+                }
+            }
+            out
+        }
+
+        fn ten_five() -> TokenUsage {
+            TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Default::default()
+            }
+        }
+
+        fn input(n: u64) -> TokenUsage {
+            TokenUsage {
+                input_tokens: n,
+                ..Default::default()
+            }
+        }
+
+        async fn run_summarize(
+            scripts: Vec<Script>,
+            forward: bool,
+        ) -> ((Option<String>, TokenUsage), Vec<Seen>, TokenUsage, usize) {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(ScriptedProvider::new(scripts));
+            let (shared, _log, _head) = test_shared_with(dir.path(), Arc::clone(&provider));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let billed = std::sync::Mutex::new(TokenUsage::default());
+            let folded = vec![Arc::new(hotl_types::Item::User {
+                text: "fold me".into(),
+                synthetic: None,
+                images: Vec::new(),
+            })];
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                summarize(&shared, &folded, forward.then_some(&tx), None, &billed),
+            )
+            .await
+            .expect("summarize ends within 10 s");
+            let billed = *billed.lock().unwrap();
+            (out, drain(&mut rx), billed, provider.request_count())
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn summarize_forwards_each_retry_and_answers_after_one() {
+            let ((text, spent), events, billed, requests) =
+                run_summarize(vec![with_retry(1, reply("digest"))], true).await;
+            assert!(text.expect("a digest").starts_with("digest"));
+            assert_eq!(events, [seen(1, RetryScope::Summarize)]);
+            assert_eq!((spent, billed, requests), (ten_five(), ten_five(), 1));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn summarize_gives_up_after_two_failed_attempts_and_bills_their_partial_usage() {
+            let ((text, spent), events, billed, requests) = run_summarize(
+                vec![
+                    vec![retrying(1), partial(3), failed()],
+                    vec![retrying(2), partial(4), failed()],
+                    reply("never asked"),
+                ],
+                true,
+            )
+            .await;
+            assert_eq!(text, None);
+            assert_eq!(
+                events,
+                [
+                    seen(1, RetryScope::Summarize),
+                    seen(2, RetryScope::Summarize)
+                ]
+            );
+            assert_eq!((spent, billed, requests), (input(7), input(7), 2));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn summarize_without_a_sink_forwards_nothing_and_retries_an_empty_reply() {
+            let ((text, _), events, _, requests) =
+                run_summarize(vec![with_retry(1, reply("  ")), reply("digest")], false).await;
+            assert!(text.expect("a digest").starts_with("digest"));
+            assert!(events.is_empty());
+            assert_eq!(requests, 2);
+        }
+
+        async fn run_goal(
+            scripts: Vec<Script>,
+        ) -> (
+            (
+                Option<(hotl_context::goal::GoalVerdict, String)>,
+                TokenUsage,
+            ),
+            Vec<Seen>,
+            usize,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(ScriptedProvider::new(scripts));
+            let (shared, _log, _head) = test_shared_with(dir.path(), Arc::clone(&provider));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                evaluate_goal(
+                    &shared,
+                    &[],
+                    "tests pass",
+                    hotl_context::goal::GoalProgress::default(),
+                    &[],
+                    &tx,
+                ),
+            )
+            .await
+            .expect("the evaluation ends within 10 s");
+            (out, drain(&mut rx), provider.request_count())
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn goal_eval_forwards_each_retry_and_reads_the_verdict_after_one() {
+            let ((verdict, spent), events, requests) =
+                run_goal(vec![with_retry(1, reply("VERDICT: met\nREASON: green"))]).await;
+            assert_eq!(
+                verdict,
+                Some((hotl_context::goal::GoalVerdict::Met, "green".into()))
+            );
+            assert_eq!(events, [seen(1, RetryScope::GoalEval)]);
+            assert_eq!((spent, requests), (ten_five(), 1));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn goal_eval_gives_up_after_two_attempts_and_bills_only_completed_ones() {
+            let ((verdict, spent), events, requests) = run_goal(vec![
+                with_retry(1, reply("no verdict here")),
+                vec![retrying(2), partial(4), failed()],
+                reply("VERDICT: met"),
+            ])
+            .await;
+            assert_eq!(verdict, None);
+            assert_eq!(
+                events,
+                [seen(1, RetryScope::GoalEval), seen(2, RetryScope::GoalEval)]
+            );
+            assert_eq!((spent, requests), (ten_five(), 2));
+        }
+
+        async fn run_text(
+            scripts: Vec<Script>,
+            forward: bool,
+        ) -> ((Option<String>, TokenUsage), Vec<Seen>, usize) {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(ScriptedProvider::new(scripts));
+            let (shared, _log, _head) = test_shared_with(dir.path(), Arc::clone(&provider));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                one_shot_text(
+                    &shared,
+                    request(),
+                    forward.then_some(&tx),
+                    RetryScope::Title,
+                ),
+            )
+            .await
+            .expect("the call ends within 10 s");
+            (out, drain(&mut rx), provider.request_count())
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn one_shot_text_forwards_each_retry_and_answers_after_one() {
+            let ((text, spent), events, requests) =
+                run_text(vec![with_retry(1, reply("A title"))], true).await;
+            assert_eq!(text.as_deref(), Some("A title"));
+            assert_eq!(events, [seen(1, RetryScope::Title)]);
+            assert_eq!((spent, requests), (ten_five(), 1));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn one_shot_text_gives_up_after_two_attempts_and_bills_only_completed_ones() {
+            let ((text, spent), events, requests) = run_text(
+                vec![
+                    with_retry(1, reply(" ")),
+                    vec![retrying(2), partial(4), failed()],
+                    reply("never asked"),
+                ],
+                true,
+            )
+            .await;
+            assert_eq!(text, None);
+            assert_eq!(
+                events,
+                [seen(1, RetryScope::Title), seen(2, RetryScope::Title)]
+            );
+            assert_eq!((spent, requests), (ten_five(), 2));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn one_shot_text_without_a_sink_forwards_nothing() {
+            let ((text, _), events, _) =
+                run_text(vec![with_retry(1, reply("A title"))], false).await;
+            assert_eq!(text.as_deref(), Some("A title"));
+            assert!(events.is_empty());
+        }
+
+        async fn run_aside(
+            scripts: Vec<Script>,
+        ) -> (Result<(String, TokenUsage), String>, Vec<Seen>, usize) {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(ScriptedProvider::new(scripts));
+            let (shared, _log, _head) = test_shared_with(dir.path(), Arc::clone(&provider));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                aside_sample(&shared, request(), &tx),
+            )
+            .await
+            .expect("the aside ends within 10 s");
+            (out, drain(&mut rx), provider.request_count())
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn aside_forwards_its_retry_and_answers_after_it() {
+            let (out, events, requests) = run_aside(vec![with_retry(1, reply("42"))]).await;
+            assert_eq!(out, Ok(("42".into(), ten_five())));
+            assert_eq!(events, [seen(1, RetryScope::Aside)]);
+            assert_eq!(requests, 1);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn aside_makes_one_attempt_and_reports_the_error_text() {
+            let (out, events, requests) = run_aside(vec![
+                vec![retrying(1), partial(4), failed()],
+                reply("never asked"),
+            ])
+            .await;
+            assert_eq!(
+                out,
+                Err(ProviderError::Transport("wire cut".into()).to_string())
+            );
+            assert_eq!(events, [seen(1, RetryScope::Aside)]);
+            assert_eq!(requests, 1);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn aside_keeps_an_empty_answer_and_names_a_stream_that_ends_without_one() {
+            let (out, _, _) = run_aside(vec![reply("")]).await;
+            assert_eq!(out, Ok((String::new(), ten_five())));
+            let (out, events, _) = run_aside(vec![vec![retrying(1)]]).await;
+            assert_eq!(
+                out,
+                Err("the aside's stream ended without an answer".into())
+            );
+            assert_eq!(events, [seen(1, RetryScope::Aside)]);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn aside_notes_a_tool_use_stop_instead_of_running_it() {
+            let (out, _, _) = run_aside(vec![ScriptedProvider::text_reply_with_stop(
+                "let me look",
+                hotl_types::StopReason::ToolUse,
+            )])
+            .await;
+            assert_eq!(
+                out.expect("an answer").0,
+                "let me look\n(the aside wanted to run a tool — asides can't; ask in the main prompt)"
+            );
+        }
     }
 }
