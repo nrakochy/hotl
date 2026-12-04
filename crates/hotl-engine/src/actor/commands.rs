@@ -355,3 +355,115 @@ impl Actor {
             .await;
     }
 }
+
+impl Actor {
+    pub(super) async fn rename(&mut self, name: String) {
+        self.title.renamed = true;
+        let _ = self
+            .shared
+            .append(
+                &mut self.log,
+                &mut self.pipeline,
+                &mut self.head,
+                EntryPayload::Rename { name },
+            )
+            .await;
+    }
+
+    pub(super) async fn set_color(&mut self, color: Option<String>) {
+        let _ = self
+            .shared
+            .append(
+                &mut self.log,
+                &mut self.pipeline,
+                &mut self.head,
+                EntryPayload::ColorSet { color },
+            )
+            .await;
+    }
+
+    pub(super) fn remember(
+        &mut self,
+        note: String,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    ) {
+        // Refused here, before any ask, unless the dial says write.
+        match self.shared.config.memory_files.as_ref().map(|f| f.mode) {
+            Some(crate::MemoryMode::ReadWrite) => {
+                crate::memory_confirm(
+                    self.cmd_tx.clone(),
+                    self.events.clone(),
+                    self.shared.hooks.clone(),
+                    self.shared.hook_mask(),
+                    self.shared.notifications.clone(),
+                    self.shared.config.ask_expiry,
+                    note,
+                    reply,
+                );
+            }
+            Some(_) | None => {
+                let _ = reply.send(Err("memory is read-only ([memory] mode)".into()));
+            }
+        }
+    }
+
+    pub(super) async fn memory_append(
+        &mut self,
+        note: String,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    ) {
+        // The one writer. The confirm already happened (slash task or
+        // tool gate); the dial is checked again because the tool path
+        // reaches here directly.
+        let files = match self.shared.config.memory_files.as_ref() {
+            Some(f) if f.mode == crate::MemoryMode::ReadWrite => f,
+            _ => {
+                let _ = reply.send(Err("memory is read-only ([memory] mode)".into()));
+                return;
+            }
+        };
+        let date = hotl_context::civil_date_utc(self.shared.clock.now_ms());
+        let (dir, project, line, day) = (
+            files.dir.clone(),
+            files.project.clone(),
+            note.clone(),
+            date.clone(),
+        );
+        let appended = tokio::task::spawn_blocking(move || {
+            hotl_context::memory::append(&dir, &project, &line, &day).map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match appended {
+            Ok(appended) => {
+                let path = appended.path.display().to_string();
+                let _ = self
+                    .shared
+                    .append(
+                        &mut self.log,
+                        &mut self.pipeline,
+                        &mut self.head,
+                        EntryPayload::MemoryAppended {
+                            path: path.clone(),
+                            note: note.clone(),
+                            date: date.clone(),
+                        },
+                    )
+                    .await;
+                let _ = self
+                    .events
+                    .send(EngineEvent::MemoryChanged {
+                        note,
+                        date,
+                        bytes: appended.bytes,
+                        path,
+                    })
+                    .await;
+                let _ = reply.send(Ok(()));
+            }
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+        }
+    }
+}

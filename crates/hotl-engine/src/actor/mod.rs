@@ -1454,27 +1454,10 @@ pub(crate) async fn run(
                 let _ = reply.send(actor.shared.jobs.jobs.stop(&id));
             }
             SessionCmd::Rename(name) => {
-                actor.title.renamed = true;
-                let _ = actor
-                    .shared
-                    .append(
-                        &mut actor.log,
-                        &mut actor.pipeline,
-                        &mut actor.head,
-                        EntryPayload::Rename { name },
-                    )
-                    .await;
+                actor.rename(name).await;
             }
             SessionCmd::SetColor(color) => {
-                let _ = actor
-                    .shared
-                    .append(
-                        &mut actor.log,
-                        &mut actor.pipeline,
-                        &mut actor.head,
-                        EntryPayload::ColorSet { color },
-                    )
-                    .await;
+                actor.set_color(color).await;
             }
             SessionCmd::Aside { question } => {
                 spawn_aside(
@@ -1520,80 +1503,10 @@ pub(crate) async fn run(
                 actor.set_goal(condition).await;
             }
             SessionCmd::Remember { note, reply } => {
-                // Refused here, before any ask, unless the dial says write.
-                match actor.shared.config.memory_files.as_ref().map(|f| f.mode) {
-                    Some(crate::MemoryMode::ReadWrite) => {
-                        crate::memory_confirm(
-                            actor.cmd_tx.clone(),
-                            actor.events.clone(),
-                            actor.shared.hooks.clone(),
-                            actor.shared.hook_mask(),
-                            actor.shared.notifications.clone(),
-                            actor.shared.config.ask_expiry,
-                            note,
-                            reply,
-                        );
-                    }
-                    Some(_) | None => {
-                        let _ = reply.send(Err("memory is read-only ([memory] mode)".into()));
-                    }
-                }
+                actor.remember(note, reply);
             }
             SessionCmd::MemoryAppend { note, reply } => {
-                // The one writer. The confirm already happened (slash task or
-                // tool gate); the dial is checked again because the tool path
-                // reaches here directly.
-                let files = match actor.shared.config.memory_files.as_ref() {
-                    Some(f) if f.mode == crate::MemoryMode::ReadWrite => f,
-                    _ => {
-                        let _ = reply.send(Err("memory is read-only ([memory] mode)".into()));
-                        continue;
-                    }
-                };
-                let date = hotl_context::civil_date_utc(actor.shared.clock.now_ms());
-                let (dir, project, line, day) = (
-                    files.dir.clone(),
-                    files.project.clone(),
-                    note.clone(),
-                    date.clone(),
-                );
-                let appended = tokio::task::spawn_blocking(move || {
-                    hotl_context::memory::append(&dir, &project, &line, &day)
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-                match appended {
-                    Ok(appended) => {
-                        let path = appended.path.display().to_string();
-                        let _ = actor
-                            .shared
-                            .append(
-                                &mut actor.log,
-                                &mut actor.pipeline,
-                                &mut actor.head,
-                                EntryPayload::MemoryAppended {
-                                    path: path.clone(),
-                                    note: note.clone(),
-                                    date: date.clone(),
-                                },
-                            )
-                            .await;
-                        let _ = actor
-                            .events
-                            .send(EngineEvent::MemoryChanged {
-                                note,
-                                date,
-                                bytes: appended.bytes,
-                                path,
-                            })
-                            .await;
-                        let _ = reply.send(Ok(()));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
-                }
+                actor.memory_append(note, reply).await;
             }
             SessionCmd::Propose { entries, reply } => {
                 let committed = commit(
