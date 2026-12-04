@@ -215,7 +215,9 @@ impl Ipc for WindowsIpc {
         let peer = token_user(true);
         // SAFETY: paired with the impersonation above, on every path.
         if unsafe { RevertToSelf() } == 0 {
-            eprintln!(
+            use std::io::Write;
+            let _ = writeln!(
+                io::stderr(),
                 "hotl: could not stop acting as the connecting program after checking who it is \
                  ({}); stopping hotl rather than keep running under its identity",
                 io::Error::last_os_error()
