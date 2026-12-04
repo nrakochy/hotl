@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"line\n");
     }
 
-    const ALONE: &str = "HOTL_FILELOCK_TEST_ALONE";
+    const ALONE: &str = "HOTL_TEST_FILELOCK_ALONE";
 
     fn runs_alone(test: &str) -> bool {
         if std::env::var_os(ALONE).is_some() {
