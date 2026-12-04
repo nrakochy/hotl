@@ -188,6 +188,15 @@
                 "sandbox::tests::seatbelt_does_not_let_a_hard_link_read_a_denied_file"
                 "sandbox::tests::seatbelt_refuses_reaching_git_hooks_by_renaming_the_git_folder"
                 "sandbox::tests::seatbelt_refuses_reaching_workflows_by_renaming_the_github_folder"
+                "sandbox::tests::a_file_entry_does_not_reopen_git_config"
+                "sandbox::tests::a_file_entry_inside_a_read_denied_directory_can_be_read_and_written_and_its_siblings_cannot"
+                "sandbox::tests::a_file_entry_inside_a_writable_directory_can_still_be_removed"
+                "sandbox::tests::a_file_entry_is_writable_and_its_siblings_are_not"
+                "sandbox::tests::a_lifted_directory_inside_a_read_denied_directory_can_be_read"
+                "sandbox::tests::a_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot"
+                "sandbox::tests::a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing"
+                "sandbox::tests::a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing"
+                "sandbox::tests::with_the_one_command_read_grant_a_listed_file_and_its_siblings_read"
                 # nested sandbox-exec: sandbox_apply is refused inside the builder
                 "sandbox::tests::worktree_child_can_commit_but_not_touch_hooks_or_config"
                 # hotl-tools tests/sandbox_extras.rs, tests/sandbox_read_carve.rs
