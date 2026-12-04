@@ -341,12 +341,17 @@ pub struct SessionModeState {
     pub available_modes: Vec<SessionMode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMode {
     pub id: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub description: Option<String>,
 }
 
@@ -877,6 +882,17 @@ pub struct SelectedPermissionOutcome {
     pub meta: Option<Meta>,
 }
 
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(match client::Field::from_value(Value::deserialize(d)?) {
+        client::Field::Valid(t) => t,
+        _ => T::default(),
+    })
+}
+
 fn meta_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Meta>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Object(m) => Some(m),
@@ -997,7 +1013,8 @@ pub mod client {
     use serde_json::Value;
 
     use super::{
-        ContentBlock, Implementation, McpServer, PermissionOptionKind, StopReason, ToolCallStatus,
+        ContentBlock, Implementation, McpServer, PermissionOptionKind, SessionMode, StopReason,
+        ToolCallStatus,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -1112,12 +1129,6 @@ pub mod client {
     pub struct SessionModeState {
         #[serde(default)]
         pub available_modes: Items<SessionMode>,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct SessionMode {
-        #[serde(default)]
-        pub id: Field<String>,
     }
 
     #[derive(Debug, Clone, Serialize)]

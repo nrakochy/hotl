@@ -458,12 +458,7 @@ impl AcpChild {
         if let Some(mode) = &self.spec.mode {
             let offered: Vec<&str> = new
                 .and_then(|n| n.modes.valid())
-                .map(|m| {
-                    m.available_modes
-                        .valid()
-                        .filter_map(|m| m.id.valid().map(String::as_str))
-                        .collect()
-                })
+                .map(|m| m.available_modes.valid().map(|m| m.id.as_str()).collect())
                 .unwrap_or_default();
             if !offered.contains(&mode.as_str()) {
                 return Err(format!(
@@ -2601,7 +2596,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_modes_an_agent_offers_read_to_the_same_ids() {
-        let modes: hotl_wire::acp::client::Items<hotl_wire::acp::client::SessionMode> =
+        let modes: hotl_wire::acp::client::Items<hotl_wire::acp::SessionMode> =
             serde_json::from_value(json!([
                 {"id": "auto"},
                 5,
@@ -2612,10 +2607,7 @@ pub(crate) mod tests {
                 ["code"],
             ]))
             .unwrap();
-        let ids: Vec<&str> = modes
-            .valid()
-            .filter_map(|m| m.id.valid().map(String::as_str))
-            .collect();
+        let ids: Vec<&str> = modes.valid().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["auto", "ask", "plan"]);
     }
 }
