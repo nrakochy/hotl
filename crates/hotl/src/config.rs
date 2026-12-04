@@ -2693,6 +2693,44 @@ path_prefix = "/Volumes/secrets"
         assert_eq!(extras.writable_files.len(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_writable_lists_a_file_and_a_link_to_it_once() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let file = scratch.path().join("known_hosts");
+        std::fs::write(&file, b"x").unwrap();
+        let link = scratch.path().join("hosts_link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let (extras, warnings) = resolve_writable(
+            vec![file.display().to_string(), link.display().to_string()],
+            &config_dir,
+            &data_dir,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            extras.writable_files,
+            vec![dunce::canonicalize(&file).unwrap()]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_skips_a_missing_entry_and_keeps_the_good_one() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let missing = scratch.path().join("cache");
+        let good = scratch.path().join("bazel");
+        std::fs::create_dir(&good).unwrap();
+        let (extras, warnings) = resolve_writable(
+            vec![missing.display().to_string(), good.display().to_string()],
+            &config_dir,
+            &data_dir,
+        );
+        assert!(!missing.exists());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("does not exist"), "{warnings:?}");
+        assert_eq!(extras.writable, vec![dunce::canonicalize(&good).unwrap()]);
+        assert!(extras.writable_files.is_empty());
+    }
+
     #[test]
     fn sandbox_writable_skips_a_missing_entry_without_a_slash() {
         let (scratch, config_dir, data_dir) = sandbox_dirs();

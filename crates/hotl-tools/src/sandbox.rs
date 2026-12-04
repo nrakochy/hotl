@@ -3645,6 +3645,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_the_one_command_read_grant_a_listed_file_and_its_siblings_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = canon(dir.path().to_path_buf()).join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "lifted-canary").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let deny = ReadDeny {
+            always: Vec::new(),
+            secrets: vec![creds.clone()],
+            rules: Vec::new(),
+            lifted: vec![file.clone()],
+        };
+        let files = std::slice::from_ref(&file);
+        let script = format!("cat {} {}", file.display(), sibling.display());
+
+        let off = sandboxed_sh(
+            None,
+            files,
+            &deny.for_spawn(false),
+            deny.lifted_for_spawn(),
+            &script,
+        )
+        .await;
+        let on = sandboxed_sh(
+            None,
+            files,
+            &deny.for_spawn(true),
+            deny.lifted_for_spawn(),
+            &script,
+        )
+        .await;
+
+        assert!(
+            !off.status.success(),
+            "without the grant a sibling must not read"
+        );
+        let seen = String::from_utf8_lossy(&on.stdout);
+        assert!(
+            on.status.success()
+                && seen.contains("lifted-canary")
+                && seen.contains("sibling-canary"),
+            "with the grant both must read: {}",
+            String::from_utf8_lossy(&on.stderr)
+        );
+    }
+
+    #[tokio::test]
     async fn a_lifted_directory_inside_a_read_denied_directory_can_be_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = canon(dir.path().to_path_buf()).join("creds");
@@ -4695,6 +4744,56 @@ mod linux_tests {
 
         assert!(!out.status.success(), "mkdir beneath the entry's name ran");
         assert!(!made, "something was created at the entry's name");
+    }
+
+    #[tokio::test]
+    async fn landlock_with_the_one_command_read_grant_a_listed_file_and_its_siblings_read() {
+        let dir = probe_subdir("read-grant");
+        let creds = dir.join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let deny = ReadDeny {
+            always: Vec::new(),
+            secrets: vec![creds.clone()],
+            rules: Vec::new(),
+            lifted: vec![file.clone()],
+        };
+        let files = std::slice::from_ref(&file);
+        let script = format!(
+            "echo x >> {0} && cat {0} {1}",
+            file.display(),
+            sibling.display()
+        );
+
+        let off = ll_sh(
+            files,
+            &deny.for_spawn(false),
+            deny.lifted_for_spawn(),
+            &script,
+        )
+        .await;
+        let on = ll_sh(
+            files,
+            &deny.for_spawn(true),
+            deny.lifted_for_spawn(),
+            &script,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !off.status.success(),
+            "without the grant a sibling must not read"
+        );
+        let seen = String::from_utf8_lossy(&on.stdout);
+        assert!(
+            on.status.success() && seen.contains("x\n") && seen.contains("sibling-canary"),
+            "with the grant the file writes and both read: {}",
+            String::from_utf8_lossy(&on.stderr)
+        );
     }
 
     #[test]

@@ -7673,6 +7673,15 @@ mod tests {
     }
 
     #[test]
+    fn the_sandbox_hint_is_added_for_a_rename_save_beside_a_listed_file() {
+        let root = Path::new("/work/proj");
+        let text = "sed: couldn't open temporary file /home/you/.ssh/sedXk2Q9a: Permission denied";
+        let hint = sandbox_denial_hint(text, &ENFORCED, root, &[]).expect("a hint");
+        assert!(hint.contains("renaming it over the old one"), "{hint}");
+        assert!(hint.contains("needs the directory"), "{hint}");
+    }
+
+    #[test]
     fn the_sandbox_hint_is_added_for_a_denied_write_under_home() {
         let root = Path::new("/work/proj");
         let tilde = "error: could not write ~/.npm/_cacache/index: Operation not permitted";
