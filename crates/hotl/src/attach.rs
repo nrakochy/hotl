@@ -1294,6 +1294,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_yes_line_allows_an_attached_ask() {
+        let ask = Parked {
+            id: 4,
+            kind: ParkedKind::ToolAsk,
+            prompt: String::new(),
+        };
+        for line in [
+            "a",
+            "A",
+            "allow",
+            "always",
+            "yes please",
+            "yy",
+            "ok",
+            "try y",
+        ] {
+            assert_eq!(
+                route(line, true, Some(&ask)),
+                Action::AnswerAsk {
+                    parked: ask.clone(),
+                    allow: false
+                },
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
     fn typed_lines_route_correctly() {
         let ask = Parked {
             id: 4,

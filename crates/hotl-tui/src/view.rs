@@ -5710,10 +5710,7 @@ mod tests {
         assert!(last > 0);
         s.modal_scroll = last;
         let end = draw_cached_at(&s, &mut cache, 80, 24);
-        assert!(
-            end.iter().any(|r| r.contains("of-the-command")),
-            "{end:#?}"
-        );
+        assert!(end.iter().any(|r| r.contains("of-the-command")), "{end:#?}");
         assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
         assert!(
             !end.iter().any(|r| r.contains("more rows · pgdn")),

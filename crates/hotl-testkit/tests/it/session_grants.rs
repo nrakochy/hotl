@@ -406,3 +406,54 @@ async fn a_bash_session_grant_does_not_let_a_spawn_check_command_through() {
     assert_eq!(seen.denied, 1, "{seen:?}");
     assert!(s.ran.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_session_grant_does_not_survive_a_resume() {
+    let mut first = session("grant-resume.invalid", &["cargo test"], Rules::default());
+    let seen = run_turn(&mut first, AskReply::AllowForSession).await;
+    assert_eq!(seen.offers.len(), 1, "{seen:?}");
+    assert_eq!(first.handle.session_grants().list().len(), 1);
+    let log_path = std::fs::read_dir(first.dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .expect("the session log");
+    let Session { handle, dir, .. } = first;
+    drop(handle);
+    let items = hotl_store::replay(&log_path).expect("replay").items;
+    assert!(!items.is_empty());
+
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::builtin();
+    registry.replace(Box::new(FakeBash {
+        host: "grant-resume.invalid".into(),
+        ran: ran.clone(),
+    }));
+    let script = vec![
+        ScriptedProvider::tool_call("r0", "bash", json!({"command": "cargo test"})),
+        ScriptedProvider::text_reply("done"),
+    ];
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(script)), log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(Rules::default());
+    deps.system = "sys".into();
+    deps.initial_items = items;
+    deps.config = config;
+    let mut resumed = Session {
+        handle: spawn_session(deps),
+        ran,
+        dir,
+    };
+    assert!(resumed.handle.session_grants().list().is_empty());
+    let seen = run_turn(&mut resumed, AskReply::Deny { message: None }).await;
+    assert_eq!(
+        seen.offers.len(),
+        1,
+        "the resumed session asks again: {seen:?}"
+    );
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert!(resumed.ran.lock().unwrap().is_empty());
+}
