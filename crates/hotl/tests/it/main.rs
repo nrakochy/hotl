@@ -59,6 +59,7 @@ mod wire;
 mod acp_protocol;
 mod acp_subagent;
 mod agent_plugins_conformance;
+mod asks;
 mod blocking_guard;
 mod docs_facts;
 mod fail_closed;
