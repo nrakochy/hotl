@@ -12,7 +12,8 @@ semver promise of their own.
   a line followed by `Enter` (the `\` is removed). `Alt-B` and `Alt-F` move
   by word (so `Option-←` and `Option-→` work in Mac terminals), `Alt-D` and
   `Alt-Backspace` delete a word, and `Ctrl-←` and `Ctrl-→` move by word.
-  hotl now asks the terminal whether it reports keys like `Shift-Enter`, turns
+  When it starts, hotl now asks the terminal whether it reports keys like
+  `Shift-Enter` (a terminal that answers nothing costs up to 2 seconds), turns
   that on when it does and turns it off again on exit, and the help overlay
   names `shift-enter` only then; otherwise it names `alt-enter or ctrl-j`.
 - `/permissions` lists what is allowed in this session: the mode and plan
@@ -120,9 +121,10 @@ semver promise of their own.
   exits. The card says what `a` would allow (`a allows: this exact command,
   until hotl exits`), and the transcript notes what was allowed. It is never
   offered for a protected path, a job that outlives the session, a file
-  change in plan mode, or any other tool; deny rules still win; nothing is
-  written to `config.toml`, and resume, `/reload` and sub-agents start
-  without it. ACP clients see it as the `allow_session` option, with the
+  change in plan mode, or any other tool; deny rules still win; in
+  `dontask` mode a call no rule covers is still refused, pass or not;
+  nothing is written to `config.toml`, and resume, `/reload` and sub-agents
+  start without it. ACP clients see it as the `allow_session` option, with the
   words in the ask's `sessionGrant` field.
 
 ### Changed
@@ -255,7 +257,12 @@ semver promise of their own.
   does not know changes nothing instead of picking a color at random.
 - `Option-←`, `Alt-d` and other `Alt` + letter keys no longer type a stray
   letter into the composer; a letter typed with `AltGr` on Windows is still
-  typed.
+  typed, and so is a letter typed with `Ctrl` and `Alt` together on a
+  terminal that reports both, which used to be swallowed.
+- With the help table open, `Ctrl-T` and `Ctrl-O` unfold the reasoning and
+  the tool cards behind it instead of closing it. While the help table or
+  the colour picker is open, an ask waiting underneath is not drawn; it
+  shows as soon as you close them.
 - `Ctrl-C` with nothing running no longer quits on the first press, so a
   draft is not lost to a stray key. With a draft in the input it clears the
   draft (`↑` brings it back) and the hint row reads
