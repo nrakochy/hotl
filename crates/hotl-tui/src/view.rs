@@ -3740,11 +3740,18 @@ const HELP_LABEL_COLS: usize = 11;
 /// fits 80×24 with vim off and scrolls when it must.
 pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
     let row = |label: &'static str, text: &str| (label, text.to_string());
-    let mut rows = vec![
-        row(
+    let mut rows = if state.shift_enter {
+        vec![row(
             "composer",
             "enter send · shift-enter newline · ctrl-v paste image/text",
-        ),
+        )]
+    } else {
+        vec![
+            row("composer", "enter send · alt-enter or ctrl-j newline"),
+            row("", "ctrl-v paste image/text"),
+        ]
+    };
+    rows.extend([
         row(
             "",
             "← → home end · ctrl-a/e line ends · alt-←/→ by word · del",
@@ -3753,7 +3760,7 @@ pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
             "",
             "ctrl-k/u kill to end/start · ctrl-w word back · ctrl-g $EDITOR",
         ),
-    ];
+    ]);
     if state.vim_mode {
         rows.extend([
             row(
@@ -6775,6 +6782,32 @@ mod tests {
         assert!(!off.iter().any(|(_, l)| l.contains("j/k")), "{off:#?}");
         let on = help_lines(&State::new(true, "m".into()));
         assert!(on.iter().any(|(label, _)| *label == "vim"), "{on:#?}");
+    }
+
+    #[test]
+    fn help_names_shift_enter_only_when_the_terminal_reports_it() {
+        let mut s = State::new(false, "m".into());
+        assert!(!s.shift_enter);
+        let composer = |s: &State| {
+            let rows = help_lines(s);
+            let at = rows.iter().position(|(l, _)| *l == "composer").unwrap();
+            rows[at..]
+                .iter()
+                .take_while(|(l, t)| *l == "composer" || !t.starts_with('←'))
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        assert_eq!(
+            composer(&s),
+            "enter send · alt-enter or ctrl-j newline · ctrl-v paste image/text"
+        );
+        assert!(!help_text(&s).contains("shift-enter"));
+        s.shift_enter = true;
+        assert_eq!(
+            composer(&s),
+            "enter send · shift-enter newline · ctrl-v paste image/text"
+        );
     }
 
     #[test]

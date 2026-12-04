@@ -130,9 +130,23 @@ impl Editor {
     pub fn handle(&mut self, key: KeyEvent) -> EditorEvent {
         // Readline chords, in every mode. No kill-ring: killed text is gone
         // (vim registers are the power path — design 0047 D1).
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
+        let typed_with_altgr = matches!(key.code, KeyCode::Char(_))
+            && key
+                .modifiers
+                .contains(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if key.modifiers.contains(KeyModifiers::CONTROL) && !typed_with_altgr {
             let (row, col) = self.cursor;
+            let composing = self.mode == Mode::Insert && self.search.is_none();
             match key.code {
+                KeyCode::Char('j') if composing => self.break_line(),
+                KeyCode::Left if composing => {
+                    self.end_recall();
+                    self.cursor.1 = word_left(&self.lines[row], col);
+                }
+                KeyCode::Right if composing => {
+                    self.end_recall();
+                    self.cursor.1 = word_right(&self.lines[row], col);
+                }
                 KeyCode::Char('g') => return EditorEvent::OpenExternal(self.text()),
                 KeyCode::Char('r') => self.search_step(),
                 KeyCode::Char('a') => self.cursor.1 = 0,
@@ -154,12 +168,7 @@ impl Editor {
                     char_remove_range(&mut self.lines[row], 0, col);
                     self.cursor.1 = 0;
                 }
-                KeyCode::Char('w') => {
-                    self.end_recall();
-                    let start = word_left(&self.lines[row], col);
-                    char_remove_range(&mut self.lines[row], start, col);
-                    self.cursor.1 = start;
-                }
+                KeyCode::Char('w') => self.delete_word_back(),
                 _ => {}
             }
             return EditorEvent::None;
@@ -275,14 +284,25 @@ impl Editor {
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
             {
-                self.end_recall();
+                self.break_line();
+                EditorEvent::None
+            }
+            KeyCode::Enter if self.backslash_ends_the_line() => {
                 let (row, col) = self.cursor;
-                let rest = char_split_off(&mut self.lines[row], col);
-                self.lines.insert(row + 1, rest);
-                self.cursor = (row + 1, 0);
+                char_remove(&mut self.lines[row], col - 1);
+                self.cursor.1 = col - 1;
+                self.break_line();
                 EditorEvent::None
             }
             KeyCode::Enter => self.submit(),
+            KeyCode::Char(c) if alt_only(&key) => {
+                self.alt_chord(c);
+                EditorEvent::None
+            }
+            KeyCode::Backspace if alt_only(&key) => {
+                self.delete_word_back();
+                EditorEvent::None
+            }
             // Up/Down recall history at the buffer's edges, else move the
             // cursor between lines (readline-style boundary rule).
             KeyCode::Up => {
@@ -402,6 +422,44 @@ impl Editor {
             }
             _ => EditorEvent::None,
         }
+    }
+
+    fn break_line(&mut self) {
+        self.end_recall();
+        let (row, col) = self.cursor;
+        let rest = char_split_off(&mut self.lines[row], col);
+        self.lines.insert(row + 1, rest);
+        self.cursor = (row + 1, 0);
+    }
+
+    fn backslash_ends_the_line(&self) -> bool {
+        let (row, col) = self.cursor;
+        let line = &self.lines[row];
+        col > 0 && col == char_len(line) && line.ends_with('\\')
+    }
+
+    fn alt_chord(&mut self, c: char) {
+        if !matches!(c, 'b' | 'f' | 'd') {
+            return;
+        }
+        self.end_recall();
+        let (row, col) = self.cursor;
+        match c {
+            'b' => self.cursor.1 = word_left(&self.lines[row], col),
+            'f' => self.cursor.1 = word_right(&self.lines[row], col),
+            _ => {
+                let end = word_end(&self.lines[row], col);
+                char_remove_range(&mut self.lines[row], col, end);
+            }
+        }
+    }
+
+    fn delete_word_back(&mut self) {
+        self.end_recall();
+        let (row, col) = self.cursor;
+        let start = word_left(&self.lines[row], col);
+        char_remove_range(&mut self.lines[row], start, col);
+        self.cursor.1 = start;
     }
 
     /// Move the cursor to `row`, clamping the column to that line's length
@@ -854,6 +912,22 @@ fn word_right(line: &str, col: usize) -> usize {
     i
 }
 
+fn word_end(line: &str, col: usize) -> usize {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = col.min(chars.len());
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < chars.len() && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn alt_only(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::ALT) && !key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
 fn char_len(s: &str) -> usize {
     s.chars().count()
 }
@@ -917,6 +991,14 @@ mod tests {
                     "c-u" => KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
                     "c-w" => KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
                     "c-r" => KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+                    "c-j" => KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+                    "c-left" => KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL),
+                    "c-right" => KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL),
+                    "a-b" => KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+                    "a-f" => KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT),
+                    "a-d" => KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT),
+                    "a-x" => KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+                    "a-bs" => KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
                     other => panic!("unknown key token <{other}>"),
                 }
             } else {
@@ -1264,6 +1346,98 @@ mod tests {
         keys(&mut e, "abc<esc>x");
         assert_eq!(e.mode(), Mode::Insert);
         assert_eq!(e.text(), "abcx");
+    }
+
+    #[test]
+    fn ctrl_j_inserts_a_newline() {
+        let mut e = Editor::new(false);
+        let evs = keys(&mut e, "ab<left><c-j>");
+        assert!(evs.iter().all(|ev| *ev == EditorEvent::None), "{evs:?}");
+        assert_eq!(e.text(), "a\nb");
+        assert_eq!(e.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn backslash_enter_inserts_a_newline() {
+        let mut e = Editor::new(false);
+        let evs = keys(&mut e, "first\\<cr>second");
+        assert!(evs.iter().all(|ev| *ev == EditorEvent::None), "{evs:?}");
+        assert_eq!(e.text(), "first\nsecond");
+        let mut e = Editor::new(true);
+        keys(&mut e, "a\\<cr>b");
+        assert_eq!(e.text(), "a\nb");
+    }
+
+    #[test]
+    fn backslash_in_the_middle_then_enter_still_submits() {
+        let mut e = Editor::new(false);
+        let evs = keys(&mut e, "a\\b<cr>");
+        assert_eq!(evs.last(), Some(&EditorEvent::Submit("a\\b".into())));
+        let mut e = Editor::new(false);
+        let evs = keys(&mut e, "a\\b<left><cr>");
+        assert_eq!(evs.last(), Some(&EditorEvent::Submit("a\\b".into())));
+    }
+
+    #[test]
+    fn alt_b_and_alt_f_move_by_word() {
+        let mut e = Editor::new(false);
+        keys(&mut e, "one two<a-b>x");
+        assert_eq!(e.text(), "one xtwo");
+        keys(&mut e, "<a-b><a-b>y");
+        assert_eq!(e.text(), "yone xtwo");
+        keys(&mut e, "<a-f>z");
+        assert_eq!(e.text(), "yone zxtwo");
+    }
+
+    #[test]
+    fn alt_d_deletes_a_word() {
+        let mut e = Editor::new(false);
+        keys(&mut e, "one two three<c-a><a-d>");
+        assert_eq!(e.text(), " two three");
+        keys(&mut e, "<a-d>");
+        assert_eq!(e.text(), " three");
+        assert_eq!(e.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn alt_backspace_deletes_a_word_back() {
+        let mut e = Editor::new(false);
+        keys(&mut e, "one two  <a-bs>");
+        assert_eq!(e.text(), "one ");
+        assert_eq!(e.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn alt_x_types_nothing() {
+        let mut e = Editor::new(false);
+        keys(&mut e, "ab<a-x>");
+        assert_eq!(e.text(), "ab");
+        e.handle(KeyEvent::new(
+            KeyCode::Char('Q'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert_eq!(e.text(), "ab");
+    }
+
+    #[test]
+    fn ctrl_left_and_right_move_by_word() {
+        let mut e = Editor::new(false);
+        keys(&mut e, "one two  three<c-left>x");
+        assert_eq!(e.text(), "one two  xthree");
+        keys(&mut e, "<c-left><c-left>y");
+        assert_eq!(e.text(), "one ytwo  xthree");
+        keys(&mut e, "<c-right>z");
+        assert_eq!(e.text(), "one ytwo  zxthree");
+    }
+
+    #[test]
+    fn ctrl_alt_character_is_typed() {
+        let mut e = Editor::new(false);
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        e.handle(KeyEvent::new(KeyCode::Char('@'), altgr));
+        e.handle(KeyEvent::new(KeyCode::Char('€'), altgr));
+        e.handle(KeyEvent::new(KeyCode::Char('{'), altgr));
+        assert_eq!(e.text(), "@€{");
     }
 
     #[test]

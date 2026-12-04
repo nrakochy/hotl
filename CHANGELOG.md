@@ -8,6 +8,13 @@ semver promise of their own.
 
 ### Added
 
+- New keys for a new line in the composer: `Ctrl-J`, and `\` at the end of
+  a line followed by `Enter` (the `\` is removed). `Alt-B` and `Alt-F` move
+  by word (so `Option-←` and `Option-→` work in Mac terminals), `Alt-D` and
+  `Alt-Backspace` delete a word, and `Ctrl-←` and `Ctrl-→` move by word.
+  hotl now asks the terminal whether it reports keys like `Shift-Enter`, turns
+  that on when it does and turns it off again on exit, and the help overlay
+  names `shift-enter` only then; otherwise it names `alt-enter or ctrl-j`.
 - `/permissions` lists what is allowed in this session: the mode and plan
   state, the allow and deny rules (admin rules marked `(admin)`), the
   session passes given with `a`, numbered, and the hosts allowed or denied
@@ -220,6 +227,9 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- `Option-←`, `Alt-d` and other `Alt` + letter keys no longer type a stray
+  letter into the composer; a letter typed with `AltGr` on Windows is still
+  typed.
 - `Ctrl-C` with nothing running no longer quits on the first press, so a
   draft is not lost to a stray key. With a draft in the input it clears the
   draft (`↑` brings it back) and the hint row reads

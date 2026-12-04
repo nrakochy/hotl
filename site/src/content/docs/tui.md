@@ -370,7 +370,7 @@ By default the console makes no sound; what needs you is shown, not rung. `hotl 
 
 ## Prompting and steering
 
-Type and press `Enter` to prompt. **Typing while a turn runs is steering**: submit and it becomes a pinned `⤷` chip — dim while queued, and the engine folds it in at the next step. `Shift`/`Alt`+`Enter` inserts a newline.
+Type and press `Enter` to prompt. **Typing while a turn runs is steering**: submit and it becomes a pinned `⤷` chip — dim while queued, and the engine folds it in at the next step. To start a new line instead of sending, press `Alt-Enter` or `Ctrl-J`, or end the line with `\` and press `Enter` (the `\` is removed). `Shift-Enter` works too when the terminal reports it: hotl asks the terminal at start-up, and the help overlay (`?`) names `shift-enter` only when the answer was yes. Terminal.app, default iTerm2 and tmux usually do not report it; see [troubleshooting](../troubleshooting/#colours-and-the-terminal).
 
 ### Editing the prompt
 
@@ -379,13 +379,17 @@ The input is a real line editor whether or not [vim keys](#vim-keys) are on:
 | Key | Effect |
 |---|---|
 | `←` `→` / `Home` `End` | Move one character (across line breaks) / to the line's ends |
-| `Alt-←` / `Alt-→` | Move by one word |
+| `Alt-←` / `Alt-→`, `Ctrl-←` / `Ctrl-→`, `Alt-B` / `Alt-F` | Move by one word (`Option-←` / `Option-→` on a Mac terminal arrive as `Alt-B` / `Alt-F`) |
+| `Alt-D` / `Alt-Backspace` | Delete the word after / before the cursor |
+| `Alt-Enter`, `Ctrl-J`, `\` then `Enter` | New line; `Shift-Enter` too when the terminal reports it |
 | `Ctrl-A` / `Ctrl-E` | Line start / line end, as in readline |
 | `Ctrl-K` / `Ctrl-U` | Delete to the end / to the start of the line |
 | `Ctrl-W` | Delete the word before the cursor |
 | `Delete` | Delete forward — a whole `[Image #N]` / `[Pasted text …]` token when one starts at the cursor, as `Backspace` does behind one |
 | `Ctrl-G` | Open the input in `$EDITOR` (see [below](#the-editor-escape-hatch)) |
 | `Ctrl-V` | Paste the system clipboard — an image lands as `[Image #N]` (see [Pasting](#pasting)) |
+
+Any other `Alt` + letter does nothing, so it never types a stray letter. A character typed with `AltGr` (which Windows reports as `Ctrl` + `Alt`) is typed as usual. A `\` before `Enter` starts a new line only when it is the last character of the line and the cursor is right after it; anywhere else `Enter` sends.
 
 There is no kill ring: `Ctrl-K`/`Ctrl-U`/`Ctrl-W` discard what they delete. Vim mode's registers are the power path. Under a tmux `Ctrl-A` prefix the terminal eats line-start; `Home` remains.
 

@@ -109,6 +109,7 @@ pub async fn tui_main(
     // post-open loop. The neutral state renders NO mode badge (never a
     // guessed one) and a quiet "starting" strip.
     let mut state = State::new(settings.vim_mode, String::new());
+    state.shift_enter = guard.keyboard_flags();
     state.bell_on_ask = settings.bell_on_ask;
     state.mode = String::new();
     state.density = settings.density;
@@ -1753,6 +1754,7 @@ fn is_current_shell_run(current: Option<u64>, id: u64) -> bool {
 
 fn state_for_resumed_session(old: State) -> State {
     let mut state = State::new(old.vim_mode, String::new());
+    state.shift_enter = old.shift_enter;
     state.bell_on_ask = old.bell_on_ask;
     state.editor = old.editor;
     state.density = old.density;
@@ -2821,6 +2823,13 @@ mod tests {
         let mut old = hotl_tui::app::State::new(false, "m".into());
         old.bell_on_ask = true;
         assert!(super::state_for_resumed_session(old).bell_on_ask);
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_what_the_terminal_said_about_shift_enter() {
+        let mut old = hotl_tui::app::State::new(false, "m".into());
+        old.shift_enter = true;
+        assert!(super::state_for_resumed_session(old).shift_enter);
     }
 
     #[test]

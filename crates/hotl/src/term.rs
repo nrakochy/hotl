@@ -29,10 +29,12 @@ use hotl_platform::ConsoleControl;
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
+    LeaveAlternateScreen, SetTitle,
 };
 use ratatui::prelude::{CrosstermBackend, Terminal};
 
@@ -44,11 +46,20 @@ use ratatui::prelude::{CrosstermBackend, Terminal};
 /// INVARIANT: undoes every mode `TerminalGuard::enter` sets. Enforced by
 /// `restore_bytes_disable_mouse_and_bracketed_paste`.
 const RESTORE: &[u8] =
-    b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[23;0t";
+    b"\x1b[<u\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[23;0t";
+
+const POP_KEYBOARD_FLAGS: &[u8] = b"\x1b[<u";
 
 const PUSH_TITLE: &[u8] = b"\x1b[22;0t";
 
 const POP_TITLE: &[u8] = b"\x1b[23;0t";
+
+fn push_keyboard_flags(out: &mut impl io::Write) {
+    let _ = execute!(
+        out,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+}
 
 fn write_bytes(out: &mut impl io::Write, bytes: &[u8]) {
     let _ = out.write_all(bytes);
@@ -98,6 +109,7 @@ pub(crate) struct TerminalGuard {
     /// Mouse capture is on. Recorded so `suspend`/`resume`/`Drop` stay
     /// symmetric with whatever `enter` decided.
     mouse: bool,
+    keyboard_flags: bool,
     title: Option<String>,
 }
 
@@ -116,6 +128,10 @@ impl TerminalGuard {
             return Err(e);
         }
         write_bytes(&mut stdout, PUSH_TITLE);
+        let keyboard_flags = supports_keyboard_enhancement().unwrap_or(false);
+        if keyboard_flags {
+            push_keyboard_flags(&mut stdout);
+        }
         if mouse {
             let _ = execute!(stdout, EnableMouseCapture);
         }
@@ -126,21 +142,23 @@ impl TerminalGuard {
                 Ok(TerminalGuard {
                     terminal,
                     mouse,
+                    keyboard_flags,
                     title: None,
                 })
             }
             Err(e) => {
-                let _ = execute!(
-                    io::stdout(),
-                    DisableBracketedPaste,
-                    DisableMouseCapture,
-                    LeaveAlternateScreen
-                );
+                let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture);
+                write_bytes(&mut io::stdout(), POP_KEYBOARD_FLAGS);
+                let _ = execute!(io::stdout(), LeaveAlternateScreen);
                 write_bytes(&mut io::stdout(), POP_TITLE);
                 let _ = disable_raw_mode();
                 Err(e)
             }
         }
+    }
+
+    pub(crate) fn keyboard_flags(&self) -> bool {
+        self.keyboard_flags
     }
 
     /// Turn mouse reporting on or off while the screen is held (`/reload`
@@ -170,6 +188,9 @@ impl TerminalGuard {
         let _ = enable_raw_mode();
         let _ = execute!(self.terminal.backend_mut(), EnterAlternateScreen);
         write_bytes(self.terminal.backend_mut(), PUSH_TITLE);
+        if self.keyboard_flags {
+            push_keyboard_flags(self.terminal.backend_mut());
+        }
         if self.mouse {
             let _ = execute!(self.terminal.backend_mut(), EnableMouseCapture);
         }
@@ -199,6 +220,7 @@ impl TerminalGuard {
         if self.mouse {
             let _ = execute!(self.terminal.backend_mut(), DisableMouseCapture);
         }
+        write_bytes(self.terminal.backend_mut(), POP_KEYBOARD_FLAGS);
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
         write_bytes(self.terminal.backend_mut(), POP_TITLE);
     }
@@ -456,6 +478,23 @@ mod tests {
         assert!(
             pop > leave,
             "the title comes back after the main screen does"
+        );
+    }
+
+    #[test]
+    fn restore_bytes_pop_the_keyboard_flags() {
+        let s = std::str::from_utf8(RESTORE).unwrap();
+        assert_eq!(POP_KEYBOARD_FLAGS, b"\x1b[<u");
+        assert!(
+            RESTORE
+                .windows(POP_KEYBOARD_FLAGS.len())
+                .any(|w| w == POP_KEYBOARD_FLAGS),
+            "pop the keyboard flags"
+        );
+        let pop_keys = s.find("\x1b[<u").unwrap();
+        assert!(
+            pop_keys < s.find("\x1b[?1049l").unwrap(),
+            "the flags are popped on the screen they were pushed on"
         );
     }
 

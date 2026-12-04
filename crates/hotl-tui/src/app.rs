@@ -537,6 +537,7 @@ pub struct State {
     pub viewport: crate::scroll::Viewport,
     pub editor: Editor,
     pub vim_mode: bool,
+    pub shift_enter: bool,
     pub model: String,
     /// Set on the prompt result (real usage; streaming shows `chars/4`).
     pub usage_line: Option<String>,
@@ -775,6 +776,7 @@ impl State {
             viewport: crate::scroll::Viewport::default(),
             editor: Editor::new(vim_mode),
             vim_mode,
+            shift_enter: false,
             model,
             usage_line: None,
             flag_count: 0,
