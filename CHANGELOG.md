@@ -8,6 +8,15 @@ semver promise of their own.
 
 ### Added
 
+- `hotl update` checks the release archive's GitHub build attestation
+  before unpacking it: the signature must chain to the Sigstore roots built
+  into hotl, name the downloaded archive's hash, and come from the
+  `nrakochy/hotl` release workflow for the tag being installed. Anything else
+  installs nothing and says why. `--allow-unattested` installs on the
+  checksum alone, with a warning, for releases older than the first attested
+  one. A build without the default `release-attestation` feature refuses
+  unless that flag is given.
+
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the

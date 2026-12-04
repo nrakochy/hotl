@@ -89,9 +89,16 @@ async fn downloads_verifies_and_replaces_the_binary() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
-        .await
-        .expect("installs");
+    update::download_and_install(
+        &base,
+        "v0.8.0",
+        &artifact,
+        &target,
+        "0.8.0",
+        &update::Check::ChecksumOnly,
+    )
+    .await
+    .expect("installs");
 
     let installed = std::fs::read_to_string(&target).unwrap();
     assert!(
@@ -131,9 +138,16 @@ async fn a_corrupted_download_leaves_the_original_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    let err = update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
-        .await
-        .expect_err("must refuse");
+    let err = update::download_and_install(
+        &base,
+        "v0.8.0",
+        &artifact,
+        &target,
+        "0.8.0",
+        &update::Check::ChecksumOnly,
+    )
+    .await
+    .expect_err("must refuse");
     assert!(
         err.contains("checksum"),
         "refused for the right reason: {err}"
@@ -160,9 +174,16 @@ async fn a_binary_that_fails_its_probe_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
     let target = existing_binary(dir.path());
 
-    let err = update::download_and_install(&base, "v0.8.0", &artifact, &target, "0.8.0")
-        .await
-        .expect_err("must refuse");
+    let err = update::download_and_install(
+        &base,
+        "v0.8.0",
+        &artifact,
+        &target,
+        "0.8.0",
+        &update::Check::ChecksumOnly,
+    )
+    .await
+    .expect_err("must refuse");
     assert!(
         err.contains("Nothing was changed"),
         "says so plainly: {err}"

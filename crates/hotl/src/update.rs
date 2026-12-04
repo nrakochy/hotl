@@ -9,6 +9,62 @@ use std::path::Path;
 /// No env override on purpose: a settable update origin is supply-chain
 /// surface. Tests pass their own base URL to the inner functions.
 const RELEASES: &str = "https://github.com/nrakochy/hotl/releases";
+const ATTESTATIONS: &str = "https://api.github.com/repos/nrakochy/hotl/attestations";
+const RELEASE_REPOSITORY: &str = "nrakochy/hotl";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const SIGSTORE_TRUSTED_ROOT: &[u8] = include_bytes!("sigstore-trusted-root.json");
+
+pub const UNATTESTED_WARNING: &str =
+    "WARNING — installing without a build attestation; only the checksum was checked.";
+
+pub enum Check<'a> {
+    Attestation(Attestation<'a>),
+    ChecksumOnly,
+}
+
+pub struct Attestation<'a> {
+    pub api: &'a str,
+    pub trusted_root: &'a [u8],
+    pub repository: &'a str,
+    pub workflow: &'a str,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    NonePublished,
+    NotValid,
+    OtherSigner,
+    Unreachable(String),
+}
+
+#[cfg(feature = "release-attestation")]
+impl Refusal {
+    fn reason(&self) -> String {
+        match self {
+            Refusal::NonePublished => "none published".to_string(),
+            Refusal::NotValid => "signature not valid".to_string(),
+            Refusal::OtherSigner => "signed by a different repository or workflow".to_string(),
+            Refusal::Unreachable(e) => format!("could not reach api.github.com: {e}"),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        format!(
+            "update refused: the download has no valid build attestation from {RELEASE_REPOSITORY} ({}). Nothing was installed.",
+            self.reason()
+        )
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Refusal::NonePublished => 0,
+            Refusal::Unreachable(_) => 1,
+            Refusal::NotValid => 2,
+            Refusal::OtherSigner => 3,
+        }
+    }
+}
 
 /// How this binary got onto disk. Decides whether `update` may write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,8 +257,7 @@ impl Manifest {
 /// Checked in-process before any decoding, so gzip/tar only see matched bytes.
 ///
 /// Not provenance: the hash rides the same document, host, and TLS session as
-/// the archive. Catches a corrupt download, not a replaced release. An offline
-/// signature would cover that — see `docs/updating`.
+/// the archive. Catches a corrupt download, not a replaced release.
 fn verify_sha256(bytes: &[u8], expected: &str) -> Result<(), String> {
     use sha2::Digest;
     let actual = format!("{:x}", sha2::Sha256::digest(bytes));
@@ -382,13 +437,18 @@ pub(crate) struct Options {
     check_only: bool,
     target_version: Option<String>,
     assume_yes: bool,
+    allow_unattested: bool,
 }
 
-pub const USAGE: &str = "usage: hotl update [--check] [--version X.Y.Z] [-y|--yes]
+pub const USAGE: &str =
+    "usage: hotl update [--check] [--version X.Y.Z] [-y|--yes] [--allow-unattested]
 
-  --check           report whether a newer release exists; never writes
-  --version X.Y.Z   install that exact version (allows going back)
-  -y, --yes         do not ask before replacing the binary";
+  --check              report whether a newer release exists; never writes
+  --version X.Y.Z      install that exact version (allows going back)
+  -y, --yes            do not ask before replacing the binary
+  --allow-unattested   install on the checksum alone, without the build
+                       attestation check (needed for releases older than
+                       the first attested one)";
 
 impl Options {
     pub(crate) fn parse(rest: &[String]) -> Result<Self, i32> {
@@ -396,12 +456,14 @@ impl Options {
             check_only: false,
             target_version: None,
             assume_yes: false,
+            allow_unattested: false,
         };
         let mut it = rest.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--check" => o.check_only = true,
                 "-y" | "--yes" => o.assume_yes = true,
+                "--allow-unattested" => o.allow_unattested = true,
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     return Err(0);
@@ -502,7 +564,21 @@ async fn run(opts: &Options, releases: &str) -> Result<(), String> {
     }
 
     println!("downloading {}", artifact.name);
-    download_and_install(releases, manifest.tag(), &artifact, &exe, &latest).await?;
+    let check = if opts.allow_unattested {
+        Check::ChecksumOnly
+    } else {
+        Check::Attestation(Attestation {
+            api: ATTESTATIONS,
+            trusted_root: SIGSTORE_TRUSTED_ROOT,
+            repository: RELEASE_REPOSITORY,
+            workflow: RELEASE_WORKFLOW,
+        })
+    };
+    if let Some(warning) =
+        download_and_install(releases, manifest.tag(), &artifact, &exe, &latest, &check).await?
+    {
+        eprintln!("{warning}");
+    }
 
     println!(
         "updated {current} -> {latest} at {}\nthe next `hotl` you run is the new one.",
@@ -519,10 +595,18 @@ pub async fn download_and_install(
     artifact: &Artifact,
     target: &Path,
     expect_version: &str,
-) -> Result<(), String> {
+    check: &Check<'_>,
+) -> Result<Option<&'static str>, String> {
     let url = format!("{releases}/download/{tag}/{}", artifact.name);
     let bytes = get(&url).await?;
     verify_sha256(&bytes, &artifact.sha256)?;
+    let warning = match check {
+        Check::Attestation(attestation) => {
+            attested(attestation, tag, &bytes).await?;
+            None
+        }
+        Check::ChecksumOnly => Some(UNATTESTED_WARNING),
+    };
     let new_exe = extract_executable(&bytes, &artifact.exe_path)?;
 
     let staging = stage(target, &new_exe)?;
@@ -530,7 +614,322 @@ pub async fn download_and_install(
         let _ = std::fs::remove_file(&staging);
         return Err(format!("{e}\nNothing was changed."));
     }
-    commit(&staging, target)
+    commit(&staging, target)?;
+    Ok(warning)
+}
+
+#[cfg(feature = "release-attestation")]
+async fn attested(attestation: &Attestation<'_>, tag: &str, bytes: &[u8]) -> Result<(), String> {
+    use sha2::Digest;
+    let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
+    let signer = format!(
+        "https://github.com/{}/{}@refs/tags/{tag}",
+        attestation.repository, attestation.workflow
+    );
+    let bundles = fetch_attestations(attestation.api, &digest)
+        .await
+        .map_err(|r| r.message())?;
+    let mut worst: Option<Refusal> = None;
+    for bundle in bundles {
+        let refusal = match bundle {
+            Ok(bundle) => match verify_attestation(
+                &bundle,
+                digest,
+                attestation.trusted_root,
+                attestation.repository,
+                &signer,
+            )
+            .await
+            {
+                Ok(()) => return Ok(()),
+                Err(refusal) => refusal,
+            },
+            Err(refusal) => refusal,
+        };
+        if worst.as_ref().is_none_or(|w| refusal.rank() > w.rank()) {
+            worst = Some(refusal);
+        }
+    }
+    Err(worst.unwrap_or(Refusal::NonePublished).message())
+}
+
+#[cfg(not(feature = "release-attestation"))]
+async fn attested(attestation: &Attestation<'_>, tag: &str, bytes: &[u8]) -> Result<(), String> {
+    let _ = (
+        attestation.api,
+        attestation.trusted_root,
+        attestation.repository,
+        attestation.workflow,
+        tag,
+        bytes,
+    );
+    Err(
+        "update refused: this hotl was built without the release-attestation feature, so it \
+         cannot check the download's build attestation. Re-run with --allow-unattested to \
+         install on the checksum alone. Nothing was installed."
+            .to_string(),
+    )
+}
+
+#[cfg(feature = "release-attestation")]
+const MOST_ATTESTATIONS: usize = 30;
+
+#[cfg(feature = "release-attestation")]
+const LARGEST_BUNDLE: usize = 16 * 1024 * 1024;
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+struct AttestationList {
+    #[serde(default)]
+    attestations: Vec<AttestationEntry>,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+struct AttestationEntry {
+    #[serde(default)]
+    bundle: Option<serde_json::Value>,
+    #[serde(default)]
+    bundle_url: Option<String>,
+}
+
+#[cfg(feature = "release-attestation")]
+async fn fetch_attestations(
+    api: &str,
+    digest: &[u8; 32],
+) -> Result<Vec<Result<Vec<u8>, Refusal>>, Refusal> {
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let url = format!("{api}/sha256:{hex}");
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("hotl-update/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|e| Refusal::Unreachable(e.to_string()))?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| Refusal::Unreachable(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(Refusal::NonePublished);
+    }
+    if !resp.status().is_success() {
+        return Err(Refusal::Unreachable(format!(
+            "it answered {}",
+            resp.status()
+        )));
+    }
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| Refusal::Unreachable(e.to_string()))?;
+    let list: AttestationList = serde_json::from_slice(&body)
+        .map_err(|e| Refusal::Unreachable(format!("its answer could not be read: {e}")))?;
+    if list.attestations.is_empty() {
+        return Err(Refusal::NonePublished);
+    }
+    let mut bundles = Vec::new();
+    for entry in list.attestations.into_iter().take(MOST_ATTESTATIONS) {
+        bundles.push(match (entry.bundle, entry.bundle_url) {
+            (Some(bundle), _) if !bundle.is_null() => {
+                serde_json::to_vec(&bundle).map_err(|_| Refusal::NotValid)
+            }
+            (_, Some(url)) => fetch_bundle(&client, &url).await,
+            _ => Err(Refusal::NotValid),
+        });
+    }
+    Ok(bundles)
+}
+
+#[cfg(feature = "release-attestation")]
+async fn fetch_bundle(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Refusal> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| Refusal::Unreachable(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(Refusal::Unreachable(format!(
+            "the attestation download answered {}",
+            resp.status()
+        )));
+    }
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| Refusal::Unreachable(e.to_string()))?;
+    if body.first() == Some(&b'{') {
+        return Ok(body.to_vec());
+    }
+    let size = snap::raw::decompress_len(&body).map_err(|_| Refusal::NotValid)?;
+    if size > LARGEST_BUNDLE {
+        return Err(Refusal::NotValid);
+    }
+    snap::raw::Decoder::new()
+        .decompress_vec(&body)
+        .map_err(|_| Refusal::NotValid)
+}
+
+#[cfg(feature = "release-attestation")]
+const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+#[cfg(feature = "release-attestation")]
+struct SourceRepository(String);
+
+#[cfg(feature = "release-attestation")]
+impl sigstore::bundle::verify::VerificationPolicy for SourceRepository {
+    fn verify(
+        &self,
+        cert: &x509_cert::Certificate,
+    ) -> Result<(), sigstore::bundle::verify::PolicyError> {
+        use sigstore::bundle::verify::PolicyError;
+        use x509_cert::der::Decode;
+        let oid = x509_cert::der::asn1::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.12");
+        let mut found = cert
+            .tbs_certificate()
+            .extensions()
+            .into_iter()
+            .flatten()
+            .filter(|ext| ext.extn_id == oid);
+        let (Some(ext), None) = (found.next(), found.next()) else {
+            return Err(PolicyError::ExtensionNotFound);
+        };
+        let value = x509_cert::der::asn1::Utf8StringRef::from_der(ext.extn_value.as_bytes())
+            .map_err(|_| PolicyError::ExtensionNotFound)?;
+        if value.as_str() != self.0 {
+            return Err(PolicyError::ExtensionCheckFailed {
+                extension: "SourceRepositoryURI".to_string(),
+                expected: self.0.clone(),
+                actual: value.as_str().to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustedRoot {
+    #[serde(default)]
+    certificate_authorities: Vec<CertificateAuthority>,
+    #[serde(default)]
+    ctlogs: Vec<CertificateLog>,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CertificateAuthority {
+    cert_chain: CertificateChain,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+struct CertificateChain {
+    #[serde(default)]
+    certificates: Vec<RawBytes>,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBytes {
+    raw_bytes: String,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CertificateLog {
+    public_key: LogKey,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogKey {
+    raw_bytes: String,
+    #[serde(default)]
+    valid_for: Option<ValidFor>,
+}
+
+#[cfg(feature = "release-attestation")]
+#[derive(serde::Deserialize)]
+struct ValidFor {
+    #[serde(default)]
+    end: Option<String>,
+}
+
+#[cfg(feature = "release-attestation")]
+fn trust_root(json: &[u8]) -> Result<sigstore::trust::ManualTrustRoot<'static>, String> {
+    use base64::Engine as _;
+    let decode = |text: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(|e| format!("the trusted roots are not readable: {e}"))
+    };
+    let root: TrustedRoot = serde_json::from_slice(json)
+        .map_err(|e| format!("the trusted roots are not readable: {e}"))?;
+    let mut trust = sigstore::trust::ManualTrustRoot::default();
+    for authority in &root.certificate_authorities {
+        for cert in &authority.cert_chain.certificates {
+            trust
+                .fulcio_certs
+                .push(rustls_pki_types::CertificateDer::from(decode(
+                    &cert.raw_bytes,
+                )?));
+        }
+    }
+    for (index, log) in root.ctlogs.iter().enumerate() {
+        if log
+            .public_key
+            .valid_for
+            .as_ref()
+            .is_some_and(|v| v.end.is_some())
+        {
+            continue;
+        }
+        trust
+            .ctfe_keys
+            .insert(index.to_string(), decode(&log.public_key.raw_bytes)?);
+    }
+    if trust.fulcio_certs.is_empty() || trust.ctfe_keys.is_empty() {
+        return Err("the trusted roots name no signing authority or no certificate log".into());
+    }
+    Ok(trust)
+}
+
+#[cfg(feature = "release-attestation")]
+async fn verify_attestation(
+    bundle: &[u8],
+    digest: [u8; 32],
+    trusted_root: &[u8],
+    repository: &str,
+    signer: &str,
+) -> Result<(), Refusal> {
+    use sigstore::bundle::verify::policy::{AllOf, Identity};
+    use sigstore::bundle::verify::{VerificationError, VerificationPolicy, Verifier};
+    let bundle: sigstore::bundle::Bundle =
+        serde_json::from_slice(bundle).map_err(|_| Refusal::NotValid)?;
+    let trust = trust_root(trusted_root).map_err(|_| Refusal::NotValid)?;
+    let verifier = Verifier::new(Default::default(), trust).map_err(|_| Refusal::NotValid)?;
+    let identity = Identity::new(signer, GITHUB_ACTIONS_ISSUER);
+    let source = SourceRepository(format!("https://github.com/{repository}"));
+    let policies: [&dyn VerificationPolicy; 2] = [&identity, &source];
+    let policy = AllOf::new(policies).ok_or(Refusal::NotValid)?;
+    match verifier
+        .verify_digest_with(digest.into(), bundle, &policy, true)
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(VerificationError::Policy(_)) => Err(Refusal::OtherSigner),
+        Err(_) => Err(Refusal::NotValid),
+    }
 }
 
 /// Advice for installs hotl must not overwrite. `None` = self-replaceable.
@@ -1110,5 +1509,387 @@ mod tests {
             classify(Path::new("/usr/local/bin/hotl"), None, None),
             Channel::Prebuilt
         );
+    }
+
+    #[test]
+    fn allow_unattested_is_a_flag_with_no_value() {
+        let o = Options::parse(&["--allow-unattested".into(), "-y".into()]).unwrap();
+        assert!(o.allow_unattested && o.assume_yes);
+        assert!(!Options::parse(&[]).unwrap().allow_unattested);
+    }
+
+    #[cfg(feature = "release-attestation")]
+    mod attestation {
+        use super::*;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const ARCHIVE: &[u8] = include_bytes!("../tests/fixtures/attestation/hotl.tar.gz");
+        const TEST_ROOT: &[u8] = include_bytes!("../tests/fixtures/attestation/trusted_root.json");
+        const VALID: &[u8] = include_bytes!("../tests/fixtures/attestation/valid.json");
+        const OTHER_REPOSITORY: &[u8] =
+            include_bytes!("../tests/fixtures/attestation/other-repository.json");
+        const OTHER_WORKFLOW: &[u8] =
+            include_bytes!("../tests/fixtures/attestation/other-workflow.json");
+        const UNTRUSTED_SIGNER: &[u8] =
+            include_bytes!("../tests/fixtures/attestation/untrusted-signer.json");
+        const GITHUB_CLI_BUNDLE: &[u8] =
+            include_bytes!("../tests/fixtures/attestation/github-cli-bundle.json");
+        const NAME: &str = "hotl-x86_64-unknown-linux-gnu.tar.gz";
+
+        struct Route {
+            path: String,
+            status: u16,
+            body: Vec<u8>,
+        }
+
+        async fn serve(routes: Vec<Route>) -> String {
+            serve_with(|_| routes).await
+        }
+
+        async fn serve_with(routes: impl FnOnce(&str) -> Vec<Route>) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let routes = std::sync::Arc::new(routes(&base));
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let routes = routes.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let head = String::from_utf8_lossy(&buf[..n]);
+                        let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                        let (status, body) = routes
+                            .iter()
+                            .find(|r| path == r.path)
+                            .map(|r| (r.status, r.body.clone()))
+                            .unwrap_or((404, b"{\"message\":\"Not Found\"}".to_vec()));
+                        let head = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                        let _ = sock.flush().await;
+                    });
+                }
+            });
+            base
+        }
+
+        fn route(path: impl Into<String>, status: u16, body: &[u8]) -> Route {
+            Route {
+                path: path.into(),
+                status,
+                body: body.to_vec(),
+            }
+        }
+
+        fn archive_route(archive: &[u8]) -> Route {
+            route(format!("/download/v0.8.0/{NAME}"), 200, archive)
+        }
+
+        fn attestation_path(archive: &[u8]) -> String {
+            format!("/attestations/sha256:{}", sha256_of(archive))
+        }
+
+        fn existing_binary(dir: &Path) -> PathBuf {
+            let target = dir.join("hotl");
+            std::fs::write(&target, "#!/bin/sh\necho \"hotl 0.7.1\"\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            target
+        }
+
+        async fn install(
+            base: &str,
+            archive: &[u8],
+            check: &Check<'_>,
+        ) -> (
+            tempfile::TempDir,
+            PathBuf,
+            Result<Option<&'static str>, String>,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let target = existing_binary(dir.path());
+            let artifact = Artifact {
+                name: NAME.into(),
+                sha256: sha256_of(archive),
+                exe_path: "hotl".into(),
+            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                download_and_install(base, "v0.8.0", &artifact, &target, "0.8.0", check),
+            )
+            .await
+            .expect("the update finished in time");
+            (dir, target, result)
+        }
+
+        fn attested_by<'a>(api: &'a str) -> Check<'a> {
+            Check::Attestation(Attestation {
+                api,
+                trusted_root: TEST_ROOT,
+                repository: "nrakochy/hotl",
+                workflow: ".github/workflows/release.yml",
+            })
+        }
+
+        fn assert_refused(
+            result: Result<Option<&'static str>, String>,
+            target: &Path,
+            reason: &str,
+        ) {
+            let err = result.expect_err("must refuse");
+            assert!(
+                err.starts_with(
+                    "update refused: the download has no valid build attestation from nrakochy/hotl ("
+                ),
+                "{err}"
+            );
+            assert!(err.contains(reason), "{err}");
+            assert!(err.ends_with("Nothing was installed."), "{err}");
+            assert!(
+                std::fs::read_to_string(target).unwrap().contains("0.7.1"),
+                "the original binary stays"
+            );
+            assert_eq!(
+                std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+                1,
+                "nothing was staged"
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn an_archive_with_a_valid_attestation_installs() {
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, VALID),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_eq!(result, Ok(None));
+            assert!(std::fs::read_to_string(&target).unwrap().contains("0.8.0"));
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_bundle_behind_a_bundle_url_is_downloaded_and_unpacked() {
+            let list: serde_json::Value = serde_json::from_slice(VALID).unwrap();
+            let bundle = serde_json::to_vec(&list["attestations"][0]["bundle"]).unwrap();
+            let packed = snap::raw::Encoder::new().compress_vec(&bundle).unwrap();
+            let base = serve_with(|base| {
+                let answer = serde_json::json!({
+                    "attestations": [{ "bundle": null, "bundle_url": format!("{base}/bundle.json.sn") }]
+                });
+                vec![
+                    archive_route(ARCHIVE),
+                    route(
+                        attestation_path(ARCHIVE),
+                        200,
+                        &serde_json::to_vec(&answer).unwrap(),
+                    ),
+                    route("/bundle.json.sn", 200, &packed),
+                ]
+            })
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_eq!(result, Ok(None));
+            assert!(std::fs::read_to_string(&target).unwrap().contains("0.8.0"));
+        }
+
+        #[tokio::test]
+        async fn an_archive_with_no_attestation_is_refused() {
+            let base = serve(vec![archive_route(ARCHIVE)]).await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(result, &target, "(none published)");
+
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, b"{\"attestations\":[]}"),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(result, &target, "(none published)");
+        }
+
+        #[tokio::test]
+        async fn an_attestation_for_a_different_hash_is_refused() {
+            let other = targz(&[("hotl", b"#!/bin/sh\necho \"hotl 0.8.0\"\n# other\n")]);
+            assert_ne!(sha256_of(&other), sha256_of(ARCHIVE));
+            let base = serve(vec![
+                archive_route(&other),
+                route(attestation_path(&other), 200, VALID),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, &other, &attested_by(&api)).await;
+            assert_refused(result, &target, "(signature not valid)");
+        }
+
+        #[tokio::test]
+        async fn an_attestation_from_another_repository_is_refused() {
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, OTHER_REPOSITORY),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(
+                result,
+                &target,
+                "(signed by a different repository or workflow)",
+            );
+        }
+
+        #[tokio::test]
+        async fn an_attestation_from_another_workflow_is_refused() {
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, OTHER_WORKFLOW),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(
+                result,
+                &target,
+                "(signed by a different repository or workflow)",
+            );
+        }
+
+        #[tokio::test]
+        async fn an_attestation_for_another_tag_is_refused() {
+            let base = serve(vec![
+                route(format!("/download/v0.9.0/{NAME}"), 200, ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, VALID),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let dir = tempfile::tempdir().unwrap();
+            let target = existing_binary(dir.path());
+            let artifact = Artifact {
+                name: NAME.into(),
+                sha256: sha256_of(ARCHIVE),
+                exe_path: "hotl".into(),
+            };
+            let result = download_and_install(
+                &base,
+                "v0.9.0",
+                &artifact,
+                &target,
+                "0.9.0",
+                &attested_by(&api),
+            )
+            .await;
+            assert_refused(
+                result,
+                &target,
+                "(signed by a different repository or workflow)",
+            );
+        }
+
+        #[tokio::test]
+        async fn an_attestation_from_a_signer_outside_the_trusted_roots_is_refused() {
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, UNTRUSTED_SIGNER),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(result, &target, "(signature not valid)");
+        }
+
+        #[tokio::test]
+        async fn a_valid_attestation_checked_against_the_real_roots_is_refused() {
+            let base = serve(vec![
+                archive_route(ARCHIVE),
+                route(attestation_path(ARCHIVE), 200, VALID),
+            ])
+            .await;
+            let api = format!("{base}/attestations");
+            let check = Check::Attestation(Attestation {
+                api: &api,
+                trusted_root: SIGSTORE_TRUSTED_ROOT,
+                repository: "nrakochy/hotl",
+                workflow: ".github/workflows/release.yml",
+            });
+            let (_dir, target, result) = install(&base, ARCHIVE, &check).await;
+            assert_refused(result, &target, "(signature not valid)");
+        }
+
+        #[tokio::test]
+        async fn an_unreachable_attestation_host_refuses_the_update() {
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = format!("http://{}/attestations", closed.local_addr().unwrap());
+            drop(closed);
+            let base = serve(vec![archive_route(ARCHIVE)]).await;
+            let (_dir, target, result) = install(&base, ARCHIVE, &attested_by(&api)).await;
+            assert_refused(result, &target, "(could not reach api.github.com: ");
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn allow_unattested_installs_with_a_warning() {
+            let base = serve(vec![archive_route(ARCHIVE)]).await;
+            let (_dir, target, result) = install(&base, ARCHIVE, &Check::ChecksumOnly).await;
+            assert_eq!(result, Ok(Some(UNATTESTED_WARNING)));
+            assert_eq!(
+                UNATTESTED_WARNING,
+                "WARNING — installing without a build attestation; only the checksum was checked."
+            );
+            assert!(std::fs::read_to_string(&target).unwrap().contains("0.8.0"));
+        }
+
+        #[tokio::test]
+        async fn a_real_github_attestation_verifies_against_the_shipped_sigstore_roots() {
+            let hex = "a7c0a195ec8eaca73c71042834d213f4c5819fbe614a3bca7765c38fd78a97e0";
+            let digest: [u8; 32] = (0..32)
+                .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+                .collect::<Vec<u8>>()
+                .try_into()
+                .unwrap();
+            let signer =
+                "https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk";
+            assert_eq!(
+                verify_attestation(
+                    GITHUB_CLI_BUNDLE,
+                    digest,
+                    SIGSTORE_TRUSTED_ROOT,
+                    "cli/cli",
+                    signer
+                )
+                .await,
+                Ok(())
+            );
+            assert_eq!(
+                verify_attestation(
+                    GITHUB_CLI_BUNDLE,
+                    digest,
+                    SIGSTORE_TRUSTED_ROOT,
+                    "nrakochy/hotl",
+                    signer
+                )
+                .await,
+                Err(Refusal::OtherSigner)
+            );
+            assert_eq!(
+                verify_attestation(GITHUB_CLI_BUNDLE, digest, TEST_ROOT, "cli/cli", signer).await,
+                Err(Refusal::NotValid)
+            );
+        }
     }
 }
