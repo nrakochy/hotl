@@ -277,25 +277,7 @@ impl SkillsCfg {
         &self,
         config_dir: &Path,
     ) -> (Vec<(String, std::path::PathBuf)>, Vec<String>) {
-        let mut roots = Vec::new();
-        let mut warnings = Vec::new();
-        for (name, source) in &self.marketplaces {
-            let Some(name) = hotl_tools::skills::normalize_marketplace_name(name) else {
-                warnings.push(format!(
-                    "[skills.marketplaces] `{name}` is not a valid marketplace name \
-                     (letters, digits, `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars) \
-                     — entry skipped"
-                ));
-                continue;
-            };
-            let dir = if is_git_url(source) {
-                config_dir.join("marketplaces").join(&name)
-            } else {
-                hotl_platform::paths::expand_home(source)
-            };
-            roots.push((name, dir));
-        }
-        (roots, warnings)
+        crate::marketplace::roots(&crate::marketplace::SKILLS, &self.marketplaces, config_dir)
     }
 }
 
@@ -318,25 +300,7 @@ impl PluginsCfg {
         &self,
         config_dir: &Path,
     ) -> (Vec<(String, std::path::PathBuf)>, Vec<String>) {
-        let mut roots = Vec::new();
-        let mut warnings = Vec::new();
-        for (handle, source) in &self.sources {
-            let Some(handle) = hotl_tools::skills::normalize_marketplace_name(handle) else {
-                warnings.push(format!(
-                    "[plugins.sources] `{handle}` is not a valid handle \
-                     (letters, digits, `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars) \
-                     — entry skipped"
-                ));
-                continue;
-            };
-            let dir = if is_git_url(source) {
-                config_dir.join("plugins").join(&handle)
-            } else {
-                hotl_platform::paths::expand_home(source)
-            };
-            roots.push((handle, dir));
-        }
-        (roots, warnings)
+        crate::marketplace::roots(&crate::marketplace::PLUGINS, &self.sources, config_dir)
     }
 
     /// Load every registered plugin: resolve roots, run each through

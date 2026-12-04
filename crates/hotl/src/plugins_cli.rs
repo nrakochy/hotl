@@ -11,7 +11,6 @@
 //! prints the path).
 
 use crate::cli_common::{report, usage};
-use hotl_platform::PrivateFs;
 use std::path::Path;
 
 use hotl_mcp::trust::{Fingerprint, TrustStore};
@@ -115,59 +114,13 @@ fn render_list(config_dir: &Path, data_dir: &Path) -> String {
 /// entry preserving the document's text — then load the fresh checkout
 /// and print what it contains, reports included.
 fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result<String, String> {
-    let handle = hotl_tools::skills::normalize_marketplace_name(handle).ok_or_else(|| {
-        format!(
-            "`{handle}` is not a valid plugin handle (letters, digits, \
-             `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars)"
-        )
-    })?;
-    let path = config_dir.join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("config.toml is not valid TOML: {e}"))?;
-    let registered = doc
-        .get("plugins")
-        .and_then(|p| p.get("sources"))
-        .and_then(|s| s.get(&handle))
-        .is_some();
-    if registered {
-        return Err(format!("plugin `{handle}` is already registered"));
-    }
-    let mut note = String::new();
-    let root = if crate::config::is_git_url(source) {
-        let dest = config_dir.join("plugins").join(&handle);
-        if dest.exists() {
-            return Err(format!("{} already exists", dest.display()));
-        }
-        hotl_platform::PRIVATE_FS
-            .create_dir_all(&config_dir.join("plugins"))
-            .map_err(|e| format!("cannot create plugins dir: {e}"))?;
-        git(&["clone", "--", source, &dest.to_string_lossy()])?;
-        note = format!(" (cloned to {})", dest.display());
-        dest
-    } else {
-        hotl_platform::paths::expand_home(source)
-    };
-    let plugins = doc.entry("plugins").or_insert(toml_edit::table());
-    let plugins = plugins
-        .as_table_mut()
-        .ok_or("[plugins] in config.toml is not a table")?;
-    plugins.set_implicit(true);
-    let sources = plugins.entry("sources").or_insert(toml_edit::table());
-    let sources = sources
-        .as_table_mut()
-        .ok_or("[plugins.sources] in config.toml is not a table")?;
-    sources.insert(&handle, toml_edit::value(source));
-    hotl_platform::PRIVATE_FS
-        .create_dir_all(config_dir)
-        .map_err(|e| format!("cannot create config dir: {e}"))?;
-    crate::settings_write::write_atomic(&path, &doc.to_string())
-        .map_err(|e| format!("cannot write config.toml: {e}"))?;
+    let added = crate::marketplace::add(&crate::marketplace::PLUGINS, config_dir, handle, source)?;
+    let handle = added.name;
 
     // Validate what was just installed, so a broken plugin is visible now.
-    let loaded = hotl_tools::plugins::load_plugin(&handle, &root, &data_dir.join("plugin-data"));
-    let mut msg = format!("registered plugin `{handle}`{note}");
+    let loaded =
+        hotl_tools::plugins::load_plugin(&handle, &added.root, &data_dir.join("plugin-data"));
+    let mut msg = added.message;
     match &loaded.entry {
         Some(e) => msg.push_str(&format!(
             "\nloaded: {} ({}) — {} skill(s), {} MCP server(s)",
@@ -189,34 +142,12 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
 /// skipped with a note.
 fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
     let cfg = crate::config::Config::load_or_refuse(config_dir);
-    let mut lines = Vec::new();
-    let mut matched = false;
-    for (handle, source) in &cfg.plugins.sources {
-        if only.is_some_and(|o| o != handle) {
-            continue;
-        }
-        matched = true;
-        if !crate::config::is_git_url(source) {
-            lines.push(format!("{handle}: local path — skipped"));
-            continue;
-        }
-        let dest = config_dir.join("plugins").join(handle);
-        if dest.is_dir() {
-            git(&["-C", &dest.to_string_lossy(), "pull", "--ff-only"])?;
-            lines.push(format!("{handle}: updated"));
-        } else {
-            hotl_platform::PRIVATE_FS
-                .create_dir_all(&config_dir.join("plugins"))
-                .map_err(|e| format!("cannot create plugins dir: {e}"))?;
-            git(&["clone", "--", source, &dest.to_string_lossy()])?;
-            lines.push(format!("{handle}: cloned"));
-        }
-    }
-    match (matched, only) {
-        (false, Some(o)) => Err(format!("no plugin named `{o}` is registered")),
-        (false, None) => Ok("no plugins registered".into()),
-        _ => Ok(lines.join("\n")),
-    }
+    crate::marketplace::update(
+        &crate::marketplace::PLUGINS,
+        config_dir,
+        &cfg.plugins.sources,
+        only,
+    )
 }
 
 /// Unregister a plugin. A managed checkout under `<config_dir>/plugins/`
@@ -224,47 +155,14 @@ fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
 /// the plugin's data directory is always preserved (spec §9.1 MAY delete
 /// — hotl keeps state across reinstalls and says where it lives).
 fn remove(config_dir: &Path, data_dir: &Path, handle: &str) -> Result<String, String> {
-    let path = config_dir.join("config.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| "no config.toml — nothing is registered".to_string())?;
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("config.toml is not valid TOML: {e}"))?;
-    let source = doc
-        .get("plugins")
-        .and_then(|p| p.get("sources"))
-        .and_then(|s| s.get(handle))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let Some(source) = source else {
-        return Err(format!("no plugin named `{handle}` is registered"));
-    };
     // The data dir is keyed by manifest name; read it before the checkout
     // goes away.
-    let root = if crate::config::is_git_url(&source) {
-        config_dir.join("plugins").join(handle)
-    } else {
-        hotl_platform::paths::expand_home(&source)
-    };
-    let data = hotl_tools::plugins::load_plugin(handle, &root, &data_dir.join("plugin-data"))
-        .entry
-        .map(|e| e.plugin_data);
-
-    doc["plugins"]["sources"]
-        .as_table_mut()
-        .ok_or("[plugins.sources] in config.toml is not a table")?
-        .remove(handle);
-    crate::settings_write::write_atomic(&path, &doc.to_string())
-        .map_err(|e| format!("cannot write config.toml: {e}"))?;
-    let mut note = String::new();
-    if crate::config::is_git_url(&source) {
-        let dest = config_dir.join("plugins").join(handle);
-        if dest.is_dir() {
-            std::fs::remove_dir_all(&dest).map_err(|e| format!("checkout not removed: {e}"))?;
-            note = format!(" (checkout {} deleted)", dest.display());
-        }
-    }
-    let mut msg = format!("removed plugin `{handle}`{note}");
+    let (mut msg, data) =
+        crate::marketplace::remove(&crate::marketplace::PLUGINS, config_dir, handle, |root| {
+            hotl_tools::plugins::load_plugin(handle, root, &data_dir.join("plugin-data"))
+                .entry
+                .map(|e| e.plugin_data)
+        })?;
     if let Some(data) = data.filter(|d| d.is_dir()) {
         msg.push_str(&format!(
             "\nits data directory is preserved at {} — delete it yourself if \
@@ -273,24 +171,6 @@ fn remove(config_dir: &Path, data_dir: &Path, handle: &str) -> Result<String, St
         ));
     }
     Ok(msg)
-}
-
-/// Run git with output passing through; actionable error when git itself
-/// is missing from PATH.
-#[allow(clippy::disallowed_methods)]
-fn git(args: &[&str]) -> Result<(), String> {
-    let status = hotl_platform::git::command(None)
-        .args(args)
-        .status()
-        .map_err(|e| format!("cannot run git ({e}) — is git on your PATH?"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "`git {}` failed (see output above)",
-            args.join(" ")
-        ))
-    }
 }
 
 #[cfg(test)]

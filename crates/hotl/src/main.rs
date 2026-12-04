@@ -46,6 +46,7 @@ mod history;
 mod housekeeping;
 mod images;
 mod keysource;
+mod marketplace;
 mod mcp_cli;
 mod plugins_cli;
 mod run_status;

@@ -7,7 +7,6 @@
 //! on those explicit commands — discovery never touches the network.
 
 use crate::cli_common::{report, usage};
-use hotl_platform::PrivateFs;
 use std::path::Path;
 
 pub fn skills_main(args: &[String]) -> i32 {
@@ -57,53 +56,8 @@ fn extra_words(args: &[String]) -> Option<i32> {
 /// is a git URL (config is written only after a successful clone), then
 /// write the entry into config.toml preserving the document's text.
 fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
-    let name = hotl_tools::skills::normalize_marketplace_name(name).ok_or_else(|| {
-        format!(
-            "`{name}` is not a valid marketplace name (letters, digits, \
-             `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars)"
-        )
-    })?;
-    let path = config_dir.join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("config.toml is not valid TOML: {e}"))?;
-    let registered = doc
-        .get("skills")
-        .and_then(|s| s.get("marketplaces"))
-        .and_then(|m| m.get(&name))
-        .is_some();
-    if registered {
-        return Err(format!("marketplace `{name}` is already registered"));
-    }
-    let mut note = String::new();
-    if crate::config::is_git_url(source) {
-        let dest = config_dir.join("marketplaces").join(&name);
-        if dest.exists() {
-            return Err(format!("{} already exists", dest.display()));
-        }
-        hotl_platform::PRIVATE_FS
-            .create_dir_all(&config_dir.join("marketplaces"))
-            .map_err(|e| format!("cannot create marketplaces dir: {e}"))?;
-        git(&["clone", "--", source, &dest.to_string_lossy()])?;
-        note = format!(" (cloned to {})", dest.display());
-    }
-    let skills = doc.entry("skills").or_insert(toml_edit::table());
-    let skills = skills
-        .as_table_mut()
-        .ok_or("[skills] in config.toml is not a table")?;
-    skills.set_implicit(true);
-    let mkts = skills.entry("marketplaces").or_insert(toml_edit::table());
-    let mkts = mkts
-        .as_table_mut()
-        .ok_or("[skills.marketplaces] in config.toml is not a table")?;
-    mkts.insert(&name, toml_edit::value(source));
-    hotl_platform::PRIVATE_FS
-        .create_dir_all(config_dir)
-        .map_err(|e| format!("cannot create config dir: {e}"))?;
-    crate::settings_write::write_atomic(&path, &doc.to_string())
-        .map_err(|e| format!("cannot write config.toml: {e}"))?;
-    Ok(format!("registered marketplace `{name}`{note}"))
+    crate::marketplace::add(&crate::marketplace::SKILLS, config_dir, name, source)
+        .map(|a| a.message)
 }
 
 /// `git pull --ff-only` each managed checkout (or just `only`); a
@@ -111,88 +65,20 @@ fn add(config_dir: &Path, name: &str, source: &str) -> Result<String, String> {
 /// skipped with a note.
 fn update(config_dir: &Path, only: Option<&str>) -> Result<String, String> {
     let cfg = crate::config::Config::load_or_refuse(config_dir);
-    let mut lines = Vec::new();
-    let mut matched = false;
-    for (name, source) in &cfg.skills.marketplaces {
-        if only.is_some_and(|o| o != name) {
-            continue;
-        }
-        matched = true;
-        if !crate::config::is_git_url(source) {
-            lines.push(format!("{name}: local path — skipped"));
-            continue;
-        }
-        let dest = config_dir.join("marketplaces").join(name);
-        if dest.is_dir() {
-            git(&["-C", &dest.to_string_lossy(), "pull", "--ff-only"])?;
-            lines.push(format!("{name}: updated"));
-        } else {
-            hotl_platform::PRIVATE_FS
-                .create_dir_all(&config_dir.join("marketplaces"))
-                .map_err(|e| format!("cannot create marketplaces dir: {e}"))?;
-            git(&["clone", "--", source, &dest.to_string_lossy()])?;
-            lines.push(format!("{name}: cloned"));
-        }
-    }
-    match (matched, only) {
-        (false, Some(o)) => Err(format!("no marketplace named `{o}` is registered")),
-        (false, None) => Ok("no marketplaces registered".into()),
-        _ => Ok(lines.join("\n")),
-    }
+    crate::marketplace::update(
+        &crate::marketplace::SKILLS,
+        config_dir,
+        &cfg.skills.marketplaces,
+        only,
+    )
 }
 
 /// Unregister a marketplace. A managed checkout under
 /// `<config_dir>/marketplaces/` is deleted (it is re-fetchable); a
 /// local-path source is never touched.
 fn remove(config_dir: &Path, name: &str) -> Result<String, String> {
-    let path = config_dir.join("config.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| "no config.toml — nothing is registered".to_string())?;
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| format!("config.toml is not valid TOML: {e}"))?;
-    let source = doc
-        .get("skills")
-        .and_then(|s| s.get("marketplaces"))
-        .and_then(|m| m.get(name))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let Some(source) = source else {
-        return Err(format!("no marketplace named `{name}` is registered"));
-    };
-    doc["skills"]["marketplaces"]
-        .as_table_mut()
-        .ok_or("[skills.marketplaces] in config.toml is not a table")?
-        .remove(name);
-    crate::settings_write::write_atomic(&path, &doc.to_string())
-        .map_err(|e| format!("cannot write config.toml: {e}"))?;
-    let mut note = String::new();
-    if crate::config::is_git_url(&source) {
-        let dest = config_dir.join("marketplaces").join(name);
-        if dest.is_dir() {
-            std::fs::remove_dir_all(&dest).map_err(|e| format!("checkout not removed: {e}"))?;
-            note = format!(" (checkout {} deleted)", dest.display());
-        }
-    }
-    Ok(format!("removed marketplace `{name}`{note}"))
-}
-
-/// Run git with output passing through; actionable error when git itself
-/// is missing from PATH.
-#[allow(clippy::disallowed_methods)]
-fn git(args: &[&str]) -> Result<(), String> {
-    let status = hotl_platform::git::command(None)
-        .args(args)
-        .status()
-        .map_err(|e| format!("cannot run git ({e}) — is git on your PATH?"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "`git {}` failed (see output above)",
-            args.join(" ")
-        ))
-    }
+    crate::marketplace::remove(&crate::marketplace::SKILLS, config_dir, name, |_| ())
+        .map(|(m, ())| m)
 }
 
 pub const USAGE: &str =
