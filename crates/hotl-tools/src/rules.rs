@@ -2153,18 +2153,22 @@ mod session_grant_tests {
 
     #[test]
     fn a_session_grant_for_a_file_matches_that_file_only() {
-        let g = grants();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let g = SessionGrants::new(&root);
+        let shown = Path::new("src").join("lib.rs").display().to_string();
         let input = json!({"path": "src/lib.rs", "content": "x"});
         assert_eq!(
-            g.offer("write", &input, file_edit(), false).as_deref(),
-            Some("edits to src/lib.rs, until hotl exits")
+            g.offer("write", &input, file_edit(), false),
+            Some(format!("edits to {shown}, until hotl exits"))
         );
         let grant = g.add("write", &input).unwrap();
-        assert_eq!(grant.text, "src/lib.rs");
+        assert_eq!(grant.text, shown);
+        let absolute = root.join("src").join("lib.rs").display().to_string();
         for same in [
             json!({"path": "./src/lib.rs"}),
             json!({"path": "src/../src/lib.rs"}),
-            json!({"path": "/work/project/src/lib.rs"}),
+            json!({"path": absolute}),
         ] {
             assert!(g.matches("edit", &same).is_some(), "{same}");
             assert!(g.matches("write", &same).is_some(), "{same}");
