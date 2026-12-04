@@ -276,6 +276,9 @@ semver promise of their own.
   is also flushed to disk before it replaces the old one, so a power cut
   cannot leave it empty.
 
+- A background job's exit code file is flushed to disk before it is put
+  in place, so a power cut cannot leave it empty.
+
 - On Windows, a file or folder name longer than 32,767 characters is
   refused. The name used to be cut short without a word, so a write could
   land on a different file whose name was the start of the one asked for.

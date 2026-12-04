@@ -272,9 +272,11 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// `rc` lands whole or not at all: temp beside it, then rename.
 fn write_rc(dir: &Path, rc: &JobRc) -> std::io::Result<()> {
-    let tmp = dir.join("rc.tmp");
-    write_private(&tmp, &rc.to_string())?;
-    std::fs::rename(tmp, dir.join("rc"))
+    hotl_platform::atomic_write(
+        &dir.join("rc"),
+        rc.to_string().as_bytes(),
+        hotl_platform::AtomicOptions::default(),
+    )
 }
 
 /// The last `JOB_TAIL_BYTES` of the log, cut on a char boundary.
@@ -617,7 +619,12 @@ mod tests {
         assert!(secs < 5);
         assert_eq!(log, r.dir.join("log"));
         assert_eq!(std::fs::read_to_string(r.dir.join("rc")).unwrap(), "3");
-        assert!(!r.dir.join("rc.tmp").exists());
+        let temps: Vec<_> = std::fs::read_dir(&r.dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(temps.is_empty(), "{temps:?}");
         let listed = ctx.jobs.list();
         assert!(matches!(
             &listed[0].state,

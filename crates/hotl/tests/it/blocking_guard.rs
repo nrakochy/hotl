@@ -12,7 +12,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/hotl-tools/src/builtins.rs", 26),
     ("crates/hotl-tools/src/formatters.rs", 2),
     ("crates/hotl-tools/src/fsguard.rs", 1),
-    ("crates/hotl-tools/src/jobs.rs", 3),
+    ("crates/hotl-tools/src/jobs.rs", 2),
     ("crates/hotl-tools/src/minified.rs", 1),
     ("crates/hotl-tools/src/plugins.rs", 5),
     ("crates/hotl-tools/src/report_tool.rs", 1),
