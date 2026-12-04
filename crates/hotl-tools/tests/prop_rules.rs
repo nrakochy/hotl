@@ -131,6 +131,8 @@ fn layer() -> impl Strategy<Value = Layer> {
             ("cat <<\"A;B\"\n\"\nA;B\nX=';' ", "\nA"),
             (": # '\ncat <<E\\\nF\nEF\nX=';' ", "\nE"),
             (": # '\n((a=1<<b))\nX=\";\" ", "\nb"),
+            ("cat <<EOF\n'\nE\\\nOF\nX=\";\" ", "\nEOF"),
+            (": \\\n# '\nX=\";\" ", "\n: \\\n# '"),
             ("cat <<\"E\\\\F\"\n'\nE\\F\nX=\";\" ", "\nE\\\\F"),
             ("cat <<A <<\"B\\\\C\"\n'\nA\n'\nB\\C\nX=\";\" ", "\nB\\\\C"),
             ("cat <<\"E\\\"F\"\n'\nE\"F\nX=\";\" ", "\nE\\\"F"),

@@ -162,7 +162,8 @@ semver promise of their own.
   ends a word (so `a<no-break space># ; curl …` is not taken as a comment),
   `<<<` is a here-string and not a here-document, a here-document word in
   quotes may hold a space or `;`, and a backslash at the end of a line
-  inside that word joins the lines. A `<<` inside `(( ))` is refused while a
+  inside that word joins the lines, as it does inside a here-document's
+  text and before a `#` comment. A `<<` inside `(( ))` is refused while a
   bash deny rule is set. A plain here-string such as `cat <<<hello` is no
   longer refused.
 

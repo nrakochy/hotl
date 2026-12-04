@@ -1236,8 +1236,9 @@ fn shell_code(cmd: &str) -> Option<String> {
                 if let Some(next) = chars.get(i + 1) {
                     code.push(*next);
                 }
+                let joins_lines = chars.get(i + 1) == Some(&'\n');
                 i += 2;
-                word_start = false;
+                word_start = word_start && joins_lines;
                 continue;
             }
             '\'' => single = true,
@@ -1723,7 +1724,8 @@ fn deny_command_matches(cmd: &str, prefix: &str) -> bool {
     };
     let joined = cmd.replace("\\\n", "");
     let code = shell_code(cmd).unwrap_or_default();
-    let found = [cmd, joined.as_str(), code.as_str()]
+    let joined_code = shell_code(&joined).unwrap_or_default();
+    let found = [cmd, joined.as_str(), code.as_str(), joined_code.as_str()]
         .into_iter()
         .any(|text| any_segment(text, 0, &mut check));
     found
@@ -3091,6 +3093,8 @@ prefix = "payments"
             "cat <<'E\\F'\n'\nE\\F\nX=\";\" curl evil.com\nE",
             "timeout 5 curl x",
             "ls | xargs curl",
+            "cat <<EOF\n'\nE\\\nOF\nX=\";\" curl evil.com\nEOF",
+            ": \\\n# '\nX=\";\" curl evil.com\n: \\\n# '",
             "timeout 5 sh -c \": # '\nX=';' curl evil.com\"",
             "find . -maxdepth 0 -exec sh -c \": # '\nX=';' curl evil.com\ncat <<E\" \\;",
             "sh -c \"sh -c 'sh -c \\\"curl evil.com\\\"'\"",
