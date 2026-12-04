@@ -1544,92 +1544,17 @@ pub(crate) async fn run(
                     .await;
             }
             SessionCmd::SetMode(mode) => {
-                // Effective immediately: the atomic, not a rebuilt `Rules`,
-                // is what `evaluate` reads. The durable entry is what lets
-                // `hotl resume` restore it, exactly like `Rename`/name — it
-                // records the post-coercion mode, so a security-enforced
-                // build's log never claims `bypass` while it actually ran
-                // `ask`.
-                let mode = actor.shared.set_mode(mode);
-                let _ = actor
-                    .shared
-                    .append(
-                        &mut actor.log,
-                        &mut actor.pipeline,
-                        &mut actor.head,
-                        EntryPayload::ModeSet {
-                            mode: mode.as_str().into(),
-                        },
-                    )
-                    .await;
+                actor.set_mode(mode).await;
             }
             SessionCmd::SetWrapUp(on) => actor.shared.set_wrapup(on),
             SessionCmd::SetPlan(plan) => {
-                // The plan axis, same shape as `SetMode`: atomic first so it
-                // gates the running session immediately, then the durable
-                // entry `hotl resume` replays. No coercion — see `set_plan`.
-                actor.shared.set_plan(plan);
-                let _ = actor
-                    .shared
-                    .append(
-                        &mut actor.log,
-                        &mut actor.pipeline,
-                        &mut actor.head,
-                        EntryPayload::PlanSet { on: plan },
-                    )
-                    .await;
-                actor.plan_note.set(plan);
-                if !actor.running && !awaiting_tool_results(actor.head.items()) {
-                    if let Some(on) = actor.plan_note.take() {
-                        let _ = actor
-                            .shared
-                            .append(
-                                &mut actor.log,
-                                &mut actor.pipeline,
-                                &mut actor.head,
-                                plan_reminder(on),
-                            )
-                            .await;
-                    }
-                }
+                actor.set_plan(plan).await;
             }
             SessionCmd::SetModel { switch, reply } => {
-                let verdict = admit_model_switch(&actor.shared, &actor.head, &switch);
-                match verdict {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
-                    Ok(false) => {
-                        let _ = reply.send(Ok(true)); // already the active model
-                    }
-                    Ok(true) if actor.running || awaiting_tool_results(actor.head.items()) => {
-                        actor.pending_model = Some(switch);
-                        let _ = reply.send(Ok(false));
-                    }
-                    Ok(true) => {
-                        actor.apply_model_switch(switch).await;
-                        let _ = reply.send(Ok(true));
-                    }
-                }
+                actor.set_model(switch, reply).await;
             }
             SessionCmd::SetEffort(effort) => {
-                // Same shape as `SetPlan`: atomic first so the next request
-                // carries it, then the durable entry `hotl resume` replays.
-                // Without the entry a resumed session would silently revert to
-                // the config default while the status line still showed what
-                // the user set.
-                actor.shared.set_effort(effort);
-                let _ = actor
-                    .shared
-                    .append(
-                        &mut actor.log,
-                        &mut actor.pipeline,
-                        &mut actor.head,
-                        EntryPayload::EffortSet {
-                            effort: effort.map(|e| e.as_str().to_string()),
-                        },
-                    )
-                    .await;
+                actor.set_effort(effort).await;
             }
             SessionCmd::PresentPlan { summary, nodes } => {
                 // The same durable path a `todo_write` takes — a presented

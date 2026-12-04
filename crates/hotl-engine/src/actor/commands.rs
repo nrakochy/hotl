@@ -89,3 +89,100 @@ impl Actor {
             .retain(|s| s.key.as_deref() != Some(key.as_str()));
     }
 }
+
+impl Actor {
+    pub(super) async fn set_mode(&mut self, mode: PermissionMode) {
+        // Effective immediately: the atomic, not a rebuilt `Rules`,
+        // is what `evaluate` reads. The durable entry is what lets
+        // `hotl resume` restore it, exactly like `Rename`/name — it
+        // records the post-coercion mode, so a security-enforced
+        // build's log never claims `bypass` while it actually ran
+        // `ask`.
+        let mode = self.shared.set_mode(mode);
+        let _ = self
+            .shared
+            .append(
+                &mut self.log,
+                &mut self.pipeline,
+                &mut self.head,
+                EntryPayload::ModeSet {
+                    mode: mode.as_str().into(),
+                },
+            )
+            .await;
+    }
+
+    pub(super) async fn set_plan(&mut self, plan: bool) {
+        // The plan axis, same shape as `SetMode`: atomic first so it
+        // gates the running session immediately, then the durable
+        // entry `hotl resume` replays. No coercion — see `set_plan`.
+        self.shared.set_plan(plan);
+        let _ = self
+            .shared
+            .append(
+                &mut self.log,
+                &mut self.pipeline,
+                &mut self.head,
+                EntryPayload::PlanSet { on: plan },
+            )
+            .await;
+        self.plan_note.set(plan);
+        if !self.running && !awaiting_tool_results(self.head.items()) {
+            if let Some(on) = self.plan_note.take() {
+                let _ = self
+                    .shared
+                    .append(
+                        &mut self.log,
+                        &mut self.pipeline,
+                        &mut self.head,
+                        plan_reminder(on),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    pub(super) async fn set_model(
+        &mut self,
+        switch: crate::ModelSwitch,
+        reply: tokio::sync::oneshot::Sender<Result<bool, String>>,
+    ) {
+        let verdict = admit_model_switch(&self.shared, &self.head, &switch);
+        match verdict {
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+            Ok(false) => {
+                let _ = reply.send(Ok(true)); // already the active model
+            }
+            Ok(true) if self.running || awaiting_tool_results(self.head.items()) => {
+                self.pending_model = Some(switch);
+                let _ = reply.send(Ok(false));
+            }
+            Ok(true) => {
+                self.apply_model_switch(switch).await;
+                let _ = reply.send(Ok(true));
+            }
+        }
+    }
+
+    pub(super) async fn set_effort(&mut self, effort: Option<Effort>) {
+        // Same shape as `SetPlan`: atomic first so the next request
+        // carries it, then the durable entry `hotl resume` replays.
+        // Without the entry a resumed session would silently revert to
+        // the config default while the status line still showed what
+        // the user set.
+        self.shared.set_effort(effort);
+        let _ = self
+            .shared
+            .append(
+                &mut self.log,
+                &mut self.pipeline,
+                &mut self.head,
+                EntryPayload::EffortSet {
+                    effort: effort.map(|e| e.as_str().to_string()),
+                },
+            )
+            .await;
+    }
+}
