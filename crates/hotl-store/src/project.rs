@@ -44,7 +44,7 @@ pub fn ids(cwd: &Path) -> Ids {
 }
 
 fn hex_id(key: &str) -> String {
-    format!("{:016x}", fnv1a64(key.as_bytes()))
+    format!("{:016x}", crate::fnv1a64(key.as_bytes()))
 }
 
 fn origin_key(url: &str) -> String {
@@ -88,15 +88,6 @@ fn origin_url(cwd: &Path) -> Option<String> {
     let out = crate::capped::Capped::spawn(cmd)?.finish(std::time::Instant::now() + GIT_CAP)?;
     let s = String::from_utf8_lossy(&out).trim().to_string();
     (!s.is_empty()).then_some(s)
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
 }
 
 #[cfg(test)]
@@ -183,7 +174,10 @@ mod tests {
     fn a_path_only_project_keeps_its_id() {
         let plain = tempfile::tempdir().expect("tempdir");
         let canon = dunce::canonicalize(plain.path()).expect("canonical");
-        let before = format!("{:016x}", fnv1a64(canon.to_string_lossy().as_bytes()));
+        let before = format!(
+            "{:016x}",
+            crate::fnv1a64(canon.to_string_lossy().as_bytes())
+        );
         let got = ids(plain.path());
         assert_eq!(got.current, before);
         assert_eq!(got.previous, None);

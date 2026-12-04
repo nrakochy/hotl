@@ -740,9 +740,9 @@ const BLOB_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// FNV-1a over the *raw* id. Not cryptographic — it only has to make two ids
 /// that sanitize alike land on different files (T3-17).
-fn fnv1a64(s: &str) -> u64 {
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.as_bytes() {
+    for b in bytes {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -766,7 +766,7 @@ fn blob_file_name(tool_use_id: &str) -> String {
         return format!("{safe}.txt");
     }
     let stem = if safe.is_empty() { "blob" } else { &safe };
-    format!("{stem}-{:016x}.txt", fnv1a64(tool_use_id))
+    format!("{stem}-{:016x}.txt", fnv1a64(tool_use_id.as_bytes()))
 }
 
 impl SessionLog {
@@ -1823,6 +1823,17 @@ mod tests {
 
     use super::*;
     use hotl_types::{Entry, Item, Todo, ToolResultItem};
+
+    #[test]
+    fn fnv1a64_matches_the_published_test_values() {
+        for (input, want) in [
+            (&b""[..], 0xcbf2_9ce4_8422_2325_u64),
+            (b"a", 0xaf63_dc4c_8601_ec8c),
+            (b"foobar", 0x8594_4171_f739_67e8),
+        ] {
+            assert_eq!(fnv1a64(input), want, "{input:?}");
+        }
+    }
 
     fn seeded(dir: &Path, parent: Option<&str>, fork: bool, cwd: &str, secs: u64) -> String {
         let path = {
