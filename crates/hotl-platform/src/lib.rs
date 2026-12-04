@@ -41,6 +41,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod atomic;
 pub mod console;
 pub mod entropy;
 pub mod filelock;
@@ -55,6 +56,7 @@ pub mod sealed;
 #[allow(clippy::disallowed_methods)]
 pub mod testing;
 
+pub use atomic::{atomic_write, AtomicOptions};
 pub use console::{ActiveConsoleControl, ConsoleControl, HandlerContract};
 pub use entropy::{ActiveEntropy, Entropy};
 pub use filelock::{try_lock_exclusive, unlock};
