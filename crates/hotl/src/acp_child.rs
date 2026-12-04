@@ -2683,4 +2683,29 @@ pub(crate) mod tests {
         assert!(read.fs.is_none());
         assert!(read.terminal);
     }
+
+    #[test]
+    fn the_initialize_request_names_the_version_the_offer_and_hotl() {
+        let sent = InitializeRequest {
+            protocol_version: PROTOCOL_VERSION,
+            client_capabilities: ClientCapabilities {
+                fs: Some(FileSystemCapability {
+                    read_text_file: false,
+                    write_text_file: false,
+                }),
+                terminal: false,
+                ..Default::default()
+            },
+            client_info: Implementation {
+                name: "hotl".into(),
+                title: None,
+                version: "9.9.9".into(),
+                meta: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"hotl","version":"9.9.9"}}"#
+        );
+    }
 }
