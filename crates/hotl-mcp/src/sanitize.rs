@@ -14,6 +14,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use hotl_types::sanitize::{defang_tags as defang, Envelope};
 /// The summary sanitizer is canonical in the leaf crate now (so the engine gate
 /// and the builtin tools reach it without a dependency cycle); re-exported here
 /// for this module's envelope and for `hotl-retrieval`'s existing call site.
@@ -52,13 +53,14 @@ pub fn wrap_budgeted(source: &str, trailer: &str, text: &str, budget: &Budget) -
     }
     let granted = budget.take(body.len());
     if granted == 0 {
-        return format!(
-            "<tool-result source=\"{}\" trust=\"untrusted\">\n\
-             [this session's external-content budget ({SESSION_BUDGET_BYTES} bytes) is \
-             exhausted; the result was dropped. Narrow the query, or start a new \
-             session.]\n\
-             </tool-result>\n{trailer}",
-            attr_safe(source)
+        return envelope(
+            source,
+            trailer,
+            &format!(
+                "[this session's external-content budget ({SESSION_BUDGET_BYTES} bytes) is \
+                 exhausted; the result was dropped. Narrow the query, or start a new \
+                 session.]"
+            ),
         );
     }
     if granted < body.len() {
@@ -72,10 +74,13 @@ fn wrap_capped(source: &str, trailer: &str, text: &str, max: usize) -> String {
 }
 
 fn envelope(source: &str, trailer: &str, body: &str) -> String {
-    format!(
-        "<tool-result source=\"{}\" trust=\"untrusted\">\n{body}\n</tool-result>\n{trailer}",
-        attr_safe(source)
-    )
+    Envelope {
+        tag: "tool-result",
+        attrs_before: &format!(" source=\"{}\"", attr_safe(source)),
+        attrs_after: "",
+        sentence: trailer,
+    }
+    .wrap_defanged(body)
 }
 
 pub fn sanitize(server: &str, tool: &str, text: &str) -> String {
@@ -140,29 +145,6 @@ impl Default for Budget {
     fn default() -> Self {
         Self::new(SESSION_BUDGET_BYTES)
     }
-}
-
-/// Two-sided defang (S-5): neutralize any *tag-like* `<`, opening or closing,
-/// so wrapped content can forge neither its way out of the envelope (H-06) nor
-/// a fresh `<system-reminder>` / `<tool-result trust="trusted">` inside it.
-/// Deterministic (no nonce) so transcripts stay golden-comparable: the `<` of
-/// a tag becomes `<\u{200b}` — visually identical, inert to a parser. A `<`
-/// that is not followed by `/`, `!`, `?` or an ASCII letter (arithmetic,
-/// code) is left alone.
-fn defang(content: &str) -> String {
-    let mut out = String::with_capacity(content.len());
-    let mut chars = content.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '<' {
-            if let Some(&next) = chars.peek() {
-                if next == '/' || next == '!' || next == '?' || next.is_ascii_alphabetic() {
-                    out.push('\u{200b}');
-                }
-            }
-        }
-    }
-    out
 }
 
 fn cap(s: &str, max: usize) -> String {
