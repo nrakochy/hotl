@@ -3611,6 +3611,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_entry_cannot_be_chmodded_or_replaced_by_a_directory_or_a_link() {
+        let base = probe_dir().expect("a dir outside the floor");
+        let dir = base.join(format!("hotl-sbx-file-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("known_hosts");
+        let target = dir.join("target");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&target, "target\n").unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+        let entry = std::slice::from_ref(&file);
+        let f = file.display();
+
+        let chmod = sandboxed_sh(None, entry, &[], &[], &format!("chmod 755 {f}")).await;
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&file).unwrap().permissions(),
+        ) & 0o777;
+        let linked = sandboxed_sh(
+            None,
+            entry,
+            &[],
+            &[],
+            &format!("ln -sf {} {f}", target.display()),
+        )
+        .await;
+        let made_dir = sandboxed_sh(None, entry, &[], &[], &format!("rm -f {f}; mkdir {f}")).await;
+        let after_target = sandboxed_sh(
+            None,
+            entry,
+            &[],
+            &[],
+            &format!("echo x >> {}", target.display()),
+        )
+        .await;
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let target_content = std::fs::read_to_string(&target).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(!chmod.status.success(), "the file entry's mode was changed");
+        assert_eq!(mode, 0o644);
+        assert!(!linked.status.success(), "a link replaced the file entry");
+        assert!(
+            !made_dir.status.success(),
+            "a folder replaced the file entry"
+        );
+        assert!(meta.file_type().is_file(), "the entry is no longer a file");
+        assert_eq!(content, "old\n");
+        assert!(
+            !after_target.status.success(),
+            "the link target was written"
+        );
+        assert_eq!(target_content, "target\n");
+    }
+
+    #[tokio::test]
+    async fn a_file_entry_inside_a_read_denied_directory_can_be_read_and_written_and_its_siblings_cannot(
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = canon(dir.path().to_path_buf()).join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "entry-canary\n").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let entry = std::slice::from_ref(&file);
+        let script = format!("echo x >> {0} && cat {0}", file.display());
+
+        let control = sandboxed_sh(None, &[], noread, &[], &script).await;
+        let on = sandboxed_sh(None, entry, noread, entry, &script).await;
+        let beside = sandboxed_sh(
+            None,
+            entry,
+            noread,
+            entry,
+            &format!("cat {}", sibling.display()),
+        )
+        .await;
+
+        assert!(
+            !control.status.success(),
+            "without the entry the file must not be written or read"
+        );
+        let seen = String::from_utf8_lossy(&on.stdout);
+        assert!(
+            on.status.success() && seen.contains("entry-canary") && seen.contains("x\n"),
+            "a writable file inside a read-denied directory must write and read: {}",
+            String::from_utf8_lossy(&on.stderr)
+        );
+        assert!(
+            !beside.status.success(),
+            "a sibling of the file entry must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
+    }
+
+    #[tokio::test]
     async fn a_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot() {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = canon(dir.path().to_path_buf()).join("creds");
@@ -4857,6 +4955,58 @@ mod linux_tests {
 
         assert!(!out.status.success(), "the link's target was written");
         assert_eq!(after, "old\n");
+    }
+
+    #[tokio::test]
+    async fn landlock_a_file_entry_cannot_be_replaced_and_chmod_widens_nothing() {
+        let dir = probe_subdir("file-entry-swap");
+        let file = dir.join("known_hosts");
+        let target = dir.join("target");
+        let sibling = dir.join("sibling");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&target, "target\n").unwrap();
+        let entry = std::slice::from_ref(&file);
+        let f = file.display();
+
+        let chmod_without = ll_sh(&[], &[], &[], &format!("chmod 644 {f}")).await;
+        let chmod_with = ll_sh(entry, &[], &[], &format!("chmod 755 {f}")).await;
+        let after_chmod = ll_sh(
+            entry,
+            &[],
+            &[],
+            &format!("rm -f {f} || echo x > {}", sibling.display()),
+        )
+        .await;
+        let linked = ll_sh(entry, &[], &[], &format!("ln -sf {} {f}", target.display())).await;
+        let made_dir = ll_sh(entry, &[], &[], &format!("rm -f {f}; mkdir {f}")).await;
+        let after_target = ll_sh(entry, &[], &[], &format!("echo x >> {}", target.display())).await;
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let target_content = std::fs::read_to_string(&target).unwrap_or_default();
+        let sibling_made = sibling.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert_eq!(
+            chmod_with.status.success(),
+            chmod_without.status.success(),
+            "the file entry changed whether chmod is allowed"
+        );
+        assert!(
+            !after_chmod.status.success() && !sibling_made,
+            "after chmod the entry was removed or a file was made beside it"
+        );
+        assert!(!linked.status.success(), "a link replaced the file entry");
+        assert!(
+            !made_dir.status.success(),
+            "a folder replaced the file entry"
+        );
+        assert!(meta.file_type().is_file(), "the entry is no longer a file");
+        assert_eq!(content, "old\n");
+        assert!(
+            !after_target.status.success(),
+            "the link target was written"
+        );
+        assert_eq!(target_content, "target\n");
     }
 
     fn under(egress: &EgressState) -> tokio::process::Command {
