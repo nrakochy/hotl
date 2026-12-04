@@ -890,8 +890,9 @@ mod tests {
 
     #[test]
     fn hotls_git_calls_do_not_take_program_or_repository_settings_from_the_environment() {
+        let outside = tempfile::tempdir().unwrap();
         let every = command(None);
-        let local = local_command(Path::new(".")).unwrap();
+        let local = local_command(outside.path()).unwrap();
         let removed = |cmd: &Command, name: &str| {
             cmd.get_envs()
                 .any(|(k, v)| k == std::ffi::OsStr::new(name) && v.is_none())
