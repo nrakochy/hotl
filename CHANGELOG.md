@@ -227,6 +227,11 @@ semver promise of their own.
   save a note to a project for the first time at the same moment; the
   second one waits its turn as it does on macOS and Linux.
 
+- On Windows, saving a file hotl replaces whole (`MEMORY.md`, `config.toml`,
+  `history.jsonl`, the plan and state files) no longer fails at once when
+  another program has the file open at that moment: hotl tries the
+  replacement again for up to about 200 ms before it reports the error.
+
 - On Windows, an edit made through the minified view (`minified: true`)
   works again; since the 1 MB limit on minified edits it failed every time
   with "Could not open … Access is denied", because hotl still held the file
