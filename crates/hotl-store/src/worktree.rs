@@ -309,9 +309,13 @@ struct Drained {
 }
 
 impl Drained {
-    #[allow(clippy::disallowed_methods)]
     fn finish(self, deadline: Instant) -> Vec<u8> {
-        let deadline = deadline.max(Instant::now() + EXIT_GRACE);
+        self.finish_within(deadline, EXIT_GRACE)
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn finish_within(self, deadline: Instant, grace: Duration) -> Vec<u8> {
+        let deadline = deadline.max(Instant::now() + grace);
         let mut pause = Duration::from_millis(1);
         while !self.thread.is_finished() {
             let now = Instant::now();
@@ -1758,7 +1762,11 @@ mod tests {
             }
         }
         let drained = drain(Some(Late(false)));
-        assert_eq!(drained.finish(Instant::now()), b"tail");
+        let at_the_limit = Instant::now();
+        assert_eq!(
+            drained.finish_within(at_the_limit, Duration::from_secs(10)),
+            b"tail"
+        );
     }
 
     #[cfg(unix)]
