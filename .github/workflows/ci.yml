@@ -42,6 +42,19 @@ jobs:
           cargo fmt --all --check
           cargo fmt --manifest-path conformance/acp/Cargo.toml --check
 
+  unused-deps:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install cargo-machete
+        run: cargo install cargo-machete --version 0.9.1 --locked
+      - name: Declared dependencies no source file uses
+        run: cargo machete
+
   watch:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
