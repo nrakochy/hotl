@@ -7691,3 +7691,163 @@ async fn closing_stdin_runs_the_session_end_hook() {
         "the session end hook ran before serve returned"
     );
 }
+
+async fn reply_lines(info: acp::ServerInfo, open: bool, requests: &[Value]) -> Vec<String> {
+    let (client, server) = tokio::io::duplex(1024 * 1024);
+    let (sread, swrite) = tokio::io::split(server);
+    tokio::spawn(acp::serve(
+        sread,
+        swrite,
+        scripted_factory(),
+        info,
+        None,
+        None,
+    ));
+    let (cread, mut cwrite) = tokio::io::split(client);
+    let mut lines = BufReader::new(cread).lines();
+    let mut opening = vec![
+        json!({"jsonrpc": "2.0", "id": 9000, "method": "initialize", "params": init_params()}),
+    ];
+    if open {
+        opening.push(
+            json!({"jsonrpc": "2.0", "id": 9001, "method": "session/new", "params": new_params()}),
+        );
+    }
+    let mut replies = Vec::new();
+    for (n, request) in opening.iter().chain(requests).enumerate() {
+        send(&mut cwrite, request.clone()).await;
+        let id = request["id"].clone();
+        let line = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("the server hung up");
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg.get("method").is_none() && msg["id"] == id {
+                    return line;
+                }
+            }
+        })
+        .await
+        .expect("a reply arrives");
+        if n >= opening.len() {
+            replies.push(line);
+        }
+    }
+    replies
+}
+
+fn call(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+fn error_line(id: u64, code: i64, message: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{}}}}}",
+        Value::String(message.into())
+    )
+}
+
+#[tokio::test]
+async fn the_error_replies_without_a_session_are_pinned_word_for_word() {
+    let no_session = "no session — call session/new first";
+    let cases: Vec<(Value, String)> = vec![
+        (call(1, "session/prompt", json!({})), error_line(1, -32002, no_session)),
+        (call(2, "_hotl/session/rename", json!({})), error_line(2, -32002, no_session)),
+        (call(3, "_hotl/session/set_color", json!({})), error_line(3, -32002, no_session)),
+        (call(4, "session/set_mode", json!({})), error_line(4, -32002, no_session)),
+        (call(5, "session/set_config_option", json!({})), error_line(5, -32002, no_session)),
+        (call(6, "_hotl/session/set_goal", json!({})), error_line(6, -32002, no_session)),
+        (call(7, "_hotl/session/remember", json!({})), error_line(7, -32002, no_session)),
+        (call(8, "_hotl/session/steer", json!({})), error_line(8, -32002, no_session)),
+        (call(9, "_hotl/session/shell_note", json!({})), error_line(9, -32002, no_session)),
+        (call(10, "_hotl/session/fold", json!({})), error_line(10, -32002, no_session)),
+        (call(11, "_hotl/session/aside", json!({})), error_line(11, -32002, "_hotl/session/aside requires an open session")),
+        (call(12, "_hotl/session/context", json!({})), error_line(12, -32002, "_hotl/session/context requires an open session")),
+        (call(13, "_hotl/session/workflows", json!({})), error_line(13, -32002, "_hotl/session/workflows requires an open session")),
+        (call(14, "_hotl/session/jobs", json!({})), error_line(14, -32002, "_hotl/session/jobs requires an open session")),
+        (call(15, "_hotl/session/children", json!({})), error_line(15, -32002, "_hotl/session/children requires an open session")),
+        (call(16, "_hotl/session/children/stop", json!({})), error_line(16, -32002, "_hotl/session/children/stop requires an open session")),
+        (call(17, "_hotl/session/jobs/stop", json!({})), error_line(17, -32002, "_hotl/session/jobs/stop requires an open session")),
+        (call(18, "_hotl/session/permissions", json!({})), error_line(18, -32002, "_hotl/session/permissions requires an open session")),
+        (call(19, "_hotl/session/permissions/forget", json!({})), error_line(19, -32002, "_hotl/session/permissions/forget requires an open session")),
+        (call(20, "_hotl/session/reload_config", json!({})), error_line(20, -32603, "_hotl/session/reload_config is not supported on this connection")),
+        (call(21, "session/nonsense", json!({})), error_line(21, -32601, "unknown method `session/nonsense`")),
+        (call(22, "authenticate", json!({})), error_line(22, -32602, "authenticate requires params.methodId")),
+        (call(23, "authenticate", json!({"methodId": "other"})), error_line(23, -32602, "unknown authentication method `other`")),
+        (call(24, "authenticate", json!({"methodId": "hotl-setup"})), error_line(24, -32602, "hotl-setup is a terminal method — run `hotl setup` instead of sending authenticate")),
+        (call(25, "session/list", json!({"cursor": 5})), error_line(25, -32602, "invalid session/list params: invalid type: integer `5`, expected a string")),
+        (call(26, "session/list", json!({"cursor": "x"})), error_line(26, -32602, "params.cursor \"x\" is not a cursor this server gave out")),
+        (call(27, "session/close", json!({})), error_line(27, -32602, "session/close requires params.sessionId")),
+        (call(28, "session/new", json!({"cwd": "relative", "mcpServers": []})), error_line(28, -32602, "params.cwd must be an absolute path, got \"relative\"")),
+        (call(29, "session/load", json!({"sessionId": "a", "keepItems": 1})), error_line(29, -32602, "params.keepItems is not part of session/load — fork with _hotl/session/fork")),
+        (call(30, "_hotl/session/fork", json!({})), error_line(30, -32602, "_hotl/session/fork requires params.sessionId")),
+    ];
+    let requests: Vec<Value> = cases.iter().map(|(r, _)| r.clone()).collect();
+    let got = reply_lines(server_info(), false, &requests).await;
+    for ((request, want), got) in cases.iter().zip(&got) {
+        assert_eq!(got, want, "{request}");
+    }
+    assert_eq!(got.len(), cases.len());
+}
+
+#[tokio::test]
+async fn the_error_replies_with_a_session_are_pinned_word_for_word() {
+    let cases: Vec<(Value, String)> = vec![
+        (call(1, "session/prompt", json!({})), error_line(1, -32602, "session/prompt requires params.prompt, a list of content blocks: missing field `prompt`")),
+        (call(2, "session/prompt", json!({"sessionId": "other", "prompt": [{"type": "text", "text": "hi"}]})), error_line(2, -32002, "unknown session `other`")),
+        (call(3, "session/prompt", json!({"prompt": []})), error_line(3, -32602, "session/prompt: the prompt is empty; send at least one text, image or resource block")),
+        (call(4, "session/prompt", json!({"prompt": [{"type": "text", "text": "hi"}], "_meta": {"hotl.dev/outputSchema": 5}})), error_line(4, -32602, "session/prompt: _meta[\"hotl.dev/outputSchema\"] is not a valid JSON Schema: a schema must be a JSON object")),
+        (call(5, "_hotl/session/rename", json!({})), error_line(5, -32602, "_hotl/session/rename requires params.name (1–64 chars after trimming)")),
+        (call(6, "_hotl/session/set_color", json!({"color": "nope"})), error_line(6, -32602, "unknown color \"nope\"")),
+        (call(7, "_hotl/session/set_color", json!({})), error_line(7, -32602, "_hotl/session/set_color requires params.color (a color name or null)")),
+        (call(8, "session/set_mode", json!({})), error_line(8, -32602, "session/set_mode requires params.modeId (ask | dontask | bypass)")),
+        (call(9, "session/set_mode", json!({"modeId": "nope"})), error_line(9, -32602, "unknown mode `nope` — use ask, dontask or bypass")),
+        (call(10, "session/set_config_option", json!({})), error_line(10, -32602, "session/set_config_option requires params.configId and params.value")),
+        (call(11, "session/set_config_option", json!({"configId": "model", "value": 5})), error_line(11, -32602, "the model option takes a string (provider/model, or default)")),
+        (call(12, "session/set_config_option", json!({"configId": "model", "value": "a/b"})), error_line(12, -32603, "the model option cannot change on this connection")),
+        (call(13, "session/set_config_option", json!({"configId": "effort", "value": "huge"})), error_line(13, -32602, "the effort option takes low | medium | high | xhigh | max | default")),
+        (call(14, "session/set_config_option", json!({"configId": "effort", "value": 5})), error_line(14, -32602, "the effort option takes a string")),
+        (call(15, "session/set_config_option", json!({"configId": "plan", "value": "yes"})), error_line(15, -32602, "the plan option takes a boolean")),
+        (call(16, "session/set_config_option", json!({"configId": "colour", "value": 1})), error_line(16, -32602, "unknown config option `colour` — use model, effort or plan")),
+        (call(17, "_hotl/session/set_goal", json!({"goal": 5})), error_line(17, -32602, "_hotl/session/set_goal requires params.goal (a string, or null to clear)")),
+        (call(18, "_hotl/session/set_goal", json!({"goal": "   "})), error_line(18, -32602, "_hotl/session/set_goal requires params.goal of 1–4000 chars (or null to clear)")),
+        (call(19, "_hotl/session/remember", json!({})), error_line(19, -32603, "_hotl/session/remember: memory is off")),
+        (call(20, "_hotl/session/remember", json!({"note": "a\nb"})), error_line(20, -32603, "_hotl/session/remember: memory is read-only ([memory] mode)")),
+        (call(21, "_hotl/session/steer", json!({})), error_line(21, -32602, "_hotl/session/steer requires params.text")),
+        (call(22, "_hotl/session/steer", json!({"text": "t", "images": 5})), error_line(22, -32603, "_hotl/session/steer: images must be an array of {media_type, data} objects")),
+        (call(23, "_hotl/session/shell_note", json!({})), error_line(23, -32602, "_hotl/session/shell_note requires params.command and params.output")),
+        (call(24, "_hotl/session/fold", json!({"focus": 5})), error_line(24, -32602, "_hotl/session/fold: focus must be 1–4000 chars after trimming")),
+        (call(25, "_hotl/session/fold", json!({"focus": "x".repeat(4001)})), error_line(25, -32602, "_hotl/session/fold: focus must be 1–4000 chars after trimming")),
+        (call(26, "_hotl/session/aside", json!({})), error_line(26, -32602, "_hotl/session/aside requires params.question")),
+        (call(27, "_hotl/session/children/stop", json!({})), error_line(27, -32602, "_hotl/session/children/stop requires params.child")),
+        (call(28, "_hotl/session/jobs/stop", json!({})), error_line(28, -32602, "_hotl/session/jobs/stop requires params.job")),
+        (call(29, "_hotl/session/permissions/forget", json!({})), error_line(29, -32602, "_hotl/session/permissions/forget requires params.target (a pass number, a host, or all)")),
+    ];
+    let requests: Vec<Value> = cases.iter().map(|(r, _)| r.clone()).collect();
+    let got = reply_lines(server_info(), true, &requests).await;
+    for ((request, want), got) in cases.iter().zip(&got) {
+        assert_eq!(got, want, "{request}");
+    }
+    assert_eq!(got.len(), cases.len());
+}
+
+#[tokio::test]
+async fn the_error_replies_without_a_key_are_pinned_word_for_word() {
+    let cases: Vec<(Value, String)> = vec![
+        (call(1, "session/new", new_params()), error_line(1, -32000, "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run `hotl doctor`")),
+        (call(2, "authenticate", json!({"methodId": "hotl-key"})), error_line(2, -32000, "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run `hotl doctor`")),
+    ];
+    let requests: Vec<Value> = cases.iter().map(|(r, _)| r.clone()).collect();
+    let info = acp::ServerInfo {
+        key_available: false,
+        ..server_info()
+    };
+    let got = reply_lines(info, false, &requests).await;
+    for ((request, want), got) in cases.iter().zip(&got) {
+        assert_eq!(got, want, "{request}");
+    }
+    assert_eq!(got.len(), cases.len());
+}
