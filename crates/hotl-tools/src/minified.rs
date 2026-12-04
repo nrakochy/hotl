@@ -67,11 +67,12 @@ mod disabled {
         Err(refuse("read"))
     }
 
-    pub(crate) async fn edit_minified_in(
+    pub(crate) async fn edit_minified_with(
         _root: &Path,
         _extras: &[std::path::PathBuf],
         _input: &Value,
         _cfg: &MinifyConfig,
+        _cancel: &tokio_util::sync::CancellationToken,
     ) -> crate::builtins::EditResult {
         Err(refuse("edit"))
     }
@@ -84,7 +85,7 @@ mod disabled {
 }
 
 #[cfg(not(feature = "minify"))]
-pub(crate) use disabled::{available, edit_minified_in, read_minified_in};
+pub(crate) use disabled::{available, edit_minified_with, read_minified_in};
 
 #[cfg(feature = "minify")]
 mod enabled {
@@ -127,9 +128,39 @@ mod enabled {
             Ok(lang) => lang,
             Err(reason) => return plain_with_note(root, path, input, &reason, cfg, cancel).await,
         };
+        let loaded = {
+            let (root, path, cfg) = (root.to_path_buf(), path.to_string(), cfg.clone());
+            builtins::disk_job(
+                "read",
+                &path.clone(),
+                cancel,
+                builtins::DISK_WAIT,
+                move || load_view(&root, &path, lang, &cfg),
+            )
+            .await?
+        };
+        match loaded {
+            Loaded::View(body) => Ok(ToolOutcome::ok(body)),
+            Loaded::Binary => builtins::read_in(root, input, cfg.line_numbers, cancel).await,
+            Loaded::Plain(reason) => plain_with_note(root, path, input, &reason, cfg, cancel).await,
+        }
+    }
+
+    enum Loaded {
+        View(String),
+        Binary,
+        Plain(String),
+    }
+
+    fn load_view(
+        root: &Path,
+        path: &str,
+        lang: Lang,
+        cfg: &MinifyConfig,
+    ) -> Result<Loaded, ToolOutcome> {
         let mut file = builtins::open_for_read(root, path)?;
         if let Some(reason) = over_the_size_limit(&file) {
-            return plain_with_note(root, path, input, &reason, cfg, cancel).await;
+            return Ok(Loaded::Plain(reason));
         }
         let source = read_capped(&mut file).map_err(|e| {
             ToolOutcome::err(format!(
@@ -138,17 +169,17 @@ mod enabled {
             ))
         })?;
         let Some(source) = source else {
-            return plain_with_note(root, path, input, &ran_past_the_limit(), cfg, cancel).await;
+            return Ok(Loaded::Plain(ran_past_the_limit()));
         };
         if source.as_bytes()[..source.len().min(builtins::READ_BINARY_SNIFF)].contains(&0) {
-            return builtins::read_in(root, input, cfg.line_numbers, cancel).await;
+            return Ok(Loaded::Binary);
         }
-        match minified_view(path, lang, &source, cfg) {
-            Ok(body) => Ok(ToolOutcome::ok(body)),
+        Ok(match minified_view(path, lang, &source, cfg) {
+            Ok(body) => Loaded::View(body),
             // Every failure degrades to the plain view rather than to nothing:
             // an imperfect minifier costs savings, never access.
-            Err(reason) => plain_with_note(root, path, input, &reason, cfg, cancel).await,
-        }
+            Err(reason) => Loaded::Plain(reason),
+        })
     }
 
     fn read_capped(reader: impl Read) -> std::io::Result<Option<String>> {
@@ -249,7 +280,37 @@ mod enabled {
     /// so the plain matcher's tolerant levels have nothing left to tolerate and
     /// would only blur uniqueness — a tolerant match across two near-identical
     /// functions is precisely the false positive the exact rule prevents.
+    #[cfg(test)]
     pub(crate) async fn edit_minified_in(
+        root: &Path,
+        extras: &[std::path::PathBuf],
+        input: &Value,
+        cfg: &MinifyConfig,
+    ) -> EditResult {
+        edit_minified_with(root, extras, input, cfg, &CancellationToken::new()).await
+    }
+
+    pub(crate) async fn edit_minified_with(
+        root: &Path,
+        extras: &[std::path::PathBuf],
+        input: &Value,
+        cfg: &MinifyConfig,
+        cancel: &CancellationToken,
+    ) -> EditResult {
+        let path = builtins::str_arg(input, "path")?.to_string();
+        let (root, extras, input, cfg) = (
+            root.to_path_buf(),
+            extras.to_vec(),
+            input.clone(),
+            cfg.clone(),
+        );
+        builtins::disk_job("write", &path, cancel, builtins::DISK_WAIT, move || {
+            edit_minified_now(&root, &extras, &input, &cfg)
+        })
+        .await
+    }
+
+    fn edit_minified_now(
         root: &Path,
         extras: &[std::path::PathBuf],
         input: &Value,
@@ -1488,7 +1549,7 @@ mod enabled {
 }
 
 #[cfg(feature = "minify")]
-pub(crate) use enabled::{available, edit_minified_in, read_minified_in};
+pub(crate) use enabled::{available, edit_minified_with, read_minified_in};
 
 #[cfg(test)]
 mod tests {

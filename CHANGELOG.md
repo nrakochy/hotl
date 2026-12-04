@@ -233,6 +233,9 @@ semver promise of their own.
   with ``Could not read `X`: the disk did not answer in 30 s.`` (or
   `write`); a `write` or `edit` stopped this way may still land when the
   disk answers. Results are otherwise unchanged.
+- A `read` or `edit` with `minified: true` now reads and writes the file
+  beside the console too, with the same 30-second limit, and Esc stops an
+  `edit` with `minified: true` at once.
 - An MCP call no longer freezes the console while hotl checks the
   server's program. hotl used to read the whole program (and every script
   named in its arguments) twice on every call; it now reads a file again

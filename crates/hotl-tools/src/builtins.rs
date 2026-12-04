@@ -528,7 +528,7 @@ impl Tool for ReadTool {
             done(if wants_minified(&input) {
                 crate::minified::read_minified_in(root, &input, &self.minify, &cancel).await
             } else {
-                read_in_with(root, &input, self.minify.line_numbers, &cancel, DISK_WAIT).await
+                read_in(root, &input, self.minify.line_numbers, &cancel).await
             })
         })
     }
@@ -669,9 +669,9 @@ async fn read_in_with(
     .await
 }
 
-const DISK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const DISK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-async fn disk_job<T: Send + 'static>(
+pub(crate) async fn disk_job<T: Send + 'static>(
     verb: &str,
     path: &str,
     cancel: &CancellationToken,
@@ -1193,7 +1193,8 @@ impl Tool for EditTool {
             let root = &*self.root;
             let extras = granted_extras();
             let result = if wants_minified(&input) {
-                crate::minified::edit_minified_in(root, extras, &input, &self.minify).await
+                crate::minified::edit_minified_with(root, extras, &input, &self.minify, &cancel)
+                    .await
             } else {
                 edit_with_hook(
                     root,
