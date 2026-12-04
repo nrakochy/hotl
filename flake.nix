@@ -225,6 +225,18 @@
                 "sandbox::linux_tests::landlock_narrowing_keeps_ancestor_listing_working"
                 "sandbox::linux_tests::landlock_denies_reading_a_listed_credential_file"
                 "sandbox::linux_tests::landlock_does_not_let_a_hard_link_read_a_denied_file"
+                "sandbox::linux_tests::a_lifted_path_that_is_gone_is_not_reported_as_a_read_carve_failure"
+                "sandbox::linux_tests::landlock_a_file_entry_cannot_be_replaced_and_chmod_widens_nothing"
+                "sandbox::linux_tests::landlock_a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing"
+                "sandbox::linux_tests::landlock_a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing"
+                "sandbox::linux_tests::landlock_file_entry_does_not_allow_creating_beneath_its_name"
+                "sandbox::linux_tests::landlock_file_entry_inside_a_read_denied_directory_can_be_read"
+                "sandbox::linux_tests::landlock_file_entry_is_writable_and_its_siblings_are_not"
+                "sandbox::linux_tests::landlock_file_entry_replaced_by_a_directory_grants_nothing_beneath_it"
+                "sandbox::linux_tests::landlock_file_entry_replaced_by_a_link_grants_nothing_through_it"
+                "sandbox::linux_tests::landlock_lifted_directory_inside_a_read_denied_directory_can_be_read"
+                "sandbox::linux_tests::landlock_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot"
+                "sandbox::linux_tests::landlock_with_the_one_command_read_grant_a_listed_file_and_its_siblings_read"
                 # hotl-tools tests/ — same witness. Unreached in the failing
                 # log (cargo stops at the lib target); classified by reading
                 # their probe_dir()/verify_confinement_with call paths.
