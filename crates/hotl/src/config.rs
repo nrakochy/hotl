@@ -1266,6 +1266,21 @@ impl SandboxCfg {
                     ));
                     continue;
                 }
+                let found = bare
+                    .ancestors()
+                    .find(|a| a.exists())
+                    .and_then(|a| Some((dunce::canonicalize(a).ok()?, bare.strip_prefix(a).ok()?)));
+                if let Some((real, rest)) = found {
+                    let target = real.join(rest);
+                    if protected.iter().any(|p| overlaps(&target, p)) {
+                        warnings.push(refusal(entry));
+                        continue;
+                    }
+                    if let Some(rule) = denied_by(&target) {
+                        warnings.push(deny_refusal(entry, &rule));
+                        continue;
+                    }
+                }
                 if let Err(e) = std::fs::create_dir_all(&bare) {
                     warnings.push(format!(
                         "[sandbox].writable `{entry}` cannot be created: {e} — entry ignored"
@@ -2942,6 +2957,36 @@ path_prefix = "/Volumes/secrets"
             );
             assert!(warnings.contains(&refusal), "{warnings:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_writable_creates_nothing_inside_a_deny_rule_path_reached_through_a_link() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let secret = scratch.path().join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        let link = scratch.path().join("alias");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let prefix = format!("{}/", dunce::canonicalize(&secret).unwrap().display());
+        let rules = hotl_tools::rules::Rules::from_toml(&format!(
+            "[[deny]]\ntool = \"read\"\npath_prefix = {}\n",
+            toml_path(std::path::Path::new(&prefix))
+        ))
+        .unwrap();
+        let entry = format!("{}/", link.join("cache").display());
+        let (extras, warnings) =
+            resolve_writable_with_rules(vec![entry.clone()], &config_dir, &data_dir, &rules);
+        assert!(
+            !secret.join("cache").exists(),
+            "a folder was made inside the denied path"
+        );
+        assert!(extras.writable.is_empty(), "{:?}", extras.writable);
+        assert!(
+            warnings.iter().any(|w| w.starts_with(&format!(
+                "[sandbox].writable `{entry}` sits inside a path a [[deny]] rule"
+            ))),
+            "{warnings:?}"
+        );
     }
 
     #[test]

@@ -155,7 +155,8 @@ semver promise of their own.
   a path a `[[deny]]` rule makes unreadable is now refused with a warning.
   Before, a directory entry there was honored, and on Linux it made the
   denied path readable again to sandboxed commands. If your config has such
-  an entry, it now gives no grant.
+  an entry, it now gives no grant, and a missing one ending in `/` is not
+  created there, even when it reaches the path through a link.
 
 - A `[sandbox].writable` entry that does not exist is created as a
   directory only when it ends in `/`. Before, every missing entry was made
