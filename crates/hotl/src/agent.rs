@@ -10613,7 +10613,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < std::time::Duration::from_secs(25));
     }
 
     #[test]

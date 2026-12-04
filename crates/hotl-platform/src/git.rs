@@ -253,13 +253,15 @@ pub fn run_within(
         .stderr(Stdio::piped())
         .spawn()?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let (done, read) = std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            bytes
-        })
+            let _ = done.send(bytes);
+        });
+        read
     };
     let stdout = drain(
         child
@@ -291,10 +293,23 @@ pub fn run_within(
         std::thread::sleep(pause.min(deadline - now));
         pause = (pause * 2).min(std::time::Duration::from_millis(20));
     };
+    let left_open = || {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "git finished, but something it started kept its output open past {} ms",
+                limit.as_millis()
+            ),
+        )
+    };
+    let collect = |read: std::sync::mpsc::Receiver<Vec<u8>>| {
+        read.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .map_err(|_| left_open())
+    };
     Ok(std::process::Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
     })
 }
 
@@ -1106,5 +1121,16 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stdout)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_holding_gits_output_does_not_outlast_the_limit() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5 & echo started"]);
+        let started = std::time::Instant::now();
+        let err = run_within(cmd, std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 }
