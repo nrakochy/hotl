@@ -382,7 +382,7 @@ What a repository's own config could make hotl's git run, for the calls hotl mak
 | `trace2.*` targets | No: read only from system and user config, and they write to a file or socket rather than start a program | Nothing needed |
 | `GIT_SSH`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER` and other environment variables | Only from your own environment; a repo cannot set hotl's environment | Provider keys and `GIT_DIR`/`GIT_WORK_TREE` are removed; the rest are yours |
 
-hotl also pins the settings that would change what its own calls report, whatever the repo or your config says: its `status` calls pass `--untracked-files` (so `status.showUntrackedFiles = no` cannot hide a new file from the plan-mode check) and `--ignore-submodules=all`, and every call sets `diff.noprefix=false`, `diff.mnemonicPrefix=false`, `color.ui`, `color.diff` and `color.status` to `never`, and `core.quotePath=true`, so the patches it copies into a sub-agent's worktree and the paths it reads stay in the shape it expects.
+hotl also pins the settings that would change what its own calls report, whatever the repo or your config says: its `status` calls pass `--untracked-files` (so `status.showUntrackedFiles = no` cannot hide a new file from the plan-mode check) and `--ignore-submodules=all`, and every call sets `diff.noprefix=false`, `diff.mnemonicPrefix=false`, `diff.srcPrefix=a/`, `diff.dstPrefix=b/`, `diff.relative=false`, `color.ui`, `color.diff` and `color.status` to `never`, and `core.quotePath=true`, so the patches it copies into a sub-agent's worktree and the paths it reads stay in the shape it expects.
 
 Settings in your own `~/.gitconfig` and the system config still apply, by design (Git LFS).
 

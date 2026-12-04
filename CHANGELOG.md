@@ -137,6 +137,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A repo's `diff.srcPrefix`, `diff.dstPrefix` or `diff.relative` no longer
+  changes the patch hotl copies into a sub-agent's worktree: hotl's own git
+  calls set them back to `a/`, `b/` and off.
+
 - A `[[deny]] bash` rule reads the command the way the shell does in nine
   more places: a no-break space, carriage return or vertical tab no longer
   ends a word (so `a<no-break space># ; curl …` is not taken as a comment),

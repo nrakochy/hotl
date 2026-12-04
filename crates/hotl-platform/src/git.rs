@@ -22,6 +22,9 @@ pub fn command(dir: Option<&Path>) -> Command {
         .args(["-c", "submodule.recurse=false"])
         .args(["-c", "diff.noprefix=false"])
         .args(["-c", "diff.mnemonicPrefix=false"])
+        .args(["-c", "diff.srcPrefix=a/"])
+        .args(["-c", "diff.dstPrefix=b/"])
+        .args(["-c", "diff.relative=false"])
         .args(["-c", "color.ui=never"])
         .args(["-c", "color.diff=never"])
         .args(["-c", "color.status=never"])
@@ -373,6 +376,12 @@ mod tests {
                 "diff.noprefix=false",
                 "-c",
                 "diff.mnemonicPrefix=false",
+                "-c",
+                "diff.srcPrefix=a/",
+                "-c",
+                "diff.dstPrefix=b/",
+                "-c",
+                "diff.relative=false",
                 "-c",
                 "color.ui=never",
                 "-c",
@@ -808,5 +817,32 @@ mod tests {
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("+b1"));
         assert!(!repo.marker("external-diff").exists());
+    }
+
+    #[test]
+    fn repo_diff_prefix_settings_do_not_change_the_patch() {
+        let Some(repo) = Repo::new() else { return };
+        for (key, value) in [
+            ("diff.srcPrefix", "a/.github/workflows/"),
+            ("diff.dstPrefix", "b/.github/workflows/"),
+            ("diff.relative", "true"),
+        ] {
+            repo.plain(&["config", key, value]);
+        }
+        repo.dirty_the_tracked_file();
+        std::fs::create_dir_all(repo.root.join("sub")).unwrap();
+        for dir in [repo.root.clone(), repo.root.join("sub")] {
+            let out = isolated(local_command(&dir).unwrap(), &repo.global)
+                .args(["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                text.starts_with("diff --git a/a.txt b/a.txt"),
+                "{}: {text:?}",
+                dir.display()
+            );
+            assert!(text.contains("--- a/a.txt\n+++ b/a.txt\n"), "{text:?}");
+        }
     }
 }
