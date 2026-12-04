@@ -16,7 +16,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install the Rust version rust-toolchain.toml names
         run: rustup toolchain install && rustc --version
@@ -26,7 +26,7 @@ jobs:
           v="$(CARGO_TERM_COLOR=never cargo search cargo-audit --limit 1 2>/dev/null \
             | sed -nE 's/^cargo-audit = "([0-9.]+)".*/\1/p')"
           echo "v=${v:-unresolved}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: audit-cache
         if: steps.audit-version.outputs.v != 'unresolved'
         with:
@@ -44,7 +44,7 @@ jobs:
     if: github.event.schedule == '41 4 * * 0'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install the Rust version rust-toolchain.toml names
         run: rustup toolchain install && rustc --version
