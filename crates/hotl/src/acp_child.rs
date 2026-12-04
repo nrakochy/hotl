@@ -2788,4 +2788,31 @@ pub(crate) mod tests {
             assert_eq!(started.err().as_deref(), want);
         }
     }
+
+    #[test]
+    fn a_prompt_reply_an_agent_sends_reads_to_the_same_stop_reason() {
+        let read = |v: Value| -> Result<StopReason, Option<String>> {
+            let r = match Field::<PromptResponse>::from_value(v) {
+                Field::Valid(r) => r,
+                _ => PromptResponse::default(),
+            };
+            r.stop_reason().map_err(|e| e.map(str::to_string))
+        };
+        assert_eq!(
+            read(json!({"stopReason": "end_turn"})),
+            Ok(StopReason::EndTurn)
+        );
+        assert_eq!(
+            read(json!({"stopReason": "cancelled", "_meta": 5})),
+            Ok(StopReason::Cancelled)
+        );
+        assert_eq!(
+            read(json!({"stopReason": "weird", "extra": [1]})),
+            Err(Some("weird".to_string()))
+        );
+        assert_eq!(read(json!({"stopReason": 5})), Err(None));
+        assert_eq!(read(json!({})), Err(None));
+        assert_eq!(read(json!(null)), Err(None));
+        assert_eq!(read(json!([{"stopReason": "end_turn"}])), Err(None));
+    }
 }
