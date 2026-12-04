@@ -3273,8 +3273,8 @@ path_prefix = "/Volumes/secrets"
             &scratch,
             &[".aws/sso/cache/token.json", ".aws/sso/keep/a.json"],
         );
-        let sso = home.join(".aws/sso");
-        let cache = home.join(".aws/sso/cache");
+        let sso = home.join(".aws").join("sso");
+        let cache = sso.join("cache");
         for (lift, rule) in [(sso.clone(), cache.clone()), (cache.clone(), sso.clone())] {
             let containment = hotl_tools::rules::Containment {
                 read_deny: vec![projected(&rule)],

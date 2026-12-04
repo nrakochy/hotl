@@ -2897,7 +2897,7 @@ mod tests {
         let root = dir.path().join("agents");
         let body = format!("x{}", "é".repeat(150 * 1024));
         write_skill(&root.join("huge"), "name: huge\ndescription: big", &body);
-        let path = root.join("huge/SKILL.md");
+        let path = root.join("huge").join("SKILL.md");
         let size_kb = std::fs::metadata(&path).unwrap().len().div_ceil(1024);
         let tool = agents_only(&root).0.unwrap();
         let out = tool.run_impl(&json!({"name": "huge"}));
