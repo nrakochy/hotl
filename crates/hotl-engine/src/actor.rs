@@ -571,10 +571,14 @@ impl Pipeline {
             // this future mid-await loses nothing: the receiver stays in the
             // FIFO for the next drain.
             let acked = {
-                let entry = self.fifo.front_mut().expect("just checked non-empty");
+                let Some(entry) = self.fifo.front_mut() else {
+                    continue;
+                };
                 await_ack(&mut entry.ack).await
             };
-            let entry = self.fifo.pop_front().expect("just checked non-empty");
+            let Some(entry) = self.fifo.pop_front() else {
+                continue;
+            };
             let settled = apply_ack(entry, acked, head, resolution);
             head.publish();
             settled.resolve();
@@ -1513,7 +1517,9 @@ pub(crate) async fn run(
         };
         let cmd = match woke {
             Woke::Ack(acked) => {
-                let entry = front.expect("the ack arm only runs with a front entry");
+                let Some(entry) = front else {
+                    continue;
+                };
                 let stage = entry.stage;
                 let settled = apply_ack(entry, acked, &mut head, Resolution::Ack);
                 // A commit this turn made just landed: that is the boundary a
