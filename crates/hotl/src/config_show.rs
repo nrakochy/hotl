@@ -944,9 +944,15 @@ mod tests {
         let got: Vec<&str> = defaults.settings.iter().map(|s| s.key).collect();
         assert_eq!(got, ROWS);
         assert_eq!(CASES.len(), ROWS.len());
+        let enforced = hotl_tools::rules::enforced_build();
         for &(key, text, file_value, env) in CASES {
             let row = find(&defaults, key);
-            assert_eq!(row.source, Source::Default, "{key}: {row:?}");
+            let default_source = if enforced && key == "permissions.mode" {
+                Source::Build
+            } else {
+                Source::Default
+            };
+            assert_eq!(row.source, default_source, "{key}: {row:?}");
 
             let filed = report_for(Some(text), &none);
             let row = find(&filed, key);
@@ -964,7 +970,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(find(&defaults, "permissions.mode").value, "bypass");
+        assert_eq!(
+            find(&defaults, "permissions.mode").value,
+            if enforced { "ask" } else { "bypass" }
+        );
         assert_eq!(find(&defaults, "sandbox").value, "on, enforced (seatbelt)");
         assert_eq!(find(&defaults, "network.egress").value, "open");
         assert_eq!(find(&defaults, "provider key").value, "not set");
@@ -987,6 +996,14 @@ mod tests {
         std::fs::write(&admin, "").unwrap();
         let admin_str = admin.display().to_string();
         let r = report_for(None, &keys(&[("HOTL_PREAPPROVED", admin_str.as_str())]));
+        if hotl_tools::rules::enforced_build() {
+            assert!(r.settings.iter().all(|s| s.key != "admin rules"));
+            assert!(r
+                .problems
+                .iter()
+                .any(|p| p.contains("HOTL_PREAPPROVED ignored in a security-enforced build")));
+            return;
+        }
         let row = find(&r, "admin rules");
         assert_eq!(row.value, admin_str);
         assert_eq!(row.source, Source::Env("HOTL_PREAPPROVED"));
