@@ -2121,18 +2121,6 @@ impl SessionHandle {
         }
     }
 
-    /// Bounded wait for every detached `Notification` hook task still in
-    /// flight (Finding 1's `notify` fix): the one-shot CLI's `block_on` drops
-    /// its `current_thread` runtime the instant its driving future resolves,
-    /// which would otherwise silently kill a hook task mid-subprocess. A
-    /// one-shot exit path should call this (or, more commonly,
-    /// [`SessionHandle::finish`]) before returning; the long-lived
-    /// TUI/interactive path never needs to — its runtime stays alive on its
-    /// own, so an in-flight notification finishes naturally.
-    pub async fn drain_notifications(&self, grace: Duration) {
-        self.notifications.drain(grace).await;
-    }
-
     /// The one-shot CLI's exit-time helper (Finding 1, both halves):
     /// consumes the handle, first draining in-flight `Notification` hook
     /// tasks (bounded by `grace`), then dropping this handle's strong
