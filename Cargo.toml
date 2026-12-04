@@ -7,6 +7,7 @@ members = [
     "crates/watch-listener",
     "crates/watch-tui",
     "crates/hotl-types",
+    "crates/hotl-wire",
     "crates/hotl-platform",
     "crates/hotl-provider",
     "crates/hotl-provider-http",
@@ -44,6 +45,7 @@ watch_tmux = { package = "hotl-watch-tmux", path = "crates/watch-tmux", version 
 watch_listener = { package = "hotl-watch-listener", path = "crates/watch-listener", version = "0.36.0" }
 watch_tui = { package = "hotl-watch-tui", path = "crates/watch-tui", version = "0.36.0" }
 hotl-types = { path = "crates/hotl-types", version = "0.36.0" }
+hotl-wire = { path = "crates/hotl-wire", version = "0.36.0" }
 hotl-platform = { path = "crates/hotl-platform", version = "0.36.0" }
 hotl-provider = { path = "crates/hotl-provider", version = "0.36.0" }
 hotl-provider-http = { path = "crates/hotl-provider-http", version = "0.36.0" }

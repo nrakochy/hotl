@@ -1356,6 +1356,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotl-wire"
+version = "0.36.0"
+dependencies = [
+ "hotl-types",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hotl-workflow"
 version = "0.36.0"
 dependencies = [

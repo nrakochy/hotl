@@ -97,6 +97,8 @@ flowchart TB
 
 ACP is already the console's transport — the TUI is a pure ACP client of an in-process `acp::serve`, and `hotl acp` exposes the same contract to external editors. The contract is standard ACP v1 (hand-written types in `crates/hotl/src/acp_types.rs`, checked from outside the workspace by `conformance/acp/` against the official SDK); hotl-only features ride `_hotl/` methods and `hotl.dev/` `_meta` keys that a client must opt in to; the orchestrator is a separate project that drives hotl as one more ACP client (`hotl fleet` stays a reserved stub). `hotl watch` observes from outside this diagram entirely — pane titles, process state, never these internals.
 
+The wire types live in their own crate, `crates/hotl-wire`: data types only, with no engine and no I/O, so `hotl`, `hotl-tui` and an outside ACP client can all name the same frames.
+
 _\* The native-Windows write floor is written but fail-closed; until it is certified, every exec on Windows is individually human-gated._
 
 ## The other two capability stacks

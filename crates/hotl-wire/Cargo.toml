@@ -1,0 +1,20 @@
+[package]
+name = "hotl-wire"
+description = "Internal component of hotl - no semver promise; pin exact or don't depend. The shapes hotl sends and reads on the wire: the ACP v1 messages, hotl's own _hotl/ and hotl.dev/ extension frames, and the -p --json stream frames. Data types only."
+readme = "../INTERNAL.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+hotl-types = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
