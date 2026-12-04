@@ -8,7 +8,6 @@ pub enum Op {
 }
 
 impl Op {
-    /// The wire spelling. `hotl-tui` decodes these back into its own `Op`.
     pub fn as_str(self) -> &'static str {
         match self {
             Op::Ctx => "ctx",
@@ -16,6 +15,12 @@ impl Op {
             Op::Del => "del",
             Op::Trailer => "trailer",
         }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        [Op::Ctx, Op::Add, Op::Del, Op::Trailer]
+            .into_iter()
+            .find(|op| op.as_str() == word)
     }
 }
 

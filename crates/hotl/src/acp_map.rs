@@ -1261,8 +1261,8 @@ fn tool_replay(tool: OpenTool, result: Option<(bool, &str)>) -> Value {
         name: tool.name,
         summary,
         ok,
-        lines,
-        bytes,
+        lines: Some(lines),
+        bytes: Some(bytes),
     })
 }
 

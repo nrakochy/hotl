@@ -27,7 +27,9 @@
 /// and it is legitimately near zero. ([`width`] saturates either way, so an
 /// out-of-order pair reports `0` rather than wrapping.)
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Phase {
     BoundaryStart,
     SnapshotReady,
@@ -42,7 +44,7 @@ pub enum Phase {
 }
 
 /// One attributable stage's timing across every sample in a flush.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct PhaseDeltaSummary {
     pub from: Phase,
     pub to: Phase,

@@ -33,10 +33,10 @@ use hotl_wire::acp::{
     TurnErrorData, UsageUpdate,
 };
 use hotl_wire::ext::{
-    Ack, AcpOnlyUpdate, ChildRow, GoalAck, GrantRow, HostRow, HotlInit, JobRow, MemoryEntryRow,
-    ModelAck, Queued, ReloadAck, ReloadSessionAck, RequestQuestionParams, RosterEntry, RuleRow,
-    StoppedAck, TurnMeta, META_INIT, META_MODEL, META_OPEN, META_OUTPUT, META_OUTPUT_SCHEMA,
-    META_SESSION, META_TURN,
+    Ack, AcpOnlyUpdate, ChildRow, GoalAck, GrantRow, HostRow, HotlInit, JobRow, JobState,
+    MemoryEntryRow, ModelAck, Queued, ReloadAck, ReloadSessionAck, RequestQuestionParams,
+    RosterEntry, RuleRow, StoppedAck, TurnMeta, META_INIT, META_MODEL, META_OPEN, META_OUTPUT,
+    META_OUTPUT_SCHEMA, META_SESSION, META_TURN,
 };
 
 pub const ACP_PROTOCOL_VERSION: u16 = 1;
@@ -2546,7 +2546,7 @@ async fn handle_request(
                         writer,
                         id,
                         &AcpOnlyUpdate::ContextReport {
-                            window: b.window,
+                            window: Some(b.window),
                             rows: b.rows,
                         },
                     )
@@ -2598,9 +2598,9 @@ async fn handle_request(
                 .iter()
                 .map(|j| {
                     let (state_word, rc, ended) = match &j.state {
-                        hotl_tools::jobs::JobState::Running => ("running", None, now),
+                        hotl_tools::jobs::JobState::Running => (JobState::Running, None, now),
                         hotl_tools::jobs::JobState::Done { rc, ended_ms } => {
-                            ("done", Some(rc.to_string()), *ended_ms)
+                            (JobState::Done, Some(rc.to_string()), *ended_ms)
                         }
                     };
                     JobRow {
@@ -2609,7 +2609,7 @@ async fn handle_request(
                         command: j.command.clone(),
                         started_ms: j.started_ms,
                         detached: j.detached,
-                        state: state_word.into(),
+                        state: state_word.as_str().into(),
                         rc,
                         secs: ended.saturating_sub(j.started_ms) / 1000,
                     }
@@ -2638,9 +2638,13 @@ async fn handle_request(
                 .map(|c| {
                     use hotl_tools::children::ChildState;
                     let (state_word, ok) = match &c.state {
-                        ChildState::Running | ChildState::Finishing => ("running", None),
-                        ChildState::Done { ok, .. } => ("done", Some(*ok)),
-                        ChildState::Closed => ("closed", None),
+                        ChildState::Running | ChildState::Finishing => {
+                            (hotl_wire::ext::ChildState::Running, None)
+                        }
+                        ChildState::Done { ok, .. } => {
+                            (hotl_wire::ext::ChildState::Done, Some(*ok))
+                        }
+                        ChildState::Closed => (hotl_wire::ext::ChildState::Closed, None),
                     };
                     ChildRow {
                         id: c.id.clone(),
@@ -2650,7 +2654,7 @@ async fn handle_request(
                         started_ms: c.started_ms,
                         background: c.background,
                         isolated: c.isolated,
-                        state: state_word.into(),
+                        state: state_word.as_str().into(),
                         ok,
                         secs: c.secs(now),
                     }
@@ -2802,8 +2806,8 @@ fn permissions_report(
     hosts: Vec<(String, bool)>,
 ) -> AcpOnlyUpdate {
     AcpOnlyUpdate::PermissionsReport {
-        mode: mode.to_string(),
-        plan,
+        mode: Some(mode.to_string()),
+        plan: Some(plan),
         rules: rules
             .describe()
             .into_iter()

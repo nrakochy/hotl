@@ -67,8 +67,8 @@ impl FrameOfEvent for Frame {
                 id: id.clone(),
                 name: name.clone(),
                 ok: *ok,
-                lines: *lines,
-                bytes: *bytes,
+                lines: Some(*lines),
+                bytes: Some(*bytes),
             },
             EngineEvent::GoalEvaluating { turn } => Frame::GoalEvaluating { turn: *turn },
             EngineEvent::ToolQueued {
@@ -160,7 +160,7 @@ impl FrameOfEvent for Frame {
                 tool_calls: *tool_calls,
             },
             EngineEvent::CacheWarmed { usage, cost_usd } => Frame::CacheWarm {
-                usage: *usage,
+                usage: Some(*usage),
                 cost_usd: *cost_usd,
             },
             EngineEvent::Retrying {
@@ -174,10 +174,10 @@ impl FrameOfEvent for Frame {
                 discarded_partial,
             } => Frame::Retrying {
                 attempt: *attempt,
-                max: *max,
+                max: Some(*max),
                 reason: reason.clone(),
-                delay_ms: *delay_ms,
-                scope: retry_scope_tag(*scope),
+                delay_ms: Some(*delay_ms),
+                scope: Some(retry_scope_tag(*scope)),
                 status: *status,
                 request_id: request_id.clone(),
                 discarded_partial: *discarded_partial,
@@ -205,8 +205,8 @@ impl FrameOfEvent for Frame {
                 estimate,
             } => Frame::Compacted {
                 degraded: *degraded,
-                usage: *usage,
-                estimate: *estimate,
+                usage: Some(*usage),
+                estimate: Some(*estimate),
                 focus: focus.clone(),
             },
             EngineEvent::FoldSkipped { reason } => Frame::FoldSkipped {
@@ -283,7 +283,7 @@ impl FrameOfEvent for Frame {
                 stopped_by: stopped_by.clone(),
             },
             EngineEvent::SessionTitled { title, usage } => Frame::SessionTitled {
-                usage: *usage,
+                usage: Some(*usage),
                 title: title.clone(),
             },
             EngineEvent::AsideDone {
@@ -293,7 +293,7 @@ impl FrameOfEvent for Frame {
             } => Frame::AsideResult {
                 question: question.clone(),
                 text: text.clone(),
-                usage: *usage,
+                usage: Some(*usage),
             },
             EngineEvent::AsideFailed { question, reason } => Frame::AsideFailed {
                 question: question.clone(),
@@ -309,7 +309,7 @@ impl FrameOfEvent for Frame {
                 verdict: goal_verdict_tag(*verdict),
                 reason: reason.clone(),
                 turns: *turns,
-                usage: *usage,
+                usage: Some(*usage),
                 // Omitted, not `[]`, when nothing was observed.
                 evidence: (!evidence.is_empty()).then(|| evidence.clone()),
             },
