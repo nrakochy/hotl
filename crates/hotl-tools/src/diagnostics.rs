@@ -219,11 +219,15 @@ mod tests {
 
     const NOT_CONFINED: &str = "not run: the sandbox here cannot stop it from reaching a container socket, or the network limit is not enforced. Set run_unsandboxed = true under [diagnostics] to run it anyway.)";
 
+    fn shell_path(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     fn marker_check(dir: &tempfile::TempDir, extra: &str) -> (String, std::path::PathBuf) {
         let marker = dir.path().join("ran");
         let toml = format!(
             "[diagnostics]\n{extra}foo = \"echo x >> {}\"\n",
-            marker.display()
+            shell_path(&marker)
         );
         (toml, marker)
     }
@@ -300,7 +304,7 @@ mod tests {
         let as_text = Diagnostics::from_toml(
             &format!(
                 "[diagnostics]\nrun_unsandboxed = \"echo x >> {}\"\n",
-                marker.display()
+                shell_path(&marker)
             ),
             SandboxStatus::Enforced("seatbelt"),
             true,
