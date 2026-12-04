@@ -1,6 +1,218 @@
 use super::*;
 
 impl Actor {
+    pub(super) async fn dispatch(&mut self, cmd: SessionCmd) {
+        let Some(cmd) = answer_read(&self.shared, &self.head, cmd) else {
+            return;
+        };
+        match cmd {
+            SessionCmd::Prompt {
+                text,
+                images,
+                tag,
+                epoch,
+                refused,
+            } => {
+                self.prompt(
+                    QueuedPrompt {
+                        text,
+                        images,
+                        synthetic: None,
+                        output_format: None,
+                        tags: tag.into_iter().collect(),
+                        epoch,
+                    },
+                    refused,
+                )
+                .await;
+            }
+            SessionCmd::PromptTagged {
+                text,
+                synthetic,
+                output_format,
+                tag,
+                epoch,
+                refused,
+            } => {
+                self.prompt(
+                    QueuedPrompt {
+                        text,
+                        images: Vec::new(),
+                        synthetic: Some(synthetic),
+                        output_format,
+                        tags: tag.into_iter().collect(),
+                        epoch,
+                    },
+                    refused,
+                )
+                .await;
+            }
+            SessionCmd::DropQueued { upto, reply } => {
+                self.drop_queued(upto, reply);
+            }
+            SessionCmd::Continue => {
+                self.continue_turn().await;
+            }
+            SessionCmd::Steer { text, images } => {
+                self.admit_steer(HeldSteer {
+                    text,
+                    images,
+                    synthetic: SyntheticReason::Steer,
+                    key: None,
+                })
+                .await
+            }
+            SessionCmd::ShellNote { text } => {
+                self.admit_steer(HeldSteer {
+                    text,
+                    images: Vec::new(),
+                    synthetic: SyntheticReason::ShellCommand,
+                    key: None,
+                })
+                .await
+            }
+            SessionCmd::Notify {
+                text,
+                synthetic,
+                key,
+                charge,
+            } => {
+                self.notify(text, synthetic, key, charge).await;
+            }
+            SessionCmd::Unnotify { key } => {
+                self.unnotify(key);
+            }
+            SessionCmd::Children { .. }
+            | SessionCmd::Jobs { .. }
+            | SessionCmd::MemoryEntries { .. }
+            | SessionCmd::ContextBreakdown { .. }
+            | SessionCmd::FoldReady { .. }
+            | SessionCmd::GoalVerdict { .. } => {}
+            SessionCmd::StopChild { id, reply } => {
+                let _ = reply.send(self.shared.children.stop(&id));
+            }
+            SessionCmd::StopJob { id, reply } => {
+                let _ = reply.send(self.shared.jobs.jobs.stop(&id));
+            }
+            SessionCmd::Rename(name) => {
+                self.rename(name).await;
+            }
+            SessionCmd::SetColor(color) => {
+                self.set_color(color).await;
+            }
+            SessionCmd::Aside { question } => {
+                spawn_aside(
+                    &self.shared,
+                    &self.cmd_tx,
+                    &self.events,
+                    &self.head,
+                    question,
+                );
+            }
+            SessionCmd::Fold { focus, reply } => {
+                self.fold(focus, reply).await;
+            }
+            SessionCmd::AsideResult { question, result } => {
+                self.aside_result(question, result).await;
+            }
+            SessionCmd::SetTitle { title: t, usage } => {
+                self.set_title(t, usage).await;
+            }
+            SessionCmd::SetMode(mode) => {
+                self.set_mode(mode).await;
+            }
+            SessionCmd::SetWrapUp(on) => self.shared.set_wrapup(on),
+            SessionCmd::SetPlan(plan) => {
+                self.set_plan(plan).await;
+            }
+            SessionCmd::SetModel { switch, reply } => {
+                self.set_model(switch, reply).await;
+            }
+            SessionCmd::SetEffort(effort) => {
+                self.set_effort(effort).await;
+            }
+            SessionCmd::PresentPlan { summary, nodes } => {
+                self.present_plan(summary, nodes).await;
+            }
+            SessionCmd::SetTodos {
+                todos: new_todos,
+                decisions: new_decisions,
+            } => {
+                self.set_todos(new_todos, new_decisions).await;
+            }
+            SessionCmd::SetGoal(condition) => {
+                self.set_goal(condition).await;
+            }
+            SessionCmd::Remember { note, reply } => {
+                self.remember(note, reply);
+            }
+            SessionCmd::MemoryAppend { note, reply } => {
+                self.memory_append(note, reply).await;
+            }
+            SessionCmd::Propose { entries, reply } => {
+                self.propose(entries, reply).await;
+            }
+            SessionCmd::ProposePrepared {
+                proposal,
+                stage,
+                mode,
+                reply,
+            } => {
+                self.propose_prepared(proposal, stage, mode, reply).await;
+            }
+            SessionCmd::WriteBlob {
+                tool_use_id,
+                content,
+                reply,
+            } => {
+                self.write_blob(tool_use_id, content, reply).await;
+            }
+            SessionCmd::TurnFinished {
+                end,
+                usage,
+                mispredictions,
+                tools_ran,
+                unrecoverable,
+            } => {
+                self.turn_finished(end, usage, mispredictions, tools_ran, unrecoverable)
+                    .await;
+            }
+            SessionCmd::BumpRulesEpoch => {
+                self.shared.rules_epoch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(super) async fn settle_ack(
+        &mut self,
+        entry: PendingAck,
+        acked: std::io::Result<hotl_store::Ack>,
+    ) {
+        let stage = entry.stage;
+        let settled = apply_ack(entry, acked, &mut self.head, Resolution::Ack);
+        // A commit this turn made just landed: that is the boundary a
+        // held steer was waiting for. It is appended BEFORE the
+        // publish below, so a turn's refresh sees the commit and the
+        // steer as one step — which is what turns a steer at the
+        // boundary into a clean adoption miss instead of a race
+        // (commit-protocol.md §Causal groups, the adoption rule).
+        self.released_notice |= self.release_steers(Boundary::CommitSettled { stage }).await;
+        self.head.publish();
+        // The turn may have finished while this ack was in flight —
+        // its `TurnFinished` arm has run and found nothing to
+        // release. A notice released here, behind that turn, has
+        // nobody to answer it: ask for the continuation now (0064
+        // D3), the same way `TurnFinished` does.
+        if !self.running && std::mem::take(&mut self.released_notice) {
+            if let Some(tx) = self.cmd_tx.upgrade() {
+                tokio::spawn(async move {
+                    let _ = tx.send(SessionCmd::Continue).await;
+                });
+            }
+        }
+        settled.resolve();
+    }
+
     pub(super) async fn prompt(
         &mut self,
         prompt: QueuedPrompt,
