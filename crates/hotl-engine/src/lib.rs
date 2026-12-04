@@ -2438,7 +2438,7 @@ pub fn job_notification(
     log: &std::path::Path,
 ) -> String {
     let log = log.display();
-    let defanged = tail.replace("</", "<\u{200b}/");
+    let defanged = hotl_types::sanitize::defang(tail);
     let stopped = match stopped_by {
         Some(by) => format!("\n[job stopped: {by}]"),
         None => String::new(),
