@@ -137,6 +137,13 @@ semver promise of their own.
 
 ### Fixed
 
+- hotl's own git calls on a repository no longer take `GIT_ALLOW_PROTOCOL`
+  from your environment, which on git older than 2.45 undid their rule
+  never to fetch, nor the SSH, proxy, password, editor, diff-option, index
+  and object-store variables. `GIT_EXTERNAL_DIFF` and `GIT_PAGER` are
+  cleared on every git call hotl makes. `docs/SECURITY.md` lists each
+  variable and what hotl does with it.
+
 - A repo's `diff.srcPrefix`, `diff.dstPrefix` or `diff.relative` no longer
   changes the patch hotl copies into a sub-agent's worktree: hotl's own git
   calls set them back to `a/`, `b/` and off.

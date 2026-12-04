@@ -31,12 +31,33 @@ pub fn command(dir: Option<&Path>) -> Command {
         .args(["-c", "core.quotePath=true"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE");
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .env_remove("GIT_PAGER");
     for name in crate::PROVIDER_CREDENTIAL_VARS {
         cmd.env_remove(name);
     }
     cmd
 }
+
+const NOT_FOR_REPOSITORY_CALLS: [&str; 16] = [
+    "GIT_ALLOW_PROTOCOL",
+    "GIT_PROTOCOL_FROM_USER",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_PROXY_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_DIFF_OPTS",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
 
 const TRANSPORTS: [&str; 6] = ["file", "git", "ssh", "http", "https", "ext"];
 
@@ -44,6 +65,9 @@ pub fn local_command(dir: &Path) -> std::io::Result<Command> {
     let keys = repo_config_keys(dir, LISTING_LIMIT)?;
     let names = filter_names(&keys);
     let mut cmd = command(Some(dir));
+    for name in NOT_FOR_REPOSITORY_CALLS {
+        cmd.env_remove(name);
+    }
     cmd.env("GIT_NO_LAZY_FETCH", "1")
         .args(["-c", "protocol.allow=never"]);
     let mut transports: Vec<Vec<u8>> = TRANSPORTS.iter().map(|t| t.as_bytes().to_vec()).collect();
@@ -844,5 +868,72 @@ mod tests {
             );
             assert!(text.contains("--- a/a.txt\n+++ b/a.txt\n"), "{text:?}");
         }
+    }
+
+    #[test]
+    fn hotls_git_calls_do_not_take_program_or_repository_settings_from_the_environment() {
+        let every = command(None);
+        let local = local_command(Path::new(".")).unwrap();
+        let removed = |cmd: &Command, name: &str| {
+            cmd.get_envs()
+                .any(|(k, v)| k == std::ffi::OsStr::new(name) && v.is_none())
+        };
+        for name in ["GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_DIR", "GIT_WORK_TREE"] {
+            assert!(removed(&every, name), "{name} reaches every git call");
+            assert!(removed(&local, name), "{name} reaches a repository call");
+        }
+        for name in [
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_PROTOCOL_FROM_USER",
+            "GIT_SSH",
+            "GIT_SSH_COMMAND",
+            "GIT_SSH_VARIANT",
+            "GIT_PROXY_COMMAND",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "GIT_EDITOR",
+            "GIT_SEQUENCE_EDITOR",
+            "GIT_DIFF_OPTS",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+        ] {
+            assert!(removed(&local, name), "{name} reaches a repository call");
+        }
+        for kept in [
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_TRACE",
+        ] {
+            assert!(!removed(&local, kept), "{kept} is the person's own");
+        }
+    }
+
+    #[test]
+    fn a_partial_clone_cannot_fetch_when_the_environment_allows_every_protocol() {
+        let Some(repo) = Repo::new() else { return };
+        make_it_a_partial_clone_missing_a_blob(&repo, &[]);
+        std::fs::write(repo.root.join("a.txt"), "x1\nx2\nx3\n").unwrap();
+        let mut cmd = isolated(local_command(&repo.root).unwrap(), &repo.global);
+        cmd.env_remove("GIT_NO_LAZY_FETCH");
+        let inherited = cmd
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("GIT_ALLOW_PROTOCOL"))
+            .map(|(_, v)| v.is_none());
+        assert_eq!(
+            inherited,
+            Some(true),
+            "a GIT_ALLOW_PROTOCOL in hotl's environment would reach git"
+        );
+        let _ = cmd
+            .args(["reset", "--hard", "-q", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(!repo.marker("fetch").exists());
     }
 }

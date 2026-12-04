@@ -380,11 +380,31 @@ What a repository's own config could make hotl's git run, for the calls hotl mak
 | `init.templateDir` | No: hotl runs `git init` only in its tests; `hotl plugins add` and `hotl skills add` clone with your own config | Nothing needed |
 | `uploadpack.packObjectsHook` | No: git reads it only from system and user config, and only when serving a fetch | Nothing needed |
 | `trace2.*` targets | No: read only from system and user config, and they write to a file or socket rather than start a program | Nothing needed |
-| `GIT_SSH`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER` and other environment variables | Only from your own environment; a repo cannot set hotl's environment | Provider keys and `GIT_DIR`/`GIT_WORK_TREE` are removed; the rest are yours |
+| `GIT_SSH`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER` and other environment variables | Only from your own environment; a repo cannot set hotl's environment | See the next table |
 
 hotl also pins the settings that would change what its own calls report, whatever the repo or your config says: its `status` calls pass `--untracked-files` (so `status.showUntrackedFiles = no` cannot hide a new file from the plan-mode check) and `--ignore-submodules=all`, and every call sets `diff.noprefix=false`, `diff.mnemonicPrefix=false`, `diff.srcPrefix=a/`, `diff.dstPrefix=b/`, `diff.relative=false`, `color.ui`, `color.diff` and `color.status` to `never`, and `core.quotePath=true`, so the patches it copies into a sub-agent's worktree and the paths it reads stay in the shape it expects.
 
 Settings in your own `~/.gitconfig` and the system config still apply, by design (Git LFS).
+
+Git also reads environment variables. No repository can set hotl's environment, so these come only from you; hotl still clears the ones that would undo its own settings or point its calls somewhere else:
+
+| Variable | What hotl's own git calls do with it | Why |
+|---|---|---|
+| Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) | Removed on every call | git and anything it starts never need them |
+| `GIT_DIR`, `GIT_WORK_TREE` | Removed on every call | They would point the call at another repository or folder |
+| `GIT_EXTERNAL_DIFF`, `GIT_PAGER` | Removed on every call | One starts a program for each diff, the other would page output; neither is wanted |
+| `GIT_ALLOW_PROTOCOL`, `GIT_PROTOCOL_FROM_USER` | Removed on calls on a repository | On git older than 2.45, `GIT_ALLOW_PROTOCOL` replaces every `protocol.*.allow` setting, which would undo the no-fetch rule above |
+| `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS` | Removed on calls on a repository | They start programs for a network fetch or a password, and these calls never fetch |
+| `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` | Removed on calls on a repository | They start an editor, and these calls never open one |
+| `GIT_DIFF_OPTS` | Removed on calls on a repository | It changes the shape of the patch copied into a sub-agent's worktree |
+| `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE` | Removed on calls on a repository | They would point the call at another index, object store or set of refs |
+| `GIT_EXEC_PATH` | Kept | Some git installs need it to find their own parts |
+| `GIT_TEMPLATE_DIR` | Kept | Read only by `git init` and `git clone`, which hotl's repository calls never run |
+| `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`/`KEY_<n>`/`VALUE_<n>`, `GIT_CONFIG_PARAMETERS` | Kept | They are your own config, like `~/.gitconfig`; hotl's `-c` settings are read after them, so they still win |
+| `GIT_TRACE`, `GIT_TRACE2*` and the other trace variables | Kept | They write a trace where you pointed them and start nothing |
+| `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` | Kept | They only limit where git looks for a repository |
+
+`hotl plugins add` and `hotl skills add` clone and pull as you would, with your own SSH, proxy and password settings; only the first three rows apply to them.
 
 
 **`workflow` (many sub-agents, one plan).** The same posture, multiplied: every agent a plan starts is a `spawn`-shaped child — builtins-only registry (no `spawn`, no `workflow`, no MCP), asks default-deny, the parent's floor and rules — and the run is gated by **one** ask that names the plan, its phases and an upper bound on agent count; `[[allow]] tool = "workflow"` can whitelist a *saved* name only, never an inline plan (it has no `name` subject). Two caps bound the blast radius, `[workflows] concurrency` and `max_agents`, and a plan may lower either but not raise it. Mutating agents without a worktree hold the shared-tree lock, so "parallel" edits to your tree are still one at a time. The consolidated result re-enters inside the envelope above, and bodies are cut at 64 KiB in context (the full JSON is on disk under the data dir).
