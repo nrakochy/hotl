@@ -1904,11 +1904,20 @@ fn build_landlock_ruleset_with(
         }
     }
     for p in files {
-        if let Ok(fd) = PathFd::new(p) {
-            ruleset = ruleset
-                .add_rule(landlock::PathBeneath::new(fd, AccessFs::from_file(abi)))
-                .ok()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let Ok(fd) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(p)
+        else {
+            continue;
+        };
+        if !fd.metadata().is_ok_and(|m| m.is_file()) {
+            continue;
         }
+        ruleset = ruleset
+            .add_rule(landlock::PathBeneath::new(fd, AccessFs::from_file(abi)))
+            .ok()?;
     }
     // Proxy mode: the single connectable TCP port. Off adds no ports.
     if let EgressState::Proxy(port) = egress {
@@ -4685,6 +4694,51 @@ mod linux_tests {
 
         assert!(!out.status.success(), "mkdir beneath the entry's name ran");
         assert!(!made, "something was created at the entry's name");
+    }
+
+    #[tokio::test]
+    async fn landlock_file_entry_replaced_by_a_directory_grants_nothing_beneath_it() {
+        let dir = probe_subdir("file-entry-now-dir");
+        let file = dir.join("known_hosts");
+        std::fs::create_dir(&file).unwrap();
+        let inner = file.join("inner");
+        std::fs::write(&inner, "old\n").unwrap();
+        let out = ll_sh(
+            std::slice::from_ref(&file),
+            &[],
+            &[],
+            &format!("echo x >> {}", inner.display()),
+        )
+        .await;
+        let after = std::fs::read_to_string(&inner).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !out.status.success(),
+            "a file under the directory was written"
+        );
+        assert_eq!(after, "old\n");
+    }
+
+    #[tokio::test]
+    async fn landlock_file_entry_replaced_by_a_link_grants_nothing_through_it() {
+        let dir = probe_subdir("file-entry-now-link");
+        let file = dir.join("known_hosts");
+        let target = dir.join("target");
+        std::fs::write(&target, "old\n").unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let out = ll_sh(
+            std::slice::from_ref(&file),
+            &[],
+            &[],
+            &format!("echo x >> {}", target.display()),
+        )
+        .await;
+        let after = std::fs::read_to_string(&target).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(!out.status.success(), "the link's target was written");
+        assert_eq!(after, "old\n");
     }
 
     fn under(egress: &EgressState) -> tokio::process::Command {

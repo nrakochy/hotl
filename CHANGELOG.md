@@ -30,7 +30,8 @@ semver promise of their own.
   what is in that file and nothing else in its folder: they cannot delete
   it, rename it, or create a file beside it, so a tool that saves by
   writing a new copy and renaming it (`sed -i`, `ssh-keygen -R`) still
-  needs the folder listed. A listed file inside a folder sandboxed commands
+  needs the folder listed. A link or a folder later put at a listed file's
+  name gets no grant. A listed file inside a folder sandboxed commands
   may not read, such as `~/.ssh`, is readable as well, and start-up says
   so. Any file under `~/.ssh`, `known_hosts` included, also gets the
   start-up warning that it is a file that runs or grants access later.
