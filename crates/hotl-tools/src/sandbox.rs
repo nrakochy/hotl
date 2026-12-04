@@ -436,7 +436,7 @@ impl ReadDeny {
     }
 
     #[cfg(unix)]
-    #[allow(dead_code)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn lifted_for_spawn(&self) -> &[PathBuf] {
         &self.lifted
     }
@@ -1147,7 +1147,13 @@ pub fn build_argv_with(
     let cmd = match status {
         #[cfg(target_os = "macos")]
         SandboxStatus::Enforced("seatbelt") => {
-            let mut cmd = seatbelt_base_with(egress, &writable, &spawn_read_deny());
+            let mut cmd = seatbelt_base_with(
+                egress,
+                &writable,
+                extra_writable_files(),
+                &spawn_read_deny(),
+                read_deny().lifted_for_spawn(),
+            );
             cmd.arg(program).args(args);
             cmd
         }
@@ -1391,12 +1397,16 @@ const PROTECTED_LITERALS: &[&str] = &[".git/config", ".git/config.lock", ".git/c
 const PROTECTED_FOLDERS: &[&str] = &[".git", ".github"];
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
 fn seatbelt_profile(
     confine_network: bool,
     unix_sockets: UnixSockets,
     automation: Automation,
     extra_count: usize,
+    file_count: usize,
     noread_count: usize,
+    lifted_files: usize,
+    lifted_dirs: usize,
 ) -> String {
     let mut profile = String::from(
         r#"(version 1)
@@ -1412,20 +1422,30 @@ fn seatbelt_profile(
         profile.push_str(&format!("\n  (subpath (param \"EXTRA_{i}\"))"));
     }
     profile.push_str(")\n");
+    if file_count > 0 {
+        profile.push_str("(allow file-write-data");
+        for i in 0..file_count {
+            profile.push_str(&format!("\n  (literal (param \"EXTRAFILE_{i}\"))"));
+        }
+        profile.push_str(")\n");
+    }
     // Vuln 4: carve the execute-later dirs back out of the cwd write grant.
     // Placed after the allow (SBPL is last-match-wins) and before any network
     // clause, which is a different operation class. Each PROT_i is the absolute
     // `<cwd>/<subpath>` passed as a `-D` param by `seatbelt_base_with`.
-    profile.push_str("(deny file-write*");
+    let mut protected = String::new();
     for i in 0..PROTECTED_SUBPATHS.len() {
-        profile.push_str(&format!("\n  (subpath (param \"PROT_{i}\"))"));
+        protected.push_str(&format!("\n  (subpath (param \"PROT_{i}\"))"));
     }
     // 0058 T5: the execute-later *files*, denied by literal — a subpath of a
     // regular file would not cover its `.lock` sibling.
     for i in 0..PROTECTED_LITERALS.len() {
-        profile.push_str(&format!("\n  (literal (param \"PROTLIT_{i}\"))"));
+        protected.push_str(&format!("\n  (literal (param \"PROTLIT_{i}\"))"));
     }
-    profile.push_str(")\n");
+    profile.push_str(&format!("(deny file-write*{protected})\n"));
+    if file_count > 0 {
+        profile.push_str(&format!("(deny file-write-data{protected})\n"));
+    }
     profile.push_str("(deny file-write-unlink");
     for i in 0..PROTECTED_FOLDERS.len() {
         profile.push_str(&format!("\n  (literal (param \"PROTDIR_{i}\"))"));
@@ -1445,6 +1465,16 @@ fn seatbelt_profile(
         profile.push_str("(deny file-read-data");
         for i in 0..noread_count {
             profile.push_str(&format!("\n  (subpath (param \"NOREAD_{i}\"))"));
+        }
+        profile.push_str(")\n");
+    }
+    if lifted_files + lifted_dirs > 0 {
+        profile.push_str("(allow file-read-data");
+        for i in 0..lifted_files {
+            profile.push_str(&format!("\n  (literal (param \"LIFTFILE_{i}\"))"));
+        }
+        for i in 0..lifted_dirs {
+            profile.push_str(&format!("\n  (subpath (param \"LIFTDIR_{i}\"))"));
         }
         profile.push_str(")\n");
     }
@@ -1502,7 +1532,13 @@ fn seatbelt_profile(
 /// shared by the `sh -c` and direct-argv exec shapes.
 #[cfg(target_os = "macos")]
 fn seatbelt_base(egress: &EgressState) -> tokio::process::Command {
-    seatbelt_base_with(egress, extra_writable(), &spawn_read_deny())
+    seatbelt_base_with(
+        egress,
+        extra_writable(),
+        extra_writable_files(),
+        &spawn_read_deny(),
+        read_deny().lifted_for_spawn(),
+    )
 }
 
 /// The extras-explicit seam — behavioral tests drive configured write roots
@@ -1512,10 +1548,33 @@ fn seatbelt_base(egress: &EgressState) -> tokio::process::Command {
 fn seatbelt_base_with(
     egress: &EgressState,
     extras: &[PathBuf],
+    files: &[PathBuf],
     noread: &[PathBuf],
+    lifted: &[PathBuf],
 ) -> tokio::process::Command {
-    let confine_network = matches!(egress, EgressState::Off | EgressState::Proxy(_));
     let cwd = canon(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    seatbelt_base_in(&cwd, egress, extras, files, noread, lifted)
+}
+
+#[cfg(target_os = "macos")]
+fn seatbelt_base_in(
+    cwd: &std::path::Path,
+    egress: &EgressState,
+    extras: &[PathBuf],
+    files: &[PathBuf],
+    noread: &[PathBuf],
+    lifted: &[PathBuf],
+) -> tokio::process::Command {
+    let mut lifted_files: Vec<&PathBuf> = Vec::new();
+    let mut lifted_dirs: Vec<&PathBuf> = Vec::new();
+    for p in lifted {
+        match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => lifted_dirs.push(p),
+            Ok(_) => lifted_files.push(p),
+            Err(_) => {}
+        }
+    }
+    let confine_network = matches!(egress, EgressState::Off | EgressState::Proxy(_));
     let tmp = canon(std::env::temp_dir());
     let mut cmd = tokio::process::Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-p")
@@ -1524,7 +1583,10 @@ fn seatbelt_base_with(
             unix_socket_policy(),
             automation_policy(),
             extras.len(),
+            files.len(),
             noread.len(),
+            lifted_files.len(),
+            lifted_dirs.len(),
         ))
         .arg("-D")
         .arg(format!("CWD={}", cwd.display()))
@@ -1554,9 +1616,24 @@ fn seatbelt_base_with(
         d.push(p.as_os_str());
         cmd.arg("-D").arg(d);
     }
+    for (i, p) in files.iter().enumerate() {
+        let mut d = std::ffi::OsString::from(format!("EXTRAFILE_{i}="));
+        d.push(p.as_os_str());
+        cmd.arg("-D").arg(d);
+    }
     // Plan 0022: the read-carve paths. Same byte-exact OsString concat.
     for (i, p) in noread.iter().enumerate() {
         let mut d = std::ffi::OsString::from(format!("NOREAD_{i}="));
+        d.push(p.as_os_str());
+        cmd.arg("-D").arg(d);
+    }
+    for (i, p) in lifted_files.iter().enumerate() {
+        let mut d = std::ffi::OsString::from(format!("LIFTFILE_{i}="));
+        d.push(p.as_os_str());
+        cmd.arg("-D").arg(d);
+    }
+    for (i, p) in lifted_dirs.iter().enumerate() {
+        let mut d = std::ffi::OsString::from(format!("LIFTDIR_{i}="));
         d.push(p.as_os_str());
         cmd.arg("-D").arg(d);
     }
@@ -2669,7 +2746,16 @@ mod tests {
             return; // no git on PATH
         };
         let cwd = canon(dir.path().to_path_buf());
-        let profile = seatbelt_profile(false, unix_socket_policy(), automation_policy(), 0, 0);
+        let profile = seatbelt_profile(
+            false,
+            unix_socket_policy(),
+            automation_policy(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
         let run = |at: &std::path::Path, cmd: &str| {
             let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
             c.current_dir(at);
@@ -2756,7 +2842,16 @@ mod tests {
         // touched and no process-global cwd is changed.
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = canon(dir.path().to_path_buf());
-        let profile = seatbelt_profile(false, unix_socket_policy(), automation_policy(), 0, 0);
+        let profile = seatbelt_profile(
+            false,
+            unix_socket_policy(),
+            automation_policy(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
         let run = |cmd: &str| {
             let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
             // Run in the tempdir so the child's real cwd matches the CWD param
@@ -2860,7 +2955,16 @@ mod tests {
     /// behavioral tests below and `seatbelt_confines_writes` prove enforcement.
     #[test]
     fn seatbelt_profile_carries_every_required_clause() {
-        let open = seatbelt_profile(false, UnixSockets::DenyDaemons, Automation::Deny, 0, 0);
+        let open = seatbelt_profile(
+            false,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
         for clause in [
             "(deny file-write*)",
             "(subpath (param \"CWD\"))",
@@ -2882,11 +2986,27 @@ mod tests {
             "reads untouched without a carve"
         );
         // Both opt-outs really opt out.
-        assert!(
-            !seatbelt_profile(false, UnixSockets::DenyDaemons, Automation::Allow, 0, 0)
-                .contains("appleevent-send")
+        assert!(!seatbelt_profile(
+            false,
+            UnixSockets::DenyDaemons,
+            Automation::Allow,
+            0,
+            0,
+            0,
+            0,
+            0
+        )
+        .contains("appleevent-send"));
+        let confined = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            0,
+            0,
+            0,
+            0,
+            0,
         );
-        let confined = seatbelt_profile(true, UnixSockets::DenyDaemons, Automation::Deny, 0, 0);
         for clause in [
             "(deny network*)",
             "(allow network* (local unix) (remote unix))",
@@ -2902,7 +3022,16 @@ mod tests {
 
     #[test]
     fn seatbelt_profile_re_allows_each_configured_extra_via_params() {
-        let p = seatbelt_profile(true, UnixSockets::DenyDaemons, Automation::Deny, 2, 0);
+        let p = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            2,
+            0,
+            0,
+            0,
+            0,
+        );
         for clause in [
             "(subpath (param \"EXTRA_0\"))",
             "(subpath (param \"EXTRA_1\"))",
@@ -2921,7 +3050,16 @@ mod tests {
     /// nothing later widens it back.
     #[test]
     fn seatbelt_read_deny_precedes_the_terminal_socket_denies() {
-        let p = seatbelt_profile(true, UnixSockets::DenyDaemons, Automation::Deny, 0, 2);
+        let p = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            0,
+            0,
+            2,
+            0,
+            0,
+        );
         for clause in [
             "(deny file-read-data",
             "(subpath (param \"NOREAD_0\"))",
@@ -2960,7 +3098,7 @@ mod tests {
         std::fs::write(open.join("id_probe"), b"canary").unwrap();
 
         let run = |script: String, noread: Vec<PathBuf>| async move {
-            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &noread);
+            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &[], &noread, &[]);
             cmd.arg("sh").arg("-c").arg(script);
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -3013,7 +3151,7 @@ mod tests {
         std::fs::write(kube.join("cache").join("x"), b"canary").unwrap();
 
         let run = |script: String, noread: Vec<PathBuf>| async move {
-            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &noread);
+            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &[], &noread, &[]);
             cmd.arg("sh").arg("-c").arg(script);
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -3056,7 +3194,7 @@ mod tests {
         std::fs::write(&canary, b"hard-link-canary").unwrap();
 
         let run = |script: String, noread: Vec<PathBuf>| async move {
-            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &noread);
+            let mut cmd = seatbelt_base_with(&EgressState::Open, &[], &[], &noread, &[]);
             cmd.arg("sh").arg("-c").arg(script);
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -3111,7 +3249,13 @@ mod tests {
         );
 
         // Same write with the extra configured: allowed.
-        let mut cmd = seatbelt_base_with(&EgressState::Open, std::slice::from_ref(&extra), &[]);
+        let mut cmd = seatbelt_base_with(
+            &EgressState::Open,
+            std::slice::from_ref(&extra),
+            &[],
+            &[],
+            &[],
+        );
         cmd.arg("sh").arg("-c").arg(&script);
         let ok = cmd
             .stdout(std::process::Stdio::piped())
@@ -3129,10 +3273,424 @@ mod tests {
         assert_eq!(content.trim(), "x");
     }
 
+    async fn sandboxed_sh(
+        cwd: Option<&std::path::Path>,
+        files: &[PathBuf],
+        noread: &[PathBuf],
+        lifted: &[PathBuf],
+        script: &str,
+    ) -> std::process::Output {
+        let mut cmd = match cwd {
+            Some(at) => {
+                let mut c = seatbelt_base_in(at, &EgressState::Open, &[], files, noread, lifted);
+                c.current_dir(at);
+                c
+            }
+            None => seatbelt_base_with(&EgressState::Open, &[], files, noread, lifted),
+        };
+        cmd.arg("sh").arg("-c").arg(script);
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .expect("spawn")
+    }
+
+    #[test]
+    fn profile_grants_a_file_entry_by_literal_not_subpath() {
+        let p = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            1,
+            2,
+            0,
+            0,
+            0,
+        );
+        for clause in [
+            "(literal (param \"EXTRAFILE_0\"))",
+            "(literal (param \"EXTRAFILE_1\"))",
+        ] {
+            assert!(p.contains(clause), "profile lost `{clause}`:\n{p}");
+        }
+        assert!(!p.contains("(subpath (param \"EXTRAFILE"), "{p}");
+        let dirs = p
+            .find("(allow file-write*\n  (subpath (param \"CWD\"))")
+            .expect("directory grant");
+        let grant = p
+            .find("(allow file-write-data\n  (literal (param \"EXTRAFILE_0\"))")
+            .expect("file grant");
+        let protect = p.find("(deny file-write*\n").expect("protected denies");
+        let protect_data = p
+            .find("(deny file-write-data\n  (subpath (param \"PROT_0\"))")
+            .expect("protected data denies");
+        assert!(
+            dirs < grant && grant < protect && protect < protect_data,
+            "{p}"
+        );
+        assert!(
+            p[protect_data..].contains("(literal (param \"PROTLIT_0\"))"),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn profile_without_file_entries_is_unchanged() {
+        let common = r#"(deny file-write*
+  (subpath (param "PROT_0"))
+  (subpath (param "PROT_1"))
+  (subpath (param "PROT_2"))
+  (subpath (param "PROT_3"))
+  (subpath (param "PROT_4"))
+  (literal (param "PROTLIT_0"))
+  (literal (param "PROTLIT_1"))
+  (literal (param "PROTLIT_2")))
+(deny file-write-unlink
+  (literal (param "PROTDIR_0"))
+  (literal (param "PROTDIR_1")))
+"#;
+        let head = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath (param "CWD"))
+  (subpath (param "TMP"))
+  (subpath "/private/tmp")
+  (subpath "/dev")"#;
+        let confined = format!(
+            "{head}\n  (subpath (param \"EXTRA_0\"))\n  (subpath (param \"EXTRA_1\")))\n{common}{}",
+            r#"(deny file-read-data
+  (subpath (param "NOREAD_0"))
+  (subpath (param "NOREAD_1")))
+(deny network*)
+(allow network* (local unix) (remote unix))
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(deny appleevent-send)
+(deny network-outbound (regex #"(docker|podman|containerd|crio|dockershim)[^/]*\.sock$"))
+(deny network-outbound (regex #"^/(private/)?(var/)?run/(docker|containerd|crio)/"))
+"#
+        );
+        assert_eq!(
+            seatbelt_profile(
+                true,
+                UnixSockets::DenyDaemons,
+                Automation::Deny,
+                2,
+                0,
+                2,
+                0,
+                0
+            ),
+            confined
+        );
+        let open = format!("{head})\n{common}");
+        assert_eq!(
+            seatbelt_profile(false, UnixSockets::Open, Automation::Allow, 0, 0, 0, 0, 0),
+            open
+        );
+    }
+
+    #[test]
+    fn profile_with_nothing_lifted_has_no_read_allow_block() {
+        let none = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            0,
+            1,
+            2,
+            0,
+            0,
+        );
+        assert!(!none.contains("(allow file-read"), "{none}");
+        assert!(!none.contains("LIFT"), "{none}");
+
+        let some = seatbelt_profile(
+            true,
+            UnixSockets::DenyDaemons,
+            Automation::Deny,
+            0,
+            0,
+            2,
+            1,
+            1,
+        );
+        for clause in [
+            "(allow file-read-data",
+            "(literal (param \"LIFTFILE_0\"))",
+            "(subpath (param \"LIFTDIR_0\"))",
+        ] {
+            assert!(some.contains(clause), "profile lost `{clause}`:\n{some}");
+        }
+        let deny = some.find("(deny file-read-data").expect("read deny");
+        let allow = some.find("(allow file-read-data").expect("read allow");
+        let socket = some.find("(deny network-outbound").expect("daemon deny");
+        assert!(deny < allow && allow < socket, "{some}");
+    }
+
+    #[test]
+    fn a_lifted_path_that_is_gone_is_left_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = canon(dir.path().to_path_buf());
+        let file = base.join("known_hosts");
+        let sub = base.join("sub");
+        std::fs::write(&file, b"k").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let gone = base.join("gone");
+        let cmd = seatbelt_base_with(
+            &EgressState::Open,
+            &[],
+            &[],
+            std::slice::from_ref(&base),
+            &[file.clone(), gone, sub.clone()],
+        );
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&format!("LIFTFILE_0={}", file.display())),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&format!("LIFTDIR_0={}", sub.display())),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a.contains("gone")), "{args:?}");
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("LIFTFILE_1") || a.starts_with("LIFTDIR_1")),
+            "{args:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_entry_is_writable_and_its_siblings_are_not() {
+        let base = probe_dir().expect("a dir outside the floor");
+        let dir = base.join(format!("hotl-sbx-file-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("known_hosts");
+        let sibling = dir.join("sibling");
+        let other = dir.join("other");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&other, "other\n").unwrap();
+        let entry = std::slice::from_ref(&file);
+
+        let append = format!("echo x >> {}", file.display());
+        let control = sandboxed_sh(None, &[], &[], &[], &append).await;
+        let appended = sandboxed_sh(None, entry, &[], &[], &append).await;
+        let beside = sandboxed_sh(
+            None,
+            entry,
+            &[],
+            &[],
+            &format!("echo x > {}", sibling.display()),
+        )
+        .await;
+        let removed =
+            sandboxed_sh(None, entry, &[], &[], &format!("rm -f {}", file.display())).await;
+        let renamed = sandboxed_sh(
+            None,
+            entry,
+            &[],
+            &[],
+            &format!("mv {} {}", other.display(), file.display()),
+        )
+        .await;
+        let away =
+            canon(std::env::temp_dir()).join(format!("hotl-sbx-moved-{}", std::process::id()));
+        let moved = sandboxed_sh(
+            None,
+            entry,
+            &[],
+            &[],
+            &format!("mv {} {}", file.display(), away.display()),
+        )
+        .await;
+        let moved_out = away.exists();
+        std::fs::remove_file(&away).ok();
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let sibling_made = sibling.exists();
+        let other_kept = other.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(
+            !control.status.success(),
+            "without the entry the file must not be writable"
+        );
+        assert!(
+            appended.status.success(),
+            "the file entry must be writable: {}",
+            String::from_utf8_lossy(&appended.stderr)
+        );
+        assert!(
+            !beside.status.success() && !sibling_made,
+            "a file beside the entry was created"
+        );
+        assert!(!removed.status.success(), "the file entry was removed");
+        assert!(
+            !renamed.status.success() && other_kept,
+            "a file was renamed over the entry"
+        );
+        assert!(
+            !moved.status.success() && !moved_out,
+            "the file entry was moved away"
+        );
+        assert_eq!(content, "old\nx\n");
+    }
+
+    #[tokio::test]
+    async fn a_file_entry_inside_a_writable_directory_can_still_be_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = canon(dir.path().to_path_buf()).join("note");
+        std::fs::write(&file, "x").unwrap();
+        let out = sandboxed_sh(
+            None,
+            std::slice::from_ref(&file),
+            &[],
+            &[],
+            &format!("rm {}", file.display()),
+        )
+        .await;
+        assert!(
+            out.status.success() && !file.exists(),
+            "the directory grant must still allow removing the file: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = canon(dir.path().to_path_buf()).join("creds");
+        std::fs::create_dir_all(&creds).unwrap();
+        let file = creds.join("known_hosts");
+        let sibling = creds.join("id_probe");
+        std::fs::write(&file, "lifted-canary").unwrap();
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let lifted = std::slice::from_ref(&file);
+        let cat = |p: &std::path::Path| format!("cat {}", p.display());
+
+        let control = sandboxed_sh(None, &[], noread, &[], &cat(&file)).await;
+        assert!(
+            !control.status.success(),
+            "without the lift the file must not read"
+        );
+
+        let read = sandboxed_sh(None, &[], noread, lifted, &cat(&file)).await;
+        assert!(
+            read.status.success()
+                && String::from_utf8_lossy(&read.stdout).contains("lifted-canary"),
+            "the lifted file must read: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        let beside = sandboxed_sh(None, &[], noread, lifted, &cat(&sibling)).await;
+        assert!(
+            !beside.status.success(),
+            "a sibling of the lifted file must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
+    }
+
+    #[tokio::test]
+    async fn a_lifted_directory_inside_a_read_denied_directory_can_be_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = canon(dir.path().to_path_buf()).join("creds");
+        let lifted_dir = creds.join("dir");
+        std::fs::create_dir_all(&lifted_dir).unwrap();
+        std::fs::write(lifted_dir.join("x"), "lifted-canary").unwrap();
+        let sibling = creds.join("sibling");
+        std::fs::write(&sibling, "sibling-canary").unwrap();
+        let noread = std::slice::from_ref(&creds);
+        let lifted = std::slice::from_ref(&lifted_dir);
+
+        let read = sandboxed_sh(
+            None,
+            &[],
+            noread,
+            lifted,
+            &format!("cat {}", lifted_dir.join("x").display()),
+        )
+        .await;
+        assert!(
+            read.status.success()
+                && String::from_utf8_lossy(&read.stdout).contains("lifted-canary"),
+            "a file in the lifted directory must read: {}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        let beside = sandboxed_sh(
+            None,
+            &[],
+            noread,
+            lifted,
+            &format!("cat {}", sibling.display()),
+        )
+        .await;
+        assert!(
+            !beside.status.success(),
+            "a sibling of the lifted directory must not read"
+        );
+        assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
+    }
+
+    #[tokio::test]
+    async fn a_file_entry_does_not_reopen_git_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = canon(dir.path().to_path_buf());
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        let config = cwd.join(".git").join("config");
+        std::fs::write(&config, "orig\n").unwrap();
+
+        let control = sandboxed_sh(Some(&cwd), &[], &[], &[], "echo x >> made").await;
+        assert!(
+            control.status.success(),
+            "an ordinary write in the working directory must succeed: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+        let out = sandboxed_sh(
+            Some(&cwd),
+            std::slice::from_ref(&config),
+            &[],
+            &[],
+            &format!("echo x >> {}", config.display()),
+        )
+        .await;
+        assert!(!out.status.success(), "a file entry re-opened .git/config");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "orig\n");
+
+        std::fs::create_dir_all(cwd.join(".git").join("hooks")).unwrap();
+        let hook = cwd.join(".git").join("hooks").join("pre-commit");
+        std::fs::write(&hook, "orig\n").unwrap();
+        let out = sandboxed_sh(
+            Some(&cwd),
+            std::slice::from_ref(&hook),
+            &[],
+            &[],
+            &format!("echo x >> {}", hook.display()),
+        )
+        .await;
+        assert!(!out.status.success(), "a file entry re-opened a git hook");
+        assert_eq!(std::fs::read_to_string(&hook).unwrap(), "orig\n");
+    }
+
     #[test]
     fn seatbelt_denies_the_container_daemon_socket_class_in_both_network_modes() {
         for confined in [false, true] {
-            let p = seatbelt_profile(confined, UnixSockets::DenyDaemons, Automation::Deny, 0, 0);
+            let p = seatbelt_profile(
+                confined,
+                UnixSockets::DenyDaemons,
+                Automation::Deny,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
             // The first *deny* on network-outbound: the `(allow
             // network-outbound (remote ip …))` of the confined profile also
             // contains the operation name, so match on the deny itself.
@@ -3156,7 +3714,8 @@ mod tests {
         }
         // The opt-out really opts out.
         assert!(
-            !seatbelt_profile(false, UnixSockets::Open, Automation::Deny, 0, 0).contains("docker")
+            !seatbelt_profile(false, UnixSockets::Open, Automation::Deny, 0, 0, 0, 0, 0)
+                .contains("docker")
         );
     }
 
@@ -3328,7 +3887,16 @@ mod tests {
 
     #[allow(clippy::disallowed_methods)]
     fn run_under_real_profile(cwd: &std::path::Path, cmd: &str) -> std::process::Output {
-        let profile = seatbelt_profile(false, unix_socket_policy(), automation_policy(), 0, 0);
+        let profile = seatbelt_profile(
+            false,
+            unix_socket_policy(),
+            automation_policy(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
         let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
         c.current_dir(cwd)
             .env_remove("GIT_DIR")
