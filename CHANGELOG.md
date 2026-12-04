@@ -287,7 +287,8 @@ semver promise of their own.
   card now reads `run this shell command?`, then a plain line saying what
   the sandbox limits (for example `sandbox on: writes limited to this
   folder · network off`), then every line of the command on its own row,
-  scrolled with `PgUp`/`PgDn`. The one-line summary in the transcript,
+  scrolled with `PgUp`/`PgDn`. A line wider than the box wraps onto the
+  rows below it, each starting with `↳`, so no part of it is cut off. The one-line summary in the transcript,
   `hotl attach`, headless runs and the session log still shows the
   command with line breaks turned into spaces, and now ends
   `… (+N more characters)` when it leaves part of the command out. ACP
