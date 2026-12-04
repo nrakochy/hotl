@@ -61,7 +61,7 @@ hotl-tui = { path = "crates/hotl-tui", version = "0.36.0", default-features = fa
 hotl-engine = { path = "crates/hotl-engine", version = "0.36.0", default-features = false }
 hotl-workflow = { path = "crates/hotl-workflow", version = "0.36.0" }
 hotl-testkit = { path = "crates/hotl-testkit", version = "0.36.0", default-features = false }
-ratatui = "0.30"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
 crossterm = "0.29"
 unicode-width = "0.2"
 # "rc" is for Item::User's Arc<str> image payload; Arc identity is not
