@@ -5,15 +5,12 @@
 use hotl_types::Item;
 
 use crate::compaction::render_transcript;
-use crate::{clip_bytes, defang};
+use crate::defang;
+use hotl_types::text::clip_bytes;
 
 /// Per-run output the ledger keeps. Enough for a benchmark line or a test
 /// summary; not enough for a session's worth of `cargo build` spam.
 const LEDGER_OUTPUT_BYTES: usize = 4 * 1024;
-
-fn clip(text: &str, cap: usize) -> String {
-    clip_bytes(text, cap).to_string()
-}
 
 /// What the evaluator concluded. `EvalFailed` is engine-side vocabulary, not
 /// a parse result — an unparseable reply is `None` and the caller fails open.
@@ -128,7 +125,8 @@ impl CommandLedger {
             argv,
             exit,
             seq: self.next_seq,
-            output: (!output.is_empty()).then(|| clip(output, LEDGER_OUTPUT_BYTES)),
+            output: (!output.is_empty())
+                .then(|| clip_bytes(output, LEDGER_OUTPUT_BYTES).to_string()),
         };
         match self.runs.iter_mut().find(|r| r.argv == run.argv) {
             Some(slot) => *slot = run,

@@ -464,7 +464,7 @@ fn render_transcript_clipped<I: std::borrow::Borrow<Item>>(items: &[I], recent: 
                         RESULT_CLIP
                     };
                     seen += 1;
-                    let clipped = clip(&r.content, max);
+                    let clipped = hotl_types::text::clip_bytes(&r.content, max);
                     out.push_str(&format!("[tool result] {clipped}\n"));
                 }
             }
@@ -473,19 +473,8 @@ fn render_transcript_clipped<I: std::borrow::Borrow<Item>>(items: &[I], recent: 
     out
 }
 
-fn clip(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 fn clip_marked(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
-    let kept = clip(s, max);
+    let kept = hotl_types::text::clip_bytes(s, max);
     if kept.len() == s.len() {
         return std::borrow::Cow::Borrowed(s);
     }

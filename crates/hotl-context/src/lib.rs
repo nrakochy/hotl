@@ -190,7 +190,7 @@ fn clip_sized<'a>(
     if total <= max {
         return (std::borrow::Cow::Borrowed(content), None);
     }
-    let bound = clip_bytes(content, max);
+    let bound = hotl_types::text::clip_bytes(content, max);
     // Whole lines only, so the model never sees half a sentence.
     let cut = match bound.rfind('\n') {
         Some(i) if i > 0 => &bound[..i],
@@ -367,17 +367,6 @@ pub fn load_memory(config_dir: &Path) -> Option<(Item, Option<String>)> {
         },
         notice,
     ))
-}
-
-fn clip_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 /// Dynamic subdir hints (M2): the first time a tool touches

@@ -112,17 +112,6 @@ fn is_recall_result(content: &str) -> bool {
     content.contains("source=\"recall:")
 }
 
-fn clip(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 /// One matching line of a log: `(entry id, ts_ms, excerpt)`.
 pub type ScanHit = (String, u64, String);
 
@@ -231,13 +220,17 @@ fn excerpt(text: &str, at_lower: usize) -> String {
         return text.to_string();
     }
     let Some(at) = original_offset(text, at_lower) else {
-        return with_marks(text, 0, clip(text, EXCERPT_CAP).len());
+        return with_marks(
+            text,
+            0,
+            hotl_types::text::clip_bytes(text, EXCERPT_CAP).len(),
+        );
     };
     let mut start = at.saturating_sub(EXCERPT_LEAD);
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    let end = start + clip(&text[start..], EXCERPT_CAP).len();
+    let end = start + hotl_types::text::clip_bytes(&text[start..], EXCERPT_CAP).len();
     with_marks(text, start, end)
 }
 

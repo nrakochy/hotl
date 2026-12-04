@@ -3828,7 +3828,7 @@ fn spill_preview(content: &str) -> (String, usize) {
     if content.len() <= EVICT_HEAD_CHARS + EVICT_TAIL_CHARS {
         return (content.to_string(), 1);
     }
-    let head = clip(content, EVICT_HEAD_CHARS);
+    let head = hotl_types::text::clip_bytes(content, EVICT_HEAD_CHARS);
     let mut start = content.len() - EVICT_TAIL_CHARS;
     while !content.is_char_boundary(start) {
         start += 1;
@@ -3842,18 +3842,6 @@ fn spill_preview(content: &str) -> (String, usize) {
         ),
         tail_line,
     )
-}
-
-/// A head slice on a char boundary (never mid-UTF-8) — the eviction preview.
-fn clip(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 fn refused_results(refused: &[ToolUse], cut_off: &[String]) -> Vec<ToolResultItem> {

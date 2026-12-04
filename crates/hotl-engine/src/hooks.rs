@@ -567,14 +567,7 @@ pub fn merge_pre_compact(results: Vec<PreCompactDecision>) -> PreCompactDecision
 
 /// Clip a payload to the hook cap on a char boundary (never mid-UTF-8).
 pub fn cap_payload(s: &str) -> &str {
-    if s.len() <= HOOK_PAYLOAD_CAP {
-        return s;
-    }
-    let mut end = HOOK_PAYLOAD_CAP;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    hotl_types::text::clip_bytes(s, HOOK_PAYLOAD_CAP)
 }
 
 /// Lane 1 — in-process Rust hooks: the compiled-in registry that the
@@ -996,21 +989,8 @@ pub fn join_additional_context(parts: impl Iterator<Item = String>) -> Option<St
     if combined.is_empty() {
         None
     } else {
-        Some(cap_str(&combined, ADDITIONAL_CONTEXT_CAP).to_string())
+        Some(hotl_types::text::clip_bytes(&combined, ADDITIONAL_CONTEXT_CAP).to_string())
     }
-}
-
-/// Clip a string to `max` bytes on a char boundary (never mid-UTF-8) — the
-/// same discipline as [`cap_payload`], parameterized for a different cap.
-fn cap_str(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 #[cfg(test)]
