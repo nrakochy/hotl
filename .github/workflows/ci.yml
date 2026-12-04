@@ -276,7 +276,10 @@ jobs:
           tmux -V
       - name: Install cargo-nextest
         run: |
-          curl -LsSf https://get.nexte.st/0.9.143/mac | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$bin"
+          echo "$bin" >> "$GITHUB_PATH"
+          curl -LsSf https://get.nexte.st/0.9.143/mac | tar zxf - -C "$bin"
           cargo nextest --version
       - name: Test (harness crates + binary)
         env:
