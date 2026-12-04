@@ -13571,6 +13571,31 @@ mod tests {
         assert_eq!(front_req_id(&s), Some(7));
     }
 
+    #[test]
+    fn esc_on_a_held_ask_is_dropped() {
+        let mut s = State::test_default();
+        egress(&mut s, 31, "held.example");
+        let cmds = key_at(&mut s, 10, KeyCode::Esc);
+        assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Cancel)), "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(31));
+        assert!(s.card_held());
+    }
+
+    #[test]
+    fn a_paste_into_a_held_question_is_dropped() {
+        let mut s = State::test_default();
+        question(&mut s);
+        s.now_ms = 10;
+        let cmds = update(&mut s, Msg::Paste("Full".into()));
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(s.editor.is_empty(), "draft: {:?}", s.editor.text());
+        assert!(matches!(
+            s.modals.front(),
+            Some(Modal::Question(QuestionModal { input, .. })) if input.is_empty()
+        ));
+    }
+
     fn session_ask(s: &mut State, req_id: u64, offer: Option<&str>) {
         update(
             s,
