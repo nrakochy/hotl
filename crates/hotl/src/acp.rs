@@ -31,6 +31,7 @@ use crate::acp_types::{
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     TurnErrorData, UsageUpdate,
 };
+use crate::wire::{OutcomeFrameOf, UsageFrameOf};
 use hotl_rpc::ErrorObject;
 
 pub const ACP_PROTOCOL_VERSION: u16 = 1;
