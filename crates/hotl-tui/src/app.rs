@@ -546,6 +546,7 @@ pub struct State {
     pub now_ms: u64,
     pub last_key_ms: u64,
     pub front_armed: bool,
+    pub plan_focus: bool,
     /// `tool_auto_allowed` arrives before its `tool_start`; each rule parks
     /// here, keyed by call id, until its card exists — a parallel chunk
     /// resolves every gate before any call starts, so several can be pending
@@ -765,6 +766,7 @@ impl State {
             now_ms: 0,
             last_key_ms: 0,
             front_armed: false,
+            plan_focus: false,
             pending_auto_rules: std::collections::HashMap::new(),
             session_name: None,
             session_title: None,
@@ -1473,6 +1475,10 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Paste(text) => match focus(state) {
             Focus::ThemePicker | Focus::Help => Vec::new(),
             Focus::Modal if state.card_held() => Vec::new(),
+            Focus::PlanCard => {
+                state.plan_focus = false;
+                Vec::new()
+            }
             Focus::Modal => {
                 paste_into_modal(state, &text);
                 Vec::new()
@@ -2398,6 +2404,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // 0056 T3. Only one plan is ever live: a second `present_plan`
         // supersedes the first, so the old card loses its keys.
         "plan_presented" => {
+            state.plan_focus = false;
             state.edit_each(|item| match item {
                 TranscriptItem::Plan(p) => std::mem::replace(&mut p.live, false),
                 _ => false,
@@ -2993,9 +3000,9 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 None => Vec::new(),
             }
         }
+        Focus::PlanCard => return plan_card_key(state, key),
         Focus::Search
         | Focus::Completion
-        | Focus::PlanCard
         | Focus::BandCursor
         | Focus::AgentStream
         | Focus::Editor => {}
@@ -3043,34 +3050,14 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             return interrupt_or_detach(state);
         }
     }
-    // The plan card's two answers (0056 T3). Guarded on an empty draft like
-    // `?` above, so a human mid-sentence still just types an `a`.
-    if state.editor.is_empty() && live_plan(state).is_some() {
-        match key.code {
-            KeyCode::Char('a') => {
-                settle_plan(state);
-                notice(state, "plan approved — leaving plan mode".into());
-                let approval = crate::paste::PromptPayload::text_only(PLAN_APPROVED_PROMPT.into());
-                if hold_prompt(state, PLAN_APPROVED_PROMPT, &approval) {
-                    return vec![Cmd::SetPlan(false)];
-                }
-                return vec![
-                    Cmd::SetPlan(false),
-                    Cmd::SendPrompt(crate::paste::PromptPayload::text_only(
-                        PLAN_APPROVED_PROMPT.into(),
-                    )),
-                ];
-            }
-            KeyCode::Char('r') => {
-                settle_plan(state);
-                notice(
-                    state,
-                    "revising — say what to change and the model replans".into(),
-                );
-                return Vec::new();
-            }
-            _ => {}
-        }
+    if key.code == KeyCode::Tab
+        && state.editor.is_empty()
+        && state.completion.is_none()
+        && !(state.vim_mode && state.editor.pending_active())
+        && live_plan(state).is_some()
+    {
+        state.plan_focus = true;
+        return Vec::new();
     }
     if key.code == KeyCode::Char('?') && state.editor.is_empty() {
         state.help_open = true;
@@ -3258,6 +3245,30 @@ pub fn fire_queued_submit(state: &mut State) -> Vec<Cmd> {
 /// Is this esc the app's to walk the ladder with (0042 D2)? Vim: Normal with
 /// nothing pending — Insert esc always reaches the editor and never
 /// interrupts. Non-vim: the shipped empty-editor rule, unchanged.
+fn plan_card_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    state.plan_focus = false;
+    match key.code {
+        KeyCode::Char('a' | 'A') => {
+            settle_plan(state);
+            notice(state, "plan approved — leaving plan mode".into());
+            let approval = crate::paste::PromptPayload::text_only(PLAN_APPROVED_PROMPT.into());
+            if hold_prompt(state, PLAN_APPROVED_PROMPT, &approval) {
+                return vec![Cmd::SetPlan(false)];
+            }
+            vec![Cmd::SetPlan(false), Cmd::SendPrompt(approval)]
+        }
+        KeyCode::Char('r' | 'R') => {
+            settle_plan(state);
+            notice(
+                state,
+                "revising — say what to change and the model replans".into(),
+            );
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn esc_at_top_level(state: &State) -> bool {
     if state.vim_mode {
         state.editor.mode() == crate::vim::Mode::Normal && !state.editor.pending_active()
@@ -4501,6 +4512,7 @@ fn push_modal(state: &mut State, modal: Modal) -> Vec<Cmd> {
     let first = state.modals.is_empty();
     state.modals.push_back(modal);
     state.completion = None;
+    state.plan_focus = false;
     state.editor.clear_search();
     let mut cmds = if first { show_front(state) } else { Vec::new() };
     cmds.extend(title_cmds(state, " — waiting on you"));
@@ -4806,7 +4818,7 @@ fn plan_step(v: &Value) -> PlanStep {
 }
 
 /// The live plan card, if one is still awaiting an answer.
-fn live_plan(state: &State) -> Option<&PresentedPlan> {
+pub(crate) fn live_plan(state: &State) -> Option<&PresentedPlan> {
     state.transcript.iter().rev().find_map(|i| match i {
         TranscriptItem::Plan(p) if p.live => Some(p),
         _ => None,
@@ -4816,6 +4828,7 @@ fn live_plan(state: &State) -> Option<&PresentedPlan> {
 /// Retire the live plan card. Called by the two answers and by any ordinary
 /// prompt — a human who typed something answered the card by doing so.
 fn settle_plan(state: &mut State) {
+    state.plan_focus = false;
     state.edit_each(|item| match item {
         TranscriptItem::Plan(p) => std::mem::replace(&mut p.live, false),
         _ => false,
@@ -6740,11 +6753,16 @@ mod tests {
         ));
     }
 
-    /// 0056 T3: the plan arrives as a card, `a` approves it (leaving plan
-    /// mode and sending the implement prompt), and the card stops offering
-    /// its keys once answered.
+    fn live_card(s: &mut State) {
+        upd(
+            s,
+            json!({"type":"plan_presented","summary":"x","nodes":[
+                {"content":"a","status":"pending"}]}),
+        );
+    }
+
     #[test]
-    fn a_presented_plan_becomes_a_card_that_a_approves() {
+    fn tab_then_a_approves_the_plan() {
         let mut s = State::test_default();
         upd(
             &mut s,
@@ -6764,6 +6782,8 @@ mod tests {
         assert_eq!(plan.steps[1].after, vec!["n1".to_string()]);
         assert_eq!(plan.path.as_deref(), Some("/p/current.md"));
 
+        assert!(press(&mut s, KeyCode::Tab).is_empty());
+        assert_eq!(focus(&s), Focus::PlanCard);
         let cmds = press(&mut s, KeyCode::Char('a'));
         assert!(
             cmds.iter().any(|c| matches!(c, Cmd::SetPlan(false))),
@@ -6774,40 +6794,128 @@ mod tests {
         };
         assert_eq!(p.text, PLAN_APPROVED_PROMPT);
         assert!(live_plan(&s).is_none(), "an answered card keeps no keys");
+        assert!(!s.plan_focus);
+        assert_eq!(focus(&s), Focus::Editor);
         // …and the key is an ordinary character again.
         press(&mut s, KeyCode::Char('a'));
         assert_eq!(s.editor.text(), "a");
     }
 
-    /// `r` dismisses the card and hands the keyboard back — the revision is
-    /// just the next thing you type.
     #[test]
-    fn r_dismisses_the_plan_card_without_sending_anything() {
+    fn upper_case_a_approves_the_plan_with_focus() {
         let mut s = State::test_default();
-        upd(
-            &mut s,
-            json!({"type":"plan_presented","summary":"x","nodes":[
-                {"content":"a","status":"pending"}]}),
-        );
-        let cmds = press(&mut s, KeyCode::Char('r'));
-        assert!(cmds.is_empty(), "revise sends nothing: {cmds:?}");
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        let cmds = press(&mut s, KeyCode::Char('A'));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::SetPlan(false))));
         assert!(live_plan(&s).is_none());
     }
 
-    /// A draft in progress owns its own letters: `a` mid-sentence types.
     #[test]
-    fn the_plan_keys_never_steal_from_a_draft() {
+    fn tab_then_r_revises_the_plan() {
         let mut s = State::test_default();
-        upd(
-            &mut s,
-            json!({"type":"plan_presented","summary":"x","nodes":[
-                {"content":"a","status":"pending"}]}),
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        let cmds = press(&mut s, KeyCode::Char('r'));
+        assert!(cmds.is_empty(), "revise sends nothing: {cmds:?}");
+        assert!(live_plan(&s).is_none());
+        assert!(!s.plan_focus);
+        assert!(s.transcript.iter().any(|i| matches!(i,
+            TranscriptItem::Notice { text } if text.starts_with("revising"))));
+        assert_eq!(s.editor.text(), "");
+    }
+
+    #[test]
+    fn a_reply_starting_with_a_does_not_approve_the_plan() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        let mut cmds = Vec::new();
+        for c in "add tests too".chars() {
+            cmds.extend(press(&mut s, KeyCode::Char(c)));
+        }
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::SetPlan(_))),
+            "{cmds:?}"
         );
-        press(&mut s, KeyCode::Char('w'));
-        let cmds = press(&mut s, KeyCode::Char('a'));
-        assert!(cmds.is_empty());
-        assert_eq!(s.editor.text(), "wa");
+        assert_eq!(s.editor.text(), "add tests too");
         assert!(live_plan(&s).is_some(), "the card is still waiting");
+    }
+
+    #[test]
+    fn a_reply_starting_with_r_does_not_dismiss_the_plan() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        let mut cmds = Vec::new();
+        for c in "rename the step".chars() {
+            cmds.extend(press(&mut s, KeyCode::Char(c)));
+        }
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(s.editor.text(), "rename the step");
+        assert!(live_plan(&s).is_some(), "the card is still waiting");
+    }
+
+    #[test]
+    fn any_other_key_gives_focus_back_and_types_nothing() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        assert!(press(&mut s, KeyCode::Char('x')).is_empty());
+        assert!(!s.plan_focus);
+        assert_eq!(s.editor.text(), "");
+        assert!(live_plan(&s).is_some());
+        press(&mut s, KeyCode::Char('a'));
+        assert_eq!(s.editor.text(), "a");
+        assert!(live_plan(&s).is_some());
+
+        let mut s = State::test_default();
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        assert!(press(&mut s, KeyCode::Esc).is_empty());
+        assert!(!s.plan_focus);
+        assert_eq!(s.editor.mode(), crate::vim::Mode::Insert);
+        assert!(live_plan(&s).is_some());
+    }
+
+    #[test]
+    fn tab_does_not_focus_the_plan_with_a_draft() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        press(&mut s, KeyCode::Char('w'));
+        press(&mut s, KeyCode::Tab);
+        assert!(!s.plan_focus);
+        assert_ne!(focus(&s), Focus::PlanCard);
+    }
+
+    #[test]
+    fn vim_normal_a_is_append_again_with_a_live_plan_card() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.editor.mode(), crate::vim::Mode::Normal);
+        let cmds = press(&mut s, KeyCode::Char('a'));
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::SetPlan(_))),
+            "{cmds:?}"
+        );
+        assert_eq!(s.editor.mode(), crate::vim::Mode::Insert);
+        assert!(live_plan(&s).is_some());
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Tab);
+        assert_eq!(focus(&s), Focus::PlanCard);
+    }
+
+    #[test]
+    fn settling_the_plan_by_sending_a_prompt_clears_plan_focus() {
+        let mut s = State::test_default();
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        assert!(s.plan_focus);
+        settle_plan(&mut s);
+        assert!(!s.plan_focus);
+        live_card(&mut s);
+        press(&mut s, KeyCode::Tab);
+        live_card(&mut s);
+        assert!(!s.plan_focus);
     }
 
     #[test]
@@ -11389,6 +11497,7 @@ mod tests {
             live: true,
         }));
         type_and_submit(&mut s, "!sleep 5");
+        press(&mut s, KeyCode::Tab);
         let cmds = press(&mut s, KeyCode::Char('a'));
         assert!(matches!(&cmds[..], [Cmd::SetPlan(false)]), "{cmds:?}");
         let cmds = update(&mut s, done("x", ShellEnd::Exited(0)));

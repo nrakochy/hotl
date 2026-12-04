@@ -201,6 +201,13 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A reply to a plan that starts with `a` or `r` no longer approves or
+  dismisses the plan on its first letter. Press `Tab` on an empty draft to
+  move to the plan card, then `a` to approve and start or `r` to revise;
+  `Esc` or any other key moves back and types nothing. Without `Tab`, `a`
+  and `r` are typed like any letter, and in vim Normal mode `a` appends
+  again. The card reads `tab to answer · or just say what to change`, and
+  the hint row reads `tab answer the plan` while a plan waits.
 - A key typed for something else can no longer answer an ask. A new
   permission ask, network ask or question ignores keys until you have
   stopped typing for half a second, and each ignored key starts the wait

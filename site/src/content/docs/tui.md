@@ -172,9 +172,15 @@ Top to bottom:
 
 In plan mode the model hands you a plan through `present_plan`, which renders
 as a `◆` card: the summary, the numbered steps with the command that verifies
-each, and where it was saved. Press `a` to approve — plan mode turns off and
-the model starts implementing, one step at a time, verifying each — or `r` to
-dismiss the card and say what to change. Typing anything dismisses it, so a
+each, and where it was saved. Its last line reads `tab to answer · or just
+say what to change`. With an empty draft, press `Tab` to move to the card (in
+vim mode, from Insert or Normal with no command half typed); the line and the
+hint row then read `a approve and start · r revise · esc back`. `a` approves —
+plan mode turns off and the model starts implementing, one step at a time,
+verifying each — and `r` dismisses the card so you can say what to change.
+`Esc` or any other key moves you back to the draft and types nothing. Without
+`Tab`, `a` and `r` are ordinary letters, so a reply such as `add tests too` is
+typed, not taken as an answer. Sending a message answers the card too, so a
 revision is just the next thing you send. A second plan supersedes the first,
 and an answered card keeps the plan but drops its keys.
 

@@ -160,7 +160,7 @@ pub struct TranscriptCache {
     geometry: Option<Geometry>,
     items: Vec<CachedItem>,
     changed_from: usize,
-    flags: Option<(bool, bool, bool)>,
+    flags: Option<(bool, bool, bool, bool)>,
     live: Vec<usize>,
     rewraps: u64,
     line_wraps: u64,
@@ -480,7 +480,13 @@ fn render_transcript(
     let gutter = state.density.gutter();
     let n = state.transcript.len();
     let old_len = cache.items.len();
-    let flags = (state.thinking_expanded, state.tools_expanded, band_keys);
+    let plan_focus = focus(state) == Focus::PlanCard;
+    let flags = (
+        state.thinking_expanded,
+        state.tools_expanded,
+        band_keys,
+        plan_focus,
+    );
     let mut check_from = cache.changed_from.min(old_len);
     if cache.flags != Some(flags) || old_len > n {
         check_from = 0;
@@ -597,7 +603,13 @@ fn refresh_item(
 ) -> bool {
     let item = &state.transcript[i];
     cache.fingerprints += 1;
-    let fingerprint = item_fingerprint(item, state.thinking_expanded, band_keys);
+    let plan_focus = focus(state) == Focus::PlanCard;
+    let mut fingerprint = item_fingerprint(item, state.thinking_expanded, band_keys);
+    if plan_focus && matches!(item, TranscriptItem::Plan(plan) if plan.live) {
+        let mut h = DefaultHasher::new();
+        (fingerprint, plan_focus).hash(&mut h);
+        fingerprint = h.finish();
+    }
     if cache
         .items
         .get(i)
@@ -635,6 +647,7 @@ fn refresh_item(
                 state.thinking_expanded,
                 state.measure,
                 band_keys,
+                plan_focus,
             ),
             None,
         )
@@ -980,6 +993,7 @@ impl Spine {
 /// cards, code and reports at the full width — each row carrying its spine
 /// glyph. Used by both the render and the scroll math, so they can never
 /// disagree on row counts.
+#[allow(clippy::too_many_arguments)]
 fn item_visual_lines<'a>(
     item: &TranscriptItem,
     p: &Palette,
@@ -988,12 +1002,13 @@ fn item_visual_lines<'a>(
     thinking_expanded: bool,
     measure: usize,
     band_keys: bool,
+    plan_focus: bool,
 ) -> Wrapped<'a> {
     // `gutter + 2` = the pad plus the one-column glyph and its trailing space;
     // a card's own indent narrows it further, so `inner` is known before the
     // block is built and `item_block` can clip to the width it will get.
     let inner = width.saturating_sub(gutter + item_indent(item) + 2).max(1);
-    let (spine, content) = item_block(item, p, thinking_expanded, inner, band_keys);
+    let (spine, content) = item_block(item, p, thinking_expanded, inner, band_keys, plan_focus);
     let mut out = Wrapped::default();
     for (cl, full) in &content {
         let cl = untab(cl);
@@ -1315,6 +1330,7 @@ fn item_block<'a>(
     thinking_expanded: bool,
     inner: usize,
     band_keys: bool,
+    plan_focus: bool,
 ) -> (Spine, Tagged<'a>) {
     match item {
         TranscriptItem::User { text } => (
@@ -1641,7 +1657,7 @@ fn item_block<'a>(
                 marker_style: Style::new().fg(p.accent).bold(),
                 cont_style: Style::new().fg(p.accent),
             },
-            full(plan_lines(plan, p)),
+            full(plan_lines(plan, p, plan_focus)),
         ),
         // The turn's full stop (0061 T9): one faint line at the prose column
         // saying what the turn cost. Harness voice, never the model's.
@@ -1778,7 +1794,7 @@ fn call_count(n: usize) -> String {
 /// `name · status · Review 4/4 ✓ → Verify 6/7 ✗ · 41.2k tok · 3m12s` per run.
 /// A phase is `✓` once every started agent settled without failure, `✗`
 /// when any failed, and bare while it is still running.
-fn plan_lines<'a>(plan: &crate::app::PresentedPlan, p: &Palette) -> Vec<Line<'a>> {
+fn plan_lines<'a>(plan: &crate::app::PresentedPlan, p: &Palette, focused: bool) -> Vec<Line<'a>> {
     let mut out = vec![Line::styled(
         format!("Plan — {} steps", plan.steps.len()),
         Style::new().fg(p.ink).bold(),
@@ -1813,7 +1829,11 @@ fn plan_lines<'a>(plan: &crate::app::PresentedPlan, p: &Palette) -> Vec<Line<'a>
     }
     if plan.live {
         out.push(Line::styled(
-            "a approve · r revise (or just say what to change)",
+            if focused {
+                PLAN_FOCUS_KEYS
+            } else {
+                "tab to answer · or just say what to change"
+            },
             Style::new().fg(p.accent).bold(),
         ));
     }
@@ -3050,16 +3070,22 @@ fn hint_text(state: &State) -> String {
         }
         Focus::BandCursor => "↑↓ move · enter open · esc back",
         Focus::AgentStream => "↑↓ agents · esc back to main · pgup/pgdn scroll",
-        Focus::PlanCard | Focus::Editor => editor_hint(state),
+        Focus::PlanCard => PLAN_FOCUS_KEYS,
+        Focus::Editor => editor_hint(state),
     };
     hint.to_string()
 }
+
+const PLAN_FOCUS_KEYS: &str = "a approve and start · r revise · esc back";
 
 fn editor_hint(state: &State) -> &'static str {
     match (&state.phase, state.vim_mode, state.editor.mode()) {
         // 0061 T20: the first Esc is spent; say what the second one does.
         // Below the modal hints, whose handlers own the keyboard outright.
         _ if state.interrupt_sent => "esc again takes control back · ctrl-c quits",
+        (Phase::Idle, ..) if state.editor.is_empty() && crate::app::live_plan(state).is_some() => {
+            "tab answer the plan · ? help · / commands"
+        }
         // Phase-aware (0049 T8): `esc interrupt` only while something runs.
         (Phase::Idle, true, Mode::Normal) => "i insert · j/k scroll · ? help · ctrl-g editor",
         (_, true, Mode::Normal) => "esc interrupt · i insert · ? help",
@@ -3513,6 +3539,7 @@ pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
             },
         ),
         row("interrupt", "esc (empty) · esc again insists · ctrl-c quit"),
+        row("plan", "tab (empty draft) answers a live plan card"),
         row(
             "asks",
             "y allow · n deny + reason · s allow + credential reads",
@@ -5051,7 +5078,7 @@ mod tests {
             spawn_with_children(ToolStatus::Running, 1),
         ];
         for item in items {
-            let (spine, _) = item_block(&item, &p, false, 40, true);
+            let (spine, _) = item_block(&item, &p, false, 40, true, false);
             assert_eq!(
                 spine.indent,
                 item_indent(&item),
@@ -6174,7 +6201,7 @@ mod tests {
         s.help_open = true;
         let rows = draw_at(&s, 80, 14);
         assert!(rows.iter().any(|r| r.contains("more · pgdn")), "{rows:#?}");
-        s.modal_scroll = 7;
+        s.modal_scroll = 8;
         assert!(draw_at(&s, 80, 14)
             .iter()
             .any(|r| r.contains("any key closes")));
@@ -6408,7 +6435,7 @@ mod tests {
     fn an_agent_card_is_a_two_row_block_with_a_bar() {
         let p = Palette::default();
         let item = spawn_with_children(ToolStatus::Running, 2);
-        let (spine, rows) = item_block(&item, &p, false, 76, true);
+        let (spine, rows) = item_block(&item, &p, false, 76, true, false);
         assert_eq!(spine.cont, "│");
         assert_eq!(spine.cont_style.fg, Some(p.faint));
         assert_eq!(spine.indent, 1);
@@ -6422,7 +6449,7 @@ mod tests {
         let p = Palette::default();
         let running = spawn_with_children(ToolStatus::Running, 2);
         let text = |item: &TranscriptItem, band_keys| {
-            item_block(item, &p, false, 76, band_keys).1[1]
+            item_block(item, &p, false, 76, band_keys, false).1[1]
                 .0
                 .spans
                 .iter()
@@ -8123,7 +8150,7 @@ mod tests {
                 text.push_str(&corpus[fed..end]);
                 fed = end;
                 assistant_append(&mut rows, &mut inc, text.as_str(), &p, 40, 2, 30);
-                let cold = item_visual_lines(&item, &p, 40, 2, false, 30, true);
+                let cold = item_visual_lines(&item, &p, 40, 2, false, 30, true, false);
                 assert_eq!(rows, cold, "diverged at chunk={chunk} fed={fed}");
             }
         }
@@ -8206,6 +8233,7 @@ mod tests {
             false,
             76,
             true,
+            false,
         );
         assert_eq!(spine.marker, "✗");
         assert_eq!(spine.marker_style.fg, Some(p.blocked));
@@ -8250,6 +8278,7 @@ mod tests {
             false,
             inner,
             true,
+            false,
         )
         .1
         .into_iter()
@@ -9074,6 +9103,31 @@ mod tests {
                 |s| s.phase = Phase::Idle,
                 "? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor",
             ),
+            (
+                Focus::Editor,
+                |s| {
+                    crate::app::update(
+                        s,
+                        crate::app::Msg::Update(serde_json::json!(
+                            {"type": "plan_presented", "summary": "x", "nodes": []}
+                        )),
+                    );
+                },
+                "tab answer the plan · ? help · / commands",
+            ),
+            (
+                Focus::PlanCard,
+                |s| {
+                    crate::app::update(
+                        s,
+                        crate::app::Msg::Update(serde_json::json!(
+                            {"type": "plan_presented", "summary": "x", "nodes": []}
+                        )),
+                    );
+                    s.plan_focus = true;
+                },
+                "a approve and start · r revise · esc back",
+            ),
         ];
         for (want, setup, hint) in cases {
             let mut s = State::test_default();
@@ -9081,6 +9135,39 @@ mod tests {
             assert_eq!(focus(&s), want, "for {hint:?}");
             assert_eq!(hint_text(&s), hint, "for {want:?}");
         }
+    }
+
+    #[test]
+    fn the_plan_card_footer_names_tab() {
+        let mut s = State::test_default();
+        crate::app::update(
+            &mut s,
+            crate::app::Msg::Update(serde_json::json!(
+                {"type": "plan_presented", "summary": "swap the parser", "nodes": []}
+            )),
+        );
+        let mut cache = TranscriptCache::default();
+        let rows = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("tab to answer · or just say what to change")),
+            "{rows:#?}"
+        );
+        assert!(!rows.iter().any(|r| r.contains("a approve")), "{rows:#?}");
+        crate::app::update(
+            &mut s,
+            crate::app::Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+        );
+        let rows = draw_cached_at(&s, &mut cache, 80, 24);
+        let footer = rows
+            .iter()
+            .filter(|r| r.contains("a approve and start · r revise · esc back"))
+            .count();
+        assert_eq!(footer, 2, "card footer and hint row: {rows:#?}");
+        assert!(
+            !rows.iter().any(|r| r.contains("tab to answer")),
+            "{rows:#?}"
+        );
     }
 
     #[test]

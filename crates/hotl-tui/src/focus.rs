@@ -1,4 +1,4 @@
-use crate::app::{is_agent_card, State, TranscriptItem};
+use crate::app::{is_agent_card, live_plan, State, TranscriptItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -24,6 +24,8 @@ pub fn focus(state: &State) -> Focus {
         Focus::Search
     } else if state.completion.is_some() {
         Focus::Completion
+    } else if state.plan_focus && live_plan(state).is_some() {
+        Focus::PlanCard
     } else if state.band_cursor.is_some() {
         Focus::BandCursor
     } else if agent_stream_shown(state) {
