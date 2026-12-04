@@ -254,7 +254,9 @@ semver promise of their own.
   included. If you had such an entry, your keys were readable. Now the
   folder stays unreadable and `hotl doctor` lists the entry under it as
   `readable inside it`. An entry that is the folder, or holds it, still
-  lifts all of it. An entry inside one of those folders that does not
+  lifts all of it. A link later put at the lifted path, or in a folder
+  above it, gets no read grant on either system, so a command that can
+  write near it cannot re-point it at a key beside it. An entry inside one of those folders that does not
   exist yet, such as `~/.ssh/known_hosts` before the first `ssh`
   connection, now warns that it stays unreadable when it is made, and to
   create it and restart hotl, instead of calling the entry a no-op.
