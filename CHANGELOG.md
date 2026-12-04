@@ -212,6 +212,10 @@ semver promise of their own.
   the way `hotl gc` and `hotl sessions` already did, instead of in thousands
   of MB.
 
+- A workflow's elapsed time reads the way every other time in hotl does:
+  `1m 5s` and `1h 02m` instead of `1m05s` and `62m05s`, both in the
+  console's workflow rows and in the result line the model gets.
+
 ### Fixed
 
 - On Windows, `/remember` no longer fails with "the process cannot access

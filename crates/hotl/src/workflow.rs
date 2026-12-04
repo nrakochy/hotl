@@ -399,12 +399,7 @@ fn fmt_tokens(n: u64) -> String {
 }
 
 fn fmt_elapsed(ms: u64) -> String {
-    let s = ms / 1000;
-    if s >= 60 {
-        format!("{}m{:02}s", s / 60, s % 60)
-    } else {
-        format!("{s}s")
-    }
+    hotl_types::text::elapsed(ms / 1000)
 }
 
 const FORWARD_QUEUE: usize = 256;
@@ -911,6 +906,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type Replies = Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>;
+
+    #[test]
+    fn the_result_line_reads_its_elapsed_time_like_the_console() {
+        assert_eq!(fmt_elapsed(9_400), "9s");
+        assert_eq!(fmt_elapsed(65_000), "1m 5s");
+        assert_eq!(fmt_elapsed(3_725_000), "1h 02m");
+    }
 
     #[tokio::test]
     async fn a_stalled_consumer_holds_the_forwarder_at_256() {

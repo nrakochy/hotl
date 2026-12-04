@@ -1794,7 +1794,6 @@ fn call_count(n: usize) -> String {
     }
 }
 
-/// `name · status · Review 4/4 ✓ → Verify 6/7 ✗ · 41.2k tok · 3m12s` per run.
 /// A phase is `✓` once every started agent settled without failure, `✗`
 /// when any failed, and bare while it is still running.
 fn plan_lines<'a>(plan: &crate::app::PresentedPlan, p: &Palette, focused: bool) -> Vec<Line<'a>> {
@@ -2015,12 +2014,7 @@ fn workflow_lines<'a>(runs: &[crate::app::WorkflowRun], p: &Palette) -> Vec<Line
                 format!("{} {}/{}{mark}", ph.title, ph.settled, ph.started)
             })
             .collect();
-        let secs = r.elapsed_ms / 1000;
-        let elapsed = if secs >= 60 {
-            format!("{}m{:02}s", secs / 60, secs % 60)
-        } else {
-            format!("{secs}s")
-        };
+        let elapsed = fmt_elapsed(r.elapsed_ms / 1000);
         out.push(Line::from(vec![
             Span::styled(r.name.clone(), Style::new().fg(p.ink).bold()),
             Span::styled(format!(" · {}", r.status), Style::new().fg(status_color)),
@@ -8546,6 +8540,27 @@ mod tests {
                 "missing {want:?} in\n{full}"
             );
         }
+    }
+
+    #[test]
+    fn a_workflow_row_reads_its_elapsed_time_like_every_other_readout() {
+        let runs = [3_725_000u64, 65_000, 9_000].map(|elapsed_ms| crate::app::WorkflowRun {
+            name: "review".into(),
+            status: "running".into(),
+            tokens: 0,
+            elapsed_ms,
+            phases: Vec::new(),
+        });
+        let rows: Vec<String> = workflow_lines(&runs, &Palette::default())
+            .iter()
+            .skip(1)
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let tails: Vec<&str> = rows
+            .iter()
+            .map(|r| r.rsplit(" · ").next().unwrap_or_default())
+            .collect();
+        assert_eq!(tails, ["1h 02m", "1m 5s", "9s"]);
     }
 
     #[test]

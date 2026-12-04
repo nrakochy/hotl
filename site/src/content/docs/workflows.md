@@ -209,7 +209,7 @@ recipe, which is exactly the case the content keys handle.
 One hotl-authored line, then the value as JSON inside the envelope, then
 hotl's notes:
 
-    workflow review-changes: 9 agents, 1 failed, 182.4k tokens, 4m12s
+    workflow review-changes: 9 agents, 1 failed, 182.4k tokens, 4m 12s
     <workflow-result trust="untrusted" run="01J…">
     [{"accepted": true, "votes": [...]}, …]
     </workflow-result>
@@ -247,7 +247,7 @@ A running workflow is one row in the agent band. `Enter` on it lists its
 agents — `Review · bugs`, a spinner while it runs, `✓ · 12s · 3.4k tok` when
 it settles. `/workflows` lists every run this process has started, live:
 
-    review-changes · running · Review 2/2 ✓ → Verify 4/6 → Find 0/0 · 41.2k tok · 3m12s
+    review-changes · running · Review 2/2 ✓ → Verify 4/6 → Find 0/0 · 41.2k tok · 3m 12s
 
 At most 256 agent updates wait to reach the screen. When the screen falls
 that far behind, the workflow waits for it before it starts or settles
