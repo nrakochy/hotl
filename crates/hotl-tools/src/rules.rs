@@ -4785,4 +4785,59 @@ prefix = "http://evil"
             );
         }
     }
+
+    #[test]
+    fn the_tool_and_rule_path_clean_ups_differ_only_on_a_parent_part_past_the_start() {
+        let table: &[(&str, &str, &str)] = &[
+            ("/a/./b", "/a/b", "/a/b"),
+            ("./a", "a", "a"),
+            ("a//b", "a/b", "a/b"),
+            ("/a//b", "/a/b", "/a/b"),
+            ("a/b/", "a/b", "a/b"),
+            ("/a/b/", "/a/b", "/a/b"),
+            ("/a/b/../c", "/a/c", "/a/c"),
+            ("a/..", "", ""),
+            ("/", "/", "/"),
+            ("", "", ""),
+            (".", "", ""),
+            ("/../x", "/x", "/../x"),
+            ("/a/../../x", "/x", "/../x"),
+            ("../x", "x", "../x"),
+            ("./../x", "x", "../x"),
+            ("a/../../x", "x", "../x"),
+            ("..", "", ".."),
+        ];
+        for (input, tool_reading, rule_reading) in table {
+            assert_eq!(
+                crate::builtins::lexical_normalize(Path::new(input)),
+                Path::new(tool_reading),
+                "tool reading of {input:?}"
+            );
+            assert_eq!(
+                lexical_normalize(input),
+                *rule_reading,
+                "rule reading of {input:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_two_path_clean_ups_disagree_on_a_parent_part_past_a_drive_or_verbatim_root() {
+        for input in [r"C:\a\..\..\x", r"\\?\C:\a\..\..\x", r"C:\a\.\b\"] {
+            let tool = crate::builtins::lexical_normalize(Path::new(input));
+            assert!(
+                !tool
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir),
+                "tool reading of {input:?} is {tool:?}"
+            );
+            let rule = lexical_normalize(input);
+            assert_eq!(
+                rule.split('/').any(|part| part == ".."),
+                input.ends_with('x'),
+                "rule reading of {input:?} is {rule:?}"
+            );
+        }
+    }
 }
