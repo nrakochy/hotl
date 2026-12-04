@@ -1033,6 +1033,17 @@ fn match_deny(
             }
             if let Some(cmd) = values
                 .iter()
+                .find(|c| read_shell_code(c) == Err(Unread::ShiftInArithmetic))
+            {
+                let short: String = cmd.chars().take(60).collect();
+                return Some(format!(
+                    "deny rules are in force for `{tool}` and `{short}` has `<<` inside `(( ))`, \
+                     which the deny rules cannot tell apart from a here-document, so the command \
+                     that would run cannot be checked — write the shift as a multiplication"
+                ));
+            }
+            if let Some(cmd) = values
+                .iter()
                 .find(|c| shell_code(c).is_none_or(|code| unreadable_inside_a_wrapper(&code, 0)))
             {
                 let short: String = cmd.chars().take(60).collect();
@@ -1202,7 +1213,17 @@ fn unanalyzable(cmd: &str) -> bool {
     cmd.contains(['$', '`'])
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    LeftOpen,
+    ShiftInArithmetic,
+}
+
 fn shell_code(cmd: &str) -> Option<String> {
+    read_shell_code(cmd).ok()
+}
+
+fn read_shell_code(cmd: &str) -> Result<String, Unread> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut code = String::with_capacity(cmd.len());
     let (mut single, mut double) = (false, false);
@@ -1271,7 +1292,7 @@ fn shell_code(cmd: &str) -> Option<String> {
             }
             '<' if chars.get(i + 1) == Some(&'<') => {
                 if arithmetic > 0 {
-                    return None;
+                    return Err(Unread::ShiftInArithmetic);
                 }
                 code.push_str("<<");
                 i += 2;
@@ -1283,7 +1304,7 @@ fn shell_code(cmd: &str) -> Option<String> {
                 while chars.get(i).is_some_and(|c| shell_blank(*c)) {
                     i += 1;
                 }
-                let (word, end) = here_document_word(&chars, i)?;
+                let (word, end) = here_document_word(&chars, i).ok_or(Unread::LeftOpen)?;
                 code.extend(&chars[i..end]);
                 i = end;
                 pending.push((word, strip));
@@ -1296,7 +1317,7 @@ fn shell_code(cmd: &str) -> Option<String> {
                 for (word, strip) in pending.drain(..) {
                     loop {
                         if i >= chars.len() {
-                            return None;
+                            return Err(Unread::LeftOpen);
                         }
                         let end = chars[i..]
                             .iter()
@@ -1323,7 +1344,10 @@ fn shell_code(cmd: &str) -> Option<String> {
         code.push(c);
         i += 1;
     }
-    (!single && !double && pending.is_empty()).then_some(code)
+    if single || double || !pending.is_empty() {
+        return Err(Unread::LeftOpen);
+    }
+    Ok(code)
 }
 
 fn shell_blank(c: char) -> bool {
@@ -3164,6 +3188,19 @@ prefix = "payments"
 
     fn wildcard_refusal(v: &Verdict) -> bool {
         matches!(v, Verdict::Deny { rule } if rule.contains("uses a wildcard or brace list where a command name goes"))
+    }
+
+    #[test]
+    fn a_shift_inside_double_parentheses_is_refused_with_its_own_reason() {
+        let v = bash_verdict(CURL_RULE, "((x = 1 << 3))");
+        assert!(
+            matches!(&v, Verdict::Deny { rule } if rule.contains("`<<` inside `(( ))`") && !rule.contains("never closed")),
+            "{v:?}"
+        );
+        assert!(matches!(
+            bash_verdict(CURL_RULE, "((i++))"),
+            Verdict::Auto { .. }
+        ));
     }
 
     #[test]
