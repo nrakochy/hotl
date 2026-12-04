@@ -496,7 +496,7 @@ async fn prompt_stream_ask_allow_done_golden() {
         if is_ask {
             let rows = draw(&state);
             assert!(
-                rows.iter().any(|r| r.contains("bash")),
+                rows.iter().any(|r| r.contains("run this shell command?")),
                 "modal names the tool"
             );
             assert!(

@@ -961,6 +961,7 @@ pub enum Msg {
         /// The proposed change, when the server sent one — empty for every
         /// ask until the engine's ask carries tool input (RQ-2).
         diff: Vec<DiffLine>,
+        shell: Option<crate::modal::ShellAsk>,
     },
     QuestionRequest {
         req_id: u64,
@@ -1371,6 +1372,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             summary,
             protected_why,
             diff,
+            shell,
         } => {
             let turn_bound = state.phase != Phase::Idle;
             push_modal(
@@ -1382,6 +1384,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     input: String::new(),
                     denying: false,
                     diff,
+                    shell,
                     turn_bound,
                     shown_ms: 0,
                 }),
@@ -5181,6 +5184,7 @@ mod tests {
         update(
             s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 7,
                 summary: "run bash: rm -rf ./x".into(),
                 protected_why: None,
@@ -5986,6 +5990,7 @@ mod tests {
         let st = status(&update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -6355,6 +6360,7 @@ mod tests {
             vec![
                 Msg::Update(json!({"type":"text_delta","text":"hi"})),
                 Msg::PermissionRequest {
+                    shell: None,
                     req_id: 1,
                     summary: "bash: ls".into(),
                     protected_why: None,
@@ -6406,6 +6412,7 @@ mod tests {
         update(&mut s, Msg::Tick);
         assert_eq!(s.since_frame, 1, "idle ticks nothing");
         s.modals.push_back(Modal::Ask(AskModal {
+            shell: None,
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
@@ -6475,6 +6482,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 1,
                 summary: "write ./x".into(),
                 protected_why: None,
@@ -7941,6 +7949,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 7,
                 summary: "run bash".into(),
                 protected_why: Some("prod".into()),
@@ -8064,6 +8073,7 @@ mod tests {
             update(
                 s,
                 Msg::PermissionRequest {
+                    shell: None,
                     req_id: 7,
                     summary: summary.into(),
                     protected_why: None,
@@ -8323,6 +8333,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 9,
                 summary: "write ./x".into(),
                 protected_why: None,
@@ -8485,6 +8496,7 @@ mod tests {
         let cmds = update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -8518,6 +8530,7 @@ mod tests {
         let cmds = update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -8734,6 +8747,7 @@ mod tests {
 
         // Blocked on the user: the cycle freezes where it stood.
         s.modals.push_back(Modal::Ask(AskModal {
+            shell: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
@@ -9997,6 +10011,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 9,
                 summary: "remember → project memory: \"x\"".into(),
                 protected_why: None,
@@ -10022,6 +10037,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 10,
                 summary: "bash: ls".into(),
                 protected_why: None,
@@ -12245,6 +12261,7 @@ mod tests {
 
     fn open_ask() -> Modal {
         Modal::Ask(AskModal {
+            shell: None,
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
@@ -12847,6 +12864,7 @@ mod tests {
         update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 8,
                 summary: "bash [sandboxed:seatbelt]: cat ~/.ssh/id_ed25519".into(),
                 protected_why: None,
@@ -12879,6 +12897,7 @@ mod tests {
         let cmds = update(
             &mut s,
             Msg::PermissionRequest {
+                shell: None,
                 req_id: 7,
                 summary: "run bash: ls".into(),
                 protected_why: None,

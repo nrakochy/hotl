@@ -2619,7 +2619,6 @@ impl Tool for BashTool {
     }
     fn permission(&self, input: &Value) -> Permission {
         let cmd = input.get("command").and_then(Value::as_str).unwrap_or("?");
-        let short: String = cmd.chars().take(120).collect();
         // The egress marker joins the label only when a policy is configured
         // (`net:off`, `net:allow(N)`, or a loud NET:UNENFORCED); with the
         // default Open policy the label is unchanged.
@@ -2631,7 +2630,7 @@ impl Tool for BashTool {
         // same subject, so allow and deny rules see the same `command`.
         let (background, detach) = job_flags(input);
         let marker = if background { " (background)" } else { "" };
-        let summary = format!("bash [{label}]{marker}: {short}");
+        let summary = bash_summary_line(&format!("bash [{label}]{marker}: "), cmd);
         // `detach` is the execute-later class (D2): the job outlives the
         // session, like a planted hook outlives the write.
         if detach {
@@ -2658,6 +2657,19 @@ impl Tool for BashTool {
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move { done(bash_impl(&self.root, &input, cancel).await) })
     }
+}
+
+fn bash_summary_line(head: &str, cmd: &str) -> String {
+    let total = cmd.chars().count();
+    let first = cmd.split('\n').next().unwrap_or("");
+    let room = hotl_types::sanitize::MAX_SUMMARY_CHARS.saturating_sub(head.chars().count());
+    if first.chars().count() == total && total <= room {
+        return format!("{head}{cmd}");
+    }
+    let tail_room = format!(" … (+{total} more characters)").chars().count();
+    let shown: String = first.chars().take(room.saturating_sub(tail_room)).collect();
+    let left_out = total - shown.chars().count();
+    format!("{head}{shown} … (+{left_out} more characters)")
 }
 
 /// `(background, detach)`; `detach` implies `background`.
@@ -3649,6 +3661,48 @@ mod tests {
         };
         let (head, tail) = fg.split_once("]: ").unwrap();
         assert_eq!(bg, format!("{head}] (background): {tail}"));
+    }
+
+    fn bash_summary(cmd: &str) -> String {
+        match BashTool::default().permission(&json!({ "command": cmd })) {
+            Permission::Ask { summary } => summary,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn shown_and_left_out(summary: &str) -> (String, usize) {
+        let (_, rest) = summary.split_once("]: ").unwrap();
+        let (shown, tail) = rest.rsplit_once(" … (+").unwrap();
+        let n = tail.strip_suffix(" more characters)").unwrap();
+        (shown.to_string(), n.parse().unwrap())
+    }
+
+    #[test]
+    fn a_long_bash_summary_says_how_much_it_left_out() {
+        let cmd = format!("echo {}", "a".repeat(300));
+        let summary = bash_summary(&cmd);
+        assert!(summary.starts_with("bash ["), "{summary}");
+        assert!(summary.chars().count() <= 120, "{summary}");
+        assert_eq!(hotl_types::sanitize::safe_summary(&summary), summary);
+        let (shown, n) = shown_and_left_out(&summary);
+        assert!(cmd.starts_with(&shown), "{summary}");
+        assert_eq!(shown.chars().count() + n, cmd.chars().count());
+    }
+
+    #[test]
+    fn a_multi_line_bash_summary_says_how_much_it_left_out() {
+        let summary = bash_summary("cd /tmp\nrm -rf build");
+        assert!(summary.starts_with("bash ["), "{summary}");
+        assert!(!summary.contains('\n'), "{summary}");
+        assert_eq!(shown_and_left_out(&summary), ("cd /tmp".to_string(), 13));
+    }
+
+    #[test]
+    fn a_short_bash_summary_is_unchanged() {
+        let summary = bash_summary("cargo test");
+        assert!(summary.starts_with("bash ["), "{summary}");
+        assert!(summary.ends_with("]: cargo test"), "{summary}");
+        assert!(!summary.contains("more characters"), "{summary}");
     }
 
     #[test]

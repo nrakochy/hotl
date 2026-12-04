@@ -19,8 +19,16 @@ pub struct AskModal {
     pub input: String,
     pub denying: bool,
     pub diff: Vec<DiffLine>,
+    pub shell: Option<ShellAsk>,
     pub turn_bound: bool,
     pub shown_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShellAsk {
+    pub command: Vec<String>,
+    pub sandbox_note: Option<String>,
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

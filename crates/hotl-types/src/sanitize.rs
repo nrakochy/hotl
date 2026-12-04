@@ -31,6 +31,29 @@ pub fn strip_control(s: &str) -> String {
     strip(s, None)
 }
 
+pub fn safe_block(s: &str, max_lines: usize, max_cols: usize) -> Vec<String> {
+    let clean = strip_control(s);
+    let clean = clean.strip_suffix('\n').unwrap_or(&clean);
+    let lines: Vec<&str> = clean.split('\n').collect();
+    let mut out: Vec<String> = lines
+        .iter()
+        .take(max_lines)
+        .map(|line| {
+            let line = line.replace('\t', "    ");
+            if line.chars().count() <= max_cols {
+                return line;
+            }
+            let mut cut: String = line.chars().take(max_cols.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        })
+        .collect();
+    if lines.len() > max_lines {
+        out.push(format!("[+{} more lines]", lines.len() - max_lines));
+    }
+    out
+}
+
 const ESCAPE_MARK: char = '\u{241b}';
 
 fn strip(s: &str, mark: Option<char>) -> String {
@@ -190,5 +213,31 @@ mod tests {
         assert_eq!(safe_summary("a\u{1b}cb"), "a␛b");
         assert_eq!(safe_summary("a\u{202e}b"), "ab");
         assert_eq!(strip_control("a\u{1b}[31mb"), "ab");
+    }
+
+    #[test]
+    fn safe_block_keeps_line_breaks_and_strips_escapes() {
+        let block = safe_block(
+            "cd /tmp\n\u{1b}[2Jrm -rf build\u{202e}\n\tmake\u{7}  all\n",
+            10,
+            80,
+        );
+        assert_eq!(block, vec!["cd /tmp", "rm -rf build", "    make  all"]);
+    }
+
+    #[test]
+    fn safe_block_marks_cut_lines_and_counts_dropped_lines() {
+        let script = format!("{}\nb\nc\nd\ne", "x".repeat(12));
+        let block = safe_block(&script, 3, 10);
+        assert_eq!(
+            block,
+            vec![
+                format!("{}…", "x".repeat(9)),
+                "b".to_string(),
+                "c".to_string(),
+                "[+2 more lines]".to_string(),
+            ]
+        );
+        assert_eq!(safe_block("0123456789", 3, 10), vec!["0123456789"]);
     }
 }

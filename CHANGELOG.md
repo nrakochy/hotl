@@ -201,6 +201,17 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A shell command ask in the console shows the whole command. It used to
+  show only the first 120 characters on one line, so anything after that,
+  or after the first line break, was never on screen when you said yes. The
+  card now reads `run this shell command?`, then a plain line saying what
+  the sandbox limits (for example `sandbox on: writes limited to this
+  folder · network off`), then every line of the command on its own row,
+  scrolled with `PgUp`/`PgDn`. The one-line summary in the transcript,
+  `hotl attach`, headless runs and the session log now ends
+  `… (+N more characters)` when it leaves part of the command out. ACP
+  clients that opted in to hotl's extras get the command lines and the
+  sandbox line as `command` and `sandboxNote` in the `hotl.dev/ask` detail.
 - A permission ask with a diff taller than the screen always shows its keys.
   The summary and the `⚠` warning stay at the top and the key line stays at
   the bottom while the diff between them scrolls; the diff's last row reads

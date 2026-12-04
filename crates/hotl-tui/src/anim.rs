@@ -871,6 +871,7 @@ mod tests {
         let mut asked = State::new(true, "m".into());
         asked.phase = Phase::Sampling { ticks: 0 };
         asked.modals.push_back(Modal::Ask(AskModal {
+            shell: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
@@ -993,6 +994,7 @@ mod tests {
         // `esc to interrupt` lives in the hint row, never here (0049 T1).
         assert_eq!(strip_text(&s), "bash · 0s");
         s.modals.push_back(Modal::Ask(AskModal {
+            shell: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,

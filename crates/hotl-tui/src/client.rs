@@ -10,6 +10,7 @@
 use hotl_tools::ask::{Question, QuestionOption};
 
 use crate::app::{Cmd, DiffLine, DiffOp, Msg};
+use crate::modal::ShellAsk;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io;
@@ -54,6 +55,29 @@ fn parse_roster(from: &Value, key: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+fn decode_shell(ask: &Value, raw_input: Option<&Value>) -> Option<ShellAsk> {
+    let command = ask
+        .get("command")?
+        .as_array()?
+        .iter()
+        .filter_map(|l| l.as_str().map(String::from))
+        .collect();
+    let flag = |key: &str| {
+        raw_input
+            .and_then(|i| i.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    Some(ShellAsk {
+        command,
+        sandbox_note: ask
+            .get("sandboxNote")
+            .and_then(Value::as_str)
+            .map(String::from),
+        background: flag("background") || flag("detach"),
+    })
+}
+
 /// One decoded server→client line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
@@ -64,6 +88,7 @@ pub enum ServerMsg {
         summary: String,
         protected_why: Option<String>,
         diff: Vec<DiffLine>,
+        shell: Option<ShellAsk>,
     },
     /// An `elicitation/create` reverse-request (`ask_user`, tier-1
     /// gap #4) — NOT a permission gate; answering it never authorizes a tool.
@@ -449,6 +474,7 @@ pub fn decode(msg: &Value) -> Option<ServerMsg> {
                     .to_string(),
                 protected_why: text("protectedWhy").map(String::from),
                 diff: decode_diff(ask.and_then(|a| a.get("diff"))),
+                shell: ask.and_then(|a| decode_shell(a, call.get("rawInput"))),
             })
         }
         Some("elicitation/create") => {
@@ -496,11 +522,13 @@ pub fn translate(msg: ServerMsg, sent: &mut HashMap<u64, Sent>) -> Option<Msg> {
             summary,
             protected_why,
             diff,
+            shell,
         } => Some(Msg::PermissionRequest {
             req_id,
             summary,
             protected_why,
             diff,
+            shell,
         }),
         ServerMsg::QuestionRequest { req_id, question } => {
             Some(Msg::QuestionRequest { req_id, question })
@@ -1207,6 +1235,7 @@ mod tests {
         assert_eq!(
             read_server_msg(&mut r).await,
             Some(ServerMsg::PermissionRequest {
+                shell: None,
                 req_id: 7,
                 summary: "run bash".into(),
                 protected_why: Some("prod".into()),
@@ -1263,6 +1292,7 @@ mod tests {
         assert_eq!(
             decode(&bare),
             Some(ServerMsg::PermissionRequest {
+                shell: None,
                 req_id: 3,
                 summary: "edit ./x — why".into(),
                 protected_why: None,
@@ -1270,6 +1300,37 @@ mod tests {
             }),
             "a plain request decodes its title as the summary, with no rows"
         );
+    }
+
+    #[test]
+    fn a_bash_ask_decodes_its_command_lines() {
+        let msg = json!({
+            "method": "session/request_permission",
+            "id": 4,
+            "params": {"toolCall": {"toolCallId": "t", "title": "bash [x]: cd /tmp …",
+                "rawInput": {"command": "cd /tmp\nmake", "background": true},
+                "_meta": {"hotl.dev/ask": {"summary": "bash [x]: cd /tmp …", "diff": [],
+                    "command": ["cd /tmp", "make"],
+                    "sandboxNote": "sandbox on: writes limited to this folder"}}}},
+        });
+        let Some(ServerMsg::PermissionRequest { shell, .. }) = decode(&msg) else {
+            panic!("not a permission request");
+        };
+        assert_eq!(
+            shell,
+            Some(ShellAsk {
+                command: vec!["cd /tmp".into(), "make".into()],
+                sandbox_note: Some("sandbox on: writes limited to this folder".into()),
+                background: true,
+            })
+        );
+        let edit = json!({"method": "session/request_permission", "id": 5,
+            "params": {"toolCall": {"toolCallId": "t", "title": "edit ./x",
+                "_meta": {"hotl.dev/ask": {"summary": "edit ./x", "diff": []}}}}});
+        let Some(ServerMsg::PermissionRequest { shell, .. }) = decode(&edit) else {
+            panic!("not a permission request");
+        };
+        assert_eq!(shell, None);
     }
 
     #[tokio::test]
@@ -1302,6 +1363,7 @@ mod tests {
         assert_eq!(
             decode(&msg),
             Some(ServerMsg::PermissionRequest {
+                shell: None,
                 req_id: 3,
                 summary: "web_fetch https://evil.example".into(),
                 protected_why: None,

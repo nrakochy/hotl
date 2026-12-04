@@ -233,6 +233,54 @@ fn disabled_label(by_config: bool) -> &'static str {
     }
 }
 
+pub fn ask_note(status: &SandboxStatus, net: Option<&str>) -> String {
+    note_from(status, &status.label(), net)
+}
+
+fn note_from(status: &SandboxStatus, label: &str, net: Option<&str>) -> String {
+    let anything = "this command can change anything you can";
+    let mut out = match status {
+        SandboxStatus::Enforced(_) => "sandbox on: writes limited to this folder".to_string(),
+        SandboxStatus::Unavailable(_) => format!("NO SANDBOX on this machine: {anything}"),
+        SandboxStatus::Disabled => {
+            let why = label
+                .strip_prefix("UNSANDBOXED(by ")
+                .and_then(|r| r.strip_suffix(')'))
+                .unwrap_or("HOTL_SANDBOX=off");
+            format!("NO SANDBOX ({why}): {anything}")
+        }
+        SandboxStatus::ContainerSandbox => "no hotl sandbox: the container is the limit".into(),
+    };
+    if matches!(status, SandboxStatus::Enforced(_)) {
+        for part in label.split_whitespace().skip(1) {
+            out.push_str(" · ");
+            out.push_str(match part {
+                "reads:open" => "credential files readable",
+                other => other,
+            });
+        }
+    }
+    if let Some(net) = net {
+        out.push_str(" · ");
+        if net == "net:off" {
+            out.push_str("network off");
+        } else if let Some(n) = net
+            .strip_prefix("net:allow(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            out.push_str(&format!("network: {n} hosts allowed"));
+        } else if let Some(why) = net
+            .strip_prefix("NET:UNENFORCED(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            out.push_str(&format!("NETWORK LIMIT NOT ENFORCED ({why})"));
+        } else {
+            out.push_str(net);
+        }
+    }
+    out
+}
+
 /// A carve was installed (Tier A is present) but its credential tier is
 /// empty — the only way that happens is an operator lifting it. An
 /// un-inited process has *both* tiers empty and gets no marker: silence is
@@ -1862,6 +1910,85 @@ mod env_tests {
         );
         let names = names_to_scrub(&vars, None, true, &[]);
         assert!(names.iter().any(|n| n == "DEPLOY_TOKEN"), "{names:?}");
+    }
+
+    #[test]
+    fn ask_note_covers_each_sandbox_state() {
+        let on = SandboxStatus::Enforced("seatbelt");
+        let off = SandboxStatus::Disabled;
+        let cases: [(&SandboxStatus, &str, Option<&str>, &str); 10] = [
+            (
+                &on,
+                "sandboxed:seatbelt",
+                None,
+                "sandbox on: writes limited to this folder",
+            ),
+            (
+                &on,
+                "sandboxed:seatbelt reads:open",
+                None,
+                "sandbox on: writes limited to this folder · credential files readable",
+            ),
+            (
+                &on,
+                "sandboxed:landlock unix:open shell:pwsh",
+                None,
+                "sandbox on: writes limited to this folder · unix:open · shell:pwsh",
+            ),
+            (
+                &off,
+                "UNSANDBOXED(by HOTL_SANDBOX=off)",
+                None,
+                "NO SANDBOX (HOTL_SANDBOX=off): this command can change anything you can",
+            ),
+            (
+                &off,
+                "UNSANDBOXED(by [behavior] sandbox = false)",
+                None,
+                "NO SANDBOX ([behavior] sandbox = false): this command can change anything you can",
+            ),
+            (
+                &on,
+                "sandboxed:seatbelt",
+                Some("net:off"),
+                "sandbox on: writes limited to this folder · network off",
+            ),
+            (
+                &on,
+                "sandboxed:seatbelt",
+                Some("net:allow(3)"),
+                "sandbox on: writes limited to this folder · network: 3 hosts allowed",
+            ),
+            (
+                &on,
+                "sandboxed:seatbelt",
+                Some("NET:UNENFORCED(no proxy)"),
+                "sandbox on: writes limited to this folder · NETWORK LIMIT NOT ENFORCED (no proxy)",
+            ),
+            (
+                &SandboxStatus::ContainerSandbox,
+                "container-sandbox",
+                Some("net:off"),
+                "no hotl sandbox: the container is the limit · network off",
+            ),
+            (
+                &on,
+                "sandboxed:seatbelt",
+                Some("net:other"),
+                "sandbox on: writes limited to this folder · net:other",
+            ),
+        ];
+        for (status, label, net, want) in cases {
+            assert_eq!(note_from(status, label, net), want, "{label} {net:?}");
+        }
+        assert_eq!(
+            ask_note(&SandboxStatus::Unavailable("no seatbelt".into()), None),
+            "NO SANDBOX on this machine: this command can change anything you can"
+        );
+        assert_eq!(
+            ask_note(&SandboxStatus::ContainerSandbox, None),
+            "no hotl sandbox: the container is the limit"
+        );
     }
 
     /// The proxy URL a child sees. Since Task 9 it carries the session

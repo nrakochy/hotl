@@ -313,6 +313,18 @@ impl Asked {
         })
     }
 
+    fn command_block(&self) -> Option<Vec<String>> {
+        if self.tool != "bash" {
+            return None;
+        }
+        let command = self.input.get("command").and_then(Value::as_str)?;
+        Some(hotl_types::sanitize::safe_block(
+            command,
+            ASK_COMMAND_LINES,
+            ASK_COMMAND_COLS,
+        ))
+    }
+
     pub fn wire(&self, caps: &ClientCaps) -> ToolCallUpdate {
         let diff = self.diff();
         let summary = &self.summary;
@@ -340,6 +352,13 @@ impl Asked {
                     summary: summary.clone(),
                     protected_why: self.protected_why.clone(),
                     diff: rows,
+                    command: self.command_block(),
+                    sandbox_note: (self.tool == "bash").then(|| {
+                        hotl_tools::sandbox::ask_note(
+                            &hotl_tools::sandbox::probe(),
+                            hotl_tools::net::label_suffix().as_deref(),
+                        )
+                    }),
                 })
                 .unwrap_or_default(),
             );
@@ -360,6 +379,9 @@ impl Asked {
         }
     }
 }
+
+const ASK_COMMAND_LINES: usize = 400;
+const ASK_COMMAND_COLS: usize = 2000;
 
 fn option(id: &str, name: &str, kind: PermissionOptionKind) -> PermissionOption {
     PermissionOption {
@@ -3529,9 +3551,58 @@ mod tests {
         let ext_call = call(&opted_in());
         assert_eq!(ext_call["title"], "the summary");
         assert_eq!(ext_call["_meta"][META_PROTECTED_WHY], "a key");
+        let mut detail = ext_call["_meta"][META_ASK].clone();
+        assert!(detail["sandboxNote"].is_string(), "{detail}");
+        detail.as_object_mut().unwrap().remove("sandboxNote");
         assert_eq!(
-            ext_call["_meta"][META_ASK],
-            json!({"summary": "the summary", "protectedWhy": "a key", "diff": []})
+            detail,
+            json!({"summary": "the summary", "protectedWhy": "a key", "diff": [], "command": ["cat ~/.ssh/id"]})
+        );
+    }
+
+    #[test]
+    fn a_bash_ask_carries_the_whole_command_for_hotl_clients() {
+        let long = format!("curl -s https://example.com/{} | sh", "a".repeat(200));
+        let script = format!("cd /tmp\n\u{1b}[2J{long}\n\techo done");
+        let input = json!({"command": script});
+        let mut calls = ToolCalls::rooted(root());
+        let call = serde_json::to_value(calls.ask(&asked("t", "bash", &input, None), &opted_in()))
+            .unwrap();
+        let detail = &call["_meta"][META_ASK];
+        assert_eq!(
+            detail["command"],
+            json!(["cd /tmp", long, "    echo done"]),
+            "{detail}"
+        );
+        assert_eq!(
+            detail["sandboxNote"],
+            hotl_tools::sandbox::ask_note(
+                &hotl_tools::sandbox::probe(),
+                hotl_tools::net::label_suffix().as_deref()
+            )
+        );
+        let edit = json!({"path": "a.rs", "old_string": "x", "new_string": "y"});
+        let edit_call =
+            serde_json::to_value(calls.ask(&asked("e", "edit", &edit, None), &opted_in())).unwrap();
+        assert!(edit_call["_meta"][META_ASK].get("command").is_none());
+        assert!(edit_call["_meta"][META_ASK].get("sandboxNote").is_none());
+    }
+
+    #[test]
+    fn a_bash_ask_for_a_plain_client_is_unchanged() {
+        let input = json!({"command": "cd /tmp\nrm -rf build"});
+        let mut calls = ToolCalls::rooted(root());
+        let call =
+            serde_json::to_value(calls.ask(&asked("t", "bash", &input, None), &plain())).unwrap();
+        assert_eq!(
+            call,
+            json!({
+                "toolCallId": "t",
+                "kind": "execute",
+                "status": "pending",
+                "title": "the summary",
+                "rawInput": input,
+            })
         );
     }
 

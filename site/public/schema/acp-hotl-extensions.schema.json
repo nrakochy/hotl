@@ -31,6 +31,16 @@
     },
     "AskDetail": {
       "properties": {
+        "command": {
+          "description": "bash only: the whole command, one entry per line, control characters removed, long lines cut with …, and a \"[+N more lines]\" entry past 400 lines",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "diff": {
           "items": {
             "$ref": "#/$defs/DiffRow"
@@ -38,6 +48,13 @@
           "type": "array"
         },
         "protectedWhy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandboxNote": {
+          "description": "bash only: one line saying what the sandbox limits",
           "type": [
             "string",
             "null"

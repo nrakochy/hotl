@@ -71,6 +71,7 @@ fn ask(state: &mut State) -> Vec<Cmd> {
             summary: "bash: cargo test".into(),
             protected_why: None,
             diff: Vec::new(),
+            shell: None,
         },
     )
 }

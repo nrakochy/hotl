@@ -66,6 +66,14 @@ pub struct AskDetail {
     pub summary: String,
     pub protected_why: Option<String>,
     pub diff: Vec<DiffRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "bash only: the whole command, one entry per line, control characters removed, long lines cut with …, and a \"[+N more lines]\" entry past 400 lines"
+    )]
+    pub command: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "bash only: one line saying what the sandbox limits")]
+    pub sandbox_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
