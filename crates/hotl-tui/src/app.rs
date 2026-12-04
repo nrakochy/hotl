@@ -1383,6 +1383,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     protected_why,
                     input: String::new(),
                     denying: false,
+                    diff_open: false,
                     diff,
                     shell,
                     turn_bound,
@@ -4320,12 +4321,15 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         summary,
         input,
         denying,
+        diff,
+        diff_open,
         ..
     })) = state.modals.front_mut()
     else {
         return Vec::new();
     };
     let req_id = *req_id;
+    let diff_cut = diff.len() > crate::modal::CARD_DIFF_LINES;
     let offers_secret_reads = secret_read_grant_applies(summary);
     if *denying {
         match key.code {
@@ -4355,6 +4359,13 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         }
         KeyCode::Char('n' | 'N') => {
             *denying = true;
+            Vec::new()
+        }
+        KeyCode::Char('d' | 'D') if diff_cut => {
+            *diff_open = !*diff_open;
+            if !*diff_open {
+                state.modal_scroll = 0;
+            }
             Vec::new()
         }
         KeyCode::Esc => esc_on_card(state, |s| answer_ask(s, req_id, false, false, None)),
@@ -6418,6 +6429,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -8485,6 +8497,57 @@ mod tests {
         assert_eq!(s.modal_scroll, 1);
     }
 
+    fn ask_with_rows(s: &mut State, rows: usize) {
+        update(
+            s,
+            Msg::PermissionRequest {
+                shell: None,
+                req_id: 7,
+                summary: "write ./x.rs".into(),
+                protected_why: None,
+                diff: (0..rows)
+                    .map(|i| DiffLine {
+                        op: DiffOp::Add,
+                        text: format!("row {i}"),
+                    })
+                    .collect(),
+            },
+        );
+    }
+
+    fn diff_open(s: &State) -> bool {
+        matches!(
+            s.modals.front(),
+            Some(Modal::Ask(AskModal {
+                diff_open: true,
+                ..
+            }))
+        )
+    }
+
+    #[test]
+    fn d_opens_and_closes_the_whole_diff() {
+        let mut s = State::test_default();
+        ask_with_rows(&mut s, 300);
+        assert!(!diff_open(&s));
+        assert!(press(&mut s, KeyCode::Char('d')).is_empty());
+        assert!(diff_open(&s), "d shows every row");
+        press(&mut s, KeyCode::Char('d'));
+        assert!(!diff_open(&s), "d again goes back to the first rows");
+        press(&mut s, KeyCode::Char('D'));
+        assert!(diff_open(&s), "D works like d");
+        assert!(matches!(s.modals.front(), Some(Modal::Ask(_))));
+    }
+
+    #[test]
+    fn d_does_nothing_when_the_diff_fits() {
+        let mut s = State::test_default();
+        ask_with_rows(&mut s, crate::modal::CARD_DIFF_LINES);
+        let before = s.modals.front().cloned();
+        assert!(press(&mut s, KeyCode::Char('d')).is_empty());
+        assert_eq!(s.modals.front().cloned(), before);
+    }
+
     fn bells(cmds: &[Cmd]) -> usize {
         cmds.iter().filter(|c| matches!(c, Cmd::Bell)).count()
     }
@@ -8753,6 +8816,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -12267,6 +12331,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,

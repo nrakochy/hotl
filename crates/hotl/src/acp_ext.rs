@@ -65,6 +65,9 @@ pub struct Egress {
 pub struct AskDetail {
     pub summary: String,
     pub protected_why: Option<String>,
+    #[schemars(
+        description = "write and edit only: the change as rows, up to 2000, then one trailer row counting the rest"
+    )]
     pub diff: Vec<DiffRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(

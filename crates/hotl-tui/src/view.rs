@@ -16,7 +16,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::anim;
 use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
 use crate::focus::{focus, Focus};
-use crate::modal::{AskModal, EgressModal, Modal, QuestionModal};
+use crate::modal::{AskModal, EgressModal, Modal, QuestionModal, CARD_DIFF_LINES};
 use crate::scroll::Viewport;
 use crate::select::RowInfo;
 use crate::vim::Mode;
@@ -3291,6 +3291,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
         summary,
         protected_why,
         diff,
+        diff_open,
         shell,
         ..
     })) = state.modals.front()
@@ -3338,7 +3339,13 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
     let mut body: Body = Vec::new();
     if !diff.is_empty() {
         head.push((Line::raw(""), Fold::Prose));
-        for l in diff {
+        let cut = !*diff_open && diff.len() > CARD_DIFF_LINES;
+        let shown = if cut {
+            &diff[..CARD_DIFF_LINES]
+        } else {
+            &diff[..]
+        };
+        for l in shown {
             let (prefix, style) = match l.op {
                 DiffOp::Add => ("+ ", Style::new().fg(p.idle)),
                 DiffOp::Del => ("- ", Style::new().fg(p.blocked)),
@@ -3350,8 +3357,35 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
                 Fold::Clip,
             ));
         }
+        if cut {
+            body.push((
+                Line::styled(
+                    format!(
+                        "  [+{} more lines · d shows all]",
+                        hidden_diff_lines(&diff[CARD_DIFF_LINES..])
+                    ),
+                    Style::new().fg(p.faint).dim(),
+                ),
+                Fold::Clip,
+            ));
+        }
     }
     draw_ask(state, p, frame, over, head, body)
+}
+
+fn hidden_diff_lines(rest: &[crate::app::DiffLine]) -> usize {
+    rest.iter()
+        .map(|l| match l.op {
+            DiffOp::Trailer => l
+                .text
+                .trim_start_matches("[+")
+                .split(' ')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0),
+            _ => 1,
+        })
+        .sum()
 }
 
 fn draw_ask(
@@ -3366,6 +3400,7 @@ fn draw_ask(
         summary,
         input,
         denying,
+        diff,
         ..
     })) = state.modals.front()
     else {
@@ -3387,6 +3422,8 @@ fn draw_ask(
                     state,
                     if crate::app::secret_read_grant_applies(summary) {
                         "y allow once · s allow + credential reads (this command only) · n deny"
+                    } else if diff.len() > CARD_DIFF_LINES {
+                        "y allow once · d whole diff · n deny · type a reason after n"
                     } else {
                         "y allow once · n deny · type a reason after n"
                     },
@@ -4257,6 +4294,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -4279,6 +4317,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -4350,6 +4389,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: vec![
                 DiffLine {
                     op: DiffOp::Ctx,
@@ -4384,6 +4424,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -4435,6 +4476,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -5209,6 +5251,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: (0..n_lines)
                 .map(|i| crate::app::DiffLine {
                     op: DiffOp::Add,
@@ -5233,6 +5276,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -5256,6 +5300,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -5391,6 +5436,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -5441,6 +5487,7 @@ mod tests {
     #[test]
     fn the_protected_warning_stays_while_the_diff_scrolls() {
         let mut s = ask_with_diff(200);
+        open_diff(&mut s);
         protect(&mut s);
         let mut cache = TranscriptCache::default();
         draw_cached_at(&s, &mut cache, 80, 24);
@@ -5456,6 +5503,7 @@ mod tests {
     #[test]
     fn the_more_rows_marker_never_replaces_the_key_line() {
         let mut s = ask_with_diff(200);
+        open_diff(&mut s);
         for scroll in [0, 50] {
             s.modal_scroll = scroll;
             let rows = draw_at(&s, 80, 24);
@@ -5480,6 +5528,63 @@ mod tests {
         s.modal_scroll = 10_000;
         let rows = draw_at(&s, 80, 8);
         assert!(row_of(&rows, "y allow once").is_some(), "{rows:#?}");
+    }
+
+    fn open_diff(s: &mut State) {
+        if let Some(Modal::Ask(m)) = s.modals.front_mut() {
+            m.diff_open = true;
+        }
+    }
+
+    fn every_row(s: &mut State, w: u16, h: u16) -> Vec<String> {
+        let mut cache = TranscriptCache::default();
+        let mut all = Vec::new();
+        s.modal_scroll = 0;
+        loop {
+            all.extend(draw_cached_at(s, &mut cache, w, h));
+            if s.modal_scroll >= cache.modal_rows() {
+                return all;
+            }
+            s.modal_scroll += 1;
+        }
+    }
+
+    #[test]
+    fn a_cut_diff_names_the_d_key() {
+        let mut s = ask_with_diff(200);
+        let rows = every_row(&mut s, 120, 30);
+        assert!(
+            row_of(
+                &rows,
+                "y allow once · d whole diff · n deny · type a reason after n"
+            )
+            .is_some(),
+            "{rows:#?}"
+        );
+        let cut = row_of(&rows, "[+160 more lines · d shows all]").expect("cut row");
+        assert!(rows[cut].contains("[+160"), "{rows:#?}");
+        assert!(row_of(&rows, "number_39 =").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "number_40 =").is_none(), "{rows:#?}");
+
+        let mut s = ask_with_diff(crate::modal::CARD_DIFF_LINES);
+        let rows = every_row(&mut s, 120, 30);
+        assert!(
+            row_of(&rows, "y allow once · n deny · type a reason after n").is_some(),
+            "{rows:#?}"
+        );
+        assert!(row_of(&rows, "d whole diff").is_none(), "{rows:#?}");
+        assert!(row_of(&rows, "d shows all").is_none(), "{rows:#?}");
+    }
+
+    #[test]
+    fn an_opened_diff_shows_row_41() {
+        let mut s = ask_with_diff(200);
+        open_diff(&mut s);
+        let rows = every_row(&mut s, 120, 30);
+        assert!(row_of(&rows, "number_40 =").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "number_199 =").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "d shows all").is_none(), "{rows:#?}");
+        assert!(row_of(&rows, "d whole diff").is_some(), "{rows:#?}");
     }
 
     #[test]
@@ -5943,6 +6048,7 @@ mod tests {
             protected_why: Some("protected path".into()),
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -5963,6 +6069,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -6896,6 +7003,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -7515,6 +7623,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -7608,6 +7717,7 @@ mod tests {
             protected_why: None,
             input: String::new(),
             denying: false,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,
@@ -9310,6 +9420,7 @@ mod tests {
             protected_why: None,
             input: input.into(),
             denying,
+            diff_open: false,
             diff: Vec::new(),
             turn_bound: true,
             shown_ms: 0,

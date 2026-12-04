@@ -4,6 +4,8 @@ use crate::app::DiffLine;
 
 pub const ASK_QUIET_MS: u64 = 500;
 
+pub const CARD_DIFF_LINES: usize = 40;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
     Ask(AskModal),
@@ -19,6 +21,7 @@ pub struct AskModal {
     pub input: String,
     pub denying: bool,
     pub diff: Vec<DiffLine>,
+    pub diff_open: bool,
     pub shell: Option<ShellAsk>,
     pub turn_bound: bool,
     pub shown_ms: u64,

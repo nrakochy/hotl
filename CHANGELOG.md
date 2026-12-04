@@ -201,6 +201,16 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A permission ask for a long write or edit can show the whole change. The
+  card still opens with the first 40 rows of the diff and used to stop
+  there with `[+N more lines]`, so most of a large write was never seen
+  before you said yes. Now the row after them reads
+  `[+N more lines · d shows all]`, the key line reads
+  `y allow once · d whole diff · n deny · type a reason after n`, and `d`
+  shows up to 2,000 rows, scrolled with `PgUp`/`PgDn`; `d` again goes back
+  to the first 40. ACP clients that opted in to hotl's extras get up to
+  2,000 rows in the `hotl.dev/ask` `diff`. `hotl watch` sees the new key
+  line as a pane waiting on you.
 - A shell command ask in the console shows the whole command. It used to
   show only the first 120 characters on one line, so anything after that,
   or after the first line break, was never on screen when you said yes. The

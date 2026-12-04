@@ -96,6 +96,7 @@ fn tail_is_hotl_ask(tail: &str) -> bool {
     t.contains("[y/n")
         || t.contains("y allow · n deny")
         || t.contains("y allow once · n deny")
+        || t.contains("y allow once · d whole diff")
         || t.contains("1-9 pick an option")
 }
 
@@ -192,6 +193,7 @@ impl StatusDetector for HotlDetector {
             let t = l.to_lowercase();
             t.contains("y allow · n deny")
                 || t.contains("y allow once · n deny")
+                || t.contains("y allow once · d whole diff")
                 || t.contains("1-9 pick an option")
         })?;
         lines[..hint_at]
@@ -335,6 +337,17 @@ allow bash: cargo test? [y/N — add a reason after 'n' to tell the model why] "
         assert_eq!(
             extract_prompt("hotl", "zsh", &tail).as_deref(),
             Some("run bash: cargo test")
+        );
+    }
+
+    #[test]
+    fn hotl_blocked_on_the_key_line_of_a_cut_diff() {
+        let keys = "y allow once · d whole diff · n deny · type a reason after n";
+        assert_eq!(classify("hotl", "zsh", keys), Status::Blocked);
+        let tail = format!("write ./x.rs\n{keys}");
+        assert_eq!(
+            extract_prompt("hotl", "zsh", &tail).as_deref(),
+            Some("write ./x.rs")
         );
     }
 

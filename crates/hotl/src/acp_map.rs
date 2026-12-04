@@ -3538,6 +3538,20 @@ mod tests {
     }
 
     #[test]
+    fn a_long_write_ask_sends_every_diff_row_and_the_same_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = ToolCalls::rooted(dir.path());
+        let body: String = (0..300).map(|i| format!("line {i}\n")).collect();
+        let input = json!({"path": "new.txt", "content": body});
+        let call = calls.ask(&asked("w", "write", &input, None), &opted_in());
+        let j = serde_json::to_value(&call).unwrap();
+        let rows = j["_meta"][META_ASK]["diff"].as_array().unwrap();
+        assert_eq!(rows.len(), 300, "{j}");
+        assert_eq!(rows[299], json!({"op": "add", "text": "line 299"}));
+        assert_eq!(j["content"][0]["newText"], body);
+    }
+
+    #[test]
     fn protected_why_is_meta_for_opted_in_and_title_for_plain() {
         let input = json!({"command": "cat ~/.ssh/id"});
         let call = |caps: &ClientCaps| {

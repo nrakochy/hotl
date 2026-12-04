@@ -42,6 +42,7 @@
           ]
         },
         "diff": {
+          "description": "write and edit only: the change as rows, up to 2000, then one trailer row counting the rest",
           "items": {
             "$ref": "#/$defs/DiffRow"
           },

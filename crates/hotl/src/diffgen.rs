@@ -14,9 +14,7 @@
 /// into a multi-second stall.
 const LCS_MAX_LINES: usize = 2_000;
 
-/// Rows the card will show before it truncates. An approval card that scrolls
-/// is an approval card nobody reads.
-const MAX_DIFF_LINES: usize = 40;
+const FULL_DIFF_LINES: usize = 2_000;
 
 /// Unchanged lines kept either side of a change.
 const CONTEXT_LINES: usize = 3;
@@ -77,9 +75,6 @@ fn lines(text: &str) -> Vec<&str> {
     v
 }
 
-/// A unified diff of `old` → `new`: context, deletions, and additions in file
-/// order, trimmed to `CONTEXT_LINES` around each change and capped at
-/// `MAX_DIFF_LINES` with a `Trailer`.
 pub fn unified(old: &str, new: &str) -> Vec<DiffLine> {
     let a = lines(old);
     let b = lines(new);
@@ -150,13 +145,12 @@ fn trim_context(script: Vec<DiffLine>) -> Vec<DiffLine> {
         .collect()
 }
 
-/// Cap at `MAX_DIFF_LINES`, replacing the tail with a count.
 fn cap(mut d: Vec<DiffLine>) -> Vec<DiffLine> {
-    if d.len() <= MAX_DIFF_LINES {
+    if d.len() <= FULL_DIFF_LINES {
         return d;
     }
-    let hidden = d.len() - MAX_DIFF_LINES;
-    d.truncate(MAX_DIFF_LINES);
+    let hidden = d.len() - FULL_DIFF_LINES;
+    d.truncate(FULL_DIFF_LINES);
     d.push(DiffLine::new(
         Op::Trailer,
         format!("[+{hidden} more lines]"),
@@ -185,13 +179,24 @@ mod tests {
     }
 
     #[test]
-    fn long_diffs_are_capped_with_a_trailer() {
+    fn a_diff_under_the_full_limit_has_no_trailer() {
         let old: String = (0..500).map(|i| format!("{i}\n")).collect();
         let new: String = (0..500).map(|i| format!("x{i}\n")).collect();
         let d = unified(&old, &new);
-        assert!(d.len() <= MAX_DIFF_LINES + 1, "{} rows", d.len());
-        assert_eq!(d.last().unwrap().op, Op::Trailer);
-        assert!(d.last().unwrap().text.contains("more"));
+        assert_eq!(d.len(), 1_000);
+        assert!(d.iter().all(|l| l.op != Op::Trailer));
+    }
+
+    #[test]
+    fn a_long_diff_is_kept_up_to_the_full_limit() {
+        let old: String = (0..1_500).map(|i| format!("{i}\n")).collect();
+        let new: String = (0..1_500).map(|i| format!("x{i}\n")).collect();
+        let d = unified(&old, &new);
+        assert_eq!(d.len(), FULL_DIFF_LINES + 1);
+        assert!(d[..FULL_DIFF_LINES].iter().all(|l| l.op != Op::Trailer));
+        let last = d.last().unwrap();
+        assert_eq!(last.op, Op::Trailer);
+        assert_eq!(last.text, "[+1000 more lines]");
     }
 
     #[test]
