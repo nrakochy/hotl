@@ -1076,7 +1076,7 @@ pub mod gate {
         tc.locations
             .0
             .first()
-            .and_then(|l| l.valid()?.path.valid())
+            .and_then(|l| l.valid().map(|l| &l.path))
             .or_else(|| {
                 let diff = tc.content.valid().find_map(|c| match c {
                     ToolCallContent::Diff(d) => Some(d),

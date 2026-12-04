@@ -639,10 +639,14 @@ pub struct ToolCallUpdateFields {
     pub raw_output: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolCallLocation {
     pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub line: Option<u32>,
 }
 
@@ -1104,7 +1108,7 @@ pub mod client {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{ContentChunk, PermissionOptionKind, ToolCallStatus};
+    use super::{ContentChunk, PermissionOptionKind, ToolCallLocation, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1206,12 +1210,6 @@ pub mod client {
         pub locations: Items<ToolCallLocation>,
         #[serde(default)]
         pub content: Items<ToolCallContent>,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct ToolCallLocation {
-        #[serde(default)]
-        pub path: Field<String>,
     }
 
     #[derive(Debug, Clone, Deserialize)]
