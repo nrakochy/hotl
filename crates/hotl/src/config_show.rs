@@ -488,6 +488,18 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
             .map_or_else(|| "none".into(), |n| n.to_string()),
         file_or_default(cfg.retention.max_sessions.is_some()),
     );
+    row(
+        "debug.log",
+        match cfg
+            .debug
+            .log_setting(secrets.get("HOTL_LOG").as_deref(), Path::new(""))
+        {
+            crate::debug_log::Setting::Off => "off".into(),
+            crate::debug_log::Setting::InDir(_) => "on, one file per run in <data dir>/logs".into(),
+            crate::debug_log::Setting::At(path) => format!("on, at {}", path.display()),
+        },
+        env_or(secrets, &["HOTL_LOG"], false, cfg.debug.log.is_some()),
+    );
 
     let allow = entries(cfg.allow_toml(), "allow");
     let deny = entries(cfg.deny_toml(), "deny");
@@ -706,6 +718,7 @@ mod tests {
         "agents.max_children",
         "retention.max_age_days",
         "retention.max_sessions",
+        "debug.log",
         "allow rules",
         "deny rules",
         "MCP servers",
@@ -839,6 +852,16 @@ mod tests {
             None,
         ),
         (
+            "debug.log",
+            "[debug]\nlog = true\n",
+            "on, one file per run in <data dir>/logs",
+            Some((
+                "HOTL_LOG",
+                "/tmp/hotl-debug.log",
+                "on, at /tmp/hotl-debug.log",
+            )),
+        ),
+        (
             "allow rules",
             "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n",
             "1",
@@ -900,6 +923,7 @@ mod tests {
             "the provider's own"
         );
         assert_eq!(find(&defaults, "retention.max_age_days").value, "none");
+        assert_eq!(find(&defaults, "debug.log").value, "off");
     }
 
     #[test]
