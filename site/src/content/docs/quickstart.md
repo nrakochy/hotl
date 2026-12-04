@@ -139,17 +139,18 @@ fix the typo in README.md
 The agent reads freely, then asks before it edits. A box like this appears:
 
 ```
-┌ waiting on you ───────────────────────────────┐
-│ edit README.md                                │
-│                                               │
-│ - teh quick start                             │
-│ + the quick start                             │
-│                                               │
-│ y allow once · n deny · type a reason after n │
-└───────────────────────────────────────────────┘
+┌ waiting on you ──────────────────────────────────────────────────────────┐
+│ edit README.md                                                           │
+│                                                                          │
+│ - teh quick start                                                        │
+│ + the quick start                                                        │
+│                                                                          │
+│ a allows: edits to README.md, until hotl exits                           │
+│ y allow once · a allow for this session · n deny · type a reason after n │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-For the first half second, and while you are still typing, the last line reads `hold on · keys are ignored until you stop typing for a moment`, so a key you meant for something else does not answer. Then press `y`; it acts at once, with no `Enter`. The agent applies the edit and reports what it changed. Confirm with `git diff`.
+For the first half second, and while you are still typing, the last line reads `hold on · keys are ignored until you stop typing for a moment`, so a key you meant for something else does not answer. Then press `y`; it acts at once, with no `Enter`. `a` would also let later edits to the same file run without asking until hotl exits; `y` allows just this one. The agent applies the edit and reports what it changed. Confirm with `git diff`.
 
 ## You've now seen the whole loop
 

@@ -452,6 +452,16 @@ roster entry and cost nothing by default: the always-sent tool description
 omits them, and the model only sees one if it explicitly queries the skill
 tool for it.
 
+Built-ins are matched first, so a skill named `rename` cannot shadow
+`/rename`. Any other name is looked up in your skill roster — bare
+(`/brainstorming`) or qualified (`/superpowers:brainstorming`). A name that
+matches nothing stays in the input, prints the unknown-command notice and
+costs you no turn.
+
+`/<skill>` exists because the agent is shown a compact index rather than every
+skill's description ([skills.md](../skills/)); when it doesn't
+reach for the skill you had in mind, this is how you hand it over directly.
+
 ### The context report
 
 `/context` answers "what is filling my context window, and how much room is
@@ -613,18 +623,9 @@ and `/plan` narrows just the file edits without giving up the shell.
 Switching either axis never starts a turn — it's session bookkeeping, and both
 are durable (`hotl resume` restores the posture you left the session in).
 
-Built-ins are matched first, so a skill named `rename` cannot shadow
-`/rename`. Any other name is looked up in your skill roster — bare
-(`/brainstorming`) or qualified (`/superpowers:brainstorming`). A name that
-matches nothing prints an unknown-command notice and costs you no turn.
-
-`/<skill>` exists because the agent is shown a compact index rather than every
-skill's description ([skills.md](../skills/)); when it doesn't
-reach for the skill you had in mind, this is how you hand it over directly.
-
 ## Permission asks
 
-An ask freezes the loop (the gap glyph) and opens a modal with the tool summary — and a loud `⚠` line when a protected path is involved. The last line of the box names the keys: `y allow once · n deny · type a reason after n` on a tool ask, `y allow once · s allow + credential reads (this command only) · n deny` on a shell command that may read credential files, and `y allow this host for the session · n deny` on a network ask. `y` allows at once, with no `Enter`. Capital `Y`, `N` and `S` work too. `n` starts a deny: type an optional reason, `Enter` sends it (the reason goes to the model verbatim; `Esc` backs out of the deny). The modal sizes itself to its content; a long diff line clips at its edge with `…` rather than wrapping. A write or edit ask shows the first 40 rows of its diff; when there are more, the next row reads `[+N more lines · d shows all]` and the keys read `y allow once · d whole diff · n deny · type a reason after n`. `d` (or `D`) shows the whole diff, up to 2,000 rows, and `d` again goes back to the first 40. A shell command ask shows the whole command, not a shortened summary: its title reads `run this shell command?` (`run this shell command in the background?` for a background job), the line under it says in plain words what the sandbox limits, such as `sandbox on: writes limited to this folder`, `NO SANDBOX on this machine: this command can change anything you can` or `· network off`, and below that each line of the command is its own row, in order. A row wider than the box is cut at its edge with `…` rather than wrapped, so a wider terminal shows more of it; a script longer than 400 lines ends with `[+N more lines]`. The title, the sandbox line and the `⚠` line stay at the top and the keys stay at the bottom; only the diff or the command between them scrolls. When it is taller than the box, its last row reads `… N more rows · pgdn` and, once you have paged down, its first row reads `… N rows above · pgup`. `PgUp`/`PgDn` page through it. Paging stops at the last screen, so one `PgUp` always moves back. On a very short terminal the summary is cut before the keys are. The hint row under the input names what the other keys do: `pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit` on a tool ask and `esc stop the turn · ctrl-c stop, again to quit` on a network ask. When the ask came while nothing was running, `Esc` denies it instead, and the row reads `esc deny`.
+An ask freezes the loop (the gap glyph) and opens a modal with the tool summary — and a loud `⚠` line when a protected path is involved. The last line of the box names the keys: `y allow once · n deny · type a reason after n` on a tool ask, `y allow once · s allow + credential reads (this command only) · n deny` on a shell command that may read credential files (with `a allow for this session` before `n deny` when the session pass below is offered), and `y allow this host for the session · n deny` on a network ask. `y` allows at once, with no `Enter`. Capital `Y`, `N` and `S` work too. `n` starts a deny: type an optional reason, `Enter` sends it (the reason goes to the model verbatim; `Esc` backs out of the deny). The modal sizes itself to its content; a long diff line clips at its edge with `…` rather than wrapping. A write or edit ask shows the first 40 rows of its diff; when there are more, the next row reads `[+N more lines · d shows all]` and the keys read `y allow once · d whole diff · n deny · type a reason after n`. `d` (or `D`) shows the whole diff, up to 2,000 rows, and `d` again goes back to the first 40. A shell command ask shows the whole command, not a shortened summary: its title reads `run this shell command?` (`run this shell command in the background?` for a background job), the line under it says in plain words what the sandbox limits, such as `sandbox on: writes limited to this folder`, `NO SANDBOX on this machine: this command can change anything you can` or `· network off`, and below that each line of the command is its own row, in order. A row wider than the box is cut at its edge with `…` rather than wrapped, so a wider terminal shows more of it; a script longer than 400 lines ends with `[+N more lines]`. The title, the sandbox line and the `⚠` line stay at the top and the keys stay at the bottom; only the diff or the command between them scrolls. When it is taller than the box, its last row reads `… N more rows · pgdn` and, once you have paged down, its first row reads `… N rows above · pgup`. `PgUp`/`PgDn` page through it. Paging stops at the last screen, so one `PgUp` always moves back. On a very short terminal the summary is cut before the keys are. The hint row under the input names what the other keys do: `pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit` on a tool ask and `esc stop the turn · ctrl-c stop, again to quit` on a network ask. When the ask came while nothing was running, `Esc` denies it instead, and the row reads `pgup/pgdn scroll · esc deny · ctrl-c stop, again to quit` (`esc deny · ctrl-c stop, again to quit` on a network ask).
 
 When an ask can be allowed for the rest of the session (a shell command, or a write or edit to a file, that is not a protected path), a faint row above the keys says what that would cover, such as `a allows: this exact command, until hotl exits` or `a allows: edits to src/lib.rs, until hotl exits`, and the keys read `y allow once · a allow for this session · n deny · type a reason after n`. `a` (or `A`) allows the call and lets the same command, or edits to the same file, run again without asking until hotl exits; the transcript notes `allowed for this session: <what> · /permissions lists and removes these`. Nothing is written to your config, and resuming the session does not bring it back. On an ask that does not offer it, `a` does nothing. See [permissions-and-sandbox](../permissions-and-sandbox/#lasting-rules-are-a-file-you-edit-a-session-pass-is-one-key) for exactly what it covers.
 
@@ -636,7 +637,7 @@ Asks wait in line. If a second one arrives (a network ask while a tool ask is op
 
 The agent can also ask a **structured question** (`ask_user`) — a header, a prompt, and 2–4 numbered options — when it hits a genuine ambiguity instead of guessing. It freezes the loop the same way a permission ask does (same gap glyph, same "waiting on you" strip), but **it is not a permission ask**: answering it never authorizes any tool, it only supplies text the model reads on its next turn.
 
-Press a digit (`1`–`4`) to pick that option, or move the `›` cursor with `↑`/`↓` and press `Enter` — either submits immediately, no confirm step. To answer with something not listed, just start typing: the modal switches to free text, `Enter` submits it, `Esc` clears it back to the picker.
+Press a digit (`1`–`4`) to pick that option, or move the `›` cursor with `↑`/`↓` and press `Enter` — either submits immediately, no confirm step. To answer with something not listed, just start typing: the modal switches to free text, `Enter` submits it, `Esc` clears it back to the picker. `Esc` on the picker itself stops the turn, as on a permission ask; when the question came while nothing was running, it dismisses the question with no answer. The hint row reads `↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt`.
 
 In headless (`-p`) or JSON mode there is no one to ask, so the question resolves immediately to a documented "no human available" answer and the model proceeds on its own judgment — it never hangs a scripted run.
 
@@ -666,7 +667,8 @@ While a turn runs, the hint row reads
 `esc interrupt · enter steer · ctrl-t thinking · ctrl-o tools · ? help`, or
 `esc interrupt · enter steer · alt-enter newline` once you type. With nothing
 running and a draft in the input it reads
-`enter send · alt-enter newline · ctrl-c clear`.
+`enter send · alt-enter newline · ctrl-c clear`, and with the input empty
+`? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor`.
 
 ## Vim keys
 

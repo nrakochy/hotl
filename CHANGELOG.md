@@ -239,6 +239,10 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- The docs match the console again: the quickstart's first ask shows the
+  `a allow for this session` key, the plan card in the permissions page needs
+  `Tab` before `a` or `r`, an unknown command stays in the input, `Esc` on a
+  question stops the turn, and the hint rows read as the console draws them.
 - Nine new tmux smoke scenarios drive the real binary through the new ask and
   input rules: typing through an ask, a long shell command, a tall diff, the
   session pass and `/permissions forget`, a plan reply starting with `a`,

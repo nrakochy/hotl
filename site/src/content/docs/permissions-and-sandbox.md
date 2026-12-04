@@ -85,10 +85,12 @@ see — prose in the transcript is not a plan — and the steps it carries becom
 the session's todo list and its plan artifact in the same move. The tool's
 reply tells the model to stop and wait for you.
 
-In the TUI the card offers two keys: `a` approves — plan mode turns off and
-the model is told to implement the plan one step at a time, verifying each —
-and `r` dismisses the card so you can say what to change. Typing anything
-dismisses it too; a revision is just the next thing you send. ACP clients
+In the TUI, with an empty input, `Tab` moves to the card, and then it takes
+two keys: `a` approves — plan mode turns off and the model is told to
+implement the plan one step at a time, verifying each — and `r` dismisses the
+card so you can say what to change. Without `Tab` both are ordinary letters,
+so a reply such as `add tests too` is typed, not taken as an answer. Sending
+a message answers the card too; a revision is just the next thing you send. ACP clients
 approve by setting the `plan` option to `false` with `session/set_config_option`.
 
 Headless `-p --plan` prints the summary and the numbered steps to stdout and
