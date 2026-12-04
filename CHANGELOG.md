@@ -40,7 +40,12 @@ semver promise of their own.
   half-written, and they refuse the file if its folder has been swapped
   for a link since start-up. `hotl doctor` prints listed files after the directories,
   as `· files: …`, and when a sandboxed command is refused a write, the
-  note the model gets says to add that directory, or that one file.
+  note the model gets says to add that directory, or that one file. The
+  sandbox line on a shell command ask counts listed files with the listed
+  directories (`and N more from [sandbox].writable`). A session pass (`a`)
+  on a `write` or `edit` of a listed file covers later edits to that file;
+  a listed file whose name runs later, such as `~/.ssh/authorized_keys`,
+  still gets the stronger question every time and is never offered a pass.
 
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event

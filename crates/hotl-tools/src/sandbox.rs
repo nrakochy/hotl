@@ -238,10 +238,11 @@ pub fn ask_note(status: &SandboxStatus, net: Option<&str>) -> String {
         status,
         &status.label(),
         net,
-        NoteFacts {
-            extra_writable: extra_writable().len(),
-            secrets_hidden: crate::posture::posture().scrub_strict,
-        },
+        NoteFacts::with(
+            extra_writable(),
+            extra_writable_files(),
+            crate::posture::posture().scrub_strict,
+        ),
     )
 }
 
@@ -249,6 +250,15 @@ pub fn ask_note(status: &SandboxStatus, net: Option<&str>) -> String {
 struct NoteFacts {
     extra_writable: usize,
     secrets_hidden: bool,
+}
+
+impl NoteFacts {
+    fn with(dirs: &[PathBuf], files: &[PathBuf], secrets_hidden: bool) -> Self {
+        NoteFacts {
+            extra_writable: dirs.len() + files.len(),
+            secrets_hidden,
+        }
+    }
 }
 
 fn note_from(status: &SandboxStatus, label: &str, net: Option<&str>, facts: NoteFacts) -> String {
@@ -2175,6 +2185,31 @@ mod env_tests {
                 }
             ),
             "sandbox on: writes limited to this folder, the temp folder and 2 more from [sandbox].writable · secret-looking variables passed (HOTL_SCRUB_ENV_STRICT=0)"
+        );
+    }
+
+    #[test]
+    fn ask_note_counts_a_writable_file_entry_beside_the_directories() {
+        let on = SandboxStatus::Enforced("seatbelt");
+        let dirs = [PathBuf::from("/cache")];
+        let files = [PathBuf::from("/home/me/.ssh/known_hosts")];
+        assert_eq!(
+            note_from(
+                &on,
+                "sandboxed:seatbelt",
+                None,
+                NoteFacts::with(&dirs, &files, true)
+            ),
+            "sandbox on: writes limited to this folder, the temp folder and 2 more from [sandbox].writable · secret-looking variables hidden"
+        );
+        assert_eq!(
+            note_from(
+                &on,
+                "sandboxed:seatbelt",
+                None,
+                NoteFacts::with(&[], &files, true)
+            ),
+            "sandbox on: writes limited to this folder, the temp folder and 1 more from [sandbox].writable · secret-looking variables hidden"
         );
     }
 
