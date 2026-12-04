@@ -1313,7 +1313,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_stop_reply_is_written_before_the_server_process_ends() {
-        let id = endpoint_id("stop-written");
+        let id = endpoint_id("stopw");
         let handle = scripted_session();
         let (bound_tx, bound_rx) = std::sync::mpsc::channel();
         let server_id = id.clone();
