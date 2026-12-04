@@ -2583,13 +2583,7 @@ fn title_material(items: &[Arc<Item>]) -> Option<String> {
                 if answer.trim().is_empty() {
                     continue;
                 }
-                let cap = |s: &str| -> String {
-                    let mut end = s.len().min(TITLE_EXCERPT_BYTES);
-                    while !s.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    s[..end].to_string()
-                };
+                let cap = |s| hotl_types::text::clip_bytes(s, TITLE_EXCERPT_BYTES);
                 return Some(format!(
                     "User:\n{}\n\nAssistant:\n{}",
                     cap(prompt.unwrap_or_default()),
@@ -3541,10 +3535,7 @@ fn fold_into(dst: &mut String, text: &str, max_bytes: usize) {
     }
     dst.push_str(text);
     if dst.len() > max_bytes {
-        let mut end = max_bytes;
-        while !dst.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = hotl_types::text::clip_bytes(dst, max_bytes).len();
         dst.truncate(end);
         dst.push_str(FOLD_MARK);
     }

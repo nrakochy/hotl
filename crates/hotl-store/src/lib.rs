@@ -907,10 +907,7 @@ impl SessionLog {
         let path = dir.join(blob_file_name(tool_use_id));
         let mut masked = self.masker.apply(content);
         if masked.len() > BLOB_MAX_BYTES {
-            let cut = (0..=BLOB_MAX_BYTES)
-                .rev()
-                .find(|i| masked.is_char_boundary(*i))
-                .unwrap_or(0);
+            let cut = hotl_types::text::clip_bytes(&masked, BLOB_MAX_BYTES).len();
             masked.truncate(cut);
             masked.push_str(
                 "\n[truncated: the tool result exceeded the 8MiB blob cap; \

@@ -332,15 +332,7 @@ impl WorkflowTool {
             Ok(value) => {
                 let body = value.to_string();
                 let truncated = body.len() > RESULT_BYTES;
-                let body = if truncated {
-                    let mut cut = RESULT_BYTES;
-                    while !body.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    &body[..cut]
-                } else {
-                    &body
-                };
+                let body = hotl_types::text::clip_bytes(&body, RESULT_BYTES);
                 // hotl's own line first, then the envelope (which defangs
                 // `</`), then hotl's notes — nothing of hotl's lands inside.
                 let mut text = format!(

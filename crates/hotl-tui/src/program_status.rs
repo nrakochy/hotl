@@ -102,13 +102,10 @@ impl ProgramStatus {
         }
         if let Some(msg) = &self.msg {
             let clean: String = msg.chars().filter(|c| !c.is_control()).collect();
-            let mut end = clean.len().min(MSG_MAX_BYTES);
-            while !clean.is_char_boundary(end) {
-                end -= 1;
-            }
-            if end > 0 {
+            let kept = hotl_types::text::clip_bytes(&clean, MSG_MAX_BYTES);
+            if !kept.is_empty() {
                 body.push_str(":msg=");
-                body.push_str(&base64(&clean.as_bytes()[..end]));
+                body.push_str(&base64(kept.as_bytes()));
             }
         }
         let seq = format!("\x1b]7501;{body}\x1b\\");

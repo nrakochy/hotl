@@ -1607,17 +1607,14 @@ fn notification_text(finished: &Finished, report_path: Option<&Path>) -> String 
     if text.len() <= CHILD_NOTIFY_BYTES {
         return text.clone();
     }
-    let mut cut = CHILD_NOTIFY_BYTES;
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let kept = hotl_types::text::clip_bytes(text, CHILD_NOTIFY_BYTES);
     let rest = match report_path {
         Some(p) => format!("the typed result is in {}", p.display()),
         None => "the sub-agent's worktree path, if any, is named above".to_string(),
     };
     format!(
         "{}\n[cut at {} KiB; {rest}; `wait {{child}}` returns the full text]",
-        &text[..cut],
+        kept,
         CHILD_NOTIFY_BYTES / 1024
     )
 }

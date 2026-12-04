@@ -151,11 +151,8 @@ fn cap(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n[truncated {} bytes]", &s[..end], s.len() - end)
+    let kept = hotl_types::text::clip_bytes(s, max);
+    format!("{kept}\n[truncated {} bytes]", s.len() - kept.len())
 }
 
 #[cfg(test)]
