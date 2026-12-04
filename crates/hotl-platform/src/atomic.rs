@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::{Entropy as _, PrivateFs as _, Writes};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AtomicOptions {
-    pub keep_permissions: bool,
-}
+#[non_exhaustive]
+pub struct AtomicOptions {}
 
 pub fn atomic_write(path: &Path, bytes: &[u8], options: AtomicOptions) -> io::Result<()> {
     write_with(path, bytes, options, &REAL)
@@ -61,21 +60,13 @@ fn temp_path(path: &Path) -> io::Result<PathBuf> {
     )))
 }
 
-fn write_with(path: &Path, bytes: &[u8], options: AtomicOptions, hooks: &Hooks) -> io::Result<()> {
+fn write_with(path: &Path, bytes: &[u8], _options: AtomicOptions, hooks: &Hooks) -> io::Result<()> {
     let tmp = temp_path(path)?;
-    let kept = if options.keep_permissions {
-        std::fs::metadata(path).ok().map(|m| m.permissions())
-    } else {
-        None
-    };
     let written = (|| {
         let mut f = crate::PRIVATE_FS.create_file_new(&tmp, Writes::FromStart)?;
         f.write_all(bytes)?;
         (hooks.sync_file)(&f)?;
         drop(f);
-        if let Some(permissions) = kept {
-            std::fs::set_permissions(&tmp, permissions)?;
-        }
         (hooks.before_rename)(&tmp)?;
         std::fs::rename(&tmp, path)
     })();
@@ -270,23 +261,6 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         atomic_write(&path, b"b", AtomicOptions::default()).unwrap();
         assert_eq!(mode(&path), 0o600);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_targets_permissions_are_kept_when_asked() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let keep = AtomicOptions {
-            keep_permissions: true,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        atomic_write(&path, b"a", keep).unwrap();
-        assert_eq!(mode(&path), 0o600, "a new file starts owner-only");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        atomic_write(&path, b"b", keep).unwrap();
-        assert_eq!(mode(&path), 0o640);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
     }
 
     #[test]
