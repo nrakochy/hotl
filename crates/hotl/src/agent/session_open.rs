@@ -138,13 +138,21 @@ pub(crate) fn structured_spec<'a>(
     }
 }
 
-pub(crate) fn open_session(
-    scaffold: &mut Scaffold,
-    spec: OpenSpec<'_>,
-) -> Result<Opened, OpenError> {
-    let current_cfg =
-        crate::config::Config::load(&config_dir()).map_err(|e| OpenError::Failed(e.to_string()))?;
-    open_session_in(scaffold, spec, &current_cfg, &EnvSecrets)
+pub(crate) async fn open_off_thread<F>(
+    mut scaffold: Scaffold,
+    cfg: Arc<crate::config::Config>,
+    spec: F,
+) -> (Scaffold, Result<Opened, OpenError>)
+where
+    F: for<'s> FnOnce(&'s std::path::Path) -> OpenSpec<'s> + Send + 'static,
+{
+    let store = scaffold.sessions_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let opened = open_session_in(&mut scaffold, spec(&store), &cfg, &EnvSecrets);
+        (scaffold, opened)
+    })
+    .await
+    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
 }
 
 pub(crate) fn open_session_in(
@@ -633,6 +641,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn a_console_open_starts_housekeeping() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let data = tempfile::tempdir().unwrap();
@@ -853,6 +862,7 @@ mod tests {
         assert_eq!(written.plan, Some(true));
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn git(dir: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
         std::process::Command::new("git")
             .arg("-C")

@@ -267,6 +267,7 @@ fn doctor_sample_problem(block: &str) -> Option<String> {
     })
 }
 
+#[allow(clippy::disallowed_methods)]
 fn doctor_sample() -> String {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();

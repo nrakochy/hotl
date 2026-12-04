@@ -111,6 +111,7 @@ fn exit_code_of(code: Option<i32>) -> i32 {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn wait_for_start(child: &mut Child, watch: &Watch) -> Start {
     let deadline = Instant::now() + watch.limit;
     loop {
@@ -127,6 +128,7 @@ fn wait_for_start(child: &mut Child, watch: &Watch) -> Start {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn stored_session(watch: &Watch) -> Option<String> {
     let deadline = Instant::now() + STATUS_GRACE;
     loop {
@@ -363,6 +365,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn a_live_server_is_reported_with_both_ids() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("bg-live01.log");

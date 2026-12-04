@@ -619,7 +619,7 @@ async fn structured_main(
         }
     };
     let _wire_arm = provider.arm();
-    let mut scaffold = match scaffold(
+    let scaffold = match scaffold(
         provider,
         model,
         &secrets,
@@ -637,10 +637,14 @@ async fn structured_main(
     };
     print_warnings(&scaffold.warnings);
     print_warnings(&headless_sandbox_warning(&sandbox::probe()));
-    let store = scaffold.sessions_dir.clone();
     let base = scaffold.cwd.clone();
-    let spec = session_open::structured_spec(name, &schema, base, &store);
-    let opened = match session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets) {
+    let spec_schema = schema.clone();
+    let (_scaffold, opened) =
+        session_open::open_off_thread(scaffold, Arc::new(cfg), move |store| {
+            session_open::structured_spec(name, &spec_schema, base, store)
+        })
+        .await;
+    let opened = match opened {
         Ok(o) => o,
         Err(e) => {
             let code = e.exit_code();
@@ -898,7 +902,7 @@ async fn build_acp_shared(
                     false,
                 ),
             };
-        let opened = session_open::open_session(
+        let opened = session_open::open_session_in(
             &mut scaffold,
             session_open::OpenSpec {
                 lineage,
@@ -914,6 +918,8 @@ async fn build_acp_shared(
                 client_mcp,
                 replay,
             },
+            &cfg,
+            &EnvSecrets,
         )?;
         Ok(opened.session)
     });
@@ -1089,10 +1095,11 @@ async fn serve_open(
     let mut warnings = std::mem::take(&mut scaffold.warnings);
     let info = acp_server_info(&scaffold, &cfg, true, &mut warnings);
     print_warnings(&warnings);
-    let store = scaffold.sessions_dir.clone();
-    let spec = session_open::serve_spec(name, worktree, lineage, here, &store);
-    let opened = session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets)
-        .map_err(|e| (e.exit_code(), String::from(e)))?;
+    let (scaffold, opened) = session_open::open_off_thread(scaffold, cfg, move |store| {
+        session_open::serve_spec(name, worktree, lineage, here, store)
+    })
+    .await;
+    let opened = opened.map_err(|e| (e.exit_code(), String::from(e)))?;
     print_warnings(&opened.session.warnings);
     print_warnings(&opened.session.mcp_warnings);
     let effort = Some(crate::acp_map::effort_wire(&opened.session));
@@ -1698,20 +1705,6 @@ impl Scaffold {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-    }
-
-    async fn session_git_off_thread(
-        &self,
-        fresh: bool,
-        root: Option<&std::path::Path>,
-    ) -> Option<GitLines> {
-        let early = self.take_early_git();
-        let root = root.map(std::path::Path::to_path_buf);
-        let cwd = self.cwd.clone();
-        tokio::task::spawn_blocking(move || session_git(early, fresh, root.as_deref(), &cwd))
-            .await
-            .ok()
-            .flatten()
     }
 
     /// Point every session this process writes — children and `recall`'s
@@ -2354,7 +2347,7 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     // `scaffold`; harmless to keep alive longer than needed since a
     // finished warm task's guard is a no-op on drop.
     let _wire_arm = provider.arm();
-    let mut scaffold = match scaffold(
+    let scaffold = match scaffold(
         provider,
         model,
         &secrets,
@@ -2373,10 +2366,20 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     print_warnings(&scaffold.warnings);
     print_warnings(&headless_sandbox_warning(&sandbox::probe()));
 
-    let store = scaffold.sessions_dir.clone();
     let base = scaffold.cwd.clone();
-    let spec = session_open::headless_spec(&mut args, lineage, is_fork, base, &store);
-    let opened = match session_open::open_session_in(&mut scaffold, spec, &cfg, &secrets) {
+    let mut spec_args = Args {
+        name: args.name.take(),
+        worktree: args.worktree.take(),
+        goal: args.goal.take(),
+        ephemeral: args.ephemeral,
+        no_worktree: args.no_worktree,
+        ..Args::default()
+    };
+    let (scaffold, opened) = session_open::open_off_thread(scaffold, Arc::new(cfg), move |store| {
+        session_open::headless_spec(&mut spec_args, lineage, is_fork, base, store)
+    })
+    .await;
+    let opened = match opened {
         Ok(o) => o,
         Err(e) => {
             let code = e.exit_code();
@@ -2412,7 +2415,7 @@ async fn run_session(mut args: Args, prompt: String, cfg: crate::config::Config)
     if plan {
         let workspace = opened.root.unwrap_or_else(|| scaffold.cwd.clone());
         let mirror = plan_mirror_at(scaffold.plan_repo_dir.as_deref(), &workspace);
-        surface = surface.in_plan_mode(workspace, mirror);
+        surface = surface.in_plan_mode(workspace, mirror).await;
     }
     // 0075 T4: the shell trace rides after the expanded prompt, masked and
     // enveloped untrusted. `-p` only — the `: ` plugin never produces more.
@@ -4520,8 +4523,10 @@ impl Surface {
     }
 
     /// Arm the plan-mode end-of-run check (`-p --plan`).
-    fn in_plan_mode(mut self, workspace: PathBuf, mirror: Option<PathBuf>) -> Self {
-        self.plan_check = Some(PlanCheck::before(&workspace, mirror));
+    async fn in_plan_mode(mut self, workspace: PathBuf, mirror: Option<PathBuf>) -> Self {
+        let check =
+            tokio::task::spawn_blocking(move || PlanCheck::before(&workspace, mirror)).await;
+        self.plan_check = check.ok();
         self
     }
 
@@ -9916,6 +9921,7 @@ mod tests {
         assert_eq!(cleartext_warning_once(base, AuthMode::ApiKey, true), None);
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn plan_check_repo() -> Option<tempfile::TempDir> {
         std::process::Command::new("git")
             .arg("--version")
