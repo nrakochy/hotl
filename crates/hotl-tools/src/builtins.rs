@@ -4963,6 +4963,39 @@ mod tests {
     }
 
     #[test]
+    fn a_session_pass_covers_a_listed_file_but_never_an_execute_later_listed_file() {
+        let (_o, root, home) = fsguard::tests::fixture();
+        let plain = granted_file(&home, "data/known_hosts");
+        let keys = granted_file(&home, ".ssh/authorized_keys");
+        let extras = granted(vec![], vec![plain.clone(), keys.clone()]);
+        for tool in ["write", "edit"] {
+            let input = json!({"path": plain.to_str().unwrap()});
+            assert_eq!(
+                crate::rules::grant_key_path(&root, extras, tool, &input),
+                Some(plain.clone()),
+                "{tool}"
+            );
+            let input = json!({"path": keys.to_str().unwrap()});
+            let class = match file_permission_with(fsguard::workspace_root(), tool, &input, extras)
+            {
+                Permission::AskProtected { class, .. } => class,
+                other => panic!("{tool}: an execute-later file must stay escalated, got {other:?}"),
+            };
+            let facts = crate::rules::CallFacts {
+                sandbox_enforced: true,
+                container_sandbox: false,
+                protected: Some(class),
+                read_only: false,
+                edits_files: true,
+            };
+            assert!(
+                !crate::rules::SessionGrants::may_use(tool, facts, false),
+                "{tool}: a session pass was usable on an execute-later file"
+            );
+        }
+    }
+
+    #[test]
     fn a_file_entry_is_not_followed_under_workspace_mode() {
         let (_o, root, home) = fsguard::tests::fixture();
         let file = granted_file(&home, "data/known_hosts");

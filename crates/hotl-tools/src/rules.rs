@@ -2025,6 +2025,28 @@ impl SessionGrants {
 }
 
 fn grant_key(root: &Path, tool: &str, input: &Value) -> Option<GrantKey> {
+    grant_key_with(root, crate::builtins::granted_extras(), tool, input)
+}
+
+#[cfg(test)]
+pub(crate) fn grant_key_path(
+    root: &Path,
+    extras: crate::builtins::GrantedExtras,
+    tool: &str,
+    input: &Value,
+) -> Option<PathBuf> {
+    match grant_key_with(root, extras, tool, input)? {
+        GrantKey::File(path) => Some(path),
+        GrantKey::Command { .. } => None,
+    }
+}
+
+fn grant_key_with(
+    root: &Path,
+    extras: crate::builtins::GrantedExtras,
+    tool: &str,
+    input: &Value,
+) -> Option<GrantKey> {
     match tool {
         "bash" => {
             let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -2045,13 +2067,14 @@ fn grant_key(root: &Path, tool: &str, input: &Value) -> Option<GrantKey> {
         }
         "write" | "edit" => {
             let path = input.get("path")?.as_str()?;
-            match crate::builtins::write_target(root, crate::builtins::granted_extras(), path) {
+            match crate::builtins::write_target(root, extras, path) {
                 crate::builtins::WriteTarget::Workspace(rel) => {
                     Some(GrantKey::File(root.join(rel)))
                 }
                 crate::builtins::WriteTarget::Extra(extra, rel) => {
                     Some(GrantKey::File(extra.join(rel)))
                 }
+                crate::builtins::WriteTarget::ExtraFile(file) => Some(GrantKey::File(file)),
                 crate::builtins::WriteTarget::OutsideApproved => None,
             }
         }
