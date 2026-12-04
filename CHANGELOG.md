@@ -2194,6 +2194,12 @@ hotl does.
   `hotl_wire::stream` (the `-p --json` frames) and `hotl_wire::diff` (the
   rows of an ask's diff). Before, they were inside the `hotl` program, so
   no other crate could name them.
+- hotl's ACP client, which runs an outside agent as a sub-agent, now sends
+  and reads most ACP messages through the same `hotl_wire::acp` types as
+  hotl's ACP server, instead of a second copy of each. The ACP protocol
+  version is a `u16` on both sides: an agent that names a larger number is
+  refused with that number in the message, as before. What hotl sends an
+  agent is byte for byte the same.
 - `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
   drop `hotl-tui/minify` from any feature list that names it.
   `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.
