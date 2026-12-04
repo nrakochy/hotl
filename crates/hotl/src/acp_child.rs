@@ -2697,4 +2697,27 @@ pub(crate) mod tests {
             r#"{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"hotl","version":"9.9.9"}}"#
         );
     }
+
+    #[test]
+    fn a_mode_state_an_agent_sends_reads_to_the_same_offer() {
+        let offer = |v: Value| -> Option<Vec<String>> {
+            Field::<hotl_wire::acp::client::SessionModeState>::from_value(v)
+                .valid()
+                .map(|m| m.available_modes.valid().map(|m| m.id.clone()).collect())
+        };
+        assert_eq!(
+            offer(
+                json!({"currentModeId": "auto", "availableModes": [{"id": "auto"}, 5, {"id": "ask"}]})
+            ),
+            Some(vec!["auto".to_string(), "ask".to_string()])
+        );
+        assert_eq!(
+            offer(json!({"currentModeId": 5, "availableModes": [{"id": "a"}]})),
+            Some(vec!["a".to_string()])
+        );
+        assert_eq!(offer(json!({"availableModes": "x"})), Some(Vec::new()));
+        assert_eq!(offer(json!({})), Some(Vec::new()));
+        assert_eq!(offer(json!([{"availableModes": []}])), None);
+        assert_eq!(offer(json!("auto")), None);
+    }
 }
