@@ -5702,6 +5702,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_zero_cap_never_divides_and_never_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let log =
+            SessionLog::create(dir.path(), "m", None, hotl_store::Masker::empty(), 0).expect("log");
+        let mut deps = test_deps(dir.path(), log);
+        deps.config.max_cost_usd = 0.0;
+        deps.config.max_tool_calls = 0;
+        let (head_tx, head_rx) = super::head_channel();
+        let _head = super::Head::new(
+            head_tx,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            hotl_context::TokenProfile::CONSERVATIVE,
+        );
+        let (shared, _log) = SharedDeps::new(
+            deps,
+            crate::hooks::NotificationDrain::new(),
+            head_rx,
+            hotl_tools::jobs::JobContext::new(dir.path().join("s.jobs"), 8, Arc::new(|_| {})),
+            Arc::new(hotl_tools::children::Children::default()),
+        );
+        assert_eq!(shared.add_spend(12.5), None);
+        assert_eq!(shared.add_spend(0.0), None);
+        assert!(shared.spent_usd() > 12.0);
+        shared.count_tool_calls(1_000);
+        assert_eq!(shared.tool_call_budget(), None);
+    }
+
+    #[tokio::test]
     async fn an_unpriced_notice_that_finds_the_buffer_full_is_sent_next_time() {
         let dir = tempfile::tempdir().unwrap();
         let log =
