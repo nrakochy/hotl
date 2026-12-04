@@ -290,6 +290,10 @@ semver promise of their own.
   such as a skill with a very long description; the size used to wrap
   around to a small number.
 
+- When a workflow's `result.json` cannot be written, the workflow's reply
+  now says so in a note, the way it already did for `plan.json`, instead
+  of pointing at a file that is not there.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.

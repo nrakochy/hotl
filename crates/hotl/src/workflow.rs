@@ -302,6 +302,7 @@ impl WorkflowTool {
                 "workflow.result",
                 format_args!("{}: {e}", result_path.display()),
             );
+            notes.push(format!("(could not write {}: {e})", result_path.display()));
         }
         let (started, _, failed, tokens, elapsed_ms, agent_notes) = {
             let s = lock(&summary);
@@ -1249,6 +1250,53 @@ mod tests {
         assert!(!changed.is_error, "{}", changed.content);
         assert_eq!(calls.load(Ordering::SeqCst), 2, "a changed call re-runs");
         assert!(changed.content.contains("did beta"), "{}", changed.content);
+    }
+
+    #[tokio::test]
+    async fn a_result_file_that_cannot_be_written_is_named_in_the_reply() {
+        let builder = Arc::new(ScriptedBuilder::new(|_def, _brief| {
+            vec![ScriptedProvider::text_reply("ok")]
+        }));
+        let f = fixture(builder);
+        let plan = json!({
+            "name": "one",
+            "phases": [{"title": "A", "agents": [{"label": "a", "prompt": "p"}]}]
+        });
+        let first = f
+            .tool
+            .run(json!({"plan": plan}), CancellationToken::new())
+            .await;
+        assert!(!first.is_error, "{}", first.content);
+        let run_id = first
+            .content
+            .split("run=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .unwrap()
+            .to_string();
+        let result = f
+            .data_dir
+            .path()
+            .join("workflows")
+            .join(&run_id)
+            .join("result.json");
+        std::fs::remove_file(&result).unwrap();
+        std::fs::create_dir(&result).unwrap();
+        let again = f
+            .tool
+            .run(
+                json!({"plan": plan, "resume": run_id}),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(!again.is_error, "{}", again.content);
+        assert!(
+            again
+                .content
+                .contains(&format!("(could not write {}", result.display())),
+            "{}",
+            again.content
+        );
     }
 
     /// The recipe digest is the guard resume needs: an old run's answers do
