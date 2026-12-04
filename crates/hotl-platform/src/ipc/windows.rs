@@ -118,15 +118,25 @@ impl IpcListener for WindowsIpcListener {
     type Stream = WindowsIpcStream;
 
     async fn accept(&mut self) -> io::Result<Self::Stream> {
-        let server = match self.next.take() {
+        let waiting = match &mut self.next {
             Some(s) => s,
-            None => new_server_instance(&self.name, false)?,
+            empty => empty.insert(new_server_instance(&self.name, false)?),
         };
-        server.connect().await?;
-        // Create the successor *before* handing this one over, so the name is
-        // continuously available.
-        self.next = Some(new_server_instance(&self.name, false)?);
-        Ok(NamedPipeServerOrClient::Server(server))
+        if let Err(e) = waiting.connect().await {
+            self.next = None;
+            return Err(e);
+        }
+        let successor = match new_server_instance(&self.name, false) {
+            Ok(s) => s,
+            Err(e) => {
+                self.next = None;
+                return Err(e);
+            }
+        };
+        match self.next.replace(successor) {
+            Some(server) => Ok(NamedPipeServerOrClient::Server(server)),
+            None => Err(io::Error::other("the connected pipe instance went missing")),
+        }
     }
 }
 

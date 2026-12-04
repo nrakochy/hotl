@@ -171,4 +171,47 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn a_client_that_connects_while_an_accept_is_dropped_goes_to_the_next_accept() {
+        let _env = crate::ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let ipc = crate::IPC;
+            let limit = std::time::Duration::from_secs(5);
+            let id = format!("hotl-ipc-drop-{}", std::process::id());
+            let mut listener = ipc.bind_private(&id).unwrap();
+
+            let client = {
+                let accept = listener.accept();
+                tokio::pin!(accept);
+                tokio::select! {
+                    biased;
+                    _ = &mut accept => panic!("an accept finished with no client"),
+                    () = std::future::ready(()) => {}
+                }
+                ipc.connect(&id).await.unwrap()
+            };
+
+            let server = tokio::time::timeout(limit, listener.accept())
+                .await
+                .expect("the waiting client was never handed to an accept")
+                .unwrap();
+            let (_, mut w) = tokio::io::split(client);
+            w.write_all(b"ping\n").await.unwrap();
+            w.flush().await.unwrap();
+            let (r, _) = tokio::io::split(server);
+            let got = tokio::time::timeout(limit, BufReader::new(r).lines().next_line())
+                .await
+                .expect("the client's line never arrived");
+
+            if let Some(p) = ipc.artifact_path(&id) {
+                let _ = std::fs::remove_file(p);
+            }
+            assert_eq!(got.unwrap().as_deref(), Some("ping"));
+        });
+    }
 }

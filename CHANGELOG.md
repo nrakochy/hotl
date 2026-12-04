@@ -222,6 +222,12 @@ semver promise of their own.
 
 ### Fixed
 
+- On Windows, `hotl attach` to a background session no longer fails at
+  random with the session hanging up on it at once. When the session woke
+  for something else (a change of state, a waiting ask, its timed check) at
+  the moment `hotl attach` connected, it closed the connection it had just
+  been handed.
+
 - A `bash` deny rule (for example one that refuses `curl`) can no longer be
   walked past with a here-document whose end line is split by a `\` at the
   end of a line, followed by a `<<` inside `(( ))`: hotl read the rest of
