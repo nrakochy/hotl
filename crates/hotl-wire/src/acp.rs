@@ -150,13 +150,13 @@ pub struct SessionCapabilities {
     pub close: Option<EmptyCapability>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSessionRequest {
     pub cwd: std::path::PathBuf,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<McpServer>>,
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -1019,8 +1019,7 @@ pub mod client {
     use serde_json::Value;
 
     use super::{
-        ContentBlock, Implementation, McpServer, PermissionOptionKind, SessionMode, StopReason,
-        ToolCallStatus,
+        ContentBlock, Implementation, PermissionOptionKind, SessionMode, StopReason, ToolCallStatus,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -1112,13 +1111,6 @@ pub mod client {
     pub struct InitializeResponse {
         #[serde(default)]
         pub protocol_version: Field<u64>,
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct NewSessionRequest {
-        pub cwd: std::path::PathBuf,
-        pub mcp_servers: Vec<McpServer>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

@@ -18,12 +18,12 @@ use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
     ClientCapabilities, Field, FileSystemCapability, InitializeRequest, InitializeResponse,
-    NewSessionRequest, NewSessionResponse, PromptResponse, RequestPermissionRequest,
-    SessionNotification, SessionUpdate, ToolCallUpdate,
+    NewSessionResponse, PromptResponse, RequestPermissionRequest, SessionNotification,
+    SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
-    CancelNotification, ContentBlock, Implementation, PromptRequest, SetSessionModeRequest,
-    StopReason, ToolCallStatus,
+    CancelNotification, ContentBlock, Implementation, NewSessionRequest, PromptRequest,
+    SetSessionModeRequest, StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -444,7 +444,8 @@ impl AcpChild {
                 "session/new",
                 NewSessionRequest {
                     cwd: self.spec.root.clone(),
-                    mcp_servers: Vec::new(),
+                    mcp_servers: Some(Vec::new()),
+                    meta: None,
                 },
                 HANDSHAKE_TIMEOUT,
             )
@@ -2650,7 +2651,8 @@ pub(crate) mod tests {
     fn a_new_session_request_carries_the_root_and_no_mcp_servers() {
         let sent = NewSessionRequest {
             cwd: PathBuf::from("/w"),
-            mcp_servers: Vec::new(),
+            mcp_servers: Some(Vec::new()),
+            meta: None,
         };
         assert_eq!(
             serde_json::to_string(&sent).unwrap(),
