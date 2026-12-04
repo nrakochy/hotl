@@ -649,8 +649,9 @@ In headless (`-p`) or JSON mode there is no one to ask, so the question resolves
   the prompt back without waiting for the turn to wind down, and the
   transcript says `control is yours · the turn is abandoned · edits already
   made are kept`: files the turn already changed stay changed. When a shell
-  command from the model was running, the line ends
-  `· the running command was stopped`: the interrupt stops that command.
+  command from the model was running in that turn, the line ends
+  `· a stop was sent to the running command`: the interrupt asks that
+  command to stop.
   With `vim_mode = true` the interrupt fires from **Normal** mode only —
   `Esc` in Insert just changes mode (so it is `Esc Esc` from a fresh
   prompt), and a shown agent stream or a band highlight backs out first,

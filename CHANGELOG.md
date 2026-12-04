@@ -269,8 +269,8 @@ semver promise of their own.
   during a turn, `enter send · alt-enter newline · ctrl-c clear` while you
   type with nothing running. Taking control back with a second `Esc` says
   `control is yours · the turn is abandoned · edits already made are kept`,
-  and adds `· the running command was stopped` when a shell command was
-  running. Vim mode is unchanged.
+  and adds `· a stop was sent to the running command` when a shell command
+  from that turn was running. Vim mode is unchanged.
 - A permission ask for a long write or edit can show the whole change. The
   card still opens with the first 40 rows of the diff and used to stop
   there with `[+N more lines]`, so most of a large write was never seen

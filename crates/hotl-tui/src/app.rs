@@ -3546,9 +3546,14 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     if state.phase == Phase::Idle {
         return vec![Cmd::Cancel];
     }
-    let bash_was_running = state.transcript.iter().any(|item| {
-        matches!(item, TranscriptItem::Tool { name, status: ToolStatus::Running, .. } if name == "bash")
-    });
+    let bash_was_running = state
+        .transcript
+        .iter()
+        .rev()
+        .take_while(|i| !matches!(i, TranscriptItem::User { .. }))
+        .any(|item| {
+            matches!(item, TranscriptItem::Tool { name, status: ToolStatus::Running, .. } if name == "bash")
+        });
     state.detached_turns += 1;
     state.phase = Phase::Idle;
     let wake = drop_turn_cards(state);
@@ -3560,7 +3565,7 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     let mut text =
         String::from("control is yours · the turn is abandoned · edits already made are kept");
     if bash_was_running {
-        text.push_str(" · the running command was stopped");
+        text.push_str(" · a stop was sent to the running command");
     }
     notice(state, text);
     // One more cancel for the road: harmless if the turn is already dead,
@@ -9217,7 +9222,7 @@ mod tests {
     }
 
     #[test]
-    fn taking_control_back_during_a_bash_call_says_the_command_was_stopped() {
+    fn taking_control_back_during_a_bash_call_says_a_stop_was_sent() {
         let mut s = plain_state();
         upd(
             &mut s,
@@ -9228,7 +9233,28 @@ mod tests {
         assert_eq!(
             last_notice(&s),
             "control is yours · the turn is abandoned · edits already made are kept \
-             · the running command was stopped"
+             · a stop was sent to the running command"
+        );
+    }
+
+    #[test]
+    fn a_bash_card_from_an_earlier_abandoned_turn_does_not_count_as_running() {
+        let mut s = plain_state();
+        upd(
+            &mut s,
+            json!({"type":"tool_start","id":"b1","name":"bash","summary":"bash: sleep 60"}),
+        );
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Esc);
+        s.transcript.push(TranscriptItem::User {
+            text: "next".into(),
+        });
+        s.phase = Phase::Streaming { ticks: 0, chars: 0 };
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(
+            last_notice(&s),
+            "control is yours · the turn is abandoned · edits already made are kept"
         );
     }
 
