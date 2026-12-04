@@ -538,11 +538,16 @@ pub struct PromptRequest {
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptResponse {
     pub stop_reason: StopReason,
-    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "_meta",
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub meta: Option<Meta>,
 }
 
@@ -1073,7 +1078,7 @@ pub mod client {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{ContentBlock, PermissionOptionKind, StopReason, ToolCallStatus};
+    use super::{ContentBlock, PermissionOptionKind, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1136,23 +1141,6 @@ pub mod client {
 
     fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
         Value::deserialize(d).map(Some)
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct PromptResponse {
-        #[serde(default)]
-        pub stop_reason: Field<String>,
-    }
-
-    impl PromptResponse {
-        pub fn stop_reason(&self) -> Result<StopReason, Option<&str>> {
-            let raw = self.stop_reason.valid().map(String::as_str);
-            match raw.map(|r| Field::<StopReason>::from_value(Value::from(r))) {
-                Some(Field::Valid(reason)) => Ok(reason),
-                _ => Err(raw),
-            }
-        }
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

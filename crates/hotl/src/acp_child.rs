@@ -17,13 +17,12 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    Field, PromptResponse, RequestPermissionRequest, SessionNotification, SessionUpdate,
-    ToolCallUpdate,
+    Field, RequestPermissionRequest, SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapability, Implementation,
     InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest,
-    SetSessionModeRequest, StopReason, ToolCallStatus,
+    PromptResponse, SetSessionModeRequest, StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -700,6 +699,16 @@ fn cancel_notice(session_id: String) -> CancelNotification {
     }
 }
 
+fn stop_reason(result: &Value) -> Result<StopReason, Option<String>> {
+    match Field::<PromptResponse>::from_value(result.clone()) {
+        Field::Valid(r) => Ok(r.stop_reason),
+        _ => Err(result
+            .get("stopReason")
+            .map(|v| Field::<String>::from_value(v.clone()))
+            .and_then(|f| f.valid().cloned())),
+    }
+}
+
 /// A `session/prompt` reply as the turn's outcome.
 async fn settle(
     shared: &Arc<Shared>,
@@ -715,11 +724,7 @@ async fn settle(
         keep_tail(&mut kept, TEXT_KEPT);
         kept.clone()
     };
-    let response = match Field::<PromptResponse>::from_value(result) {
-        Field::Valid(r) => r,
-        _ => PromptResponse::default(),
-    };
-    match response.stop_reason() {
+    match stop_reason(&result) {
         Ok(StopReason::EndTurn) => {
             if let Some(path) = report_path {
                 record_report(shared, &text, path).await;
@@ -2791,13 +2796,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_prompt_reply_an_agent_sends_reads_to_the_same_stop_reason() {
-        let read = |v: Value| -> Result<StopReason, Option<String>> {
-            let r = match Field::<PromptResponse>::from_value(v) {
-                Field::Valid(r) => r,
-                _ => PromptResponse::default(),
-            };
-            r.stop_reason().map_err(|e| e.map(str::to_string))
-        };
+        let read = |v: Value| stop_reason(&v);
         assert_eq!(
             read(json!({"stopReason": "end_turn"})),
             Ok(StopReason::EndTurn)
