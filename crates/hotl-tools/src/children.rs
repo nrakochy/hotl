@@ -244,7 +244,7 @@ impl Children {
                 }
             }
         }
-        let id = fresh_id(&inner.slots);
+        let id = crate::jobs::fresh_id(|id| inner.slots.iter().any(|s| s.record.id == id));
         let interrupt = CancellationToken::new();
         inner.slots.push(ChildSlot {
             record: ChildRecord {
@@ -534,18 +534,6 @@ fn known(slots: &[ChildSlot]) -> Vec<String> {
         .filter(|s| s.record.state != ChildState::Closed)
         .map(|s| s.record.id.clone())
         .collect()
-}
-
-/// Six lowercase chars off a fresh ULID (0064's job-id shape); re-drawn on a
-/// collision.
-fn fresh_id(taken: &[ChildSlot]) -> String {
-    loop {
-        let ulid = hotl_types::new_ulid().to_ascii_lowercase();
-        let id = ulid[ulid.len() - 6..].to_string();
-        if !taken.iter().any(|s| s.record.id == id) {
-            return id;
-        }
-    }
 }
 
 tokio::task_local! {

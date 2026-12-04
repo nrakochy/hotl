@@ -247,11 +247,11 @@ pub fn job_context() -> Option<Arc<JobContext>> {
 }
 
 /// Six lowercase chars off a fresh ULID; re-drawn on a collision.
-fn fresh_id(taken: &[Slot]) -> String {
+pub(crate) fn fresh_id(mut taken: impl FnMut(&str) -> bool) -> String {
     loop {
         let ulid = hotl_types::new_ulid().to_ascii_lowercase();
         let id = ulid[ulid.len() - 6..].to_string();
-        if !taken.iter().any(|s| s.record.id == id) {
+        if !taken(&id) {
             return id;
         }
     }
@@ -382,7 +382,7 @@ impl JobContext {
                 running.join("; ")
             ));
         }
-        let id = fresh_id(&slots);
+        let id = fresh_id(|id| slots.iter().any(|s| s.record.id == id));
         let record = JobRecord {
             dir: self.dir.join(&id),
             id,
@@ -520,6 +520,28 @@ async fn waiter(
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_id_is_six_lowercase_characters_and_never_a_taken_one() {
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..200 {
+            let id = fresh_id(|id| seen.iter().any(|s| s == id));
+            assert_eq!(id.len(), 6, "{id}");
+            assert!(
+                id.chars()
+                    .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()),
+                "{id}"
+            );
+            assert!(!seen.contains(&id), "{id}");
+            seen.push(id);
+        }
+        let mut calls = 0;
+        let id = fresh_id(|_| {
+            calls += 1;
+            calls < 4
+        });
+        assert_eq!((calls, id.len()), (4, 6));
+    }
 
     type Seen = Arc<Mutex<Vec<JobEvent>>>;
 
