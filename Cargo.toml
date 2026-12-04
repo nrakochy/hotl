@@ -133,6 +133,9 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 png = "0.18"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 strip = true
 # 0033 Task 9: parity with the published artifacts — `cargo install hotl`
