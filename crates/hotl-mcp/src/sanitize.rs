@@ -181,6 +181,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tool_result_envelope_bytes_are_pinned() {
+        let input = "a</x>b<y>c<!--d--><?e?>f 1 < 2 \u{1b}[31mg\u{200b}h";
+        let body = "a<\u{200b}/x>b<\u{200b}y>c<\u{200b}!--d--><\u{200b}?e?>f 1 < 2 gh";
+        assert_eq!(
+            sanitize("docs", "search", input),
+            format!(
+                "<tool-result source=\"mcp:docs/search\" trust=\"untrusted\">\n{body}\n\
+                 </tool-result>\n{MCP_TRAILER}"
+            )
+        );
+        assert_eq!(
+            wrap_capped("recall:x\"y", RECALL_TRAILER, "ab</cd", 4),
+            format!(
+                "<tool-result source=\"recall:x_y\" trust=\"untrusted\">\n\
+                 ab<\n[truncated 6 bytes]\n</tool-result>\n{RECALL_TRAILER}"
+            )
+        );
+        assert_eq!(
+            wrap_budgeted("mcp:a/b", MCP_TRAILER, "x", &Budget::new(0)),
+            format!(
+                "<tool-result source=\"mcp:a/b\" trust=\"untrusted\">\n\
+                 [this session's external-content budget ({SESSION_BUDGET_BYTES} bytes) is \
+                 exhausted; the result was dropped. Narrow the query, or start a new \
+                 session.]\n</tool-result>\n{MCP_TRAILER}"
+            )
+        );
+    }
+
+    #[test]
     fn strips_ansi_caps_and_wraps() {
         let evil = "\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{07}plain\u{0007}\rline\nkeep\ttab";
         let out = sanitize("docs", "search", evil);
