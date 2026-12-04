@@ -2586,4 +2586,12 @@ pub(crate) mod tests {
             .expect_err("an endless line ends the connection");
         assert!(err.contains("with no newline"), "{err}");
     }
+
+    #[test]
+    fn a_cancel_notice_carries_the_session_id_alone() {
+        assert_eq!(
+            serde_json::to_string(&cancel_notice("s1".into())).unwrap(),
+            r#"{"sessionId":"s1"}"#
+        );
+    }
 }
