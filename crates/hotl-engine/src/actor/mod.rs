@@ -1509,15 +1509,7 @@ pub(crate) async fn run(
                 actor.memory_append(note, reply).await;
             }
             SessionCmd::Propose { entries, reply } => {
-                let committed = commit(
-                    &actor.shared,
-                    &mut actor.log,
-                    &mut actor.head,
-                    &mut actor.pipeline,
-                    entries,
-                )
-                .await;
-                let _ = reply.send(committed);
+                actor.propose(entries, reply).await;
             }
             SessionCmd::ProposePrepared {
                 proposal,
@@ -1525,42 +1517,14 @@ pub(crate) async fn run(
                 mode,
                 reply,
             } => {
-                let result = commit_prepared(
-                    &actor.shared,
-                    &mut actor.log,
-                    &mut actor.head,
-                    &mut actor.pipeline,
-                    proposal,
-                    mode,
-                    stage,
-                )
-                .await;
-                // `Sync` applies inline, so the boundary a held steer waits
-                // for is *here*; `Pipelined` reaches it at the ack, in the
-                // loop's FIFO arm above. A stale-epoch reject is not a
-                // boundary at all — nothing was committed and the turn is
-                // about to resend the SAME entries, so releasing here would
-                // land the steer BEFORE the retried assistant blocks it was
-                // held to avoid preceding (72a6f1b).
-                if mode == crate::AckMode::Sync
-                    && !matches!(result, crate::ProposeReply::StaleEpoch)
-                {
-                    actor.released_notice |= actor
-                        .release_steers(Boundary::CommitSettled { stage })
-                        .await;
-                }
-                let _ = reply.send(result);
+                actor.propose_prepared(proposal, stage, mode, reply).await;
             }
             SessionCmd::WriteBlob {
                 tool_use_id,
                 content,
                 reply,
             } => {
-                let result = match actor.log.write_blob_acked(&tool_use_id, &content).await {
-                    Ok(path) => Ok(path.display().to_string()),
-                    Err(_) => Err(content), // hand the content back — never lose it
-                };
-                let _ = reply.send(result);
+                actor.write_blob(tool_use_id, content, reply).await;
             }
             SessionCmd::TurnFinished {
                 end,
@@ -1569,33 +1533,9 @@ pub(crate) async fn run(
                 tools_ran,
                 unrecoverable,
             } => {
-                // The turn is over, so nothing will answer an open batch now.
-                // Close it, then let held steers land before a queued prompt
-                // starts the next turn behind them.
-                // A turn that died mid-sample must not strand its steers.
-                close_open_batch(
-                    &actor.shared,
-                    &mut actor.log,
-                    &mut actor.head,
-                    &mut actor.pipeline,
-                )
-                .await;
-                let notified = actor.release_steers(Boundary::TurnEnded).await;
                 actor
-                    .on_turn_finished(end, usage, mispredictions, tools_ran, unrecoverable)
+                    .turn_finished(end, usage, mispredictions, tools_ran, unrecoverable)
                     .await;
-                // A notification released at turn end — or behind the sample
-                // that ended the turn — has nobody to answer it: ask for a
-                // continuation (D3). A turn that did answer it, or a queued
-                // prompt that just started, makes it a no-op (the last item
-                // is then not a user item); a closing session drops it.
-                if notified || std::mem::take(&mut actor.released_notice) {
-                    if let Some(tx) = actor.cmd_tx.upgrade() {
-                        tokio::spawn(async move {
-                            let _ = tx.send(SessionCmd::Continue).await;
-                        });
-                    }
-                }
             }
             SessionCmd::BumpRulesEpoch => {
                 actor.shared.rules_epoch.fetch_add(1, Ordering::Relaxed);

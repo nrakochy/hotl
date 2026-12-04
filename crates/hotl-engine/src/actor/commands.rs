@@ -467,3 +467,100 @@ impl Actor {
         }
     }
 }
+
+impl Actor {
+    pub(super) async fn propose(
+        &mut self,
+        entries: Vec<EntryPayload>,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    ) {
+        let committed = commit(
+            &self.shared,
+            &mut self.log,
+            &mut self.head,
+            &mut self.pipeline,
+            entries,
+        )
+        .await;
+        let _ = reply.send(committed);
+    }
+
+    pub(super) async fn propose_prepared(
+        &mut self,
+        proposal: crate::EntryProposal,
+        stage: crate::SampleStage,
+        mode: crate::AckMode,
+        reply: tokio::sync::oneshot::Sender<crate::ProposeReply>,
+    ) {
+        let result = commit_prepared(
+            &self.shared,
+            &mut self.log,
+            &mut self.head,
+            &mut self.pipeline,
+            proposal,
+            mode,
+            stage,
+        )
+        .await;
+        // `Sync` applies inline, so the boundary a held steer waits
+        // for is *here*; `Pipelined` reaches it at the ack, in the
+        // loop's FIFO arm above. A stale-epoch reject is not a
+        // boundary at all — nothing was committed and the turn is
+        // about to resend the SAME entries, so releasing here would
+        // land the steer BEFORE the retried assistant blocks it was
+        // held to avoid preceding (72a6f1b).
+        if mode == crate::AckMode::Sync && !matches!(result, crate::ProposeReply::StaleEpoch) {
+            self.released_notice |= self.release_steers(Boundary::CommitSettled { stage }).await;
+        }
+        let _ = reply.send(result);
+    }
+
+    pub(super) async fn write_blob(
+        &mut self,
+        tool_use_id: String,
+        content: String,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    ) {
+        let result = match self.log.write_blob_acked(&tool_use_id, &content).await {
+            Ok(path) => Ok(path.display().to_string()),
+            Err(_) => Err(content), // hand the content back — never lose it
+        };
+        let _ = reply.send(result);
+    }
+
+    pub(super) async fn turn_finished(
+        &mut self,
+        end: TurnEnd,
+        usage: TokenUsage,
+        mispredictions: u32,
+        tools_ran: u32,
+        unrecoverable: bool,
+    ) {
+        // The turn is over, so nothing will answer an open batch now.
+        // Close it, then let held steers land before a queued prompt
+        // starts the next turn behind them.
+        // A turn that died mid-sample must not strand its steers.
+        close_open_batch(
+            &self.shared,
+            &mut self.log,
+            &mut self.head,
+            &mut self.pipeline,
+        )
+        .await;
+        let notified = self.release_steers(Boundary::TurnEnded).await;
+        self.on_turn_finished(end, usage, mispredictions, tools_ran, unrecoverable)
+            .await;
+        // A notification released at turn end — or behind the sample
+        // that ended the turn — has nobody to answer it: ask for a
+        // continuation (D3). A turn that did answer it, or a queued
+        // prompt that just started, makes it a no-op (the last item
+        // is then not a user item); a closing session drops it.
+        if notified || std::mem::take(&mut self.released_notice) {
+            if let Some(tx) = self.cmd_tx.upgrade() {
+                tokio::spawn(async move {
+                    let _ = tx.send(SessionCmd::Continue).await;
+                });
+            }
+        }
+    }
+}
