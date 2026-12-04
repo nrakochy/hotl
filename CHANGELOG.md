@@ -235,6 +235,13 @@ semver promise of their own.
   here-document there and runs what follows. Such a command is now refused
   while a deny rule is in force.
 
+- Starting a sub-agent (`spawn`, or an agent in a `workflow`) no longer
+  freezes the screen for a moment. Writing the sub-agent's brief file and
+  creating its session log (which waits for the disk to confirm the write)
+  ran on the thread that draws the screen and reads keys: about 10 to 40 ms
+  on a quiet Mac, and 100 ms or more while the disk is busy, for example
+  during a build. Both now run on a helper thread.
+
 - On Windows, `/remember` no longer fails with "the process cannot access
   the file because it is being used by another process" when two sessions
   save a note to a project for the first time at the same moment; the

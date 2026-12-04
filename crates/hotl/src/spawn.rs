@@ -342,6 +342,22 @@ pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Sen
     }
 }
 
+pub(crate) async fn build_off_thread(
+    builder: &Arc<dyn ChildBuilder>,
+    def: &AgentDef,
+    brief: &str,
+    report: Option<PathBuf>,
+    seed: Option<ForkSeed>,
+    isolation: Isolation,
+) -> Result<Child, String> {
+    let (builder, def, brief) = (builder.clone(), def.clone(), brief.to_string());
+    off_thread(move || match seed {
+        Some(seed) => builder.build_fork(&def, &brief, report.as_deref(), seed, isolation),
+        None => builder.build(&def, &brief, report.as_deref(), isolation),
+    })
+    .await
+}
+
 pub(crate) async fn remove_worktree(wt: hotl_store::worktree::Worktree) {
     off_thread(move || wt.remove()).await
 }
@@ -817,12 +833,15 @@ impl SpawnTool {
         // inline copy is what makes the first turn actionable without one.
         let child_ulid = hotl_types::new_ulid();
         let scratch = self.spawn_dir.join(&child_ulid);
-        let brief = match write_task_md(
-            &scratch,
-            task,
-            self.plan.as_ref().and_then(|p| p()),
-            external,
-        ) {
+        let written = {
+            let (scratch, task, plan) = (
+                scratch.clone(),
+                task.to_string(),
+                self.plan.as_ref().and_then(|p| p()),
+            );
+            off_thread(move || write_task_md(&scratch, &task, plan, external)).await
+        };
+        let brief = match written {
             Ok(path) => format!(
                 "Your brief is in {}. Read it before doing anything else; {}.\n\n{task}",
                 path.display(),
@@ -875,12 +894,15 @@ impl SpawnTool {
                 return ToolOutcome::err(why);
             }
         };
-        let build_result = match seed {
-            Some(seed) => self
-                .builder
-                .build_fork(&def, &brief, Some(&scratch), seed, isolation),
-            None => self.builder.build(&def, &brief, Some(&scratch), isolation),
-        };
+        let build_result = build_off_thread(
+            &self.builder,
+            &def,
+            &brief,
+            Some(scratch.clone()),
+            seed,
+            isolation,
+        )
+        .await;
         let mut built = match build_result {
             Ok(c) => c,
             Err(e) => {

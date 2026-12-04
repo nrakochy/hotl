@@ -698,7 +698,9 @@ impl ChildRunner {
                 crate::spawn::Prepared::Cancelled => return fail("cancelled"),
             }
         };
-        let built = self.builder.build(&def, &brief, None, isolation);
+        let built =
+            crate::spawn::build_off_thread(&self.builder, &def, &brief, None, None, isolation)
+                .await;
         let Child {
             handle,
             worktree,
