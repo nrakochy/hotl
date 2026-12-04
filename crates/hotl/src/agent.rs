@@ -4533,6 +4533,131 @@ struct Surface {
     /// The last goal verdict seen, so a `--goal` run's exit code can say
     /// how the goal ended, not just that the turn did.
     last_goal_verdict: Option<hotl_engine::GoalVerdictKind>,
+    progress: Progress,
+}
+
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Busy {
+    Thinking,
+    Running(String),
+    Folding,
+}
+
+fn progress_line(what: &Busy, secs: u64) -> String {
+    match what {
+        Busy::Thinking => format!("  … thinking ({secs}s)"),
+        Busy::Running(summary) => format!("  … still running: {summary} ({secs}s)"),
+        Busy::Folding => format!("  … folding history ({secs}s)"),
+    }
+}
+
+fn progress_on(stderr_is_terminal: bool, json: bool) -> bool {
+    stderr_is_terminal && !json
+}
+
+struct Progress {
+    on: bool,
+    quiet_since: tokio::time::Instant,
+    next: tokio::time::Instant,
+    running: Vec<(String, String)>,
+    folding: bool,
+    lines_since_output: u32,
+}
+
+impl Progress {
+    fn new(on: bool) -> Self {
+        let now = tokio::time::Instant::now();
+        Self {
+            on,
+            quiet_since: now,
+            next: now + PROGRESS_EVERY,
+            running: Vec::new(),
+            folding: false,
+            lines_since_output: 0,
+        }
+    }
+
+    fn printed(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.quiet_since = now;
+        self.next = now + PROGRESS_EVERY;
+        self.lines_since_output = 0;
+    }
+
+    fn what(&self) -> Busy {
+        if self.folding {
+            return Busy::Folding;
+        }
+        match self.running.last() {
+            Some((_, summary)) => Busy::Running(summary.clone()),
+            None => Busy::Thinking,
+        }
+    }
+
+    fn due_at(&self) -> Option<tokio::time::Instant> {
+        self.on.then_some(self.next)
+    }
+
+    fn tick(&mut self) -> Option<String> {
+        if !self.on {
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        if now < self.next {
+            return None;
+        }
+        self.next = now + PROGRESS_EVERY;
+        self.lines_since_output += 1;
+        let secs = now.duration_since(self.quiet_since).as_secs();
+        Some(progress_line(&self.what(), secs))
+    }
+
+    fn saw(&mut self, event: &EngineEvent) {
+        match event {
+            EngineEvent::ToolStart { id, summary, .. } => {
+                self.running.retain(|(seen, _)| seen != id);
+                self.running.push((id.clone(), summary.clone()));
+            }
+            EngineEvent::ToolDone { id, .. } | EngineEvent::ToolDenied { id, .. } => {
+                self.running.retain(|(seen, _)| seen != id);
+            }
+            EngineEvent::Compacting { .. } => self.folding = true,
+            EngineEvent::Compacted { .. } | EngineEvent::FoldSkipped { .. } => self.folding = false,
+            EngineEvent::TurnDone { .. } => {
+                self.running.clear();
+                self.folding = false;
+            }
+            _ => {}
+        }
+        let silent = match event {
+            EngineEvent::TextDelta(t) => t.is_empty(),
+            EngineEvent::ToolDone { ok, .. } => *ok,
+            EngineEvent::ChildTool { ok, .. } => *ok == Some(true),
+            EngineEvent::SessionTitled { title, .. } => title.is_none(),
+            EngineEvent::ThinkingDelta(_)
+            | EngineEvent::ToolProgress { .. }
+            | EngineEvent::ToolInputProgress { .. }
+            | EngineEvent::Compacting { .. }
+            | EngineEvent::ToolQueued { .. }
+            | EngineEvent::TurnStarted { .. }
+            | EngineEvent::GoalEvaluating { .. }
+            | EngineEvent::ChildText { .. }
+            | EngineEvent::LedgerReport(_) => true,
+            _ => false,
+        };
+        if !silent {
+            self.printed();
+        }
+    }
+}
+
+async fn progress_due(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 enum Stop {
@@ -4617,14 +4742,17 @@ impl Surface {
         max_turns: i64,
         model: String,
     ) -> std::io::Result<Self> {
-        Ok(Self::with_parts(
+        use std::io::IsTerminal;
+        let mut surface = Self::with_parts(
             handle,
             json,
             max_turns,
             model,
             Stops::os()?,
             Box::new(std::io::stdout()),
-        ))
+        );
+        surface.progress = Progress::new(progress_on(std::io::stderr().is_terminal(), json));
+        Ok(surface)
     }
 
     fn with_parts(
@@ -4655,6 +4783,7 @@ impl Surface {
             denial_hinted: false,
             plan_check: None,
             last_goal_verdict: None,
+            progress: Progress::new(false),
         }
     }
 
@@ -4760,6 +4889,7 @@ impl Surface {
     /// Headless: drain events until the (single) turn completes.
     async fn run_until_idle(&mut self) -> i32 {
         self.turn_running = true;
+        self.progress.printed();
         loop {
             tokio::select! {
                 maybe_event = self.handle.events.recv() => {
@@ -4802,8 +4932,19 @@ impl Surface {
                         };
                     }
                 }
+                _ = progress_due(self.progress.due_at()), if !self.quiet => {
+                    if let Some(line) = self.progress.tick() {
+                        let lead = if self.open_line && self.progress.lines_since_output == 1 {
+                            "\n"
+                        } else {
+                            ""
+                        };
+                        eprintln!("{lead}{line}");
+                    }
+                }
                 stop = self.stops.recv() => match stop {
                     Stop::Interrupt => {
+                        self.progress.printed();
                         if let Some(code) = sigint_escalation(self.interrupt_pending) {
                             eprintln!("\nhotl: force quit — not waiting on the interrupted turn");
                             self.finish_grace = FORCE_QUIT_GRACE;
@@ -4827,6 +4968,7 @@ impl Surface {
             self.answer_silently(event);
             return;
         }
+        self.progress.saw(&event);
         let event = match event {
             EngineEvent::Ask {
                 summary,
@@ -14349,6 +14491,132 @@ mod timing_tests {
             assert_eq!(lines, 1, "{mark}:\n{text}");
         }
         assert_eq!(config_loads(&text), 1, "{text}");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn tool_start(id: &str, summary: &str) -> EngineEvent {
+        EngineEvent::ToolStart {
+            id: id.into(),
+            name: "bash".into(),
+            summary: summary.into(),
+            input: serde_json::Value::Null,
+        }
+    }
+
+    fn tool_done(id: &str) -> EngineEvent {
+        EngineEvent::ToolDone {
+            id: id.into(),
+            name: "bash".into(),
+            ok: true,
+            lines: 0,
+            bytes: 0,
+            output: String::new(),
+            before: None,
+        }
+    }
+
+    async fn wait_for(progress: &mut Progress) -> Option<String> {
+        let at = progress.due_at()?;
+        tokio::time::sleep_until(at).await;
+        progress.tick()
+    }
+
+    #[test]
+    fn progress_line_names_what_is_happening() {
+        assert_eq!(progress_line(&Busy::Thinking, 20), "  … thinking (20s)");
+        assert_eq!(
+            progress_line(&Busy::Running("bash: cargo build".into()), 40),
+            "  … still running: bash: cargo build (40s)"
+        );
+        assert_eq!(
+            progress_line(&Busy::Folding, 10),
+            "  … folding history (10s)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_progress_line_before_ten_seconds() {
+        let mut progress = Progress::new(true);
+        tokio::time::advance(Duration::from_millis(9_999)).await;
+        assert_eq!(progress.tick(), None);
+        assert_eq!(
+            progress.due_at(),
+            Some(tokio::time::Instant::now() + Duration::from_millis(1))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_progress_line_every_ten_seconds_of_silence() {
+        let mut progress = Progress::new(true);
+        assert_eq!(
+            wait_for(&mut progress).await.as_deref(),
+            Some("  … thinking (10s)")
+        );
+        assert_eq!(progress.tick(), None);
+        assert_eq!(
+            wait_for(&mut progress).await.as_deref(),
+            Some("  … thinking (20s)")
+        );
+        progress.saw(&tool_start("t1", "bash: cargo build"));
+        progress.saw(&EngineEvent::ToolProgress {
+            id: "t1".into(),
+            name: "bash".into(),
+            tail: "Compiling".into(),
+            lines: 1,
+            bytes: 9,
+        });
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(
+            progress.tick().as_deref(),
+            Some("  … still running: bash: cargo build (30s)")
+        );
+        progress.saw(&tool_done("t1"));
+        assert_eq!(
+            wait_for(&mut progress).await.as_deref(),
+            Some("  … thinking (40s)")
+        );
+        progress.saw(&EngineEvent::Compacting { items: 3 });
+        assert_eq!(
+            wait_for(&mut progress).await.as_deref(),
+            Some("  … folding history (50s)")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn output_resets_the_ten_seconds() {
+        let mut progress = Progress::new(true);
+        tokio::time::advance(Duration::from_secs(8)).await;
+        progress.saw(&EngineEvent::TextDelta("hello".into()));
+        tokio::time::advance(Duration::from_secs(8)).await;
+        assert_eq!(progress.tick(), None);
+        progress.saw(&EngineEvent::ThinkingDelta("hmm".into()));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(progress.tick().as_deref(), Some("  … thinking (10s)"));
+        progress.saw(&tool_start("t1", "bash: sleep 60"));
+        tokio::time::advance(Duration::from_secs(9)).await;
+        assert_eq!(progress.tick(), None);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            progress.tick().as_deref(),
+            Some("  … still running: bash: sleep 60 (10s)")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_progress_lines_when_stderr_is_not_a_terminal() {
+        assert!(!progress_on(false, false));
+        assert!(!progress_on(true, true));
+        assert!(!progress_on(false, true));
+        assert!(progress_on(true, false));
+        let mut progress = Progress::new(false);
+        assert_eq!(progress.due_at(), None);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(progress.tick(), None);
     }
 }
 

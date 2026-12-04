@@ -1099,6 +1099,14 @@ The answer goes to stdout and ends with a newline: when the model's last words
 do not end in one, hotl adds it. Everything else (tool lines, notes, the token
 line) goes to stderr.
 
+When stderr is a terminal and `--json` is off, a run that has printed nothing
+for 10 seconds says so on stderr, and again every 10 seconds until something
+else prints: `  … thinking (20s)` while the model works, `  … still running:
+<tool summary> (40s)` while a tool runs, and `  … folding history (10s)` while
+earlier history is summarized. The number is the time since the last thing
+printed. stdout is not touched, and when stderr goes to a file or a pipe these
+lines never appear.
+
 When an ask is denied because nobody is present, the first one in a run also
 prints `hotl: nobody is here to approve — add an [[allow]] rule for this call
 in config.toml, or set HOTL_PERMISSIONS=bypass for this run` on stderr. On a

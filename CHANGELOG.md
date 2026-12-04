@@ -28,6 +28,12 @@ semver promise of their own.
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the
   standard ACP copy beside it.
+- `hotl -p` on a terminal shows it is still working. When stderr is a
+  terminal and `--json` is off, 10 seconds with nothing printed brings one
+  stderr line, repeated every 10 seconds until something else prints:
+  `  … thinking (20s)`, `  … still running: <tool summary> (40s)` or
+  `  … folding history (10s)`. stdout is unchanged, and with stderr going
+  to a file or a pipe nothing changes.
 - A debug log, off by default. `HOTL_LOG=1` or `[debug] log = true` writes
   one file per run under `<data dir>/logs/`, readable only by you;
   `HOTL_LOG=<path>` writes to that file. Each line is one JSON record of a

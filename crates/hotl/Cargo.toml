@@ -106,6 +106,7 @@ hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["te
 # The tmux smoke (tests/tmux_smoke.rs) drives the real binary against the
 # testkit's scripted Anthropic server under a private tmux.
 hotl-testkit = { path = "../hotl-testkit", version = "0.36.0", default-features = false }
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
