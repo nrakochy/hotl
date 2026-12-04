@@ -99,11 +99,12 @@ hotl 0.36.0 — doctor
   ok    sessions: ~/.local/share/hotl/sessions (writable)
   ok    mcp: no servers configured
   ok    skills: none discovered
-  ok    memory: read-only · no user file (~/.config/hotl/memory/MEMORY.md) · no project file yet (~/.local/share/hotl/memory/9aabe79237d2a437/MEMORY.md)
+  ok    memory: read-only · no user file (~/.config/hotl/memory/MEMORY.md) · no project file yet (~/.local/share/hotl/memory/1275394d22d8517f/MEMORY.md)
   ok    secrets audit: no current secret values found in stored logs
   ok    key helper: not configured (static env keys)
   ok    gateway: no custom base_url (direct provider)
-  ok    features: no experimental or deprecated switches set (48 registered; `hotl features` lists them)
+  ok    features: no experimental or deprecated switches set (50 registered; `hotl features` lists them)
+  ok    colour: 16 colours (neither COLORTERM nor TERM says the terminal shows more than 16 colours)
 ```
 <!-- gen:doctor-rows:end -->
 

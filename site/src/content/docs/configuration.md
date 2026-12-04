@@ -1158,6 +1158,7 @@ schema lists them:
 | `retrying` | A request is being retried after `delay_ms`. |
 | `fallback_model` | The turn moved to a fallback model. |
 | `prompt_queued` | A prompt was queued behind the running turn. |
+| `unpriced_model` | The session started using `model`, which has no price, so what it spends is not counted towards `max_cost_usd`. Sent once per model. |
 | `budget_notice` | Session spend crossed `pct` of `max_cost_usd`. |
 | `compacted` | A fold finished. |
 | `fold_skipped` | A requested fold had nothing to fold. |

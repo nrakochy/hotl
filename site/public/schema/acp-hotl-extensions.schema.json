@@ -941,6 +941,7 @@
           "type": "object"
         },
         {
+          "description": "The session started using `model`, which has no price, so what it spends is not counted towards `max_cost_usd`. Sent once per model.",
           "properties": {
             "model": {
               "type": "string"

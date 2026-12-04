@@ -145,6 +145,9 @@ pub enum Frame {
     /// A prompt was queued behind the running turn.
     PromptQueued,
     #[serde(rename = "unpriced_model")]
+    #[schemars(
+        description = "The session started using `model`, which has no price, so what it spends is not counted towards `max_cost_usd`. Sent once per model."
+    )]
     UnpricedModel { model: String },
     /// Session spend crossed `pct` of `max_cost_usd`.
     BudgetNotice {
