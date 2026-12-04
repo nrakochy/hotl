@@ -17,13 +17,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    Field, InitializeResponse, NewSessionResponse, PromptResponse, RequestPermissionRequest,
-    SessionNotification, SessionUpdate, ToolCallUpdate,
+    Field, InitializeResponse, PromptResponse, RequestPermissionRequest, SessionNotification,
+    SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapability, Implementation,
-    InitializeRequest, NewSessionRequest, PromptRequest, SetSessionModeRequest, StopReason,
-    ToolCallStatus,
+    InitializeRequest, NewSessionRequest, NewSessionResponse, PromptRequest, SetSessionModeRequest,
+    StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -436,7 +436,7 @@ impl AcpChild {
             )
             .await?;
         let new = new.valid();
-        let Some(sid) = new.and_then(|n| n.session_id.valid()) else {
+        let Some(sid) = new.map(|n| &n.session_id) else {
             return Err(self
                 .shared
                 .with_tail("the agent's `session/new` reply has no sessionId".into()));
@@ -444,7 +444,7 @@ impl AcpChild {
         *lock(&self.shared.session_id) = Some(sid.to_string());
         if let Some(mode) = &self.spec.mode {
             let offered: Vec<&str> = new
-                .and_then(|n| n.modes.valid())
+                .and_then(|n| n.modes.as_ref())
                 .map(|m| m.available_modes.iter().map(|m| m.id.as_str()).collect())
                 .unwrap_or_default();
             if !offered.contains(&mode.as_str()) {
@@ -2727,8 +2727,8 @@ pub(crate) mod tests {
             let new = Field::<NewSessionResponse>::from_value(v);
             let new = new.valid();
             (
-                new.and_then(|n| n.session_id.valid().cloned()),
-                new.and_then(|n| n.modes.valid())
+                new.map(|n| n.session_id.clone()),
+                new.and_then(|n| n.modes.as_ref())
                     .map(|m| m.available_modes.iter().map(|m| m.id.clone()).collect()),
             )
         };

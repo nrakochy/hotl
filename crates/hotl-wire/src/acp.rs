@@ -267,15 +267,24 @@ pub struct EnvVariable {
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSessionResponse {
     pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub modes: Option<SessionModeState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub config_options: Option<Vec<SessionConfigOption>>,
-    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "_meta",
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub meta: Option<Meta>,
 }
 
@@ -1056,7 +1065,7 @@ pub mod client {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{ContentBlock, PermissionOptionKind, SessionModeState, StopReason, ToolCallStatus};
+    use super::{ContentBlock, PermissionOptionKind, StopReason, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1126,15 +1135,6 @@ pub mod client {
     pub struct InitializeResponse {
         #[serde(default)]
         pub protocol_version: Field<u64>,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct NewSessionResponse {
-        #[serde(default)]
-        pub session_id: Field<String>,
-        #[serde(default)]
-        pub modes: Field<SessionModeState>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
