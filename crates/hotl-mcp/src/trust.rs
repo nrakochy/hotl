@@ -471,40 +471,14 @@ impl TrustStore {
     /// either the old file or the new one, never a truncated one that `load`
     /// silently discards (T3-18).
     fn persist(&self, raw: &str) -> Result<(), String> {
-        use std::io::Write;
-
         let dir = self.path.parent().ok_or("trust.toml has no parent")?;
         std::fs::create_dir_all(dir).map_err(|e| format!("could not create {dir:?}: {e}"))?;
-        let tmp = dir.join(format!(
-            "trust.toml.{}.{}.tmp",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-
-        let write = || -> std::io::Result<()> {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut file = opts.open(&tmp)?;
-            file.write_all(raw.as_bytes())?;
-            file.sync_all()
-        };
-        if let Err(e) = write() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("could not write {tmp:?}: {e}"));
-        }
-        if let Err(e) = std::fs::rename(&tmp, &self.path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("could not replace {:?}: {e}", self.path));
-        }
-        Ok(())
+        hotl_platform::atomic_write(
+            &self.path,
+            raw.as_bytes(),
+            hotl_platform::AtomicOptions::default(),
+        )
+        .map_err(|e| format!("could not replace {:?}: {e}", self.path))
     }
 }
 
@@ -1019,7 +993,7 @@ mod tests {
         let strays: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with("trust.toml."))
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(strays.is_empty(), "temp files must be renamed, not leaked");
         assert!(TrustStore::load(dir.path()).is_trusted("b", &fp));
