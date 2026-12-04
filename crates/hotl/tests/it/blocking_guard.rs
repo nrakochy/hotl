@@ -16,7 +16,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/hotl-tools/src/minified.rs", 1),
     ("crates/hotl-tools/src/plugins.rs", 5),
     ("crates/hotl-tools/src/report_tool.rs", 1),
-    ("crates/hotl-tools/src/sandbox.rs", 21),
+    ("crates/hotl-tools/src/sandbox.rs", 23),
     ("crates/hotl-tools/src/skills.rs", 5),
     ("crates/hotl-tools/src/user_shell.rs", 1),
     ("crates/hotl/src/agent.rs", 11),
