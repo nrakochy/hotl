@@ -21,6 +21,7 @@ hotl-rpc = { workspace = true }
 hotl-wire = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync"] }
 unicode-width = { workspace = true }

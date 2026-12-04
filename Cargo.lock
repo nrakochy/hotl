@@ -1307,6 +1307,7 @@ dependencies = [
  "hotl-types",
  "hotl-wire",
  "ratatui",
+ "serde",
  "serde_json",
  "tokio",
  "unicode-width",

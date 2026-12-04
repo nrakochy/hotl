@@ -9,8 +9,13 @@
 
 use hotl_types::{Question, QuestionOption};
 
-use crate::app::{Cmd, DiffLine, DiffOp, Msg};
+use crate::app::{Cmd, Msg};
+use crate::frame::Update;
 use crate::modal::ShellAsk;
+use hotl_wire::diff::{DiffLine, Op};
+use hotl_wire::ext::{DiffRow, ModelChange};
+use hotl_wire::stream::Frame;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io;
@@ -79,10 +84,10 @@ fn decode_shell(ask: &Value, raw_input: Option<&Value>) -> Option<ShellAsk> {
 }
 
 /// One decoded server→client line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ServerMsg {
     /// The `params.update` object of a `session/update` notification.
-    Update(Value),
+    Update(Update),
     PermissionRequest {
         req_id: u64,
         summary: String,
@@ -326,42 +331,39 @@ fn decode_diff(v: Option<&Value>) -> Vec<DiffLine> {
     };
     arr.iter()
         .filter_map(|row| {
-            Some(DiffLine {
-                op: DiffOp::from_wire(row.get("op").and_then(Value::as_str)?)?,
-                text: row
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            })
+            let row = DiffRow::deserialize(row).ok()?;
+            Some(DiffLine::new(Op::parse(&row.op)?, row.text))
         })
         .collect()
 }
 
-fn standard_update(kind: &str, update: &Value) -> Option<Value> {
+fn standard_update(kind: &str, update: &Value) -> Option<Update> {
     match kind {
         "current_mode_update" => {
             let mode = update.get("currentModeId").and_then(Value::as_str)?;
-            Some(json!({"type": "mode_changed", "mode": mode}))
+            Some(Update::ModeChanged { mode: mode.into() })
         }
         "usage_update" => {
             let used = update.get("used").and_then(Value::as_u64)?;
-            Some(json!({"type": "context_used", "used": used}))
+            Some(Update::ContextUsed { used })
         }
         "notice" => {
             let title = update.get("title").and_then(Value::as_str)?;
-            Some(json!({"type": "server_notice", "text": title}))
+            Some(Update::ServerNotice { text: title.into() })
         }
         "config_option_update" => {
             if let Some(change) = update.pointer("/_meta/hotl.dev~1model") {
-                let field = |k: &str| change.get(k).cloned().unwrap_or(Value::Null);
-                return Some(json!({
-                    "type": "model_changed",
-                    "model": field("model"),
-                    "previous": field("previous"),
-                    "context_tokens": field("contextTokens"),
-                    "context_window": field("contextWindow"),
-                }));
+                return Some(match ModelChange::deserialize(change) {
+                    Ok(change) => Update::Stream(Frame::ModelChanged {
+                        model: change.model,
+                        previous: change.previous,
+                        context_tokens: change.context_tokens,
+                        context_window: change.context_window,
+                    }),
+                    Err(_) => Update::Unreadable {
+                        kind: "model_changed".into(),
+                    },
+                });
             }
             let options = update.get("configOptions").and_then(Value::as_array)?;
             let current = |id: &str| {
@@ -370,11 +372,10 @@ fn standard_update(kind: &str, update: &Value) -> Option<Value> {
                     .find(|o| o.get("id").and_then(Value::as_str) == Some(id))
                     .and_then(|o| o.get("currentValue"))
             };
-            Some(json!({
-                "type": "config_options",
-                "plan": current("plan").and_then(Value::as_bool),
-                "effort": current("effort").and_then(Value::as_str),
-            }))
+            Some(Update::ConfigOptions {
+                plan: current("plan").and_then(Value::as_bool),
+                effort: current("effort").and_then(Value::as_str).map(String::from),
+            })
         }
         _ => None,
     }
@@ -438,7 +439,7 @@ pub fn decode_owned(mut msg: Value) -> Option<ServerMsg> {
         _ => None,
     };
     match frame {
-        Some(frame) => Some(ServerMsg::Update(frame.take())),
+        Some(frame) => Some(ServerMsg::Update(Update::read(frame.take()))),
         None => decode(&msg),
     }
 }
@@ -448,14 +449,14 @@ pub fn decode(msg: &Value) -> Option<ServerMsg> {
         Some("session/update") => {
             let update = msg.pointer("/params/update")?;
             if let Some(frame) = update.pointer("/_meta/hotl.dev~1frame") {
-                return Some(ServerMsg::Update(frame.clone()));
+                return Some(ServerMsg::Update(Update::read(frame.clone())));
             }
             let kind = update.get("sessionUpdate").and_then(Value::as_str)?;
             standard_update(kind, update).map(ServerMsg::Update)
         }
-        Some("_hotl/session/update") => {
-            Some(ServerMsg::Update(msg.pointer("/params/update")?.clone()))
-        }
+        Some("_hotl/session/update") => Some(ServerMsg::Update(Update::read(
+            msg.pointer("/params/update")?.clone(),
+        ))),
         Some("session/request_permission") => {
             let req_id = msg.get("id").and_then(Value::as_u64)?;
             let call = msg.pointer("/params/toolCall")?;
@@ -578,7 +579,7 @@ pub fn translate(msg: ServerMsg, sent: &mut HashMap<u64, Sent>) -> Option<Msg> {
     }
 }
 
-const REPORT_KINDS: [&str; 8] = [
+const REPORT_KINDS: [&str; 9] = [
     "memory_report",
     "context_report",
     "workflows_report",
@@ -587,27 +588,14 @@ const REPORT_KINDS: [&str; 8] = [
     "permissions_report",
     "permissions_forgot",
     "config_reload_failed",
+    "config_reloaded",
 ];
 
-fn report_update(result: &Value) -> Option<Value> {
+fn report_update(result: &Value) -> Option<Update> {
     let kind = result.get("type").and_then(Value::as_str)?;
-    if REPORT_KINDS.contains(&kind) {
-        return Some(result.clone());
-    }
-    if kind != "config_reloaded" {
-        return None;
-    }
-    let field = |k: &str| result.get(k).cloned().unwrap_or(Value::Null);
-    Some(json!({
-        "type": "config_reloaded",
-        "model": field("model"),
-        "mode": field("mode"),
-        "plan": field("plan"),
-        "context_window": field("contextWindow"),
-        "skills": field("skills"),
-        "workflows": field("workflows"),
-        "warnings": field("warnings"),
-    }))
+    REPORT_KINDS
+        .contains(&kind)
+        .then(|| Update::read(result.clone()))
 }
 
 /// A prompt reply as a `Msg`. The outcome's human-readable payload lives under
@@ -832,6 +820,7 @@ fn steer_params(p: &crate::paste::PromptPayload) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotl_wire::ext::AcpOnlyUpdate;
     use tokio::io::AsyncReadExt;
 
     /// The e2e harness used to keep a hand-copy of this mapping, and the copy
@@ -1049,9 +1038,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&msg),
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "tool_start", "id": "t1", "name": "bash", "summary": "ls"})
-            ))
+            )))
         );
         let ext: Value = serde_json::from_str(
             r#"{"jsonrpc":"2.0","method":"_hotl/session/update","params":{"sessionId":"s","update":{"type":"goal_changed","goal":null}}}"#,
@@ -1059,9 +1048,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&ext),
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "goal_changed", "goal": null})
-            ))
+            )))
         );
         let old: Value = serde_json::from_str(
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"type":"text_delta","text":"hi"}}}"#,
@@ -1078,9 +1067,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&mode),
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "mode_changed", "mode": "bypass"})
-            ))
+            )))
         );
         let options: Value = serde_json::from_str(
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[
@@ -1091,9 +1080,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&options),
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "config_options", "plan": true, "effort": "max"})
-            ))
+            )))
         );
     }
 
@@ -1105,9 +1094,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&msg),
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "context_used", "used": 12000})
-            ))
+            )))
         );
     }
 
@@ -1119,10 +1108,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode(&msg),
-            Some(ServerMsg::Update(json!({
+            Some(ServerMsg::Update(Update::from(json!({
                 "type": "model_changed", "model": "a/b", "previous": "a/c",
                 "context_tokens": 7, "context_window": 9
-            })))
+            }))))
         );
     }
 
@@ -1192,9 +1181,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             read_server_msg(&mut r).await,
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "text_delta", "text": "hi"})
-            )),
+            ))),
             "the head was lost with the dropped future"
         );
     }
@@ -1248,9 +1237,9 @@ mod tests {
         let mut r = FrameReader::new(client);
         assert_eq!(
             read_server_msg(&mut r).await,
-            Some(ServerMsg::Update(
+            Some(ServerMsg::Update(Update::from(
                 json!({"type": "text_delta", "text": "hi"})
-            ))
+            )))
         );
         assert_eq!(
             read_server_msg(&mut r).await,
@@ -1293,15 +1282,15 @@ mod tests {
             diff,
             vec![
                 DiffLine {
-                    op: DiffOp::Ctx,
+                    op: Op::Ctx,
                     text: "keep".into()
                 },
                 DiffLine {
-                    op: DiffOp::Del,
+                    op: Op::Del,
                     text: "was".into()
                 },
                 DiffLine {
-                    op: DiffOp::Add,
+                    op: Op::Add,
                     text: "now".into()
                 },
             ],
@@ -1679,7 +1668,11 @@ mod tests {
         );
         assert_eq!(
             report_update(&json!({"type": "permissions_forgot", "target": "1"})),
-            Some(json!({"type": "permissions_forgot", "target": "1"}))
+            Some(Update::Report(AcpOnlyUpdate::PermissionsForgot {
+                target: "1".into(),
+                grants: Vec::new(),
+                hosts: Vec::new(),
+            }))
         );
     }
 
@@ -1718,7 +1711,7 @@ mod tests {
     fn agent_message_chunk_decodes_as_text() {
         let msg = decode(&serde_json::from_str(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"},"_meta":{"hotl.dev/frame":{"type":"text_delta","text":"hi"}}}}}"#).unwrap());
         assert!(
-            matches!(msg, Some(ServerMsg::Update(v)) if v["type"] == "text_delta" && v["text"] == "hi")
+            matches!(msg, Some(ServerMsg::Update(Update::Stream(Frame::TextDelta { text }))) if text == "hi")
         );
     }
 
@@ -1747,7 +1740,7 @@ mod tests {
             update["_meta"] = json!({"hotl.dev/frame": frame});
             let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": update}});
             match decode(&line) {
-                Some(ServerMsg::Update(v)) => assert_eq!(&v, frame),
+                Some(ServerMsg::Update(v)) => assert_eq!(v, Update::read(frame.clone())),
                 other => panic!("{kind} did not decode: {other:?}"),
             }
         }
@@ -1759,7 +1752,7 @@ mod tests {
             &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "notice", "severity": "warning", "title": "w"}}}),
         );
         assert!(
-            matches!(msg, Some(ServerMsg::Update(v)) if v == json!({"type": "server_notice", "text": "w"}))
+            matches!(msg, Some(ServerMsg::Update(Update::ServerNotice { text })) if text == "w")
         );
     }
 
@@ -1910,7 +1903,7 @@ mod tests {
         let Some(Msg::Update(v)) = translate(reply, &mut HashMap::new()) else {
             panic!("a report reply is an update");
         };
-        assert_eq!(v["type"], "jobs_report");
+        assert_eq!(v.kind(), "jobs_report");
     }
 
     #[test]
@@ -1921,8 +1914,11 @@ mod tests {
             "skills": [], "workflows": [], "warnings": ["w"]
         }))
         .unwrap();
-        assert_eq!(v["context_window"], 900000);
-        assert_eq!(v["warnings"], json!(["w"]));
+        let Update::ConfigReloaded(reloaded) = v else {
+            panic!("{v:?}");
+        };
+        assert_eq!(reloaded.context_window, Some(900000));
+        assert_eq!(reloaded.warnings, ["w"]);
     }
 
     #[test]
@@ -1933,7 +1929,12 @@ mod tests {
         let Some(ServerMsg::Response { result: Ok(v), .. }) = decode(&line) else {
             panic!("the failure report rides the error");
         };
-        assert_eq!(report_update(&v).unwrap()["reason"], "x");
+        assert_eq!(
+            report_update(&v),
+            Some(Update::Report(AcpOnlyUpdate::ConfigReloadFailed {
+                reason: "x".into()
+            }))
+        );
     }
 
     #[tokio::test]

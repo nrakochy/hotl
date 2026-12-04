@@ -1,6 +1,6 @@
 use hotl_types::QuestionOption;
 
-use crate::app::DiffLine;
+use hotl_wire::diff::DiffLine;
 
 pub const ASK_QUIET_MS: u64 = 500;
 

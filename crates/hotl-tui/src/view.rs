@@ -14,7 +14,7 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::anim;
-use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
+use crate::app::{BandRow, ContextReport, Phase, State, ToolStatus, TranscriptItem};
 use crate::focus::{focus, Focus};
 use crate::modal::{AskModal, EgressModal, Modal, QuestionModal, CARD_DIFF_LINES};
 use crate::scroll::Viewport;
@@ -22,6 +22,8 @@ use crate::select::RowInfo;
 use crate::vim::Mode;
 use crate::wrap::{self, Join};
 pub(crate) use hotl_types::text::elapsed as fmt_elapsed;
+use hotl_wire::diff::Op;
+use hotl_wire::ext::{ChildState, JobState};
 
 /// A settled, successful card's glyph. Deliberately not a tick: success is
 /// the common case and should read as a quiet hand-off to the next thing.
@@ -1852,11 +1854,11 @@ fn child_lines<'a>(rows: &[crate::app::ChildRow], p: &Palette) -> Vec<Line<'a>> 
         Style::new().fg(p.ink).bold(),
     )];
     for r in rows {
-        let (state, color) = match (r.state.as_str(), r.ok) {
-            ("running", _) => ("running".to_string(), p.active),
-            ("done", Some(true)) => ("completed".to_string(), p.idle),
-            ("done", Some(false)) => ("failed".to_string(), p.blocked),
-            ("closed", _) => ("closed".to_string(), p.faint),
+        let (state, color) = match (r.state(), r.ok) {
+            (Some(ChildState::Running), _) => ("running".to_string(), p.active),
+            (Some(ChildState::Done), Some(true)) => ("completed".to_string(), p.idle),
+            (Some(ChildState::Done), Some(false)) => ("failed".to_string(), p.blocked),
+            (Some(ChildState::Closed), _) => ("closed".to_string(), p.faint),
             _ => (r.state.clone(), p.muted),
         };
         let background = if r.background { "" } else { " · foreground" };
@@ -1966,8 +1968,8 @@ fn job_lines<'a>(rows: &[crate::app::JobRow], p: &Palette) -> Vec<Line<'a>> {
         Style::new().fg(p.ink).bold(),
     )];
     for r in rows {
-        let (state, color) = match (r.state.as_str(), r.rc.as_deref()) {
-            ("running", _) => ("running".to_string(), p.active),
+        let (state, color) = match (r.state(), r.rc.as_deref()) {
+            (Some(JobState::Running), _) => ("running".to_string(), p.active),
             (_, Some("0")) => ("exit 0".to_string(), p.idle),
             (_, Some(rc)) => (format!("exit {rc}"), p.blocked),
             _ => (r.state.clone(), p.muted),
@@ -3488,10 +3490,10 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
         };
         for l in shown {
             let (prefix, style) = match l.op {
-                DiffOp::Add => ("+ ", Style::new().fg(p.idle)),
-                DiffOp::Del => ("- ", Style::new().fg(p.blocked)),
-                DiffOp::Ctx => ("  ", Style::new().fg(p.muted)),
-                DiffOp::Trailer => ("  ", Style::new().fg(p.faint).dim()),
+                Op::Add => ("+ ", Style::new().fg(p.idle)),
+                Op::Del => ("- ", Style::new().fg(p.blocked)),
+                Op::Ctx => ("  ", Style::new().fg(p.muted)),
+                Op::Trailer => ("  ", Style::new().fg(p.faint).dim()),
             };
             body.push((
                 Line::styled(format!("{prefix}{}", expand_tabs(&l.text, TAB_STOP)), style),
@@ -3514,10 +3516,10 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
     draw_ask(state, p, frame, over, head, body)
 }
 
-fn hidden_diff_lines(rest: &[crate::app::DiffLine]) -> usize {
+fn hidden_diff_lines(rest: &[hotl_wire::diff::DiffLine]) -> usize {
     rest.iter()
         .map(|l| match l.op {
-            DiffOp::Trailer => l
+            Op::Trailer => l
                 .text
                 .trim_start_matches("[+")
                 .split(' ')
@@ -4533,7 +4535,7 @@ mod tests {
 
     #[test]
     fn the_ask_card_renders_a_diff_when_one_is_supplied() {
-        use crate::app::DiffLine;
+        use hotl_wire::diff::DiffLine;
         let mut s = State::test_default();
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
@@ -4546,15 +4548,15 @@ mod tests {
             diff_open: false,
             diff: vec![
                 DiffLine {
-                    op: DiffOp::Ctx,
+                    op: Op::Ctx,
                     text: "fn main() {".into(),
                 },
                 DiffLine {
-                    op: DiffOp::Del,
+                    op: Op::Del,
                     text: "    old();".into(),
                 },
                 DiffLine {
-                    op: DiffOp::Add,
+                    op: Op::Add,
                     text: "    new();".into(),
                 },
             ],
@@ -5457,8 +5459,8 @@ mod tests {
             denying: false,
             diff_open: false,
             diff: (0..n_lines)
-                .map(|i| crate::app::DiffLine {
-                    op: DiffOp::Add,
+                .map(|i| hotl_wire::diff::DiffLine {
+                    op: Op::Add,
                     text: format!(
                         "    let very_long_identifier_number_{i} = compute_something_with(base, timer, backoff, {i});"
                     ),
@@ -8424,11 +8426,13 @@ mod tests {
         let jobs = text(job_lines(
             &[crate::app::JobRow {
                 id: "a1".into(),
+                pid: 1,
+                command: "make".into(),
+                started_ms: 0,
+                detached: false,
                 state: "running".into(),
                 rc: None,
                 secs: 65,
-                command: "make".into(),
-                detached: false,
             }],
             &p,
         ));
@@ -8436,12 +8440,15 @@ mod tests {
         let children = text(child_lines(
             &[crate::app::ChildRow {
                 id: "c1".into(),
+                call_id: None,
                 agent_type: "explore".into(),
+                summary: "look".into(),
+                started_ms: 0,
+                background: true,
+                isolated: false,
                 state: "running".into(),
                 ok: None,
                 secs: 3725,
-                summary: "look".into(),
-                background: true,
             }],
             &p,
         ));
@@ -8449,9 +8456,9 @@ mod tests {
         let mut s = State::test_default();
         crate::app::update(
             &mut s,
-            crate::app::Msg::Update(serde_json::json!({
+            crate::app::Msg::Update(crate::frame::Update::from(serde_json::json!({
                 "type": "job_done", "job": "a1", "rc": "0", "secs": 65
-            })),
+            }))),
         );
         match s.transcript.last() {
             Some(TranscriptItem::Notice { text }) => {
@@ -9461,12 +9468,12 @@ mod tests {
     fn a_diff_row_keeps_tab_indent_after_its_sign() {
         let mut s = ask_with_diff(0);
         if let Some(Modal::Ask(AskModal { diff, .. })) = s.modals.front_mut() {
-            diff.push(crate::app::DiffLine {
-                op: DiffOp::Add,
+            diff.push(hotl_wire::diff::DiffLine {
+                op: Op::Add,
                 text: "\treturn x".into(),
             });
-            diff.push(crate::app::DiffLine {
-                op: DiffOp::Del,
+            diff.push(hotl_wire::diff::DiffLine {
+                op: Op::Del,
                 text: "ab\tc".into(),
             });
         }
@@ -9655,7 +9662,7 @@ mod tests {
     }
 
     fn send(s: &mut State, v: serde_json::Value) {
-        crate::app::update(s, crate::app::Msg::Update(v));
+        crate::app::update(s, crate::app::Msg::Update(v.into()));
     }
 
     fn press(s: &mut State, code: KeyCode, mods: KeyModifiers) {
@@ -10044,9 +10051,9 @@ mod tests {
                 |s| {
                     crate::app::update(
                         s,
-                        crate::app::Msg::Update(serde_json::json!(
+                        crate::app::Msg::Update(crate::frame::Update::from(serde_json::json!(
                             {"type": "plan_presented", "summary": "x", "nodes": []}
-                        )),
+                        ))),
                     );
                 },
                 "tab answer the plan · ? help · / commands",
@@ -10056,9 +10063,9 @@ mod tests {
                 |s| {
                     crate::app::update(
                         s,
-                        crate::app::Msg::Update(serde_json::json!(
+                        crate::app::Msg::Update(crate::frame::Update::from(serde_json::json!(
                             {"type": "plan_presented", "summary": "x", "nodes": []}
-                        )),
+                        ))),
                     );
                     s.plan_focus = true;
                 },
@@ -10078,9 +10085,9 @@ mod tests {
         let mut s = State::test_default();
         crate::app::update(
             &mut s,
-            crate::app::Msg::Update(serde_json::json!(
+            crate::app::Msg::Update(crate::frame::Update::from(serde_json::json!(
                 {"type": "plan_presented", "summary": "swap the parser", "nodes": []}
-            )),
+            ))),
         );
         let mut cache = TranscriptCache::default();
         let rows = draw_cached_at(&s, &mut cache, 80, 24);

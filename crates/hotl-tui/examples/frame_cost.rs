@@ -97,7 +97,7 @@ fn cold_and_warm(state: &mut State, w: u16, h: u16) -> (Duration, Duration) {
 }
 
 fn frame(state: &mut State, v: Value) {
-    update(state, Msg::Update(v));
+    update(state, Msg::Update(v.into()));
 }
 
 fn key(state: &mut State, code: KeyCode) {

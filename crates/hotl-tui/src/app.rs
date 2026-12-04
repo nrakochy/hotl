@@ -7,8 +7,14 @@ use std::collections::VecDeque;
 
 use hotl_types::Question;
 use hotl_types::ShellEnd;
-use hotl_types::{ContextKind, ContextRow};
+use hotl_types::{ContextKind, ContextRow, Todo, TokenUsage};
+pub use hotl_wire::diff::{DiffLine, Op};
+use hotl_wire::ext::{AcpOnlyUpdate, GrantRow, HostRow, MemoryEntryRow, ReplayUpdate, RuleRow};
+pub use hotl_wire::ext::{ChildRow, JobRow};
+use hotl_wire::stream::{Frame, GoalVerdictTag};
 use serde_json::Value;
+
+use crate::frame::Update;
 
 use crate::complete::{self, Completion};
 use crate::focus::{focus, Focus};
@@ -23,36 +29,6 @@ pub enum Phase {
     Sampling { ticks: u64 },
     Streaming { ticks: u64, chars: u64 },
     Tool { name: String, ticks: u64 },
-}
-
-/// One row of a proposed change, as it arrives on the wire. The generator
-/// lives in the runtime crate (`hotl::diffgen` — `write`'s "before" is a file
-/// read); this crate only renders what it is handed, so the core stays pure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffOp {
-    Ctx,
-    Add,
-    Del,
-    /// The `[+N more lines]` trailer; never file content.
-    Trailer,
-}
-
-impl DiffOp {
-    pub fn from_wire(s: &str) -> Option<Self> {
-        Some(match s {
-            "ctx" => DiffOp::Ctx,
-            "add" => DiffOp::Add,
-            "del" => DiffOp::Del,
-            "trailer" => DiffOp::Trailer,
-            _ => return None,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLine {
-    pub op: DiffOp,
-    pub text: String,
 }
 
 /// Append-only text with a revision that bumps on every mutation, so the
@@ -271,21 +247,6 @@ pub struct PlanStep {
     pub after: Vec<String>,
 }
 
-/// One `workflow` run as `/workflows` shows it.
-/// One `/agents` row (0072), parsed from the `children_report` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ChildRow {
-    pub id: String,
-    pub agent_type: String,
-    /// `running` | `done` | `closed`, verbatim from the wire.
-    pub state: String,
-    /// How a done child ended.
-    pub ok: Option<bool>,
-    pub secs: u64,
-    pub summary: String,
-    pub background: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PermissionsReport {
     pub mode: String,
@@ -307,19 +268,6 @@ pub struct PermissionGrant {
     pub id: u64,
     pub tool: String,
     pub text: String,
-}
-
-/// One `/jobs` row (0064), parsed from the `jobs_report` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct JobRow {
-    pub id: String,
-    /// `running` | `done`, verbatim from the wire.
-    pub state: String,
-    /// The `rc` text once done.
-    pub rc: Option<String>,
-    pub secs: u64,
-    pub command: String,
-    pub detached: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -502,15 +450,25 @@ impl SessionUsage {
     /// what `TokenUsage`'s own `#[serde(default)]` fields already mean.
     pub fn add(&mut self, usage: &Value) {
         let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-        self.input += n("input_tokens");
-        self.output += n("output_tokens");
-        self.cache_read += n("cache_read_input_tokens");
-        self.cache_written += n("cache_creation_input_tokens");
-        self.last_input = n("input_tokens") + n("cache_creation_input_tokens");
-        self.last_cache_read = n("cache_read_input_tokens");
+        self.add_tokens(&TokenUsage {
+            input_tokens: n("input_tokens"),
+            output_tokens: n("output_tokens"),
+            cache_read_input_tokens: n("cache_read_input_tokens"),
+            cache_creation_input_tokens: n("cache_creation_input_tokens"),
+            ..TokenUsage::default()
+        });
         if let Some(c) = usage.get("cost_usd").and_then(Value::as_f64) {
             *self.cost_usd.get_or_insert(0.0) += c;
         }
+    }
+
+    pub fn add_tokens(&mut self, usage: &TokenUsage) {
+        self.input += usage.input_tokens;
+        self.output += usage.output_tokens;
+        self.cache_read += usage.cache_read_input_tokens;
+        self.cache_written += usage.cache_creation_input_tokens;
+        self.last_input = usage.input_tokens + usage.cache_creation_input_tokens;
+        self.last_cache_read = usage.cache_read_input_tokens;
     }
 }
 
@@ -983,7 +941,7 @@ pub enum Msg {
         end: hotl_types::ShellEnd,
     },
     /// The `update` object from a `session/update` notification.
-    Update(Value),
+    Update(Update),
     PermissionRequest {
         req_id: u64,
         summary: String,
@@ -1357,7 +1315,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     if state.detached_turns > 0 {
         match &msg {
             Msg::Update(v) => {
-                let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+                let kind = v.kind();
                 // The reload pair joins the durable-state exceptions: a
                 // `/reload` issued after an esc-esc detach replaces the session
                 // outright, and swallowing that would leave the badge, the
@@ -1404,7 +1362,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
     }
     match msg {
-        Msg::Update(v) => on_update(state, &v),
+        Msg::Update(v) => on_update(state, v),
         Msg::PermissionRequest {
             req_id,
             summary,
@@ -1647,30 +1605,26 @@ fn merge_key(summary: &str) -> &str {
     summary.split(" · ").next().unwrap_or(summary)
 }
 
-fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
-    let text_of = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+fn on_update(state: &mut State, update: Update) -> Vec<Cmd> {
     // `retrying` is excluded: it is the frame that *reads* the mark, and the
     // re-sample it announces resumes from the same place.
-    if !matches!(kind, "text_delta" | "thinking_delta" | "retrying") {
+    if !matches!(update.kind(), "text_delta" | "thinking_delta" | "retrying") {
         state.stream_mark = open_assistant_len(state);
     }
-    match kind {
-        "text_delta" => {
+    match update {
+        Update::Stream(Frame::TextDelta { text }) => {
             state.tool_input = None;
-            append_assistant(state, &text_of("text"));
+            append_assistant(state, &text);
             state.retry = None;
             enter_streaming(state);
         }
-        "tool_start" => {
+        Update::Stream(Frame::ToolStart { id, name, summary }) => {
             state.tool_input = None;
             state.retry = None;
-            let id = text_of("id");
             let status = match state.pending_auto_rules.remove(&id) {
                 Some(rule) => ToolStatus::AutoAllowed { rule },
                 None => ToolStatus::Running,
             };
-            let name = text_of("name");
             // A queued card promotes in place (0061 T24), never at the tail:
             // it is the same call, and moving it would reorder the transcript
             // around whatever landed while it waited. A promoted card does not
@@ -1688,7 +1642,6 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 state.phase = Phase::Tool { name, ticks: 0 };
                 return Vec::new();
             }
-            let summary = text_of("summary");
             // 0039 D3: a consecutive same-key call absorbs into the previous
             // card instead of stacking an identical row — adjacency alone
             // enforces the turn boundary. The running flavor becomes the
@@ -1749,13 +1702,15 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // land last — N−1 cards stranded as spinners forever. Since 0039 the
         // id lives in `calls` (a merged card holds several), and the card
         // settles only when every absorbed call has (D4: any failed → Failed).
-        "tool_done" => {
-            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        Update::Stream(Frame::ToolDone {
+            id,
+            name,
+            ok,
             // Absent from an older peer, and absent is not zero: no counts
             // means no result row at all (0061 T1).
-            let lines = v.get("lines").and_then(Value::as_u64);
-            let bytes = v.get("bytes").and_then(Value::as_u64);
-            let id = text_of("id");
+            lines,
+            bytes,
+        }) => {
             let mut found = false;
             if let Some(TranscriptItem::Tool {
                 status,
@@ -1791,8 +1746,8 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 let id2 = id.clone();
                 state.transcript.push(TranscriptItem::Tool {
                     id,
-                    name: text_of("name"),
-                    summary: text_of("name"),
+                    name: name.clone(),
+                    summary: name,
                     status: if ok {
                         ToolStatus::Done
                     } else {
@@ -1814,17 +1769,19 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         }
         // The model is writing a tool call (0062 T3); like `tool_progress`,
         // no phase change.
-        "tool_input_progress" => {
-            state.tool_input = Some(ToolInputProgress {
-                calls: v.get("calls").and_then(Value::as_u64).unwrap_or(0) as u32,
-                bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-            });
+        Update::Stream(Frame::ToolInputProgress { calls, bytes }) => {
+            state.tool_input = Some(ToolInputProgress { calls, bytes });
         }
         // A running tool's newest output line (0061 T25). Settles by id like
         // `tool_done`; deliberately no phase change and no `enter_streaming`
         // — it is not a `text_delta`, and the strip already follows the cards.
-        "tool_progress" => {
-            let id = text_of("id");
+        Update::Stream(Frame::ToolProgress {
+            id,
+            tail,
+            lines,
+            bytes,
+            ..
+        }) => {
             if let Some(TranscriptItem::Tool {
                 name,
                 status,
@@ -1842,9 +1799,9 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                     && matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. })
                 {
                     *progress = Some(ToolProgress {
-                        tail: text_of("tail"),
-                        lines: v.get("lines").and_then(Value::as_u64).unwrap_or(0),
-                        bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+                        tail,
+                        lines,
+                        bytes,
                         at_ticks: *ticks,
                     });
                 }
@@ -1852,14 +1809,17 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         }
         // Approved but waiting on the subprocess budget (0061 T24). Its own
         // card, parked without a clock, promoted in place by its `tool_start`.
-        "tool_queued" => {
+        Update::Stream(Frame::ToolQueued {
+            id,
+            name,
+            summary,
+            ahead,
+        }) => {
             state.tool_input = None;
-            let id = text_of("id");
-            let ahead = v.get("ahead").and_then(Value::as_u64).unwrap_or(0) as usize;
             state.transcript.push(TranscriptItem::Tool {
                 id: id.clone(),
-                name: text_of("name"),
-                summary: text_of("summary"),
+                name,
+                summary,
                 status: ToolStatus::Queued { ahead },
                 ticks: 0,
                 calls: vec![ToolCall {
@@ -1876,9 +1836,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // Denied tools never get a `tool_start` (the engine returns before
         // running them) — the denial itself is the card, its one call
         // already settled.
-        "tool_denied" => {
-            let name = text_of("name");
-            let id = text_of("id");
+        Update::Stream(Frame::ToolDenied { id, name }) => {
             state.transcript.push(TranscriptItem::Tool {
                 id: id.clone(),
                 name: name.clone(),
@@ -1902,8 +1860,15 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // (reattach replays no tool frames — pre-existing gap). Deliberately
         // no `enter_streaming`: child activity must not perturb the parent's
         // phase.
-        "child_tool" => {
-            let parent_id = text_of("parent_id");
+        Update::Stream(Frame::ChildTool {
+            parent_id,
+            id,
+            name,
+            summary,
+            ok,
+            tokens,
+            ..
+        }) => {
             let mut finished: Option<(String, String, bool)> = None;
             if let Some(TranscriptItem::Tool {
                 ticks,
@@ -1915,19 +1880,17 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             ) {
                 let card_running =
                     matches!(status, ToolStatus::Running | ToolStatus::AutoAllowed { .. });
-                let id = text_of("id");
-                match v.get("ok").and_then(Value::as_bool) {
+                match ok {
                     None => children.push(ChildCall {
                         id,
-                        name: text_of("name"),
-                        summary: text_of("summary"),
+                        name,
+                        summary,
                         ok: None,
                         started_at: *ticks,
                         settled_at: None,
                         tokens: None,
                     }),
                     Some(ok) => {
-                        let tokens = v.get("tokens").and_then(Value::as_u64);
                         if let Some(c) = children
                             .iter_mut()
                             .rev()
@@ -1947,8 +1910,8 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                             // got a start.
                             children.push(ChildCall {
                                 id,
-                                name: text_of("name"),
-                                summary: text_of("summary"),
+                                name,
+                                summary,
                                 ok: Some(ok),
                                 started_at: *ticks,
                                 settled_at: Some(*ticks),
@@ -1972,15 +1935,14 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // for the drill-in. Like `child_tool`, no `enter_streaming` — child
         // prose must not perturb the parent's phase — and no parent card
         // means drop.
-        "child_text" => {
-            let parent_id = text_of("parent_id");
+        Update::Stream(Frame::ChildText { parent_id, text }) => {
             if let Some(TranscriptItem::Tool { child_text, .. }) = state
                 .transcript
                 .iter_mut()
                 .rev()
                 .find(|i| matches!(i, TranscriptItem::Tool { id, .. } if *id == parent_id))
             {
-                child_text.push_str(&text_of("text"));
+                child_text.push_str(&text);
                 // One count and an in-place drain, not two counts and a rebuild.
                 let over = child_text.chars().count().saturating_sub(CHILD_TEXT_CAP);
                 if over > 0 {
@@ -1996,8 +1958,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // T3-15: thinking is billed on every turn and used to be dropped on
         // the floor (`_ => {}`). Deltas accumulate into one item so a burst
         // of reasoning is one collapsible block, not fifty.
-        "thinking_delta" => {
-            let delta = text_of("text");
+        Update::Stream(Frame::ThinkingDelta { text: delta }) => {
             if !delta.is_empty() {
                 match state.transcript.last_mut() {
                     Some(TranscriptItem::Thinking { text }) => {
@@ -2019,20 +1980,20 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 }
             }
         }
-        "tool_auto_allowed" => {
-            state
-                .pending_auto_rules
-                .insert(text_of("id"), text_of("rule"));
+        Update::Stream(Frame::ToolAutoAllowed { id, rule, .. }) => {
+            state.pending_auto_rules.insert(id, rule);
         }
         // The bypass floor's notification (0036): the flag *is* the ask's
         // replacement, so it rides a Notice (no new TranscriptItem kind — a
         // new kind breaks two view.rs matches at once) plus a running chip
         // the strip keeps for the whole session.
-        "tool_flagged" => {
+        Update::Stream(Frame::ToolFlagged {
+            summary,
+            why,
+            denied,
+            ..
+        }) => {
             state.flag_count += 1;
-            let summary = text_of("summary");
-            let why = text_of("why");
-            let denied = v.get("denied").and_then(Value::as_bool).unwrap_or(false);
             notice(
                 state,
                 if denied {
@@ -2042,63 +2003,65 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 },
             );
         }
-        "todos_changed" => {
-            state.todos = v
-                .get("items")
-                .cloned()
-                .and_then(|items| serde_json::from_value(items).ok())
-                .unwrap_or_default();
-        }
+        Update::Stream(Frame::TodosChanged { items }) => state.todos = items,
         // Seed-then-correct like `mode_changed`: covers a change made on
         // another attached surface AND the engine's own clears (a met or
         // impossible verdict). A confirmation of this surface's optimistic
         // update leaves the counters alone.
-        "goal_evaluating" => state.goal_evaluating = true,
+        Update::Stream(Frame::GoalEvaluating { .. }) => state.goal_evaluating = true,
         // `/btw` (0071 T5): a card, never a modal — the human may be steering
         // a live turn while the aside is in flight.
-        "aside_result" => {
+        Update::Stream(Frame::AsideResult {
+            question,
+            text,
+            usage,
+        }) => {
             state.aside_pending = None;
-            if let Some(usage) = v.get("usage") {
-                state.session_usage.add(usage);
+            if let Some(usage) = usage {
+                state.session_usage.add_tokens(&usage);
             }
             state.transcript.push(TranscriptItem::Aside {
-                question: text_of("question"),
-                text: text_of("text").into(),
+                question,
+                text: text.into(),
             });
         }
-        "aside_failed" => {
+        Update::Stream(Frame::AsideFailed { reason, .. }) => {
             state.aside_pending = None;
-            notice(state, format!("aside failed — {}", text_of("reason")));
+            notice(state, format!("aside failed — {reason}"));
         }
         // 0071 T4: the title is a label the badge shows while the session has
         // no name; the call's spend joins the totals like any other sample.
-        "session_titled" => {
-            if let Some(t) = v.get("title").and_then(Value::as_str) {
-                state.session_title = Some(t.to_string());
+        Update::Stream(Frame::SessionTitled { usage, title }) => {
+            if let Some(t) = title {
+                state.session_title = Some(t);
             }
-            if let Some(usage) = v.get("usage") {
-                state.session_usage.add(usage);
+            if let Some(usage) = usage {
+                state.session_usage.add_tokens(&usage);
             }
             if state.session_name.is_none() && state.session_title.is_some() {
                 return title_cmds(state, phase_suffix(state));
             }
         }
-        "shell_replay" => {
-            if let Some(card) = replayed_shell_card(v) {
-                state.transcript.push(card);
-            }
+        Update::Replay(ReplayUpdate::ShellReplay {
+            command,
+            output,
+            exit_code,
+            end,
+        }) => {
+            state
+                .transcript
+                .push(replayed_shell_card(command, output, exit_code, end));
         }
-        "replay_gap" => {
-            let turns = v.get("turns").and_then(Value::as_u64).unwrap_or(0);
+        Update::Replay(ReplayUpdate::ReplayGap { turns }) => {
             let id = state.session_id.as_deref().unwrap_or("<id>");
             notice(
                 state,
                 format!("… {turns} earlier turns not shown · hotl export {id} prints them"),
             );
         }
-        "user_replay" => {
-            let text = text_of("text").into();
-            let item = if v.get("steer").and_then(Value::as_bool).unwrap_or(false) {
+        Update::Replay(ReplayUpdate::UserReplay { text, steer }) => {
+            let text = text.into();
+            let item = if steer {
                 TranscriptItem::Steer {
                     text,
                     queued: false,
@@ -2108,16 +2071,21 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             };
             state.transcript.push(item);
         }
-        "assistant_replay" => state.transcript.push(TranscriptItem::Assistant {
-            text: text_of("text").into(),
-        }),
-        "tool_replay" => {
-            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            let id = text_of("id");
+        Update::Replay(ReplayUpdate::AssistantReplay { text }) => state
+            .transcript
+            .push(TranscriptItem::Assistant { text: text.into() }),
+        Update::Replay(ReplayUpdate::ToolReplay {
+            id,
+            name,
+            summary,
+            ok,
+            lines,
+            bytes,
+        }) => {
             state.transcript.push(TranscriptItem::Tool {
                 id: id.clone(),
-                name: text_of("name"),
-                summary: text_of("summary"),
+                name,
+                summary,
                 status: if ok {
                     ToolStatus::Done
                 } else {
@@ -2127,17 +2095,16 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 calls: vec![ToolCall {
                     id,
                     ok: Some(ok),
-                    lines: v.get("lines").and_then(Value::as_u64),
-                    bytes: v.get("bytes").and_then(Value::as_u64),
+                    lines,
+                    bytes,
                 }],
                 children: Vec::new(),
                 child_text: String::new(),
                 progress: None,
             });
         }
-        "goal_changed" => {
+        Update::Stream(Frame::GoalChanged { goal }) => {
             state.goal_evaluating = false;
-            let goal = v.get("goal").and_then(Value::as_str).map(str::to_string);
             if goal != state.goal {
                 state.goal_ticks = 0;
                 state.goal_turns = 0;
@@ -2158,76 +2125,50 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         }
         // Memory (0069) rides as notices too: a confirmed write, and the
         // bare `/remember` report — one line per entry, then the file.
-        "memory_changed" => {
-            notice(
-                state,
-                format!("remembered — loads next session: {}", text_of("note")),
-            );
+        Update::Stream(Frame::MemoryChanged { note, .. }) => {
+            notice(state, format!("remembered — loads next session: {note}"));
         }
-        "memory_report" => {
-            let entries: Vec<(String, String)> = v
-                .get("entries")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|e| {
-                            let s = |k: &str| {
-                                e.get(k).and_then(Value::as_str).unwrap_or("").to_string()
-                            };
-                            (s("date"), s("note"))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        Update::Report(AcpOnlyUpdate::MemoryReport {
+            mode,
+            path,
+            bytes,
+            cap,
+            entries,
+        }) => {
             if entries.is_empty() {
                 notice(state, "no notes yet".into());
             }
-            for (date, note) in entries {
+            for MemoryEntryRow { date, note } in entries {
                 notice(state, format!("- {date}: {note}"));
             }
-            let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-            notice(
-                state,
-                format!(
-                    "{} · {}/{} B · mode {}",
-                    text_of("path"),
-                    n("bytes"),
-                    n("cap"),
-                    text_of("mode")
-                ),
-            );
+            notice(state, format!("{path} · {bytes}/{cap} B · mode {mode}"));
         }
         // The verdict rides as a Notice — no new view arms, and the reason
         // is worth keeping in the transcript. `turns` comes from the event,
         // not local state: on met/impossible the `goal_changed` clear (which
         // resets counters) lands first.
-        "goal_verdict" => {
+        Update::Stream(Frame::GoalVerdict {
+            verdict,
+            reason,
+            turns,
+            usage,
+            evidence,
+        }) => {
             state.goal_evaluating = false;
-            let turns = v.get("turns").and_then(Value::as_u64).unwrap_or(0);
+            let turns = u64::from(turns);
             state.goal_turns = turns;
-            let reason = text_of("reason");
-            let verdict = text_of("verdict");
             state.goal_last_reason = (!reason.is_empty()).then(|| reason.clone());
-            state.goal_evidence = v
-                .get("evidence")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            state.goal_evidence = evidence.unwrap_or_default();
             // Cumulative, evaluator included — replace, never accumulate.
-            if let Some(usage) = v.get("usage") {
+            if let Some(usage) = usage {
                 state.goal_usage = SessionUsage::default();
-                state.goal_usage.add(usage);
+                state.goal_usage.add_tokens(&usage);
             }
-            state.goal_stalled = verdict == "stalled";
-            if let Some(word) = match verdict.as_str() {
-                "met" => Some("achieved"),
-                "impossible" => Some("impossible"),
-                "error" => Some("failed"),
+            state.goal_stalled = verdict == GoalVerdictTag::Stalled;
+            if let Some(word) = match verdict {
+                GoalVerdictTag::Met => Some("achieved"),
+                GoalVerdictTag::Impossible => Some("impossible"),
+                GoalVerdictTag::Errored => Some("failed"),
                 _ => None,
             } {
                 // The condition the clear took away, or — for a surface that
@@ -2239,79 +2180,92 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             }
             notice(
                 state,
-                match verdict.as_str() {
-                    "not_yet" => format!("◎ goal check (turn {turns}): not yet — {reason}"),
-                    "met" => format!("◎ goal achieved after {turns} turn(s) — {reason}"),
-                    "impossible" => {
+                match verdict {
+                    GoalVerdictTag::NotYet => {
+                        format!("◎ goal check (turn {turns}): not yet — {reason}")
+                    }
+                    GoalVerdictTag::Met => {
+                        format!("◎ goal achieved after {turns} turn(s) — {reason}")
+                    }
+                    GoalVerdictTag::Impossible => {
                         format!("◎ goal impossible after {turns} turn(s) — {reason}")
                     }
                     // The goal stays set here: only `goal_changed` clears it.
-                    "stalled" => format!(
+                    GoalVerdictTag::Stalled => format!(
                         "◎ goal paused after {turns} turn(s) without a tool call — it stays \
                          set; your next prompt re-arms it"
                     ),
-                    "error" => format!(
+                    GoalVerdictTag::Errored => format!(
                         "◎ goal cleared after an unrecoverable error — {reason}; run /goal \
                          again to continue"
                     ),
-                    _ => "◎ goal check failed — no verdict; the goal stays active".into(),
+                    GoalVerdictTag::EvalFailed => {
+                        "◎ goal check failed — no verdict; the goal stays active".into()
+                    }
                 },
             );
         }
-        "retrying" => {
-            let attempt = v.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+        Update::Stream(Frame::Retrying {
+            attempt,
+            max,
+            reason,
+            delay_ms,
+            status,
+            request_id,
+            discarded_partial,
+            ..
+        }) => {
+            let attempt = u64::from(attempt);
             // The re-sample regenerates from the mark, so anything rendered
             // since is about to be said again (0050 T3).
-            if v.get("discarded_partial").and_then(Value::as_bool) == Some(true) {
+            if discarded_partial {
                 truncate_open_assistant(state);
             }
             // The request id is what a support ticket wants.
-            let id = match v.get("request_id").and_then(Value::as_str) {
+            let id = match request_id {
                 Some(id) => format!(" · request-id {id}"),
                 None => String::new(),
             };
             notice(
                 state,
-                format!("retrying (attempt {attempt}) — {}{id}", text_of("reason")),
+                format!("retrying (attempt {attempt}) — {reason}{id}"),
             );
             // The countdown the strip runs (0061 T22): the phase kept
             // animating its old text through the whole backoff, which read as
             // work in progress when nothing at all was computing.
-            let reason = text_of("reason");
             state.retry = Some(Retry {
                 attempt,
-                max: v.get("max").and_then(Value::as_u64),
-                status: match v.get("status").and_then(Value::as_u64) {
+                max: max.map(u64::from),
+                status: match status {
                     Some(code) => format!("HTTP {code}"),
                     None => reason.chars().take(24).collect(),
                 },
-                delay_ticks: v
-                    .get("delay_ms")
-                    .and_then(Value::as_u64)
-                    .map(|ms| ms * crate::anim::TICK_HZ / 1000),
+                delay_ticks: delay_ms.map(|ms| ms * crate::anim::TICK_HZ / 1000),
                 ticks: 0,
             });
         }
-        "fallback_model" => {
-            state.model = text_of("model");
+        Update::Stream(Frame::FallbackModel { model }) => {
+            state.model = model;
             notice(state, format!("model fallback → {}", state.model));
         }
         // `/model` applied (0067): server-driven like `fallback_model`. The
         // frame carries the new window so the ctx chip divides by what the
         // engine uses, and the cache cost the next turn pays.
-        "context_used" => {
-            if let Some(used) = v.get("used").and_then(Value::as_u64).filter(|n| *n > 0) {
+        Update::ContextUsed { used } => {
+            if used > 0 {
                 state.live_context = Some(used);
             }
         }
-        "model_changed" => {
-            state.model = text_of("model");
-            if let Some(w) = v.get("context_window").and_then(Value::as_u64) {
-                if w > 0 {
-                    state.context_window = w;
-                }
+        Update::Stream(Frame::ModelChanged {
+            model,
+            context_tokens: rebuild,
+            context_window: w,
+            ..
+        }) => {
+            state.model = model;
+            if w > 0 {
+                state.context_window = w;
             }
-            let rebuild = v.get("context_tokens").and_then(Value::as_u64).unwrap_or(0);
             notice(
                 state,
                 format!(
@@ -2328,16 +2282,16 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // (a security-enforced build forces Bypass→Ask).
         // INVARIANT: `state.mode` is what the engine enforces, never what the
         // user asked for. Enforced by `mode_changed_updates_the_badge_state`.
-        "mode_changed" => state.mode = text_of("mode"),
+        Update::ModeChanged { mode } => state.mode = mode,
         // The other axis. No coercion exists for it, so this only ever
         // confirms the optimistic update — or carries a change another
         // attached surface made.
-        "plan_changed" => state.plan = v.get("plan").and_then(Value::as_bool).unwrap_or(false),
-        "config_options" => {
-            if let Some(plan) = v.get("plan").and_then(Value::as_bool) {
+        Update::PlanChanged { plan } => state.plan = plan,
+        Update::ConfigOptions { plan, effort } => {
+            if let Some(plan) = plan {
                 state.plan = plan;
             }
-            match v.get("effort").and_then(Value::as_str) {
+            match effort.as_deref() {
                 Some("default") => {
                     state.effort = None;
                     state.default_effort = None;
@@ -2354,8 +2308,8 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         }
         // Null is meaningful here, not missing: it is "the provider's own
         // default", which is exactly what `/effort default` sets.
-        "effort_changed" => {
-            state.effort = v.get("effort").and_then(Value::as_str).map(str::to_string);
+        Update::EffortChanged { effort } => {
+            state.effort = effort;
             if state.effort.is_none() {
                 // Cleared (here or on another attached surface): the session
                 // default no longer describes this session — see `set_effort`.
@@ -2366,27 +2320,17 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // config on disk, and the session was re-opened onto it. Everything
         // here is server-side truth — the client re-seeds rather than guesses,
         // exactly as it does at the open handshake.
-        "config_reloaded" => {
-            state.model = text_of("model");
-            state.mode = text_of("mode");
-            state.plan = v.get("plan").and_then(Value::as_bool).unwrap_or(false);
-            if let Some(w) = v
-                .get("context_window")
-                .and_then(Value::as_u64)
-                .filter(|&w| w > 0)
-            {
+        Update::ConfigReloaded(reloaded) => {
+            state.model = reloaded.model;
+            state.mode = reloaded.mode;
+            state.plan = reloaded.plan;
+            if let Some(w) = reloaded.context_window.filter(|&w| w > 0) {
                 state.context_window = w;
             }
-            state.set_skills(crate::client::parse_skills(v));
-            state.set_workflows(crate::client::parse_workflows(v));
-            for w in v
-                .get("warnings")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                notice(state, w.to_string());
+            state.set_skills(reloaded.skills);
+            state.set_workflows(reloaded.workflows);
+            for w in reloaded.warnings {
+                notice(state, w);
             }
             notice(
                 state,
@@ -2402,83 +2346,91 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
         // The rebuild failed (a typo in config.toml, an unreachable provider).
         // The engine deliberately kept running the old scaffold, and saying so
         // is the whole point: a silent failure here reads as "reloaded".
-        "config_reload_failed" => notice(
+        Update::Report(AcpOnlyUpdate::ConfigReloadFailed { reason }) => notice(
             state,
-            format!(
-                "config reload failed: {} — the previous config is still live",
-                text_of("reason")
-            ),
+            format!("config reload failed: {reason} — the previous config is still live"),
         ),
         // The answer to `/context`.
-        "context_report" => push_context_report(state, v),
-        "workflows_report" => push_workflows_report(state, v),
+        Update::Report(AcpOnlyUpdate::ContextReport { window, rows }) => {
+            push_context_report(state, window, rows)
+        }
+        Update::Workflows(v) => push_workflows_report(state, &v),
         // Jobs (0064): the chip counts, a finished job is one notice line.
-        "job_started" => state.jobs_running += 1,
-        "job_done" => {
+        Update::Stream(Frame::JobStarted { .. }) => state.jobs_running += 1,
+        Update::Stream(Frame::JobDone {
+            job,
+            rc,
+            secs,
+            stopped_by,
+            ..
+        }) => {
             state.jobs_running = state.jobs_running.saturating_sub(1);
-            let secs = v.get("secs").and_then(Value::as_u64).unwrap_or(0);
-            let by = v
-                .get("stopped_by")
-                .and_then(Value::as_str)
+            let by = stopped_by
                 .map(|b| format!(" · stopped by {b}"))
                 .unwrap_or_default();
             notice(
                 state,
                 format!(
-                    "job {} ended · exit {} · {}{by}",
-                    text_of("job"),
-                    text_of("rc"),
+                    "job {job} ended · exit {rc} · {}{by}",
                     crate::view::fmt_elapsed(secs)
                 ),
             );
         }
-        "jobs_report" => push_jobs_report(state, v),
-        "permissions_report" => push_permissions_report(state, v),
-        "permissions_forgot" => permissions_forgot_notice(state, v),
+        Update::Report(AcpOnlyUpdate::JobsReport { jobs }) => push_jobs_report(state, jobs),
+        Update::Report(AcpOnlyUpdate::PermissionsReport {
+            mode,
+            plan,
+            rules,
+            grants,
+            hosts,
+        }) => push_permissions_report(state, mode, plan, rules, grants, hosts),
+        Update::Report(AcpOnlyUpdate::PermissionsForgot {
+            target,
+            grants,
+            hosts,
+        }) => permissions_forgot_notice(state, &target, grants, hosts),
         // A cache keep-alive ping (0073 D6): its tokens join the totals (so
         // `cache_read` and the cost stay honest) and the warm count moves.
-        "cache_warm" => {
-            if let Some(u) = v.get("usage") {
-                state.session_usage.add(u);
+        Update::Stream(Frame::CacheWarm { usage, cost_usd }) => {
+            if let Some(u) = usage {
+                state.session_usage.add_tokens(&u);
             }
             state.session_usage.warm_pings += 1;
-            if let Some(c) = v.get("cost_usd").and_then(Value::as_f64) {
+            if let Some(c) = cost_usd {
                 *state.session_usage.warm_cost_usd.get_or_insert(0.0) += c;
             }
         }
-        "children_report" => push_children_report(state, v),
+        Update::Report(AcpOnlyUpdate::ChildrenReport { children }) => {
+            push_children_report(state, children)
+        }
         // 0056 T3. Only one plan is ever live: a second `present_plan`
         // supersedes the first, so the old card loses its keys.
-        "plan_presented" => {
+        Update::Stream(Frame::PlanPresented {
+            summary,
+            nodes,
+            path,
+        }) => {
             state.plan_focus = false;
             state.edit_each(|item| match item {
                 TranscriptItem::Plan(p) => std::mem::replace(&mut p.live, false),
                 _ => false,
             });
-            let steps = v
-                .get("nodes")
-                .and_then(Value::as_array)
-                .map(|ns| ns.iter().map(plan_step).collect())
-                .unwrap_or_default();
             state.transcript.push(TranscriptItem::Plan(PresentedPlan {
-                summary: v
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                steps,
-                path: v.get("path").and_then(Value::as_str).map(str::to_string),
+                summary,
+                steps: nodes.iter().map(plan_step).collect(),
+                path,
                 live: true,
             }));
         }
-        "prompt_queued" => clear_newest_queued_steer(state),
+        Update::Stream(Frame::PromptQueued) => clear_newest_queued_steer(state),
         // The spend meter (0059 T5): the strip shows it from here on, and the
         // threshold itself is worth a line in the transcript.
-        "budget_notice" => {
-            let num = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-            let (used, cap) = (num("used_usd"), num("cap_usd"));
+        Update::Stream(Frame::BudgetNotice {
+            pct,
+            used_usd: used,
+            cap_usd: cap,
+        }) => {
             state.budget = Some((used, cap));
-            let pct = v.get("pct").and_then(Value::as_u64).unwrap_or(0);
             notice(
                 state,
                 format!(
@@ -2487,13 +2439,17 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 ),
             );
         }
-        "compacting" => state.compacting = true,
-        "compacted" => {
+        Update::Stream(Frame::Compacting { .. }) => state.compacting = true,
+        Update::Stream(Frame::Compacted {
+            degraded,
+            usage,
+            estimate,
+            focus,
+        }) => {
             state.compacting = false;
             if state.phase == Phase::Idle {
                 state.interrupt_sent = false;
             }
-            let degraded = v.get("degraded").and_then(Value::as_bool).unwrap_or(false);
             let mut line = if degraded {
                 "history folded — degraded".to_string()
             } else {
@@ -2502,15 +2458,10 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             // 0066: the focus and the digest's cost ride the frame. Totals
             // are NOT touched here — the digest bills through the next
             // `turn_done`, which the TUI already sums (decision 10).
-            if let Some(f) = v.get("focus").and_then(Value::as_str) {
+            if let Some(f) = focus {
                 line.push_str(&format!(" · focus: {f}"));
             }
-            let digest = v.get("usage").map(|u| {
-                (
-                    u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-                )
-            });
+            let digest = usage.map(|u| (u.input_tokens, u.output_tokens));
             if let Some((input, output)) = digest {
                 line.push_str(&format!(
                     " · digest {} in / {} out",
@@ -2522,7 +2473,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             // The strip: what the fold cost and what the next turn re-writes
             // into the cache, until the next turn's usage line replaces it;
             // the ctx chip takes the engine's estimate at once (decision 9).
-            if let Some(estimate) = v.get("estimate").and_then(Value::as_u64) {
+            if let Some(estimate) = estimate {
                 let tail = match digest {
                     Some((input, output)) => {
                         format!(
@@ -2541,9 +2492,8 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             }
         }
         // A human fold with nothing to fold (0066): say so, never silently.
-        "fold_skipped" => {
+        Update::Stream(Frame::FoldSkipped { reason }) => {
             state.compacting = false;
-            let reason = text_of("reason");
             if reason == "compaction stopped" {
                 if state.phase == Phase::Idle {
                     state.interrupt_sent = false;
@@ -2553,42 +2503,40 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 notice(state, format!("nothing to fold — {reason}"));
             }
         }
-        "model_switch_skipped" => {
-            notice(state, format!("model not switched: {}", text_of("reason")));
+        Update::Stream(Frame::ModelSwitchSkipped { reason }) => {
+            notice(state, format!("model not switched: {reason}"));
         }
-        "notice" => {
-            notice(state, text_of("message"));
+        Update::Stream(Frame::Notice { message }) => {
+            notice(state, message);
         }
         // The rung below `compacted`: no history was lost, so the notice says
         // so rather than sounding like a fold.
-        "cleared" => {
+        Update::Stream(Frame::Cleared { count }) => {
             state.compacting = false;
-            let count = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             notice(state, format!("cleared {count} results"));
         }
         // 0061 T26: an ask or a question that reached no human is a fact the
         // model acted on, and the surface used to drop it on the floor.
         // Harness voice, past tense.
-        "ask_denied" => notice(
+        Update::Stream(Frame::AskDenied { summary }) => notice(
             state,
-            format!(
-                "ask skipped — no human was attached to answer: {}",
-                text_of("summary")
-            ),
+            format!("ask skipped — no human was attached to answer: {summary}"),
         ),
-        "server_notice" => notice(state, text_of("text")),
-        "question_no_human" => notice(
+        Update::ServerNotice { text } => notice(state, text),
+        Update::Stream(Frame::QuestionNoHuman { header, .. }) => notice(
             state,
-            format!(
-                "question skipped — no human was attached to answer: {}",
-                text_of("header")
-            ),
+            format!("question skipped — no human was attached to answer: {header}"),
         ),
         // Dropped by name (0061 decision 12): both are telemetry with no
         // `/status` consumer yet, and a notice each would be noise.
-        "delegation" | "ledger_report" => {}
+        Update::Stream(Frame::Delegation { .. } | Frame::LedgerReport { .. }) => {}
         // `turn_done` rides in the prompt result; thinking stays in Sampling.
-        _ => {}
+        Update::Stream(Frame::TurnDone { .. }) => {}
+        Update::Stream(Frame::UnpricedModel { .. }) => {}
+        Update::Unreadable { kind } => notice(
+            state,
+            format!("could not read the {kind} update the engine sent"),
+        ),
     }
     Vec::new()
 }
@@ -2598,24 +2546,10 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
 /// A payload whose `rows` will not deserialize degrades to a notice, never to
 /// an empty table: an empty table reads as "your context is empty", which is a
 /// worse lie than admitting the report could not be read.
-fn push_context_report(state: &mut State, v: &Value) {
-    let Some(rows) = v
-        .get("rows")
-        .cloned()
-        .and_then(|r| serde_json::from_value::<Vec<ContextRow>>(r).ok())
-    else {
-        notice(
-            state,
-            "could not read the context report the engine sent".into(),
-        );
-        return;
-    };
+fn push_context_report(state: &mut State, window: Option<u64>, rows: Vec<ContextRow>) {
     // A present `window` is used verbatim, zero included — only an absent one
     // falls back. The engine's window is the one that governs compaction.
-    let window = v
-        .get("window")
-        .and_then(Value::as_u64)
-        .unwrap_or(state.context_window);
+    let window = window.unwrap_or(state.context_window);
     // Every row counts toward the total, including the ones the table hides
     // and the ones this binary does not recognize.
     let estimated = rows.iter().map(|r| r.tokens).sum::<u64>();
@@ -2640,63 +2574,33 @@ fn push_context_report(state: &mut State, v: &Value) {
 
 /// Turn a `children_report` payload into a `TranscriptItem::ChildrenReport`
 /// (0072).
-fn push_children_report(state: &mut State, v: &Value) {
-    let Some(children) = v.get("children").and_then(Value::as_array) else {
-        notice(
-            state,
-            "could not read the sub-agent report the engine sent".into(),
-        );
-        return;
-    };
+fn push_children_report(state: &mut State, children: Vec<ChildRow>) {
     if children.is_empty() {
         notice(state, "no sub-agents in this session".into());
         return;
     }
-    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
-    let rows = children
-        .iter()
-        .map(|c| ChildRow {
-            id: str_of(c, "id"),
-            agent_type: str_of(c, "agent_type"),
-            state: str_of(c, "state"),
-            ok: c.get("ok").and_then(Value::as_bool),
-            secs: c.get("secs").and_then(Value::as_u64).unwrap_or(0),
-            summary: str_of(c, "summary"),
-            background: c
-                .get("background")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        })
-        .collect();
-    state.transcript.push(TranscriptItem::ChildrenReport(rows));
+    state
+        .transcript
+        .push(TranscriptItem::ChildrenReport(children));
 }
 
-fn push_permissions_report(state: &mut State, v: &Value) {
-    let (Some(rules), Some(grants), Some(hosts)) = (
-        v.get("rules").and_then(Value::as_array),
-        v.get("grants").and_then(Value::as_array),
-        v.get("hosts").and_then(Value::as_array),
-    ) else {
-        notice(
-            state,
-            "could not read the permissions report the engine sent".into(),
-        );
-        return;
-    };
-    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+fn push_permissions_report(
+    state: &mut State,
+    mode: Option<String>,
+    plan: Option<bool>,
+    rules: Vec<RuleRow>,
+    grants: Vec<GrantRow>,
+    hosts: Vec<HostRow>,
+) {
     let report = PermissionsReport {
-        mode: v
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or(&state.mode)
-            .to_string(),
-        plan: v.get("plan").and_then(Value::as_bool).unwrap_or(state.plan),
+        mode: mode.unwrap_or_else(|| state.mode.clone()),
+        plan: plan.unwrap_or(state.plan),
         rules: rules
-            .iter()
+            .into_iter()
             .map(|r| PermissionRule {
-                kind: str_of(r, "kind"),
-                source: str_of(r, "source"),
-                text: str_of(r, "text"),
+                kind: r.kind,
+                source: r.source,
+                text: r.text,
             })
             .collect(),
         grants: permission_grants(grants),
@@ -2707,34 +2611,29 @@ fn push_permissions_report(state: &mut State, v: &Value) {
         .push(TranscriptItem::PermissionsReport(report));
 }
 
-fn permission_grants(grants: &[Value]) -> Vec<PermissionGrant> {
+fn permission_grants(grants: Vec<GrantRow>) -> Vec<PermissionGrant> {
     grants
-        .iter()
+        .into_iter()
         .map(|g| PermissionGrant {
-            id: g.get("id").and_then(Value::as_u64).unwrap_or(0),
-            tool: g.get("tool").and_then(Value::as_str).unwrap_or("?").into(),
-            text: g.get("text").and_then(Value::as_str).unwrap_or("?").into(),
+            id: u64::from(g.id),
+            tool: g.tool,
+            text: g.text,
         })
         .collect()
 }
 
-fn permission_hosts(hosts: &[Value]) -> Vec<(String, bool)> {
-    hosts
-        .iter()
-        .map(|h| {
-            (
-                h.get("host").and_then(Value::as_str).unwrap_or("?").into(),
-                h.get("allowed").and_then(Value::as_bool).unwrap_or(false),
-            )
-        })
-        .collect()
+fn permission_hosts(hosts: Vec<HostRow>) -> Vec<(String, bool)> {
+    hosts.into_iter().map(|h| (h.host, h.allowed)).collect()
 }
 
-fn permissions_forgot_notice(state: &mut State, v: &Value) {
-    let empty = Vec::new();
-    let target = v.get("target").and_then(Value::as_str).unwrap_or("");
-    let grants = permission_grants(v.get("grants").and_then(Value::as_array).unwrap_or(&empty));
-    let hosts = permission_hosts(v.get("hosts").and_then(Value::as_array).unwrap_or(&empty));
+fn permissions_forgot_notice(
+    state: &mut State,
+    target: &str,
+    grants: Vec<GrantRow>,
+    hosts: Vec<HostRow>,
+) {
+    let grants = permission_grants(grants);
+    let hosts = permission_hosts(hosts);
     let plural = |n: usize, one: &str, many: &str| {
         if n == 1 {
             format!("1 {one}")
@@ -2759,31 +2658,12 @@ fn permissions_forgot_notice(state: &mut State, v: &Value) {
 }
 
 /// Turn a `jobs_report` payload into a `TranscriptItem::JobsReport` (0064).
-fn push_jobs_report(state: &mut State, v: &Value) {
-    let Some(jobs) = v.get("jobs").and_then(Value::as_array) else {
-        notice(
-            state,
-            "could not read the jobs report the engine sent".into(),
-        );
-        return;
-    };
+fn push_jobs_report(state: &mut State, jobs: Vec<JobRow>) {
     if jobs.is_empty() {
         notice(state, "no background jobs in this session".into());
         return;
     }
-    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
-    let rows = jobs
-        .iter()
-        .map(|j| JobRow {
-            id: str_of(j, "id"),
-            state: str_of(j, "state"),
-            rc: j.get("rc").and_then(Value::as_str).map(str::to_string),
-            secs: j.get("secs").and_then(Value::as_u64).unwrap_or(0),
-            command: str_of(j, "command"),
-            detached: j.get("detached").and_then(Value::as_bool).unwrap_or(false),
-        })
-        .collect();
-    state.transcript.push(TranscriptItem::JobsReport(rows));
+    state.transcript.push(TranscriptItem::JobsReport(jobs));
 }
 
 /// Turn a `workflows_report` payload into a `TranscriptItem::WorkflowsReport`.
@@ -3650,18 +3530,13 @@ fn run_shell(state: &mut State, command: &str) -> Vec<Cmd> {
     }]
 }
 
-fn replayed_shell_card(v: &Value) -> Option<TranscriptItem> {
-    let command = v.get("command").and_then(Value::as_str)?.to_string();
-    let mut output = v
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let exit_code = v
-        .get("exit_code")
-        .and_then(Value::as_i64)
-        .and_then(|c| i32::try_from(c).ok());
-    let end = match (v.get("end").and_then(Value::as_str), exit_code) {
+fn replayed_shell_card(
+    command: String,
+    mut output: String,
+    exit_code: Option<i32>,
+    end: Option<String>,
+) -> TranscriptItem {
+    let end = match (end.as_deref(), exit_code) {
         (None | Some("exited"), Some(code)) => Some(ShellEnd::Exited(code)),
         (Some("timed_out"), _) => Some(ShellEnd::TimedOut),
         (Some("failed"), _) => Some(ShellEnd::Failed),
@@ -3677,13 +3552,13 @@ fn replayed_shell_card(v: &Value) -> Option<TranscriptItem> {
             output = kept.to_string();
         }
     }
-    Some(TranscriptItem::Shell {
+    TranscriptItem::Shell {
         command,
         output,
         end,
         running: false,
         ticks: 0,
-    })
+    }
 }
 
 #[cfg(unix)]
@@ -5080,21 +4955,14 @@ fn turn_chars(transcript: &[TranscriptItem]) -> u64 {
         .sum()
 }
 
-fn plan_step(v: &Value) -> PlanStep {
-    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+fn plan_step(node: &Todo) -> PlanStep {
     PlanStep {
-        content: text("content").unwrap_or_default(),
-        proof: text("validate_cmd").or_else(|| text("acceptance")),
-        after: v
-            .get("dependencies")
-            .and_then(Value::as_array)
-            .map(|d| {
-                d.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        content: node.content.clone(),
+        proof: node
+            .validate_cmd
+            .clone()
+            .or_else(|| node.acceptance.clone()),
+        after: node.dependencies.clone(),
     }
 }
 
@@ -5225,7 +5093,7 @@ mod tests {
     use serde_json::json;
 
     fn upd(s: &mut State, v: Value) -> Vec<Cmd> {
-        update(s, Msg::Update(v))
+        update(s, Msg::Update(v.into()))
     }
 
     fn press(s: &mut State, code: KeyCode) -> Vec<Cmd> {
@@ -6033,7 +5901,9 @@ mod tests {
         s.since_frame = 5 * crate::anim::TICK_HZ;
         update(
             &mut s,
-            Msg::Update(json!({"type": "tool_input_progress", "calls": 1, "bytes": 10})),
+            Msg::Update(Update::from(
+                json!({"type": "tool_input_progress", "calls": 1, "bytes": 10}),
+            )),
         );
         assert_eq!(
             s.tool_input,
@@ -6049,19 +5919,21 @@ mod tests {
         );
         update(
             &mut s,
-            Msg::Update(
+            Msg::Update(Update::from(
                 json!({"type": "tool_start", "id": "t1", "name": "read", "summary": "read x"}),
-            ),
+            )),
         );
         assert_eq!(s.tool_input, None);
 
         update(
             &mut s,
-            Msg::Update(json!({"type": "tool_input_progress", "calls": 1, "bytes": 10})),
+            Msg::Update(Update::from(
+                json!({"type": "tool_input_progress", "calls": 1, "bytes": 10}),
+            )),
         );
         update(
             &mut s,
-            Msg::Update(json!({"type": "text_delta", "text": "hi"})),
+            Msg::Update(Update::from(json!({"type": "text_delta", "text": "hi"}))),
         );
         assert_eq!(
             s.tool_input, None,
@@ -6644,7 +6516,7 @@ mod tests {
     fn every_wire_message_resets_the_quiet_gap() {
         let msgs = || {
             vec![
-                Msg::Update(json!({"type":"text_delta","text":"hi"})),
+                Msg::Update(Update::from(json!({"type":"text_delta","text":"hi"}))),
                 Msg::PermissionRequest {
                     shell: None,
                     session_grant: None,
@@ -8789,7 +8661,7 @@ mod tests {
                 protected_why: None,
                 diff: (0..rows)
                     .map(|i| DiffLine {
-                        op: DiffOp::Add,
+                        op: Op::Add,
                         text: format!("row {i}"),
                     })
                     .collect(),
@@ -10961,7 +10833,7 @@ mod tests {
         upd(&mut s, json!({"type": "permissions_report"}));
         assert_eq!(
             last_notice(&s),
-            "could not read the permissions report the engine sent"
+            "could not read the permissions_report update the engine sent"
         );
     }
 
@@ -11059,11 +10931,13 @@ mod tests {
             rows[0],
             JobRow {
                 id: "a1b2c3".into(),
+                pid: 42,
+                command: "cargo nextest run".into(),
+                started_ms: 1,
+                detached: false,
                 state: "running".into(),
                 rc: None,
                 secs: 252,
-                command: "cargo nextest run".into(),
-                detached: false,
             }
         );
         assert_eq!(rows[1].rc.as_deref(), Some("0"));
@@ -11111,14 +10985,14 @@ mod tests {
         let mut s = State::test_default();
         update(
             &mut s,
-            Msg::Update(json!({"type": "workflows_report", "runs": [{
+            Msg::Update(Update::from(json!({"type": "workflows_report", "runs": [{
                 "id": "r1", "name": "review-changes", "status": "running", "tokens": 41_200, "elapsed_ms": 192_000,
                 "phases": [
                     {"title": "Review", "agents": [{"status": "done"}, {"status": "done"}]},
                     {"title": "Verify", "agents": [{"status": "done"}, {"status": "failed"}, {"status": "running"}]},
                     {"title": "Find", "agents": []}
                 ]
-            }]})),
+            }]}))),
         );
         let Some(TranscriptItem::WorkflowsReport(runs)) = s.transcript.last() else {
             panic!("{:?}", s.transcript.last());
@@ -11156,11 +11030,16 @@ mod tests {
                 },
             ]
         );
-        update(&mut s, Msg::Update(json!({"type": "workflows_report"})));
-        assert!(last_notice(&s).contains("could not read the workflows report"));
         update(
             &mut s,
-            Msg::Update(json!({"type": "workflows_report", "runs": []})),
+            Msg::Update(Update::from(json!({"type": "workflows_report"}))),
+        );
+        assert!(last_notice(&s).contains("could not read the workflows_report update"));
+        update(
+            &mut s,
+            Msg::Update(Update::from(
+                json!({"type": "workflows_report", "runs": []}),
+            )),
         );
         assert_eq!(last_notice(&s), "no workflows have run in this process");
     }
@@ -11541,13 +11420,13 @@ mod tests {
     /// The report the engine sends, as JSON. Rows not named here are
     /// absent, which is a shape the client must tolerate even though the real
     /// engine always emits all twelve.
-    fn context_report(window: u64, rows: &[(&str, u64)]) -> Value {
-        json!({
+    fn context_report(window: u64, rows: &[(&str, u64)]) -> Update {
+        Update::from(json!({
             "type": "context_report",
             "window": window,
             "rows": rows.iter().map(|(k, n)| json!({"kind": k, "tokens": n}))
                 .collect::<Vec<_>>(),
-        })
+        }))
     }
 
     fn last_report(s: &State) -> ContextReport {
@@ -11725,9 +11604,12 @@ mod tests {
     #[test]
     fn a_malformed_context_report_notices_instead_of_panicking() {
         let mut s = State::test_default();
-        update(&mut s, Msg::Update(json!({"type": "context_report"})));
+        update(
+            &mut s,
+            Msg::Update(Update::from(json!({"type": "context_report"}))),
+        );
         assert!(
-            last_notice(&s).contains("could not read the context report"),
+            last_notice(&s).contains("could not read the context_report update"),
             "an empty table would read as an empty context"
         );
     }
@@ -11792,14 +11674,14 @@ mod tests {
         s.set_skills(vec![("old".into(), "gone after the reload".into())]);
         let cmds = update(
             &mut s,
-            Msg::Update(json!({
+            Msg::Update(Update::from(json!({
                 "type": "config_reloaded",
                 "model": "anthropic/claude-opus-5",
                 "mode": "plan",
                 "context_window": 900_000,
                 "skills": [{"name": "run", "description": "launch the app"}],
                 "warnings": ["[skills.marketplaces] `bad name` — entry skipped"],
-            })),
+            }))),
         );
         assert!(cmds.is_empty(), "a reload notification commands nothing");
         assert_eq!(s.model, "anthropic/claude-opus-5");
@@ -11842,7 +11724,9 @@ mod tests {
         s.context_window = 200_000;
         update(
             &mut s,
-            Msg::Update(json!({"type": "config_reloaded", "model": "m", "mode": "ask"})),
+            Msg::Update(Update::from(
+                json!({"type": "config_reloaded", "model": "m", "mode": "ask"}),
+            )),
         );
         assert_eq!(s.context_window, 200_000);
     }
@@ -11852,10 +11736,10 @@ mod tests {
         let mut s = State::test_default();
         update(
             &mut s,
-            Msg::Update(json!({
+            Msg::Update(Update::from(json!({
                 "type": "config_reload_failed",
                 "reason": "TOML parse error at line 3",
-            })),
+            }))),
         );
         let text = last_notice(&s);
         assert!(text.contains("TOML parse error"), "{text}");
@@ -11872,10 +11756,10 @@ mod tests {
         s.detached_turns = 1;
         update(
             &mut s,
-            Msg::Update(
+            Msg::Update(Update::from(
                 json!({"type": "config_reloaded", "model": "m2", "mode": "auto",
                                "skills": [], "context_window": 123_456}),
-            ),
+            )),
         );
         assert_eq!(s.model, "m2");
         assert_eq!(s.mode, "auto");
@@ -11885,7 +11769,9 @@ mod tests {
         let before = s.transcript.len();
         update(
             &mut s,
-            Msg::Update(json!({"type": "assistant_delta", "text": "ghost"})),
+            Msg::Update(Update::from(
+                json!({"type": "assistant_delta", "text": "ghost"}),
+            )),
         );
         assert_eq!(s.transcript.len(), before);
     }
@@ -13168,12 +13054,15 @@ mod tests {
             rows[0],
             ChildRow {
                 id: "a1b2c3".into(),
+                call_id: Some("t1".into()),
                 agent_type: "explore".into(),
+                summary: "find every place".into(),
+                started_ms: 1,
+                background: true,
+                isolated: false,
                 state: "running".into(),
                 ok: None,
                 secs: 130,
-                summary: "find every place".into(),
-                background: true,
             }
         );
         assert_eq!(rows[1].ok, Some(false));

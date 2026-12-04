@@ -154,6 +154,13 @@ semver promise of their own.
 
 ### Changed
 
+- When the console or `hotl attach` gets an update it cannot read, such as
+  one with a field of the wrong type or of a kind this version does not
+  know, it shows one line, `could not read the <kind> update the engine
+  sent`, instead of showing empty values or nothing. The `/context`,
+  `/workflows`, `/jobs`, `/agents` and `/permissions` answers use the same
+  words when their report cannot be read. A field an older background
+  session leaves out still reads as it did.
 - The help overlay is titled `help`. After the keys it lists every command
   with what it does, names `!cmd`, the plan card's `tab`, `a` and `r` and
   every key an ask takes, and ends with the address of these docs.
@@ -2200,6 +2207,18 @@ hotl does.
   version is a `u16` on both sides: an agent that names a larger number is
   refused with that number in the message, as before. What hotl sends an
   agent is byte for byte the same.
+- The `hotl_wire` stream, replay and report frames can be read as well as
+  written. A field an older server leaves out reads as its default, or as
+  `None` where leaving it out means something (tool counts, the retry limit
+  and delay, usage, the context window, the permissions mode and plan), so
+  those fields are `Option` in the types; what the server writes and the
+  published schemas are unchanged. Each frame has `kind()`, and the job
+  and sub-agent state words have `JobState` and `ChildState`.
+- `hotl-tui` reads every update through these types, as
+  `hotl_tui::frame::Update`, and `Msg::Update` and `ServerMsg::Update` hold
+  one instead of JSON. `hotl_tui::app::JobRow` and `ChildRow` are now the
+  `hotl_wire::ext` rows, `DiffLine` is `hotl_wire::diff::DiffLine`, and
+  `DiffOp` is gone: use `hotl_wire::diff::Op`.
 - `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
   drop `hotl-tui/minify` from any feature list that names it.
   `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.

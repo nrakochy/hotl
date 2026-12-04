@@ -16,6 +16,7 @@ use hotl_tui::app::{Cmd, Msg, State};
 use hotl_tui::client::{
     exec_wire_cmd, read_server_msg, translate, AcpClient, FrameReader, ServerMsg,
 };
+use hotl_tui::frame::Update;
 use hotl_tui::view::{view, TranscriptCache};
 
 use crate::term::TerminalGuard;
@@ -570,7 +571,7 @@ struct Opened {
     /// server.
     memory_mode: Option<String>,
     session_id: Option<String>,
-    replay: Vec<Value>,
+    replay: Vec<Update>,
 }
 
 /// initialize + session/new|load before entering raw mode, so wiring errors
@@ -702,11 +703,8 @@ async fn handshake(
 
 const REPLAY_TURNS: u64 = 20;
 
-fn is_replay_frame(frame: &Value) -> bool {
-    matches!(
-        frame.get("type").and_then(Value::as_str),
-        Some("replay_gap" | "user_replay" | "assistant_replay" | "tool_replay" | "shell_replay")
-    )
+fn is_replay_frame(frame: &Update) -> bool {
+    matches!(frame, Update::Replay(_))
 }
 
 /// The open reply's `worktree: {path, branch}` (0065); absent on a
@@ -722,7 +720,7 @@ fn parse_worktree(opened: &Value) -> Option<(String, String)> {
 async fn wait_response(
     reader: &mut ServerReader,
     want: u64,
-) -> Result<(Value, Vec<Value>), String> {
+) -> Result<(Value, Vec<Update>), String> {
     let mut frames = Vec::new();
     loop {
         match read_server_msg(reader).await {
@@ -743,8 +741,8 @@ async fn wait_response(
 /// `child_text` and `tool_input_progress` ride the tick too (0062 T1, T3).
 fn defers_draw(msg: &Msg) -> bool {
     matches!(msg, Msg::Update(v)
-        if matches!(v.get("type").and_then(Value::as_str),
-            Some("text_delta" | "thinking_delta" | "child_tool" | "child_text" | "tool_progress" | "tool_input_progress")))
+        if matches!(v.kind(),
+            "text_delta" | "thinking_delta" | "child_tool" | "child_text" | "tool_progress" | "tool_input_progress"))
 }
 
 fn draw_after(tick: bool, defer: bool, held: bool, state: &State) -> (bool, bool) {
@@ -2892,6 +2890,7 @@ mod tests {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use hotl_tui::app::Phase;
     use hotl_tui::app::{update, Msg, State};
+    use hotl_tui::frame::Update;
     use serde_json::json;
     use std::time::Duration;
     use std::time::SystemTime;
@@ -3312,27 +3311,27 @@ mod tests {
     /// draws immediately.
     #[test]
     fn deltas_defer_everything_else_draws() {
-        assert!(defers_draw(&Msg::Update(
+        assert!(defers_draw(&Msg::Update(Update::from(
             json!({"type": "text_delta", "text": "x"})
-        )));
-        assert!(defers_draw(&Msg::Update(
+        ))));
+        assert!(defers_draw(&Msg::Update(Update::from(
             json!({"type": "thinking_delta", "text": "x"})
-        )));
+        ))));
         // 0039 D9: children arrive at up to 4× the parent's tool rate.
-        assert!(defers_draw(&Msg::Update(
+        assert!(defers_draw(&Msg::Update(Update::from(
             json!({"type": "child_tool", "parent_id": "p", "id": "c", "name": "read", "summary": "read ./x", "phase": "start"})
-        )));
+        ))));
         // 0062 T1: sub-agent prose arrives at N children × their delta rate;
         // a full frame per chunk is what made three streaming agents lag.
-        assert!(defers_draw(&Msg::Update(
+        assert!(defers_draw(&Msg::Update(Update::from(
             json!({"type": "child_text", "parent_id": "p", "text": "x"})
-        )));
-        assert!(defers_draw(&Msg::Update(
+        ))));
+        assert!(defers_draw(&Msg::Update(Update::from(
             json!({"type": "tool_input_progress", "calls": 1, "bytes": 10})
-        )));
-        assert!(!defers_draw(&Msg::Update(
+        ))));
+        assert!(!defers_draw(&Msg::Update(Update::from(
             json!({"type": "tool_start", "name": "bash", "summary": ""})
-        )));
+        ))));
         assert!(!defers_draw(&Msg::Tick));
     }
 
@@ -3344,7 +3343,7 @@ mod tests {
             json!({"type":"child_tool","parent_id":"s1","id":"a1","name":"agent","summary":"explore","phase":"start"}),
             json!({"type":"tool_done","id":"s1","ok":true}),
         ] {
-            update(&mut s, Msg::Update(frame));
+            update(&mut s, Msg::Update(frame.into()));
         }
         update(
             &mut s,
@@ -3399,12 +3398,16 @@ mod tests {
         assert!(!super::ticker_armed(&s));
         update(
             &mut s,
-            Msg::Update(json!({"type":"tool_start","id":"t1","name":"bash","summary":"sleep"})),
+            Msg::Update(Update::from(
+                json!({"type":"tool_start","id":"t1","name":"bash","summary":"sleep"}),
+            )),
         );
         assert!(super::ticker_armed(&s));
         update(
             &mut s,
-            Msg::Update(json!({"type":"tool_done","id":"t1","ok":true})),
+            Msg::Update(Update::from(
+                json!({"type":"tool_done","id":"t1","ok":true}),
+            )),
         );
         update(
             &mut s,
@@ -3456,9 +3459,9 @@ mod tests {
         assert_eq!(
             frames,
             vec![
-                json!({"type":"replay_gap","turns":2}),
-                json!({"type":"user_replay","text":"hi","steer":false}),
-                json!({"type":"assistant_replay","text":"yo"}),
+                Update::from(json!({"type":"replay_gap","turns":2})),
+                Update::from(json!({"type":"user_replay","text":"hi","steer":false})),
+                Update::from(json!({"type":"assistant_replay","text":"yo"})),
             ]
         );
     }
@@ -4364,14 +4367,14 @@ mod tests {
     /// four frames a second must not each force a draw.
     #[test]
     fn tool_progress_defers_its_draw_to_the_tick() {
-        assert!(defers_draw(&Msg::Update(json!({
+        assert!(defers_draw(&Msg::Update(Update::from(json!({
             "type": "tool_progress",
             "id": "t1",
             "name": "bash",
             "tail": "Compiling",
             "lines": 12,
             "bytes": 480
-        }))));
+        })))));
     }
 
     /// 0061 T27: the server hanging up used to be `Ok(1)` — the screen came

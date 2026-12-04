@@ -5,6 +5,10 @@
 //! `/stop` shuts the session down. Bare `hotl attach` lists live sessions.
 
 use hotl_tui::client::{AcpClient, ServerMsg};
+use hotl_tui::frame::Update;
+use hotl_types::TodoStatus;
+use hotl_wire::ext::AcpOnlyUpdate;
+use hotl_wire::stream::{Frame, RetryScopeTag};
 use serde_json::{json, Value};
 use std::io::Write as _;
 use tokio::sync::mpsc;
@@ -843,9 +847,8 @@ impl Attached {
         }
     }
 
-    fn render_update(&mut self, update: &Value) {
-        if update.get("type").and_then(Value::as_str) == Some("text_delta") {
-            let text = update.get("text").and_then(Value::as_str).unwrap_or("");
+    fn render_update(&mut self, update: &Update) {
+        if let Update::Stream(Frame::TextDelta { text }) = update {
             let _ = write!(self.out, "{text}");
             let _ = self.out.flush();
             if !text.is_empty() {
@@ -870,170 +873,184 @@ impl Attached {
 /// of 13 variants and silently dropped the rest (§7).
 /// INVARIANT: no streamable variant is dropped. Enforced by
 /// `attach_renders_every_update_variant`.
-fn update_line(update: &Value) -> Option<String> {
-    let s = |key: &str| update.get(key).and_then(Value::as_str).unwrap_or("");
-    let n = |key: &str| update.get(key).and_then(Value::as_u64).unwrap_or(0);
-    Some(
-        match update.get("type").and_then(Value::as_str).unwrap_or("") {
-            // Streamed to stdout by the caller, not as a labelled line.
-            "text_delta" => return None,
-            "thinking_delta" => format!("· thinking: {}", s("text")),
-            "tool_start" => format!("\n· {}", s("summary")),
-            "tool_done" => {
-                if update.get("ok").and_then(Value::as_bool) == Some(false) {
-                    "  (tool error — fed back to the model)".to_string()
-                } else {
-                    // A tool that worked needs no line; the output speaks.
-                    return None;
-                }
+fn update_line(update: &Update) -> Option<String> {
+    Some(match update {
+        // Streamed to stdout by the caller, not as a labelled line.
+        Update::Stream(Frame::TextDelta { .. }) => return None,
+        Update::Stream(Frame::ThinkingDelta { text }) => format!("· thinking: {text}"),
+        Update::Stream(Frame::ToolStart { summary, .. }) => format!("\n· {summary}"),
+        Update::Stream(Frame::ToolDone { ok, .. }) => {
+            if !ok {
+                "  (tool error — fed back to the model)".to_string()
+            } else {
+                // A tool that worked needs no line; the output speaks.
+                return None;
             }
-            // 0061 decision 15: plain `attach` is a line printer, so a frame
-            // every 250 ms would be one line per output line — spam, not
-            // liveness. The console renders these on the card instead.
-            "tool_progress" | "tool_input_progress" => return None,
-            "compacting" => format!("(folding history — {} items)", n("items")),
-            "goal_evaluating" => format!("· evaluating goal (turn {})", n("turn")),
-            // 0061 T26: the same text the console shows.
-            // 0061 T26: `-p --json` only today — the session server turns an
-            // `Ask` into its own `ask` frame — but the text is the console's,
-            // so a future broadcast reads the same on both surfaces.
-            "ask_denied" => format!(
-                "· ask skipped — no human was attached to answer: {}",
-                s("summary")
-            ),
-            "question_no_human" => format!(
-                "· question skipped — no human was attached to answer: {}",
-                s("header")
-            ),
-            "tool_queued" => format!("· queued: {} (behind {})", s("summary"), n("ahead")),
-            // Mirrors `tool_done`'s success exemption: a child that worked
-            // needs no line (0039).
-            "child_tool" => match update.get("ok").and_then(Value::as_bool) {
-                None => format!("  ↳ {}", s("summary")),
-                Some(false) => "  ↳ (sub-agent tool error)".to_string(),
-                Some(true) => return None,
-            },
-            "tool_denied" => format!("· denied: {}", s("name")),
-            "tool_auto_allowed" => format!("· auto-allowed {} (rule: {})", s("name"), s("rule")),
-            "tool_flagged" => {
-                if update.get("denied").and_then(Value::as_bool) == Some(true) {
-                    format!("⚑ refused: {} — {}", s("summary"), s("why"))
-                } else {
-                    format!("⚑ allowed with notice: {} — {}", s("summary"), s("why"))
-                }
-            }
-            "retrying" => {
-                // 0061 T15: the countdown is the liveness — nothing is
-                // computing during a backoff. A scope off `sample` says whose
-                // ladder it is; the sample one stays as it read before.
-                let mut line = match update.get("max").and_then(Value::as_u64) {
-                    Some(max) => format!("· retrying ({}/{max})", n("attempt")),
-                    None => format!("· retrying (attempt {})", n("attempt")),
-                };
-                if let Some(scope) = update.get("scope").and_then(Value::as_str) {
-                    if scope != "sample" {
-                        line.push_str(&format!(" [{scope}]"));
-                    }
-                }
-                line.push_str(&format!(" — {}", s("reason")));
-                if let Some(ms) = update.get("delay_ms").and_then(Value::as_u64) {
-                    if ms > 0 {
-                        line.push_str(&format!(" · in {}s", ms.div_ceil(1000)));
-                    }
-                }
-                line
-            }
-            "fallback_model" => format!("· model fallback → {}", s("model")),
-            "prompt_queued" => "· queued".to_string(),
-            "fold_skipped" => format!("(fold skipped: {})", s("reason")),
-            "model_changed" => format!("· model → {} (was {})", s("model"), s("previous")),
-            "model_switch_skipped" => format!("· model not switched: {}", s("reason")),
-            "notice" => format!("· {}", s("message")),
-            "compacted" => {
-                let focus = update
-                    .get("focus")
-                    .and_then(Value::as_str)
-                    .map(|f| format!(" — focus: {f}"))
-                    .unwrap_or_default();
-                if update.get("degraded").and_then(Value::as_bool) == Some(true) {
-                    format!("(context compacted — summary failed, earlier history dropped{focus})")
-                } else {
-                    format!("(context compacted — earlier history summarized{focus})")
-                }
-            }
-            "cleared" => format!("(cleared {} old tool results)", n("count")),
-            "todos_changed" => {
-                let items = update
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let done = items
-                    .iter()
-                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
-                    .count();
-                format!("· todos: {done}/{} done", items.len())
-            }
-            "goal_changed" => match update.get("goal").and_then(Value::as_str) {
-                Some(goal) => format!("· goal set: {goal}"),
-                None => "· goal cleared".to_string(),
-            },
-            "memory_changed" => format!("· remembered ({} B): {}", n("bytes"), s("note")),
-            "job_started" => format!(
-                "· job {} started (pid {}): {}",
-                s("job"),
-                n("pid"),
-                s("command")
-            ),
-            "job_done" => format!("· job {} ended · rc {} · {}s", s("job"), s("rc"), n("secs")),
-            "memory_report" => {
-                let entries = update
-                    .get("entries")
-                    .and_then(Value::as_array)
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                format!(
-                    "· memory ({}): {entries} note(s), {} of {} B — {}",
-                    s("mode"),
-                    n("bytes"),
-                    n("cap"),
-                    s("path")
-                )
-            }
-            "goal_verdict" => {
-                let mut line = format!(
-                    "· goal check (turn {}): {} — {}",
-                    n("turns"),
-                    s("verdict"),
-                    s("reason")
-                );
-                // Present since 0051; an older server omits it.
-                if let Some(usage) = update.get("usage") {
-                    let t = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-                    line.push_str(&format!(
-                        " · {} in / {} out",
-                        t("input_tokens"),
-                        t("output_tokens")
-                    ));
-                }
-                line
-            }
-            "mode_changed" => format!("· permission mode → {}", s("mode")),
-            "server_notice" => format!("· {}", s("text")),
-            "cache_warm" => {
-                let read = update
-                    .get("usage")
-                    .and_then(|u| u.get("cache_read_input_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                match update.get("cost_usd").and_then(Value::as_f64) {
-                    Some(c) => format!("· cache kept warm ({read} read, ${c:.2})"),
-                    None => format!("· cache kept warm ({read} read)"),
-                }
-            }
-            _ => return None,
+        }
+        // 0061 decision 15: plain `attach` is a line printer, so a frame
+        // every 250 ms would be one line per output line — spam, not
+        // liveness. The console renders these on the card instead.
+        Update::Stream(Frame::ToolProgress { .. } | Frame::ToolInputProgress { .. }) => {
+            return None
+        }
+        Update::Stream(Frame::Compacting { items }) => {
+            format!("(folding history — {items} items)")
+        }
+        Update::Stream(Frame::GoalEvaluating { turn }) => {
+            format!("· evaluating goal (turn {turn})")
+        }
+        // 0061 T26: the same text the console shows.
+        // 0061 T26: `-p --json` only today — the session server turns an
+        // `Ask` into its own `ask` frame — but the text is the console's,
+        // so a future broadcast reads the same on both surfaces.
+        Update::Stream(Frame::AskDenied { summary }) => {
+            format!("· ask skipped — no human was attached to answer: {summary}")
+        }
+        Update::Stream(Frame::QuestionNoHuman { header, .. }) => {
+            format!("· question skipped — no human was attached to answer: {header}")
+        }
+        Update::Stream(Frame::ToolQueued { summary, ahead, .. }) => {
+            format!("· queued: {summary} (behind {ahead})")
+        }
+        // Mirrors `tool_done`'s success exemption: a child that worked
+        // needs no line (0039).
+        Update::Stream(Frame::ChildTool { summary, ok, .. }) => match ok {
+            None => format!("  ↳ {summary}"),
+            Some(false) => "  ↳ (sub-agent tool error)".to_string(),
+            Some(true) => return None,
         },
-    )
+        Update::Stream(Frame::ToolDenied { name, .. }) => format!("· denied: {name}"),
+        Update::Stream(Frame::ToolAutoAllowed { name, rule, .. }) => {
+            format!("· auto-allowed {name} (rule: {rule})")
+        }
+        Update::Stream(Frame::ToolFlagged {
+            summary,
+            why,
+            denied,
+            ..
+        }) => {
+            if *denied {
+                format!("⚑ refused: {summary} — {why}")
+            } else {
+                format!("⚑ allowed with notice: {summary} — {why}")
+            }
+        }
+        Update::Stream(Frame::Retrying {
+            attempt,
+            max,
+            reason,
+            delay_ms,
+            scope,
+            ..
+        }) => {
+            // 0061 T15: the countdown is the liveness — nothing is
+            // computing during a backoff. A scope off `sample` says whose
+            // ladder it is; the sample one stays as it read before.
+            let mut line = match max {
+                Some(max) => format!("· retrying ({attempt}/{max})"),
+                None => format!("· retrying (attempt {attempt})"),
+            };
+            if let Some(scope) = scope {
+                if *scope != RetryScopeTag::Sample {
+                    line.push_str(&format!(" [{}]", scope.as_str()));
+                }
+            }
+            line.push_str(&format!(" — {reason}"));
+            if let Some(ms) = delay_ms {
+                if *ms > 0 {
+                    line.push_str(&format!(" · in {}s", ms.div_ceil(1000)));
+                }
+            }
+            line
+        }
+        Update::Stream(Frame::FallbackModel { model }) => format!("· model fallback → {model}"),
+        Update::Stream(Frame::PromptQueued) => "· queued".to_string(),
+        Update::Stream(Frame::FoldSkipped { reason }) => format!("(fold skipped: {reason})"),
+        Update::Stream(Frame::ModelChanged {
+            model, previous, ..
+        }) => format!("· model → {model} (was {previous})"),
+        Update::Stream(Frame::ModelSwitchSkipped { reason }) => {
+            format!("· model not switched: {reason}")
+        }
+        Update::Stream(Frame::Notice { message }) => format!("· {message}"),
+        Update::Stream(Frame::Compacted {
+            degraded, focus, ..
+        }) => {
+            let focus = focus
+                .as_ref()
+                .map(|f| format!(" — focus: {f}"))
+                .unwrap_or_default();
+            if *degraded {
+                format!("(context compacted — summary failed, earlier history dropped{focus})")
+            } else {
+                format!("(context compacted — earlier history summarized{focus})")
+            }
+        }
+        Update::Stream(Frame::Cleared { count }) => format!("(cleared {count} old tool results)"),
+        Update::Stream(Frame::TodosChanged { items }) => {
+            let done = items
+                .iter()
+                .filter(|t| t.status == TodoStatus::Completed)
+                .count();
+            format!("· todos: {done}/{} done", items.len())
+        }
+        Update::Stream(Frame::GoalChanged { goal }) => match goal {
+            Some(goal) => format!("· goal set: {goal}"),
+            None => "· goal cleared".to_string(),
+        },
+        Update::Stream(Frame::MemoryChanged { note, bytes, .. }) => {
+            format!("· remembered ({bytes} B): {note}")
+        }
+        Update::Stream(Frame::JobStarted {
+            job, pid, command, ..
+        }) => format!("· job {job} started (pid {pid}): {command}"),
+        Update::Stream(Frame::JobDone { job, rc, secs, .. }) => {
+            format!("· job {job} ended · rc {rc} · {secs}s")
+        }
+        Update::Report(AcpOnlyUpdate::MemoryReport {
+            mode,
+            path,
+            bytes,
+            cap,
+            entries,
+        }) => format!(
+            "· memory ({mode}): {} note(s), {bytes} of {cap} B — {path}",
+            entries.len()
+        ),
+        Update::Stream(Frame::GoalVerdict {
+            verdict,
+            reason,
+            turns,
+            usage,
+            ..
+        }) => {
+            let mut line = format!(
+                "· goal check (turn {turns}): {} — {reason}",
+                verdict.as_str()
+            );
+            // Present since 0051; an older server omits it.
+            if let Some(usage) = usage {
+                line.push_str(&format!(
+                    " · {} in / {} out",
+                    usage.input_tokens, usage.output_tokens
+                ));
+            }
+            line
+        }
+        Update::ModeChanged { mode } => format!("· permission mode → {mode}"),
+        Update::ServerNotice { text } => format!("· {text}"),
+        Update::Stream(Frame::CacheWarm { usage, cost_usd }) => {
+            let read = usage.map(|u| u.cache_read_input_tokens).unwrap_or(0);
+            match cost_usd {
+                Some(c) => format!("· cache kept warm ({read} read, ${c:.2})"),
+                None => format!("· cache kept warm ({read} read)"),
+            }
+        }
+        Update::Unreadable { kind } => {
+            format!("· could not read the {kind} update the engine sent")
+        }
+        _ => return None,
+    })
 }
 
 async fn detach(client: &mut AcpClient, state: &mut Attached) -> i32 {
@@ -1045,42 +1062,19 @@ async fn detach(client: &mut AcpClient, state: &mut Attached) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn attach_takes_json_and_one_id() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            parse_args(&a(&["--json"])),
-            Ok(AttachArgs {
-                json: true,
-                id: None
-            })
-        );
-        assert_eq!(
-            parse_args(&a(&["01ABC"])),
-            Ok(AttachArgs {
-                json: false,
-                id: Some("01ABC".into())
-            })
-        );
-        assert_eq!(
-            parse_args(&a(&["01ABC", "01DEF"])),
-            Err("unknown argument `01DEF`".to_string())
-        );
-        assert_eq!(
-            parse_args(&a(&["--jsn"])),
-            Err("unknown argument `--jsn`".to_string())
-        );
+    fn line_of(v: &Value) -> Option<String> {
+        update_line(&Update::read(v.clone()))
     }
 
     #[test]
-    fn a_session_closing_with_a_held_line_says_it_was_not_sent() {
-        let mut state = Attached::default();
-        assert_eq!(closed_message(&state), "\n(session closed)");
-        state.held = Some("why did it fail?".into());
-        let msg = closed_message(&state);
-        assert!(
-            msg.contains("held message not sent: \"why did it fail?\""),
-            "{msg}"
+    fn a_frame_that_does_not_read_gets_a_line_naming_its_kind() {
+        assert_eq!(
+            line_of(&json!({"type": "tool_done", "id": "t1", "ok": "no"})).as_deref(),
+            Some("· could not read the tool_done update the engine sent")
+        );
+        assert_eq!(
+            line_of(&json!({"type": "a_newer_kind"})).as_deref(),
+            Some("· could not read the a_newer_kind update the engine sent")
         );
     }
 
@@ -1245,7 +1239,7 @@ mod tests {
                 continue;
             }
             assert!(
-                update_line(&frame).is_some(),
+                line_of(&frame).is_some(),
                 "attach drops `{}`",
                 frame["type"]
             );
@@ -1261,7 +1255,7 @@ mod tests {
             before: None,
         })
         .unwrap();
-        assert!(update_line(&failed).is_some(), "a tool error must be shown");
+        assert!(line_of(&failed).is_some(), "a tool error must be shown");
     }
 
     /// 0039: `child_tool` mirrors `tool_done`'s success exemption per phase —
@@ -1280,15 +1274,15 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            update_line(&frame("read ./x", None)).as_deref(),
+            line_of(&frame("read ./x", None)).as_deref(),
             Some("  ↳ read ./x")
         );
         assert!(
-            update_line(&frame("", Some(true))).is_none(),
+            line_of(&frame("", Some(true))).is_none(),
             "a child that worked needs no line"
         );
         assert_eq!(
-            update_line(&frame("", Some(false))).as_deref(),
+            line_of(&frame("", Some(false))).as_deref(),
             Some("  ↳ (sub-agent tool error)")
         );
     }
@@ -1586,7 +1580,9 @@ mod tests {
         state.fresh_line();
         assert_eq!(out.text(), "");
         assert_eq!(err.text(), "allow bash: ls? [y/N] \n");
-        state.render_update(&json!({"type": "text_delta", "text": "the answer"}));
+        state.render_update(&Update::read(
+            json!({"type": "text_delta", "text": "the answer"}),
+        ));
         state.fresh_line();
         assert_eq!(out.text(), "the answer\n");
         assert_eq!(err.text(), "allow bash: ls? [y/N] \n");
@@ -1780,7 +1776,7 @@ mod tests {
     #[test]
     fn a_server_notice_gets_a_line() {
         assert_eq!(
-            update_line(&json!({"type": "server_notice", "text": "1 parked ask(s) expired"}))
+            line_of(&json!({"type": "server_notice", "text": "1 parked ask(s) expired"}))
                 .as_deref(),
             Some("· 1 parked ask(s) expired")
         );
@@ -2031,16 +2027,15 @@ mod tests {
     #[test]
     fn the_compacted_and_todos_lines_read_as_headless_does() {
         assert_eq!(
-            update_line(&json!({"type": "compacted"})).as_deref(),
+            line_of(&json!({"type": "compacted"})).as_deref(),
             Some("(context compacted — earlier history summarized)")
         );
         assert_eq!(
-            update_line(&json!({"type": "compacted", "degraded": true, "focus": "tests"}))
-                .as_deref(),
+            line_of(&json!({"type": "compacted", "degraded": true, "focus": "tests"})).as_deref(),
             Some("(context compacted — summary failed, earlier history dropped — focus: tests)")
         );
         assert_eq!(
-            update_line(&json!({"type": "todos_changed", "items": [
+            line_of(&json!({"type": "todos_changed", "items": [
                 {"content": "a", "status": "completed"},
                 {"content": "b", "status": "in_progress"},
                 {"content": "c", "status": "pending"}

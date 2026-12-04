@@ -12,6 +12,7 @@ pub mod app;
 pub mod client;
 pub mod complete;
 pub mod focus;
+pub mod frame;
 #[cfg(test)]
 mod frame_pins;
 pub mod modal;

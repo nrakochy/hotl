@@ -507,7 +507,7 @@ fn every_frame_the_server_writes_reads_the_same_way() {
 }
 
 fn read_one(s: &mut State, frame: Value) -> String {
-    update(s, Msg::Update(frame));
+    update(s, Msg::Update(frame.into()));
     digest(s).swap_remove(s.transcript.len() - 1)
 }
 
@@ -516,7 +516,9 @@ fn a_frame_an_older_server_wrote_reads_as_it_did() {
     let mut s = State::new(false, "m".into());
     update(
         &mut s,
-        Msg::Update(json!({"type": "tool_start", "id": "t1", "name": "read", "summary": "a"})),
+        Msg::Update(
+            json!({"type": "tool_start", "id": "t1", "name": "read", "summary": "a"}).into(),
+        ),
     );
     let got = read_one(&mut s, json!({"type": "tool_done", "id": "t1", "ok": true}));
     assert!(got.contains("lines: None, bytes: None"), "{got:?}");
@@ -543,4 +545,27 @@ fn a_frame_an_older_server_wrote_reads_as_it_did() {
         json!({"type": "permissions_report", "rules": [], "grants": [], "hosts": []}),
     );
     assert!(got.contains("mode: \"bypass\""), "{got:?}");
+}
+
+#[test]
+fn a_frame_that_does_not_read_is_reported_by_kind() {
+    let mut s = State::new(false, "m".into());
+    let got = read_one(
+        &mut s,
+        json!({"type": "tool_done", "id": "t1", "ok": "yes"}),
+    );
+    assert_eq!(
+        got,
+        "notice: could not read the tool_done update the engine sent"
+    );
+    let got = read_one(&mut s, json!({"type": "jobs_report"}));
+    assert_eq!(
+        got,
+        "notice: could not read the jobs_report update the engine sent"
+    );
+    let got = read_one(&mut s, json!({"type": "brand_new_kind", "x": 1}));
+    assert_eq!(
+        got,
+        "notice: could not read the brand_new_kind update the engine sent"
+    );
 }
