@@ -168,6 +168,10 @@ semver promise of their own.
 
 ### Fixed
 
+- ACP clients that do not read hotl's extras see the session option as
+  "Allow this exact call for this session" instead of "Allow for this
+  session", so the name says what it covers.
+
 - The `a` line on a shell command ask now reads `a allows: this exact
   command text, whatever it runs, until hotl exits`, and the permissions
   page no longer says a session pass covers only what you read: a file pass

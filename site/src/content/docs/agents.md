@@ -564,7 +564,7 @@ runs `hotl setup` for it.
 - **Permission asks** offer Allow and Deny. A sandboxed shell command also
   offers "Allow, including secret files", which lets that one command read the
   files the sandbox normally hides. A shell command, or a write or edit to a
-  file that is not a protected path, also offers "Allow for this session",
+  file that is not a protected path, also offers "Allow this exact call for this session",
   which lets the same exact command, or edits to the same file, run again
   without asking until hotl exits. hotl never offers "always allow";
   standing permission lives in your `[[allow]]` rules. A network ask (with

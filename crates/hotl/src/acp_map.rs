@@ -413,7 +413,7 @@ pub fn ask_options(summary: &str, session_grant: bool) -> Vec<PermissionOption> 
     if session_grant {
         options.push(option(
             OPTION_SESSION,
-            "Allow for this session",
+            "Allow this exact call for this session",
             PermissionOptionKind::AllowAlways,
         ));
     }
@@ -3715,7 +3715,7 @@ mod tests {
         let options = ask_options("bash: cargo test", true);
         assert_eq!(OPTION_SESSION, "allow_session");
         assert_eq!(options[1].option_id, OPTION_SESSION);
-        assert_eq!(options[1].name, "Allow for this session");
+        assert_eq!(options[1].name, "Allow this exact call for this session");
         assert_eq!(options[1].kind, PermissionOptionKind::AllowAlways);
         assert_eq!(
             ask_reply(&selected(OPTION_SESSION), None, true, &options),
