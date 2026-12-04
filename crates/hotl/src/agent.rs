@@ -2287,7 +2287,10 @@ fn plan_exit_code(check: &PlanCheck) -> i32 {
             eprintln!("hotl: plan mode changed files: {}", changed.join(", "));
             EXIT_PLAN_CHANGED
         }
-        Err(why) if check.workspace.ancestors().any(|d| d.join(".git").exists()) => {
+        Err(why)
+            if check.before.is_some()
+                || check.workspace.ancestors().any(|d| d.join(".git").exists()) =>
+        {
             eprintln!(
                 "hotl: could not check whether plan mode changed files ({why}); exiting 3 because the check did not pass"
             );
@@ -10504,6 +10507,29 @@ mod tests {
             Ok(vec!["a.txt".to_string(), "made-by-the-run.txt".to_string()])
         );
         assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
+    fn plan_check_that_loses_its_repository_could_not_check() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let check = PlanCheck::before(repo.path(), None);
+        assert!(check.before.is_some());
+        std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
+        assert!(plan_changed_paths(&check).is_err());
+        assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
+    fn plan_check_outside_any_repository_has_nothing_to_compare() {
+        let dir = tempfile::tempdir().unwrap();
+        if dir.path().ancestors().any(|d| d.join(".git").exists()) {
+            return;
+        }
+        let check = PlanCheck::before(dir.path(), None);
+        assert!(check.before.is_none());
+        assert_eq!(plan_exit_code(&check), 0);
     }
 
     #[test]

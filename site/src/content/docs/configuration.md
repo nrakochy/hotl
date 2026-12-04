@@ -1145,7 +1145,8 @@ changed it again, and the `hotl-plan.md` copy that `[plan] repo_dir` asks for ne
 counts. Changed files print `hotl: plan mode changed files: a, b` on stderr
 and the run exits `3`. Each `git` call of the check stops after 60 seconds;
 one that does not finish in time means the check could not run, which inside
-a git repository also exits `3`. Outside a git repository there is nothing to compare,
+a git repository also exits `3`, as does a run that started inside a git
+repository whose `.git` is gone when it ends. Outside a git repository there is nothing to compare,
 so stderr says `hotl: not a git repository — cannot verify that plan mode
 changed no files` and the exit code is unchanged.
 
