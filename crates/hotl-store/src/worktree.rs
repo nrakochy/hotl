@@ -1507,6 +1507,29 @@ mod tests {
     }
 
     #[test]
+    fn a_child_diff_git_refused_keeps_the_work_and_says_why() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let wt = Worktree::create(root, "01JTESTREFUSED", "01JPARENT")
+            .unwrap()
+            .unwrap();
+        std::fs::write(wt.path().join("made.txt"), "child work\n").unwrap();
+        hotl_platform::testing::git::git(root, &["config", "include.path", "config"]);
+        let err = wt.apply_to_workspace().unwrap_err();
+        assert!(err.contains("did not run git"), "{err}");
+        assert!(wt.path().join("made.txt").exists());
+        assert!(!root.join("made.txt").exists());
+        std::fs::write(
+            root.join(".git/config"),
+            std::fs::read_to_string(root.join(".git/config"))
+                .unwrap()
+                .replace("\tpath = config\n", ""),
+        )
+        .unwrap();
+        wt.remove();
+    }
+
+    #[test]
     fn diff_includes_new_and_modified_files() {
         let tmp = repo_or_skip!();
         let root = tmp.path();
