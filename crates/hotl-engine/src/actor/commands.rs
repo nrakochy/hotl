@@ -258,11 +258,7 @@ impl Actor {
         if let Some(c) = charge {
             self.shared.tell_unpriced(&self.events, &c.model);
             if let Some(pct) = self.shared.charge_child(&c) {
-                let _ = self.events.try_send(EngineEvent::BudgetNotice {
-                    pct,
-                    used_usd: self.shared.spent_usd(),
-                    cap_usd: self.shared.config.max_cost_usd,
-                });
+                let _ = self.events.try_send(self.shared.budget_notice(pct));
             }
         }
         // D3: idle → a tagged turn starts; running → held like a

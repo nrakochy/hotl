@@ -158,6 +158,14 @@ impl SharedDeps {
         }
     }
 
+    pub(crate) fn budget_notice(&self, pct: u8) -> EngineEvent {
+        EngineEvent::BudgetNotice {
+            pct,
+            used_usd: self.spent_usd(),
+            cap_usd: self.config.max_cost_usd,
+        }
+    }
+
     /// Session spend so far, in USD.
     pub(crate) fn spent_usd(&self) -> f64 {
         self.meter.spent_usd()

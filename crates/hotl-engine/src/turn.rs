@@ -1888,12 +1888,7 @@ impl Turn {
                 self.emit(notice).await;
             }
             if let Some(pct) = self.shared.charge_child(&charge) {
-                self.emit(EngineEvent::BudgetNotice {
-                    pct,
-                    used_usd: self.shared.spent_usd(),
-                    cap_usd: self.shared.config.max_cost_usd,
-                })
-                .await;
+                self.emit(self.shared.budget_notice(pct)).await;
             }
         }
         // The expectation check (0050 T5), before the outcome moves into the
@@ -3186,12 +3181,7 @@ impl Turn {
             .prices
             .cost_usd(&self.models[self.counters.model_idx], &usage);
         if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
-            self.emit(EngineEvent::BudgetNotice {
-                pct,
-                used_usd: self.shared.spent_usd(),
-                cap_usd: self.shared.config.max_cost_usd,
-            })
-            .await;
+            self.emit(self.shared.budget_notice(pct)).await;
         }
         cost
     }
