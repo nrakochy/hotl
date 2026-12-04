@@ -2029,7 +2029,10 @@ fn grant_key(root: &Path, tool: &str, input: &Value) -> Option<GrantKey> {
             if flag("detach") {
                 return None;
             }
-            let command = input.get("command")?.as_str()?.trim();
+            let command = input
+                .get("command")?
+                .as_str()?
+                .trim_matches([' ', '\t', '\n']);
             if command.is_empty() {
                 return None;
             }
@@ -2183,6 +2186,28 @@ mod session_grant_tests {
             g.offer("write", &json!({"path": "/etc/hosts"}), file_edit(), false),
             None
         );
+    }
+
+    #[test]
+    fn a_bash_session_grant_trims_only_plain_spaces() {
+        let g = grants();
+        g.add("bash", &json!({"command": "make test"})).unwrap();
+        assert!(g
+            .matches("bash", &json!({"command": " \tmake test\n"}))
+            .is_some());
+        for other in [
+            "\u{a0}make test",
+            "make test\u{3000}",
+            "\u{c}make test",
+            "make test\u{2028}",
+            "make test\r",
+        ] {
+            assert_eq!(
+                g.matches("bash", &json!({"command": other})),
+                None,
+                "{other:?}"
+            );
+        }
     }
 
     #[test]

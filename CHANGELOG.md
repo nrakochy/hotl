@@ -168,6 +168,11 @@ semver promise of their own.
 
 ### Fixed
 
+- A session pass for `make test` no longer also covers `make test` with a
+  no-break space or another unusual space before or after it, which the
+  shell reads as part of a word: only plain spaces, tabs and line breaks
+  at the ends are set aside.
+
 - A session pass (`a`) for a shell command is no longer offered or used
   while shell commands run without the sandbox (no sandbox on the machine,
   `HOTL_SANDBOX=off`, `[behavior] sandbox = false`, a network limit that is
