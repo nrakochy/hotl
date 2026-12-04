@@ -215,6 +215,11 @@ semver promise of their own.
   save a note to a project for the first time at the same moment; the
   second one waits its turn as it does on macOS and Linux.
 
+- On Windows, an edit made through the minified view (`minified: true`)
+  works again; since the 1 MB limit on minified edits it failed every time
+  with "Could not open … Access is denied", because hotl still held the file
+  open when it put the new version in its place.
+
 - ACP clients that do not read hotl's extras see the session option as
   "Allow this exact call for this session" instead of "Allow for this
   session", so the name says what it covers.

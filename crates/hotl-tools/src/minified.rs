@@ -353,6 +353,7 @@ mod enabled {
                 ran_past_the_limit()
             )));
         };
+        drop(file);
         let m = minify(lang, &content, cfg.keep_comments).map_err(|e| {
             ToolOutcome::err(format!(
                 "`{path}` cannot be served as a minified view ({e}), so a minified edit has \
