@@ -111,12 +111,12 @@ semver promise of their own.
   a session, after the file is read: `hotl attach`, `hotl approve` and
   `hotl update` no longer start it.
 
-- `hotl -p` no longer reads every stored session log on every start. The
-  check for earlier logs that hold today's secret values runs at most once
-  a day, and, as before, reads only what each log gained since the last
-  check; a secret name it has not seen before makes it run at once. The `[retention]`
-  prune at start also runs at most once a day. Both times, and the secret
-  names checked (never their values), are kept in
+- hotl no longer reads every stored session log on every start. The check
+  for earlier logs that hold today's secret values runs at most once a day,
+  and reads only what each log gained since the last check; a change in the
+  names of your secret variables makes it run at once. The `[retention]`
+  prune at start also runs at most once a day. Both times, and a hash of the
+  secret names checked (never their values), are kept in
   `<data dir>/housekeeping.json`. `hotl doctor` still checks every log each
   time it runs.
 
@@ -431,14 +431,12 @@ semver promise of their own.
   `--json-schema --plan` now starts the run with the plan-mode note.
 - The `[retention]` prune and the check for secrets in older session logs
   now run for every way of opening a session — the console, `hotl acp`,
-  `hotl serve`, `hotl bg` — not only for `-p`. They run in the background,
-  once per process: the prune at most once a day (a prune that could not
-  delete something is tried again at the next start), and the secrets check reads
-  only logs that changed since its last check, reading everything again weekly
-  or when the names of your secret variables change. Its warning now shows at
-  the next start, on every surface, until a check finds nothing. The log of a
-  stopped background session is now removed once it is a week old, with that
-  session's leftover socket, token and status files.
+  `hotl serve`, `hotl bg` — not only for `-p`, in the background, once per
+  process. A prune that could not delete something is tried again at the
+  next start, and the secrets check reads everything again weekly. Its
+  warning now shows at the next start, on every surface, until a check finds
+  nothing. The log of a stopped background session is now removed once it
+  is a week old, with that session's leftover socket, token and status files.
 - A model call that never finished now counts toward `max_cost_usd` and the
   session totals. On Anthropic models, a call you cancel, a call sent again
   after it broke off, and a call sent ahead and then thrown away are counted

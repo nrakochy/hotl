@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const DAY_MS: u64 = 86_400_000;
-const PRUNE_EVERY_MS: u64 = DAY_MS;
 const FULL_SCAN_EVERY_MS: u64 = 7 * DAY_MS;
 const STOPPED_LOG_KEPT_MS: u64 = 7 * DAY_MS;
 const STATE_FILE: &str = "housekeeping.json";
@@ -96,7 +95,7 @@ fn warning(state: &State) -> Option<String> {
 fn run(dirs: &Dirs, inputs: &Inputs, now: u64, is_live: &dyn Fn(&str) -> bool) -> Outcome {
     let mut state = read_state(&dirs.data);
     let mut outcome = Outcome::default();
-    if !inputs.retention.is_noop() && now.saturating_sub(state.pruned_at_ms) >= PRUNE_EVERY_MS {
+    if !inputs.retention.is_noop() && due(state.pruned_at_ms, now) {
         let report = hotl_store::retention::gc(&dirs.data, &inputs.retention, false);
         if report.failed.is_empty() {
             state.pruned_at_ms = now;
@@ -104,8 +103,12 @@ fn run(dirs: &Dirs, inputs: &Inputs, now: u64, is_live: &dyn Fn(&str) -> bool) -
         outcome.pruned = true;
     }
     sweep_dead_runs(&dirs.run, now, is_live);
-    let full = state.secret_names_hash != inputs.names_hash
-        || now.saturating_sub(state.full_audit_at_ms) >= FULL_SCAN_EVERY_MS;
+    let names_changed = state.secret_names_hash != inputs.names_hash;
+    if !names_changed && !due(state.audited_at_ms, now) {
+        write_state(&dirs.data, &state);
+        return outcome;
+    }
+    let full = names_changed || now.saturating_sub(state.full_audit_at_ms) >= FULL_SCAN_EVERY_MS;
     let since = (!full).then_some(state.audited_at_ms);
     let scan = scan_logs(&dirs.sessions, &inputs.masker, since, &inputs.current_log);
     outcome.files_opened = scan.files_opened;
@@ -128,6 +131,10 @@ fn run(dirs: &Dirs, inputs: &Inputs, now: u64, is_live: &dyn Fn(&str) -> bool) -
     }
     write_state(&dirs.data, &state);
     outcome
+}
+
+fn due(last_ms: u64, now: u64) -> bool {
+    last_ms == 0 || now < last_ms || now - last_ms >= DAY_MS
 }
 
 fn sweep_dead_runs(run: &Path, now: u64, is_live: &dyn Fn(&str) -> bool) -> usize {
@@ -437,15 +444,66 @@ mod tests {
             T0 + 2_000,
         );
         assert_eq!(
-            run(&d, &i, T0 + 3_000, &nobody_live).files_opened,
+            run(&d, &i, T0 + 1_000 + DAY_MS, &nobody_live).files_opened,
             1,
             "only the log written since the last scan is read"
         );
-        assert_eq!(run(&d, &i, T0 + 4_000, &nobody_live).files_opened, 0);
         assert_eq!(
-            run(&d, &i, T0 + 4_000 + FULL_SCAN_EVERY_MS, &nobody_live).files_opened,
+            run(&d, &i, T0 + 1_000 + 2 * DAY_MS, &nobody_live).files_opened,
+            0
+        );
+        assert_eq!(
+            run(
+                &d,
+                &i,
+                T0 + 1_000 + DAY_MS + FULL_SCAN_EVERY_MS,
+                &nobody_live
+            )
+            .files_opened,
             4,
             "a week on, everything is read again"
+        );
+    }
+
+    #[test]
+    fn the_secrets_check_runs_at_most_once_a_day_unless_a_secret_name_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        write_at(&d.sessions.join("a.jsonl"), "{\"t\":\"one\"}\n", T0);
+        let i = inputs(
+            Masker::empty().with_value("MY_API_KEY", "value-of-the-key-1"),
+            &["MY_API_KEY"],
+            no_policy(),
+        );
+        assert_eq!(run(&d, &i, T0 + 1_000, &nobody_live).files_opened, 1);
+        write_at(&d.sessions.join("b.jsonl"), "{\"t\":\"two\"}\n", T0 + 2_000);
+        assert_eq!(
+            run(&d, &i, T0 + HOUR_MS, &nobody_live).files_opened,
+            0,
+            "a second start inside a day does not check"
+        );
+        assert_eq!(
+            run(&d, &i, T0 + 25 * HOUR_MS, &nobody_live).files_opened,
+            1,
+            "a day later the log written since the last check is read"
+        );
+        let more = inputs(
+            Masker::empty()
+                .with_value("MY_API_KEY", "value-of-the-key-1")
+                .with_value("NEW_TOKEN", "value-of-the-new-1"),
+            &["MY_API_KEY", "NEW_TOKEN"],
+            no_policy(),
+        );
+        assert_eq!(
+            run(&d, &more, T0 + 26 * HOUR_MS, &nobody_live).files_opened,
+            2,
+            "a new secret name checks at once, every log"
+        );
+        run(&d, &more, T0, &nobody_live);
+        assert_eq!(
+            read_state(&d.data).audited_at_ms,
+            T0,
+            "a clock set back does not stop the check for good"
         );
     }
 

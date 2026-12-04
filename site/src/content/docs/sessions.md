@@ -21,22 +21,8 @@ what is new, unless your secrets changed. It holds no secret, only a salted
 fingerprint of them, and deleting it is safe: the next check reads everything
 once.
 
-The same check runs in the background once per hotl process, when its first
-session opens — in the console, `hotl acp`, `hotl serve`, `hotl bg` and `-p`
-alike. It reads only the logs and saved tool outputs that changed since its
-last check. It reads everything again when the set of environment variable
-names hotl treats as secret changes (a name with `KEY`, `TOKEN`, `SECRET`,
-`PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` in it), or when it last read
-everything more than 7 days ago. What it finds shows at the next start, among
-the start-up warnings, until a check finds nothing:
-
-    WARNING — 2 earlier session log(s) contain values that are now secrets (written before masking could apply). Rotate those secrets. First: <path>
-
-The log you are writing now is masked and never counted. This check keeps its
-notes in `~/.local/share/hotl/housekeeping.json`, readable only by you: when it
-last checked and last pruned, a hash of the secret variable names (never
-their values) and the paths of the logs it found. Deleting it is safe: the
-next start reads everything once.
+The same check runs in the background when a session opens; see
+[start-up housekeeping](#start-up-housekeeping).
 
 Two things you can do with an earlier session:
 
@@ -359,25 +345,36 @@ word for word at the start.
 
 ## Start-up housekeeping
 
-`hotl -p` does two tidy-up jobs when it starts, beside the session and never
-in its way:
+Every hotl process that opens a session — the console, `hotl acp`,
+`hotl serve`, `hotl bg` and `-p` alike — does three tidy-up jobs in the
+background, once per process, beside the session and never in its way:
 
-- **The secrets check.** hotl looks through earlier session logs for values
-  that are secrets now (an environment variable whose name holds `KEY`,
-  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`), written
-  before hotl could mask them. A log cannot be rewritten, so the fix is to
-  change those secrets; hotl prints a `WARNING` naming the first such log when
-  the run ends. The check runs at most once a day and reads only what each log
-  gained since the last check. A secret name it has not checked before makes
-  it run at once. A secret whose value changes under the same name makes the
-  next daily check read every log again; `hotl doctor` checks every log each
-  time it runs.
+- **The secrets check.** hotl looks through earlier session logs and saved
+  tool outputs for values that are secrets now (an environment variable whose
+  name holds `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
+  `AUTH`), written before hotl could mask them. A log cannot be rewritten, so
+  the fix is to change those secrets. The check runs at most once a day and
+  reads only what changed since the last check; it reads everything again
+  when it last did so more than 7 days ago. A change in the set of secret
+  variable names makes it run at once and read everything. What it finds
+  shows at the next start, among the start-up warnings, until a check finds
+  nothing:
+
+      WARNING — 2 earlier session log(s) contain values that are now secrets (written before masking could apply). Rotate those secrets. First: <path>
+
+  The log you are writing now is masked and never counted. `hotl doctor`
+  checks every log each time it runs.
 - **The retention prune.** With a [`[retention]`](../configuration/#retention-retention)
-  policy set, old sessions are removed at most once a day.
+  policy set, old sessions are removed at most once a day. A prune that could
+  not delete something is tried again at the next start.
+- **Stopped background sessions.** The socket, token and status files of a
+  `hotl bg` session that is no longer running are removed, and its `<id>.log`
+  once the log has not changed for 7 days.
 
-The times of the last check and the last prune, and the secret names checked
-(never their values), are kept in `<data dir>/housekeeping.json`. Delete the
-file to make both run at the next start.
+These jobs keep their notes in `~/.local/share/hotl/housekeeping.json`,
+readable only by you: when the check and the prune last ran, a hash of the
+secret variable names (never their values) and the paths of the logs the
+check found. Delete the file to make both run at the next start.
 
 ## Seeing lineage
 
