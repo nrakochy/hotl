@@ -7313,6 +7313,7 @@ mod tests {
             });
         }
         #[cfg(windows)]
+        #[allow(clippy::disallowed_methods)]
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(
             !marker.exists(),
