@@ -2848,4 +2848,24 @@ pub(crate) mod tests {
         assert_eq!(with_meta(json!({"a": 1})), Some("hm".to_string()));
         assert_eq!(with_meta(json!(5)), Some("hm".to_string()));
     }
+
+    #[test]
+    fn the_first_location_an_agent_names_reads_to_the_same_path() {
+        let path = |locations: Value| -> Option<Value> {
+            gate::translate(&call(json!({"kind": "read", "locations": locations})))
+                .map(|g| g.input["path"].clone())
+        };
+        assert_eq!(path(json!([{"path": "/a"}])), Some(json!("/a")));
+        assert_eq!(path(json!([{"path": "/a", "line": 3}])), Some(json!("/a")));
+        assert_eq!(path(json!([{"path": "/a", "line": -1}])), Some(json!("/a")));
+        assert_eq!(
+            path(json!([{"path": "/a", "line": "7"}])),
+            Some(json!("/a"))
+        );
+        assert_eq!(path(json!([5, {"path": "/b"}])), None);
+        assert_eq!(path(json!([{"path": 5}, {"path": "/b"}])), None);
+        assert_eq!(path(json!([{"line": 3}, {"path": "/b"}])), None);
+        assert_eq!(path(json!([["/a"]])), None);
+        assert_eq!(path(json!({"path": "/a"})), None);
+    }
 }
