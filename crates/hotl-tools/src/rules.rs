@@ -1827,6 +1827,323 @@ fn lexical_normalize(path: &str) -> String {
     format!("{root}{}", out.join("/"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionGrant {
+    pub id: u32,
+    pub tool: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GrantKey {
+    Command { command: String, background: bool },
+    File(PathBuf),
+}
+
+#[derive(Debug, Default)]
+struct GrantList {
+    next: u32,
+    grants: Vec<(SessionGrant, GrantKey)>,
+}
+
+#[derive(Debug)]
+pub struct SessionGrants {
+    root: PathBuf,
+    list: std::sync::Mutex<GrantList>,
+}
+
+impl SessionGrants {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            list: std::sync::Mutex::default(),
+        }
+    }
+
+    pub fn offer(&self, tool: &str, input: &Value, facts: CallFacts, plan: bool) -> Option<String> {
+        if facts.protected.is_some() || (plan && facts.edits_files) {
+            return None;
+        }
+        match grant_key(&self.root, tool, input)? {
+            GrantKey::Command { .. } => Some("this exact command, until hotl exits".into()),
+            GrantKey::File(path) => Some(format!(
+                "edits to {}, until hotl exits",
+                self.shown_path(&path)
+            )),
+        }
+    }
+
+    pub fn add(&self, tool: &str, input: &Value) -> Option<SessionGrant> {
+        let key = grant_key(&self.root, tool, input)?;
+        let mut list = self.lock();
+        if let Some((grant, _)) = list.grants.iter().find(|(_, k)| *k == key) {
+            return Some(grant.clone());
+        }
+        list.next += 1;
+        let text = match &key {
+            GrantKey::Command {
+                command,
+                background: false,
+            } => hotl_types::sanitize::safe_summary(command),
+            GrantKey::Command {
+                command,
+                background: true,
+            } => hotl_types::sanitize::safe_summary(&format!("{command} (in the background)")),
+            GrantKey::File(path) => self.shown_path(path),
+        };
+        let grant = SessionGrant {
+            id: list.next,
+            tool: tool.to_string(),
+            text,
+        };
+        list.grants.push((grant.clone(), key));
+        Some(grant)
+    }
+
+    pub fn matches(&self, tool: &str, input: &Value) -> Option<String> {
+        let key = grant_key(&self.root, tool, input)?;
+        self.lock()
+            .grants
+            .iter()
+            .find(|(_, k)| *k == key)
+            .map(|(grant, _)| format!("{} {}", grant.tool, grant.text))
+    }
+
+    pub fn list(&self) -> Vec<SessionGrant> {
+        self.lock().grants.iter().map(|(g, _)| g.clone()).collect()
+    }
+
+    pub fn forget(&self, id: u32) -> bool {
+        let mut list = self.lock();
+        let before = list.grants.len();
+        list.grants.retain(|(g, _)| g.id != id);
+        list.grants.len() != before
+    }
+
+    pub fn clear(&self) {
+        self.lock().grants.clear();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GrantList> {
+        self.list
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn shown_path(&self, path: &Path) -> String {
+        let shown = path.strip_prefix(&self.root).unwrap_or(path);
+        hotl_types::sanitize::safe_summary(&shown.display().to_string())
+    }
+}
+
+fn grant_key(root: &Path, tool: &str, input: &Value) -> Option<GrantKey> {
+    match tool {
+        "bash" => {
+            let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
+            if flag("detach") {
+                return None;
+            }
+            let command = input.get("command")?.as_str()?.trim();
+            if command.is_empty() {
+                return None;
+            }
+            Some(GrantKey::Command {
+                command: command.to_string(),
+                background: flag("background"),
+            })
+        }
+        "write" | "edit" => {
+            let path = input.get("path")?.as_str()?;
+            match crate::builtins::write_target(root, crate::builtins::granted_extras(), path) {
+                crate::builtins::WriteTarget::Workspace(rel) => {
+                    Some(GrantKey::File(root.join(rel)))
+                }
+                crate::builtins::WriteTarget::Extra(extra, rel) => {
+                    Some(GrantKey::File(extra.join(rel)))
+                }
+                crate::builtins::WriteTarget::OutsideApproved => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod session_grant_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn plain() -> CallFacts {
+        CallFacts {
+            sandbox_enforced: true,
+            container_sandbox: false,
+            protected: None,
+            read_only: false,
+            edits_files: false,
+        }
+    }
+
+    fn file_edit() -> CallFacts {
+        CallFacts {
+            edits_files: true,
+            ..plain()
+        }
+    }
+
+    fn grants() -> SessionGrants {
+        SessionGrants::new("/work/project")
+    }
+
+    #[test]
+    fn a_session_grant_matches_the_same_command_only() {
+        let g = grants();
+        let input = json!({"command": "cargo test -p hotl-tui"});
+        assert_eq!(
+            g.offer("bash", &input, plain(), false).as_deref(),
+            Some("this exact command, until hotl exits")
+        );
+        assert_eq!(g.matches("bash", &input), None);
+        let grant = g.add("bash", &input).unwrap();
+        assert_eq!(grant.id, 1);
+        assert_eq!(grant.tool, "bash");
+        assert_eq!(grant.text, "cargo test -p hotl-tui");
+        assert_eq!(
+            g.matches("bash", &json!({"command": "  cargo test -p hotl-tui \n"}))
+                .as_deref(),
+            Some("bash cargo test -p hotl-tui")
+        );
+        for other in [
+            json!({"command": "cargo test -p hotl-tui -- --ignored"}),
+            json!({"command": "cargo test -p hotl"}),
+            json!({"command": "cargo test -p hotl-tui", "background": true}),
+            json!({"command": "cargo test -p hotl-tui", "detach": true}),
+        ] {
+            assert_eq!(g.matches("bash", &other), None, "{other}");
+        }
+        assert_eq!(
+            g.matches("write", &json!({"path": "cargo test -p hotl-tui"})),
+            None
+        );
+        assert_eq!(
+            g.offer(
+                "bash",
+                &json!({"command": "python -m http.server", "detach": true}),
+                plain(),
+                false
+            ),
+            None
+        );
+        assert_eq!(g.add("bash", &input).unwrap().id, 1);
+        assert_eq!(g.list().len(), 1);
+    }
+
+    #[test]
+    fn a_session_grant_for_a_file_matches_that_file_only() {
+        let g = grants();
+        let input = json!({"path": "src/lib.rs", "content": "x"});
+        assert_eq!(
+            g.offer("write", &input, file_edit(), false).as_deref(),
+            Some("edits to src/lib.rs, until hotl exits")
+        );
+        let grant = g.add("write", &input).unwrap();
+        assert_eq!(grant.text, "src/lib.rs");
+        for same in [
+            json!({"path": "./src/lib.rs"}),
+            json!({"path": "src/../src/lib.rs"}),
+            json!({"path": "/work/project/src/lib.rs"}),
+        ] {
+            assert!(g.matches("edit", &same).is_some(), "{same}");
+            assert!(g.matches("write", &same).is_some(), "{same}");
+        }
+        for other in [
+            json!({"path": "src/main.rs"}),
+            json!({"path": "src/lib.rs.bak"}),
+            json!({"path": "lib.rs"}),
+        ] {
+            assert_eq!(g.matches("write", &other), None, "{other}");
+        }
+        assert_eq!(g.matches("bash", &json!({"command": "src/lib.rs"})), None);
+    }
+
+    #[test]
+    fn no_session_grant_is_offered_for_a_protected_path() {
+        let g = grants();
+        let protected = CallFacts {
+            protected: Some(crate::ProtectedClass::ExecuteLater),
+            ..file_edit()
+        };
+        assert_eq!(
+            g.offer(
+                "write",
+                &json!({"path": ".git/hooks/pre-commit"}),
+                protected,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            g.offer(
+                "bash",
+                &json!({"command": "cargo test"}),
+                CallFacts {
+                    protected: Some(crate::ProtectedClass::OutsideWrite),
+                    ..plain()
+                },
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            g.offer("write", &json!({"path": "/etc/hosts"}), file_edit(), false),
+            None
+        );
+    }
+
+    #[test]
+    fn no_session_grant_is_offered_for_a_file_edit_in_plan_mode() {
+        let g = grants();
+        assert_eq!(
+            g.offer("edit", &json!({"path": "src/lib.rs"}), file_edit(), true),
+            None
+        );
+        assert!(g
+            .offer("bash", &json!({"command": "cargo test"}), plain(), true)
+            .is_some());
+    }
+
+    #[test]
+    fn no_session_grant_is_offered_for_other_tools() {
+        let g = grants();
+        for (tool, input) in [
+            ("web_fetch", json!({"urls": ["https://example.com"]})),
+            ("read", json!({"path": "src/lib.rs"})),
+            ("mcp__x__y", json!({"command": "cargo test"})),
+        ] {
+            assert_eq!(g.offer(tool, &input, plain(), false), None, "{tool}");
+            assert_eq!(g.add(tool, &input), None, "{tool}");
+            assert_eq!(g.matches(tool, &input), None, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_forgotten_grant_stops_matching() {
+        let g = grants();
+        let one = json!({"command": "cargo test"});
+        let two = json!({"path": "src/lib.rs"});
+        let first = g.add("bash", &one).unwrap();
+        let second = g.add("edit", &two).unwrap();
+        assert_eq!(second.id, 2);
+        assert!(g.forget(first.id));
+        assert!(!g.forget(first.id));
+        assert_eq!(g.matches("bash", &one), None);
+        assert!(g.matches("edit", &two).is_some());
+        g.clear();
+        assert_eq!(g.matches("edit", &two), None);
+        assert!(g.list().is_empty());
+        assert_eq!(g.add("bash", &one).unwrap().id, 3);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
