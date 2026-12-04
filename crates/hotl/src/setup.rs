@@ -875,7 +875,7 @@ mod tests {
         let f = vault.join("plan.txt");
         std::fs::write(&f, "HIDDEN PLAN").unwrap();
         let rules = hotl_tools::rules::Rules::from_toml(&format!(
-            "[[deny]]\ntool = \"read\"\npath_prefix = \"{}\"\n",
+            "[[deny]]\ntool = \"read\"\npath_prefix = '{}'\n",
             vault.display()
         ))
         .unwrap();
