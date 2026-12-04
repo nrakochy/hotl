@@ -71,9 +71,6 @@ fn memory_factory(mem: std::path::PathBuf) -> acp::SessionFactory {
     })
 }
 
-/// `/remember x` → the real `WaitingAsk` modal carries the confirm summary →
-/// `y` → the `memory_changed` notice, and the file has one bullet. The one
-/// end-to-end proof that the console path rides the ordinary ask (0069).
 #[tokio::test]
 async fn remember_confirm_allow_golden() {
     let dir = tempfile::tempdir().unwrap();
@@ -94,7 +91,10 @@ async fn remember_confirm_allow_golden() {
         let cmds = update(&mut state, msg);
         exec(cmds, &mut client).await;
         if is_ask {
-            assert!(matches!(state.phase, Phase::WaitingAsk { .. }));
+            assert!(matches!(
+                state.modals.front(),
+                Some(hotl_tui::modal::Modal::Ask(_))
+            ));
             let rows = draw(&state);
             assert!(
                 rows.iter().any(|r| r.contains("remember → project memory")),

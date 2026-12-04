@@ -15,6 +15,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::anim;
 use crate::app::{BandRow, ContextReport, DiffOp, Phase, State, ToolStatus, TranscriptItem};
+use crate::modal::{AskModal, EgressModal, Modal, QuestionModal};
 use crate::scroll::Viewport;
 use crate::select::RowInfo;
 use crate::vim::Mode;
@@ -415,14 +416,11 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     render_hint(state, p, frame, hint);
     render_completion(state, p, frame, transcript);
     cache.modal_rows = 0;
-    if matches!(state.phase, Phase::WaitingAsk { .. }) {
-        cache.modal_rows = render_ask(state, p, frame, transcript);
-    }
-    if matches!(state.phase, Phase::WaitingQuestion { .. }) {
-        cache.modal_rows = render_question(state, p, frame, transcript);
-    }
-    if matches!(state.phase, Phase::WaitingEgress { .. }) {
-        cache.modal_rows = render_egress(state, p, frame, transcript);
+    match state.modals.front() {
+        Some(Modal::Ask(_)) => cache.modal_rows = render_ask(state, p, frame, transcript),
+        Some(Modal::Question(_)) => cache.modal_rows = render_question(state, p, frame, transcript),
+        Some(Modal::Egress(_)) => cache.modal_rows = render_egress(state, p, frame, transcript),
+        None => {}
     }
     // Over the whole frame (0049 T7): the table is wider and taller than
     // the transcript band alone can hold at 80×24.
@@ -435,10 +433,7 @@ pub fn view(state: &State, p: &Palette, cache: &mut TranscriptCache, frame: &mut
     let covered = state.completion.is_some()
         || state.help_open
         || state.theme_picker.is_some()
-        || matches!(
-            state.phase,
-            Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
-        );
+        || state.waiting();
     if covered {
         cache.pane_rows = vec![plain_row(state.density.gutter()); transcript.height as usize];
     }
@@ -2600,9 +2595,7 @@ fn render_agent_stream(
 fn render_strip(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
     // The band background is the watch look; blocked = "waiting on you".
     let style = match state.phase {
-        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. } => {
-            Style::new().fg(p.blocked).bg(p.band).bold()
-        }
+        _ if state.waiting() => Style::new().fg(p.blocked).bg(p.band).bold(),
         Phase::Idle => Style::new().fg(p.muted).bg(p.band),
         _ => Style::new().fg(p.ink).bg(p.band),
     };
@@ -2611,7 +2604,7 @@ fn render_strip(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
     // background still comes from `style` below.
     let mut spans: Vec<Span> = anim::snake_for(state)
         .chars()
-        .zip(anim::snake_ramp(&state.phase, p))
+        .zip(anim::snake_ramp(state, p))
         .map(|(c, color)| Span::styled(c.to_string(), Style::new().fg(color)))
         .collect();
     // Three zones on one row (0049 T1): the snake, the left text, and the
@@ -2999,10 +2992,6 @@ fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
     // completion popup and a live reverse-i-search — a hint naming keys the
     // active handler ignores is worse than no hint at all. Mirrors `6e44471`,
     // which fixed exactly this for the popup; tracker #13 is the sibling.
-    // INVARIANT: while `Phase` is `WaitingAsk`/`WaitingQuestion` the hint names
-    // only keys that phase's handler accepts. Enforced by
-    // `an_ask_during_a_search_shows_the_ask_hint`.
-    //
     // The copy notice sits *below* all four of those for the same reason: a
     // mouse drag can finish during an ask, and "copied 3 lines" must not
     // displace the keys the halted loop is waiting on. Enforced by
@@ -3011,14 +3000,15 @@ fn render_hint(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
         let plural = if n == 1 { "" } else { "s" };
         format!("copied {n} line{plural} · any key clears")
     });
+    let front = state.modals.front();
     let hint = match (&state.phase, state.vim_mode, state.editor.mode()) {
         // The modal's own key line names y/n/s (0049 T6); the row keeps
         // the keys that leave it.
-        (Phase::WaitingAsk { .. }, ..) => "esc interrupt · ctrl-c",
-        (Phase::WaitingQuestion { .. }, ..) => {
+        _ if matches!(front, Some(Modal::Ask(_))) => "esc interrupt · ctrl-c",
+        _ if matches!(front, Some(Modal::Question(_))) => {
             "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
         }
-        (Phase::WaitingEgress { .. }, ..) => {
+        _ if matches!(front, Some(Modal::Egress(_))) => {
             "y allow this host for the session · n deny · esc interrupt · ctrl-c"
         }
         _ if state.editor.search_prompt().is_some() => {
@@ -3196,14 +3186,14 @@ fn draw_modal(
 }
 
 fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
-    let Phase::WaitingAsk {
+    let Some(Modal::Ask(AskModal {
         summary,
         protected_why,
         input,
         denying,
         diff,
         ..
-    } = &state.phase
+    })) = state.modals.front()
     else {
         return 0;
     };
@@ -3264,7 +3254,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
         p,
         over,
         Chrome {
-            title: " waiting on you ",
+            title: &card_title(state, "waiting on you"),
             border: Style::new().fg(p.blocked),
             max_pct: MODAL_MAX_PCT,
         },
@@ -3326,14 +3316,14 @@ fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect
 /// "waiting on you" stay exclusive to prompts where a key grants authority.
 /// The strip's blocked phase text is untouched — the turn *is* halted.
 fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
-    let Phase::WaitingQuestion {
+    let Some(Modal::Question(QuestionModal {
         header,
         prompt,
         options,
         input,
         selected,
         ..
-    } = &state.phase
+    })) = state.modals.front()
     else {
         return 0;
     };
@@ -3398,7 +3388,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
         p,
         over,
         Chrome {
-            title: " a question for you ",
+            title: &card_title(state, "a question for you"),
             border: Style::new().fg(p.accent),
             max_pct: MODAL_MAX_PCT,
         },
@@ -3535,7 +3525,7 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usi
 /// read this as a duplicate of the ask they answered a second ago — under the
 /// threat model that reflex is the failure that matters most.
 fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usize {
-    let Phase::WaitingEgress { host, .. } = &state.phase else {
+    let Some(Modal::Egress(EgressModal { host, .. })) = state.modals.front() else {
         return 0;
     };
     let body: Body = vec![
@@ -3567,13 +3557,20 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
         p,
         over,
         Chrome {
-            title: " network egress ",
+            title: &card_title(state, "network egress"),
             border: Style::new().fg(p.blocked),
             max_pct: MODAL_MAX_PCT,
         },
         &body,
         state.modal_scroll,
     )
+}
+
+fn card_title(state: &State, base: &str) -> String {
+    match state.modals.len() {
+        0 | 1 => format!(" {base} "),
+        n => format!(" {base} (1 of {n}) "),
+    }
 }
 
 /// The `/`-command menu: a bordered list pinned to the bottom-left of the
@@ -3584,10 +3581,7 @@ fn render_completion(state: &State, p: &Palette, frame: &mut Frame, over: Rect) 
     // the menu underneath its "waiting on you" card even if `state.completion`
     // were somehow left populated (belt-and-braces alongside the clear in
     // `app::update`).
-    if matches!(
-        state.phase,
-        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
-    ) {
+    if state.waiting() {
         return;
     }
     let Some(c) = &state.completion else {
@@ -3703,12 +3697,7 @@ mod tests {
         let overlay = state.help_open
             || state.completion.is_some()
             || state.theme_picker.is_some()
-            || matches!(
-                state.phase,
-                Phase::WaitingAsk { .. }
-                    | Phase::WaitingQuestion { .. }
-                    | Phase::WaitingEgress { .. }
-            );
+            || state.waiting();
         if overlay {
             return;
         }
@@ -4086,14 +4075,15 @@ mod tests {
         // keep naming its own keys.
         let mut s = State::test_default();
         s.copy_notice = Some(3);
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "run rm -rf".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let hint = draw(&s)[HINT].clone();
         assert!(hint.starts_with("esc interrupt"), "{hint:?}");
         assert!(!hint.contains("copied"), "{hint:?}");
@@ -4105,21 +4095,23 @@ mod tests {
     #[test]
     fn the_egress_modal_is_visually_distinct_from_a_tool_ask() {
         let mut ask = State::test_default();
-        ask.phase = Phase::WaitingAsk {
+        ask.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "bash: npm install".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let ask_out = draw(&ask).join("\n");
 
         let mut egress = State::test_default();
-        egress.phase = Phase::WaitingEgress {
+        egress.modals.push_back(Modal::Egress(EgressModal {
             req_id: 2,
             host: "registry.npmjs.org".into(),
-        };
+            turn_bound: true,
+        }));
         let out = draw(&egress).join("\n");
 
         assert!(out.contains("network egress"), "own title: {out}");
@@ -4170,7 +4162,7 @@ mod tests {
     fn the_ask_card_renders_a_diff_when_one_is_supplied() {
         use crate::app::DiffLine;
         let mut s = State::test_default();
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "edit ./x.rs".into(),
             protected_why: None,
@@ -4190,7 +4182,8 @@ mod tests {
                     text: "    new();".into(),
                 },
             ],
-        };
+            turn_bound: true,
+        }));
         let out = draw(&s).join("\n");
         assert!(out.contains("- ") && out.contains("old();"), "{out}");
         assert!(out.contains("+ ") && out.contains("new();"), "{out}");
@@ -4201,14 +4194,15 @@ mod tests {
     #[test]
     fn an_ask_with_no_diff_renders_exactly_as_before() {
         let mut s = State::test_default();
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "write ./x".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         assert!(rows.join("\n").contains("write ./x"));
         // Scoped to the card: the input box's own "-- INSERT --" title would
@@ -4249,14 +4243,15 @@ mod tests {
         s.editor.load_history(vec!["cargo test".into()]);
         s.editor
             .handle(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "write ./x".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let hint = draw(&s)[HINT].clone();
         assert!(hint.starts_with("esc interrupt"), "got: {hint}");
         assert!(
@@ -5019,7 +5014,7 @@ mod tests {
 
     fn ask_with_diff(n_lines: usize) -> State {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "edit crates/gw/src/send.rs".into(),
             protected_why: None,
@@ -5033,7 +5028,8 @@ mod tests {
                     ),
                 })
                 .collect(),
-        };
+            turn_bound: true,
+        }));
         s
     }
 
@@ -5099,7 +5095,7 @@ mod tests {
         s.modal_scroll = last - 1;
         let before = draw_cached_at(&s, &mut cache, 80, 24);
         assert!(before.iter().any(|r| r.contains("more · pgdn")));
-        s.phase = Phase::Idle;
+        s.modals.clear();
         draw_cached_at(&s, &mut cache, 80, 24);
         assert_eq!(cache.modal_rows(), 0);
     }
@@ -5107,7 +5103,7 @@ mod tests {
     #[test]
     fn the_question_modal_lists_options_with_descriptions_below() {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 1,
             header: "h".into(),
             prompt: "p".into(),
@@ -5123,7 +5119,8 @@ mod tests {
                     description: None,
                 },
             ],
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         let a = rows.iter().position(|r| r.contains("› 1  A")).unwrap();
         assert!(
@@ -5141,7 +5138,7 @@ mod tests {
     #[test]
     fn a_wrapped_description_keeps_its_indent() {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 1,
             header: "h".into(),
             prompt: "p".into(),
@@ -5151,7 +5148,8 @@ mod tests {
                 label: "A".into(),
                 description: Some("word ".repeat(30).trim().into()),
             }],
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         let a = rows.iter().position(|r| r.contains("› 1  A")).unwrap();
         let desc: Vec<&String> = rows[a + 1..]
@@ -5514,14 +5512,15 @@ mod tests {
     #[test]
     fn waiting_ask_renders_modal_with_summary_and_protected_why() {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 7,
             summary: "run bash: rm -rf ./x".into(),
             protected_why: Some("protected path".into()),
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         let all = rows.join("\n");
         assert!(all.contains("run bash: rm -rf ./x"), "summary in modal");
@@ -5530,9 +5529,60 @@ mod tests {
     }
 
     #[test]
+    fn the_card_title_counts_the_queue() {
+        let ask = Modal::Ask(AskModal {
+            req_id: 1,
+            summary: "bash: ls".into(),
+            protected_why: None,
+            input: String::new(),
+            denying: false,
+            diff: Vec::new(),
+            turn_bound: true,
+        });
+        let egress = |req_id| {
+            Modal::Egress(EgressModal {
+                req_id,
+                host: "example.com".into(),
+                turn_bound: true,
+            })
+        };
+        let question = Modal::Question(QuestionModal {
+            req_id: 4,
+            header: "h".into(),
+            prompt: "p".into(),
+            options: Vec::new(),
+            input: String::new(),
+            selected: 0,
+            turn_bound: true,
+        });
+
+        let mut s = State::new(true, "m".into());
+        s.modals.push_back(ask.clone());
+        assert!(draw(&s).join("\n").contains(" waiting on you "));
+        assert!(!draw(&s).join("\n").contains("(1 of"));
+
+        s.modals.push_back(egress(2));
+        s.modals.push_back(egress(3));
+        let all = draw(&s).join("\n");
+        assert!(all.contains(" waiting on you (1 of 3) "), "{all}");
+
+        let mut s = State::new(true, "m".into());
+        s.modals.push_back(egress(2));
+        s.modals.push_back(ask);
+        let all = draw(&s).join("\n");
+        assert!(all.contains(" network egress (1 of 2) "), "{all}");
+
+        let mut s = State::new(true, "m".into());
+        s.modals.push_back(question);
+        s.modals.push_back(egress(5));
+        let all = draw(&s).join("\n");
+        assert!(all.contains(" a question for you (1 of 2) "), "{all}");
+    }
+
+    #[test]
     fn waiting_question_renders_the_modal_with_numbered_options() {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 9,
             header: "Scope".into(),
             prompt: "How far?".into(),
@@ -5548,7 +5598,8 @@ mod tests {
             ],
             input: String::new(),
             selected: 0,
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         let all = rows.join("\n");
         assert!(all.contains("Scope"), "header in modal");
@@ -5565,7 +5616,7 @@ mod tests {
     #[test]
     fn the_question_modal_wears_its_own_title_and_accent_border() {
         let mut s = State::new(true, "m".into());
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 9,
             header: "Scope".into(),
             prompt: "How far?".into(),
@@ -5575,7 +5626,8 @@ mod tests {
             }],
             input: String::new(),
             selected: 0,
-        };
+            turn_bound: true,
+        }));
         let buf = draw_buffer(&s);
         let rows: Vec<String> = (0..buf.area.height)
             .map(|y| {
@@ -6402,14 +6454,15 @@ mod tests {
     fn an_ask_keeps_the_verbatim_bash_summary() {
         let mut s = State::new(true, "m".into());
         let raw = "bash: cd /Users/x/sources/hotl && cargo test";
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: raw.into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let all = draw_raw(&s, 100, 24).join("\n");
         assert!(
             all.contains("cd /Users/x/sources/hotl && cargo test"),
@@ -7018,14 +7071,15 @@ mod tests {
     fn a_long_summary_grows_the_ask_modal_instead_of_overflowing_it() {
         let mut s = State::new(true, "m".into());
         let cmd = "cargo test --workspace --all-features -- --nocapture --test-threads 1";
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 7,
             summary: format!("run bash: {cmd}"),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let all = draw(&s).join("\n").replace('\n', " ");
         assert!(
             all.contains("--test-threads 1"),
@@ -7108,14 +7162,15 @@ mod tests {
     fn a_permission_ask_hides_a_stale_popup_and_wins_the_hint_row() {
         let mut s = with_popup();
         assert!(s.completion.is_some(), "popup open before the ask arrives");
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 7,
             summary: "run bash: rm -rf ./x".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         let rows = draw(&s);
         assert!(
             rows[HINT].starts_with("esc interrupt") && !rows[HINT].contains("tab complete"),
@@ -8303,7 +8358,7 @@ mod tests {
     #[test]
     fn a_diff_row_keeps_tab_indent_after_its_sign() {
         let mut s = ask_with_diff(0);
-        if let Phase::WaitingAsk { diff, .. } = &mut s.phase {
+        if let Some(Modal::Ask(AskModal { diff, .. })) = s.modals.front_mut() {
             diff.push(crate::app::DiffLine {
                 op: DiffOp::Add,
                 text: "\treturn x".into(),

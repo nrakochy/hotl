@@ -7,6 +7,7 @@
 //! `ESC ] 7501 ; state=<s>:app=hotl[:kind=<k>][:msg=<b64>] ESC \`
 
 use crate::app::{Phase, State};
+use crate::modal::Modal;
 
 /// Where the program stands. `Done` and `Error` survive the process per the
 /// spec; `Clear` is what quitting sends.
@@ -53,15 +54,13 @@ impl ProgramStatus {
     /// The status the current phase means, with the session's label as the
     /// message.
     pub fn for_state(state: &State) -> Self {
-        let (program, kind) = match &state.phase {
-            Phase::Idle => (ProgramState::Idle, None),
-            Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. } => {
+        let (program, kind) = match (state.modals.front(), &state.phase) {
+            (Some(Modal::Question(_)), _) => (ProgramState::Blocked, Some(Kind::Question)),
+            (Some(_), _) => (ProgramState::Blocked, Some(Kind::Permission)),
+            (None, Phase::Idle) => (ProgramState::Idle, None),
+            (None, Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. }) => {
                 (ProgramState::Working, None)
             }
-            Phase::WaitingAsk { .. } | Phase::WaitingEgress { .. } => {
-                (ProgramState::Blocked, Some(Kind::Permission))
-            }
-            Phase::WaitingQuestion { .. } => (ProgramState::Blocked, Some(Kind::Question)),
         };
         Self {
             state: program,

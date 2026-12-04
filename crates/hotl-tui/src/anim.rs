@@ -16,6 +16,7 @@
 //! with it. Salience is visual only — no bell, ever.
 
 use crate::app::{Phase, State};
+use crate::modal::Modal;
 use hotl_theme::Palette;
 use ratatui::style::Color;
 
@@ -333,9 +334,6 @@ pub fn ramp_ends(phase: &Phase, p: &Palette) -> (Color, Color) {
         Phase::Sampling { .. } => (p.faint, p.accent),
         Phase::Streaming { .. } => (p.accent, p.ink),
         Phase::Tool { .. } => (p.accent, p.active),
-        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. } => {
-            (p.faint, p.blocked)
-        }
     }
 }
 
@@ -343,7 +341,7 @@ pub fn ramp_ends(phase: &Phase, p: &Palette) -> (Color, Color) {
 /// nothing is computing, and a moving wave would claim otherwise. An
 /// interrupt keeps moving — the engine really is tearing down.
 pub fn snake_for(state: &State) -> String {
-    if state.retry.is_some() {
+    if state.retry.is_some() || state.waiting() {
         return at_rest();
     }
     snake(&state.phase, state.work_ticks)
@@ -351,8 +349,12 @@ pub fn snake_for(state: &State) -> String {
 
 /// The strip's colors, cell by cell: the phase gradient sampled across
 /// `WIDTH`.
-pub fn snake_ramp(phase: &Phase, p: &Palette) -> Vec<Color> {
-    let (a, b) = ramp_ends(phase, p);
+pub fn snake_ramp(state: &State, p: &Palette) -> Vec<Color> {
+    let (a, b) = if state.waiting() {
+        (p.faint, p.blocked)
+    } else {
+        ramp_ends(&state.phase, p)
+    };
     hotl_theme::ramp(a, b, WIDTH)
 }
 
@@ -516,6 +518,7 @@ pub fn strip_segments(state: &State) -> Vec<Segment> {
         return segs;
     }
     match &state.phase {
+        _ if state.waiting() => segs.push(Segment::keep(waiting_segment(state))),
         // Idle is the only phase with room to spare, and the only one where
         // "which model is this?" is still an open question — every other arm
         // is already reporting on a turn that model is running.
@@ -591,21 +594,17 @@ pub fn strip_segments(state: &State) -> Vec<Segment> {
                 segs.push(Segment::rank(format!("{lines} lines"), RANK_LINES));
             }
         }
-        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } => {
-            segs.push(Segment::keep("waiting on you"));
-        }
-        // Named on the strip, not just "waiting on you": the difference from
-        // the tool ask is the whole point of the prompt.
-        Phase::WaitingEgress { .. } => segs.push(Segment::keep("waiting on you · network")),
     }
     // Nothing has arrived for ten seconds (0061 T19). Its own segment rather
     // than a suffix: it is a different claim from the phase's, and it must
     // survive the fit. Suppressed where a later task explains the silence
     // itself.
-    if matches!(
-        state.phase,
-        Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. }
-    ) {
+    if !state.waiting()
+        && matches!(
+            state.phase,
+            Phase::Sampling { .. } | Phase::Streaming { .. } | Phase::Tool { .. }
+        )
+    {
         if let Some(secs) = quiet_secs(state.since_frame) {
             let text = match state.phase {
                 Phase::Streaming { .. } => stall_text(secs, state.stream_idle_secs),
@@ -637,6 +636,13 @@ pub fn strip_segments(state: &State) -> Vec<Segment> {
         segs.push(goal_segment(state, mins));
     }
     segs
+}
+
+fn waiting_segment(state: &State) -> &'static str {
+    match state.modals.front() {
+        Some(Modal::Egress(_)) => "waiting on you · network",
+        _ => "waiting on you",
+    }
 }
 
 /// The goal's own segment (0061 T26). Precedence is evaluating > paused >
@@ -728,6 +734,7 @@ fn human_bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modal::{AskModal, QuestionModal};
     use hotl_tools::todo::{Todo, TodoStatus};
 
     fn todo(content: &str, status: TodoStatus, active_form: Option<&str>) -> Todo {
@@ -861,16 +868,20 @@ mod tests {
     fn only_a_running_turn_animates() {
         // Idle and every blocked prompt lie flat no matter the clock, so motion
         // on the strip always means the turn is moving.
-        let ask = |req_id| Phase::WaitingAsk {
-            req_id,
+        let mut asked = State::new(true, "m".into());
+        asked.phase = Phase::Sampling { ticks: 0 };
+        asked.modals.push_back(Modal::Ask(AskModal {
+            req_id: 1,
             summary: "s".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         for work in [0u64, 3, TRAVEL, 99_999] {
-            assert_eq!(snake(&ask(1), work), still(), "a halted loop never moves");
+            asked.work_ticks = work;
+            assert_eq!(snake_for(&asked), still(), "a halted loop never moves");
             assert_eq!(snake(&Phase::Idle, work), still());
         }
         assert_ne!(
@@ -924,24 +935,26 @@ mod tests {
             ),
             (p.accent, p.active)
         );
-        assert_eq!(
-            ramp_ends(
-                &Phase::WaitingQuestion {
-                    req_id: 1,
-                    header: "h".into(),
-                    prompt: "p".into(),
-                    options: Vec::new(),
-                    input: String::new(),
-                    selected: 0,
-                },
-                &p
-            ),
-            (p.faint, p.blocked)
-        );
+        let mut asked = State::new(true, "m".into());
+        asked.phase = Phase::Sampling { ticks: 0 };
+        asked.modals.push_back(Modal::Question(QuestionModal {
+            req_id: 1,
+            header: "h".into(),
+            prompt: "p".into(),
+            options: Vec::new(),
+            input: String::new(),
+            selected: 0,
+            turn_bound: true,
+        }));
+        let blocked = snake_ramp(&asked, &p);
+        assert_eq!(blocked.first(), Some(&p.faint));
+        assert_eq!(blocked.last(), Some(&p.blocked));
 
         // One color per column, endpoints exact — the sweep starts and ends
         // on the slots themselves, never near them.
-        let ramp = snake_ramp(&Phase::Sampling { ticks: 0 }, &p);
+        let mut sampling = State::new(true, "m".into());
+        sampling.phase = Phase::Sampling { ticks: 0 };
+        let ramp = snake_ramp(&sampling, &p);
         assert_eq!(ramp.len(), WIDTH);
         assert_eq!(ramp.first(), Some(&p.faint));
         assert_eq!(ramp.last(), Some(&p.accent));
@@ -977,14 +990,15 @@ mod tests {
         };
         // `esc to interrupt` lives in the hint row, never here (0049 T1).
         assert_eq!(strip_text(&s), "bash · 0s");
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         assert_eq!(strip_line(&s), format!("{w} waiting on you"));
     }
 
@@ -1221,14 +1235,15 @@ mod tests {
 
         // Waiting on you is not the engine being quiet.
         s.since_frame = 12 * TICK_HZ;
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 1,
             header: String::new(),
             prompt: String::new(),
             options: Vec::new(),
             input: String::new(),
             selected: 0,
-        };
+            turn_bound: true,
+        }));
         assert_eq!(strip_text(&s), "waiting on you");
     }
 

@@ -601,6 +601,8 @@ reach for the skill you had in mind, this is how you hand it over directly.
 
 An ask freezes the loop (the gap glyph) and opens a modal with the tool summary — and a loud `⚠` line when a protected path is involved. `y` allows. `n` starts a deny: type an optional reason, `Enter` sends it (the reason goes to the model verbatim; `Esc` backs out of the deny). The modal sizes itself to its content; a long command or diff line clips at its edge with `…` rather than wrapping, and `PgUp`/`PgDn` scroll a diff taller than the screen. Paging stops at the last screen of the diff, so one `PgUp` always moves back.
 
+Asks wait in line. If a second one arrives (a network ask while a tool ask is open, or two hosts reached close together), the first stays on screen and the second appears after you answer it; the box title shows how many are waiting, as in `waiting on you (1 of 3)`. A tool finishing or the model writing never clears an open ask. When a turn ends or you take control back with a second `Esc`, the asks that belonged to that turn are cleared. A network ask from a background job while nothing is running stays until you answer it, answering it leaves the console idle, and `Esc` on it denies the host for the session, as `n` does.
+
 ## Questions
 
 The agent can also ask a **structured question** (`ask_user`) — a header, a prompt, and 2–4 numbered options — when it hits a genuine ambiguity instead of guessing. It freezes the loop the same way a permission ask does (same gap glyph, same "waiting on you" strip), but **it is not a permission ask**: answering it never authorizes any tool, it only supplies text the model reads on its next turn.

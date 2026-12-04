@@ -3,67 +3,25 @@
 //! golden-testable.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hotl_tools::ask::{Question, QuestionOption};
+use std::collections::VecDeque;
+
+use hotl_tools::ask::Question;
 use hotl_tools::user_shell::ShellEnd;
 use hotl_types::{ContextKind, ContextRow};
 use serde_json::Value;
 
 use crate::complete::{self, Completion};
+use crate::modal::{AskModal, EgressModal, Modal, QuestionModal};
 use crate::paste;
 use crate::select;
 use crate::vim::{Editor, EditorEvent};
 
-/// What the agent is doing right now. `ticks` count time *in this phase*
-/// (8/sec); `WaitingAsk` deliberately has none — the loop is halted on you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Idle,
-    Sampling {
-        ticks: u64,
-    },
-    Streaming {
-        ticks: u64,
-        chars: u64,
-    },
-    Tool {
-        name: String,
-        ticks: u64,
-    },
-    WaitingAsk {
-        req_id: u64,
-        summary: String,
-        protected_why: Option<String>,
-        input: String,
-        denying: bool,
-        diff: Vec<DiffLine>,
-    },
-    /// A structured `ask_user` question (tier-1 gap #4) — NOT a permission
-    /// ask: answering it never authorizes a tool, it only supplies text the
-    /// model reads. `input` is the free-text buffer; once the human starts
-    /// typing, digit keys stop selecting and become ordinary characters.
-    WaitingQuestion {
-        req_id: u64,
-        header: String,
-        prompt: String,
-        options: Vec<QuestionOption>,
-        input: String,
-        /// The option under the `↑`/`↓` cursor (0049 T6, LD5); `Enter` with
-        /// nothing typed picks it, exactly as its digit would.
-        selected: usize,
-    },
-    /// An egress ask (plan 0026): a subprocess reached a host that was not in
-    /// `[network].allow` and was not on screen when the human approved the
-    /// command that opened the connection.
-    ///
-    /// Rendered deliberately unlike `WaitingAsk` — different heading, the host
-    /// on its own line, and the "was not in the approved command" line. A
-    /// human who just approved `npm install` would otherwise read a second
-    /// modal as a duplicate and reflex-key it, which is the failure mode the
-    /// whole feature is trying to avoid.
-    WaitingEgress {
-        req_id: u64,
-        host: String,
-    },
+    Sampling { ticks: u64 },
+    Streaming { ticks: u64, chars: u64 },
+    Tool { name: String, ticks: u64 },
 }
 
 /// One row of a proposed change, as it arrives on the wire. The generator
@@ -583,9 +541,7 @@ pub struct State {
     /// its result arrives and decrements this — the phase belongs to the
     /// user now, and nothing the dead turn says may take it back.
     pub detached_turns: u32,
-    /// The ask on screen arrived while idle (a `/remember` confirm, 0069),
-    /// so answering it returns to idle — a tool ask resumes the turn.
-    pub ask_from_idle: bool,
+    pub modals: std::collections::VecDeque<Modal>,
     /// `tool_auto_allowed` arrives before its `tool_start`; each rule parks
     /// here, keyed by call id, until its card exists — a parallel chunk
     /// resolves every gate before any call starts, so several can be pending
@@ -801,7 +757,7 @@ impl State {
             queued_submit: false,
             interrupt_sent: false,
             detached_turns: 0,
-            ask_from_idle: false,
+            modals: VecDeque::new(),
             pending_auto_rules: std::collections::HashMap::new(),
             session_name: None,
             session_title: None,
@@ -862,6 +818,10 @@ impl State {
             agent_viewport: crate::scroll::Viewport::default(),
             band_cursor: None,
         }
+    }
+
+    pub fn waiting(&self) -> bool {
+        !self.modals.is_empty()
     }
 
     pub fn wants_tick(&self) -> bool {
@@ -1299,19 +1259,12 @@ fn from_wire(msg: &Msg) -> bool {
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
-    let was_waiting = is_waiting(&state.phase);
+    let was_waiting = state.waiting();
     let mut cmds = apply_msg(state, msg);
-    if state.bell_on_ask && !was_waiting && is_waiting(&state.phase) {
+    if state.bell_on_ask && !was_waiting && state.waiting() {
         cmds.push(Cmd::Bell);
     }
     cmds
-}
-
-fn is_waiting(phase: &Phase) -> bool {
-    matches!(
-        phase,
-        Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
-    )
 }
 
 fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
@@ -1399,46 +1352,45 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             protected_why,
             diff,
         } => {
-            state.ask_from_idle = state.phase == Phase::Idle;
-            state.phase = Phase::WaitingAsk {
-                req_id,
-                summary,
-                protected_why,
-                input: String::new(),
-                denying: false,
-                diff,
-            };
-            // The ask owns the keyboard and the screen now. A popup or a live
-            // reverse-i-search left over from mid-typing would steal the first
-            // Esc, draw a stale menu under the "waiting on you" card, and
-            // advertise keys `on_ask_key` ignores (tracker #13).
-            state.completion = None;
-            state.editor.clear_search();
-            state.modal_scroll = 0;
-            title_cmds(state, " — waiting on you")
+            let turn_bound = state.phase != Phase::Idle;
+            push_modal(
+                state,
+                Modal::Ask(AskModal {
+                    req_id,
+                    summary,
+                    protected_why,
+                    input: String::new(),
+                    denying: false,
+                    diff,
+                    turn_bound,
+                }),
+            )
         }
         Msg::QuestionRequest { req_id, question } => {
-            state.phase = Phase::WaitingQuestion {
-                req_id,
-                header: question.header,
-                prompt: question.prompt,
-                options: question.options,
-                input: String::new(),
-                selected: 0,
-            };
-            // Same reasoning as the ask arm above (tracker #13).
-            state.completion = None;
-            state.editor.clear_search();
-            state.modal_scroll = 0;
-            title_cmds(state, " — waiting on you")
+            let turn_bound = state.phase != Phase::Idle;
+            push_modal(
+                state,
+                Modal::Question(QuestionModal {
+                    req_id,
+                    header: question.header,
+                    prompt: question.prompt,
+                    options: question.options,
+                    input: String::new(),
+                    selected: 0,
+                    turn_bound,
+                }),
+            )
         }
         Msg::EgressRequest { req_id, host } => {
-            state.phase = Phase::WaitingEgress { req_id, host };
-            // Same reasoning as the ask arm above (tracker #13).
-            state.completion = None;
-            state.editor.clear_search();
-            state.modal_scroll = 0;
-            title_cmds(state, " — waiting on you")
+            let turn_bound = state.phase != Phase::Idle;
+            push_modal(
+                state,
+                Modal::Egress(EgressModal {
+                    req_id,
+                    host,
+                    turn_bound,
+                }),
+            )
         }
         Msg::PromptResult {
             outcome_kind,
@@ -2041,7 +1993,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                 state.session_usage.add(usage);
             }
             if state.session_name.is_none() && state.session_title.is_some() {
-                return title_cmds(state, "");
+                return title_cmds(state, phase_suffix(state));
             }
         }
         "shell_replay" => {
@@ -2281,14 +2233,7 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
                     tok(rebuild)
                 ),
             );
-            return title_cmds(
-                state,
-                if state.phase == Phase::Idle {
-                    ""
-                } else {
-                    " — working"
-                },
-            );
+            return title_cmds(state, phase_suffix(state));
         }
         // Server-side truth, not a client guess: the badge showed "ask" while
         // the shipped default ran "bypass" (evaluation §5.7). Optimistic
@@ -2779,6 +2724,10 @@ fn on_prompt_result(
     state.retry = None;
     state.compacting = false;
     state.goal_evaluating = false;
+    drop_turn_cards(state);
+    if state.waiting() {
+        return title_cmds(state, phase_suffix(state));
+    }
     vec![
         Cmd::SetTitle(title(state, "")),
         Cmd::ProgramStatus(crate::program_status::ProgramStatus::finished(
@@ -2913,11 +2862,7 @@ fn format_usage(state: &State, usage: &Value) -> String {
 /// intercept every key before it ever reaches here). The popup must not be
 /// shown, and must not intercept keys, in either case.
 fn modal_active(state: &State) -> bool {
-    state.editor.search_prompt().is_some()
-        || matches!(
-            state.phase,
-            Phase::WaitingAsk { .. } | Phase::WaitingQuestion { .. } | Phase::WaitingEgress { .. }
-        )
+    state.editor.search_prompt().is_some() || state.waiting()
 }
 
 /// Recompute the popup from the editor buffer. Called after every key that
@@ -3020,14 +2965,11 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         state.tools_expanded = !state.tools_expanded;
         return Vec::new();
     }
-    if matches!(state.phase, Phase::WaitingAsk { .. }) {
-        return on_ask_key(state, key);
-    }
-    if matches!(state.phase, Phase::WaitingQuestion { .. }) {
-        return on_question_key(state, key);
-    }
-    if matches!(state.phase, Phase::WaitingEgress { .. }) {
-        return on_egress_key(state, key);
+    match state.modals.front() {
+        Some(Modal::Ask(_)) => return on_ask_key(state, key),
+        Some(Modal::Question(_)) => return on_question_key(state, key),
+        Some(Modal::Egress(_)) => return on_egress_key(state, key),
+        None => {}
     }
     // Transcript scrolling, unconditional — not gated on vim mode, which is
     // the whole defect (`vim.rs::vertical` was the only emitter and needs
@@ -3388,6 +3330,7 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     }
     state.detached_turns += 1;
     state.phase = Phase::Idle;
+    drop_turn_cards(state);
     state.retry = None;
     state.compacting = false;
     band_tidy(state);
@@ -3400,7 +3343,7 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     // One more cancel for the road: harmless if the turn is already dead,
     // decisive if the first one raced the wire.
     let mut cmds = vec![Cmd::Cancel];
-    cmds.extend(title_cmds(state, ""));
+    cmds.extend(title_cmds(state, phase_suffix(state)));
     cmds
 }
 
@@ -4281,13 +4224,13 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     if modal_page(state, key) {
         return Vec::new();
     }
-    let Phase::WaitingAsk {
+    let Some(Modal::Ask(AskModal {
         req_id,
         summary,
         input,
         denying,
         ..
-    } = &mut state.phase
+    })) = state.modals.front_mut()
     else {
         return Vec::new();
     };
@@ -4305,27 +4248,23 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             }
             KeyCode::Enter => {
                 let message = Some(input.clone()).filter(|m| !m.trim().is_empty());
-                return resume_after_ask(state, req_id, false, false, message);
+                return answer_ask(state, req_id, false, false, message);
             }
             _ => {}
         }
         return Vec::new();
     }
     match key.code {
-        KeyCode::Char('y') => resume_after_ask(state, req_id, true, false, None),
+        KeyCode::Char('y') => answer_ask(state, req_id, true, false, None),
         // Plan 0022: approve *and* lift the credential read-deny, for this one
         // command. Ignored unless the ask is one the grant can reach, so the
         // key never silently does nothing.
-        KeyCode::Char('s') if offers_secret_reads => {
-            resume_after_ask(state, req_id, true, true, None)
-        }
+        KeyCode::Char('s') if offers_secret_reads => answer_ask(state, req_id, true, true, None),
         KeyCode::Char('n') => {
             *denying = true;
             Vec::new()
         }
-        // The modal is the model waiting on you; wanting out of it is
-        // wanting the turn gone. Same ladder as the plain-editor Esc.
-        KeyCode::Esc => interrupt_or_detach(state),
+        KeyCode::Esc => esc_on_card(state, |s| answer_ask(s, req_id, false, false, None)),
         _ => Vec::new(),
     }
 }
@@ -4352,13 +4291,13 @@ fn on_question_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     if modal_page(state, key) {
         return Vec::new();
     }
-    let Phase::WaitingQuestion {
+    let Some(Modal::Question(QuestionModal {
         req_id,
         options,
         input,
         selected,
         ..
-    } = &mut state.phase
+    })) = state.modals.front_mut()
     else {
         return Vec::new();
     };
@@ -4372,7 +4311,7 @@ fn on_question_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             KeyCode::Esc => input.clear(),
             KeyCode::Enter => {
                 let text = input.clone();
-                return resume_after_question(state, req_id, Vec::new(), Some(text));
+                return answer_question(state, req_id, Vec::new(), Some(text));
             }
             _ => {}
         }
@@ -4383,7 +4322,7 @@ fn on_question_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let idx = c as usize - '1' as usize;
             if let Some(opt) = options.get(idx) {
                 let label = opt.label.clone();
-                return resume_after_question(state, req_id, vec![label], None);
+                return answer_question(state, req_id, vec![label], None);
             }
         }
         KeyCode::Up => *selected = selected.saturating_sub(1),
@@ -4391,32 +4330,32 @@ fn on_question_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         KeyCode::Enter => {
             if let Some(opt) = options.get(*selected) {
                 let label = opt.label.clone();
-                return resume_after_question(state, req_id, vec![label], None);
+                return answer_question(state, req_id, vec![label], None);
             }
         }
         KeyCode::Char(c) => input.push(c),
-        // Same ladder as the ask picker: Esc with nothing typed is "I want
-        // the turn gone", not a dead key.
-        KeyCode::Esc => return interrupt_or_detach(state),
+        KeyCode::Esc => {
+            return esc_on_card(state, |s| answer_question(s, req_id, Vec::new(), None));
+        }
         _ => {}
     }
     Vec::new()
 }
 
-fn resume_after_question(
+fn answer_question(
     state: &mut State,
     req_id: u64,
     selected: Vec<String>,
     free_text: Option<String>,
 ) -> Vec<Cmd> {
-    state.phase = Phase::Sampling { ticks: 0 };
-    let mut cmds = vec![Cmd::ReplyQuestion {
-        req_id,
-        selected,
-        free_text,
-    }];
-    cmds.extend(title_cmds(state, " — working"));
-    cmds
+    answer_front(
+        state,
+        Cmd::ReplyQuestion {
+            req_id,
+            selected,
+            free_text,
+        },
+    )
 }
 
 /// The egress modal: two keys, both session-scoped. `y` allows the host for
@@ -4424,19 +4363,19 @@ fn resume_after_question(
 /// default for a stray keypress. Esc takes the same interrupt-or-detach ladder
 /// the other modals use.
 fn on_egress_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    let Phase::WaitingEgress { req_id, host } = &state.phase else {
+    let Some(Modal::Egress(EgressModal { req_id, host, .. })) = state.modals.front() else {
         return Vec::new();
     };
     let (req_id, host) = (*req_id, host.clone());
     match key.code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => resume_after_egress(state, req_id, true, &host),
-        KeyCode::Char('n') | KeyCode::Char('N') => resume_after_egress(state, req_id, false, &host),
-        KeyCode::Esc => interrupt_or_detach(state),
+        KeyCode::Char('y') | KeyCode::Char('Y') => answer_egress(state, req_id, true, &host),
+        KeyCode::Char('n') | KeyCode::Char('N') => answer_egress(state, req_id, false, &host),
+        KeyCode::Esc => esc_on_card(state, |s| answer_egress(s, req_id, false, &host)),
         _ => Vec::new(),
     }
 }
 
-fn resume_after_egress(state: &mut State, req_id: u64, allow: bool, host: &str) -> Vec<Cmd> {
+fn answer_egress(state: &mut State, req_id: u64, allow: bool, host: &str) -> Vec<Cmd> {
     if allow {
         // The grant is session-scoped, and hotl never writes config.toml for
         // you — so say what to paste (plan 0026 decision 9).
@@ -4450,34 +4389,69 @@ fn resume_after_egress(state: &mut State, req_id: u64, allow: bool, host: &str) 
     } else {
         notice(state, format!("denied \"{host}\" for this session"));
     }
-    state.phase = Phase::Sampling { ticks: 0 };
-    let mut cmds = vec![Cmd::ReplyEgress { req_id, allow }];
-    cmds.extend(title_cmds(state, " — working"));
-    cmds
+    answer_front(state, Cmd::ReplyEgress { req_id, allow })
 }
 
-fn resume_after_ask(
+fn answer_ask(
     state: &mut State,
     req_id: u64,
     allow: bool,
     secret_reads: bool,
     message: Option<String>,
 ) -> Vec<Cmd> {
-    let cmds = vec![Cmd::ReplyPermission {
-        req_id,
-        allow,
-        secret_reads,
-        message,
-    }];
-    if std::mem::take(&mut state.ask_from_idle) {
-        // An idle confirm (`/remember`): no turn to resume.
-        state.phase = Phase::Idle;
-        return cmds;
+    answer_front(
+        state,
+        Cmd::ReplyPermission {
+            req_id,
+            allow,
+            secret_reads,
+            message,
+        },
+    )
+}
+
+fn esc_on_card(state: &mut State, deny: impl FnOnce(&mut State) -> Vec<Cmd>) -> Vec<Cmd> {
+    let turn_bound = state.modals.front().is_some_and(Modal::turn_bound);
+    if !turn_bound && state.phase == Phase::Idle {
+        return deny(state);
     }
-    state.phase = Phase::Sampling { ticks: 0 };
-    let mut cmds = cmds;
-    cmds.extend(title_cmds(state, " — working"));
+    interrupt_or_detach(state)
+}
+
+fn push_modal(state: &mut State, modal: Modal) -> Vec<Cmd> {
+    if state.modals.is_empty() {
+        state.modal_scroll = 0;
+    }
+    state.modals.push_back(modal);
+    state.completion = None;
+    state.editor.clear_search();
+    title_cmds(state, " — waiting on you")
+}
+
+fn answer_front(state: &mut State, reply: Cmd) -> Vec<Cmd> {
+    state.modals.pop_front();
+    state.modal_scroll = 0;
+    let mut cmds = vec![reply];
+    cmds.extend(title_cmds(state, phase_suffix(state)));
     cmds
+}
+
+fn drop_turn_cards(state: &mut State) {
+    let front = state.modals.front().map(Modal::req_id);
+    state.modals.retain(|m| !m.turn_bound());
+    if state.modals.front().map(Modal::req_id) != front {
+        state.modal_scroll = 0;
+    }
+}
+
+fn phase_suffix(state: &State) -> &'static str {
+    if state.waiting() {
+        " — waiting on you"
+    } else if state.phase == Phase::Idle {
+        ""
+    } else {
+        " — working"
+    }
 }
 
 fn is_working(phase: &Phase) -> bool {
@@ -4501,24 +4475,21 @@ fn step_clock(ticks: &mut u64, spinner: bool) -> bool {
 
 fn on_tick(state: &mut State) {
     let mut drew = false;
-    if state.goal.is_some() && is_working(&state.phase) {
+    let working = is_working(&state.phase) && !state.waiting();
+    if state.goal.is_some() && working {
         state.goal_ticks += 1;
     }
     if let Some((_, ticks)) = &mut state.aside_pending {
         drew |= step_clock(ticks, false);
     }
     match &mut state.phase {
-        Phase::Sampling { ticks } | Phase::Streaming { ticks, .. } => *ticks += 1,
-        Phase::Tool { ticks, .. } => *ticks += 1,
-        Phase::Idle
-        | Phase::WaitingAsk { .. }
-        | Phase::WaitingQuestion { .. }
-        | Phase::WaitingEgress { .. } => {}
+        Phase::Sampling { ticks } | Phase::Streaming { ticks, .. } if working => *ticks += 1,
+        Phase::Tool { ticks, .. } if working => *ticks += 1,
+        _ => {}
     }
     // The animation's whole-turn clock advances only while the turn is moving —
     // the same phases that animate. A blocked prompt pauses the cycle where it
     // stood; a fresh turn restarts it from 0 (reset on entry to `Idle`).
-    let working = is_working(&state.phase);
     if working {
         state.work_ticks += 1;
         // Silence only counts while a turn is running: waiting on you is not
@@ -4841,6 +4812,7 @@ fn set_plan(state: &mut State, plan: bool) -> Vec<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotl_tools::ask::QuestionOption;
     use serde_json::json;
 
     fn upd(s: &mut State, v: Value) -> Vec<Cmd> {
@@ -6305,14 +6277,15 @@ mod tests {
         s.phase = Phase::Idle;
         update(&mut s, Msg::Tick);
         assert_eq!(s.since_frame, 1, "idle ticks nothing");
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         update(&mut s, Msg::Tick);
         assert_eq!(s.since_frame, 1, "an ask ticks nothing");
     }
@@ -7752,7 +7725,7 @@ mod tests {
         );
         let before = s.phase.clone();
         assert!(
-            matches!(&before, Phase::WaitingAsk { req_id: 7, summary, protected_why: Some(w), .. }
+            matches!(s.modals.front(), Some(Modal::Ask(AskModal { req_id: 7, summary, protected_why: Some(w), turn_bound: true, .. }))
             if summary == "run bash" && w == "prod")
         );
         update(&mut s, Msg::Tick);
@@ -7779,7 +7752,7 @@ mod tests {
                 ..
             ]
         ));
-        assert!(!matches!(s.phase, Phase::WaitingAsk { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Ask(_))));
 
         ask(&mut s);
         press(&mut s, KeyCode::Char('n'));
@@ -7789,7 +7762,7 @@ mod tests {
             matches!(&cmds[..], [Cmd::ReplyPermission { req_id: 7, allow: false, message: Some(m), .. }, ..]
             if m == "wrong dir")
         );
-        assert!(!matches!(s.phase, Phase::WaitingAsk { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Ask(_))));
     }
 
     /// Plan 0026: two keys, both session-scoped, and anything else is inert
@@ -7808,10 +7781,13 @@ mod tests {
 
         let mut s = State::test_default();
         raise(&mut s);
-        assert!(matches!(s.phase, Phase::WaitingEgress { req_id: 11, .. }));
+        assert!(matches!(
+            s.modals.front(),
+            Some(Modal::Egress(EgressModal { req_id: 11, .. }))
+        ));
         // A stray key is not an answer.
         assert!(press(&mut s, KeyCode::Char('q')).is_empty());
-        assert!(matches!(s.phase, Phase::WaitingEgress { .. }));
+        assert!(matches!(s.modals.front(), Some(Modal::Egress(_))));
 
         let cmds = press(&mut s, KeyCode::Char('y'));
         assert!(
@@ -7827,7 +7803,7 @@ mod tests {
             ),
             "{cmds:?}"
         );
-        assert!(!matches!(s.phase, Phase::WaitingEgress { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Egress(_))));
         // The grant is session-scoped and hotl does not write config.toml, so
         // the transcript has to say where a permanent grant goes.
         let notices = format!("{:?}", s.transcript);
@@ -7903,7 +7879,7 @@ mod tests {
                 "`s` must be inert for `{summary}`"
             );
             assert!(
-                matches!(s.phase, Phase::WaitingAsk { .. }),
+                matches!(s.modals.front(), Some(Modal::Ask(_))),
                 "`{summary}` must still be waiting"
             );
         }
@@ -7939,13 +7915,13 @@ mod tests {
         s.phase = Phase::Idle;
         question(&mut s);
         assert!(matches!(
-            &s.phase,
-            Phase::WaitingQuestion { req_id: 9, header, options, .. }
+            s.modals.front(),
+            Some(Modal::Question(QuestionModal { req_id: 9, header, options, .. }))
             if header == "Scope" && options.len() == 2
         ));
         update(&mut s, Msg::Tick);
         assert!(
-            matches!(s.phase, Phase::WaitingQuestion { .. }),
+            matches!(s.modals.front(), Some(Modal::Question(_))),
             "the loop halts on a question exactly like a permission ask"
         );
     }
@@ -7960,7 +7936,7 @@ mod tests {
             [Cmd::ReplyQuestion { req_id: 9, selected, free_text: None }, ..]
             if selected == &vec!["Full".to_string()]
         ));
-        assert!(!matches!(s.phase, Phase::WaitingQuestion { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Question(_))));
     }
 
     #[test]
@@ -7974,7 +7950,7 @@ mod tests {
             [Cmd::ReplyQuestion { req_id: 9, selected, free_text: Some(t) }, ..]
             if selected.is_empty() && t == "neither, do it differently"
         ));
-        assert!(!matches!(s.phase, Phase::WaitingQuestion { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Question(_))));
     }
 
     #[test]
@@ -7984,7 +7960,7 @@ mod tests {
         // Only 2 options: '9' is out of range and does not submit.
         let cmds = press(&mut s, KeyCode::Char('9'));
         assert!(cmds.is_empty());
-        assert!(matches!(s.phase, Phase::WaitingQuestion { .. }));
+        assert!(matches!(s.modals.front(), Some(Modal::Question(_))));
 
         // Once free text has started, a digit is just another character.
         type_str(&mut s, "opt");
@@ -8211,17 +8187,20 @@ mod tests {
         s.modal_rows = 20;
         press(&mut s, KeyCode::PageDown);
         assert_eq!(s.modal_scroll, MODAL_PAGE, "pgdn scrolls, never answers");
-        assert!(matches!(s.phase, Phase::WaitingQuestion { .. }));
+        assert!(matches!(s.modals.front(), Some(Modal::Question(_))));
         press(&mut s, KeyCode::Down);
         press(&mut s, KeyCode::Down);
         assert!(
-            matches!(s.phase, Phase::WaitingQuestion { selected: 1, .. }),
+            matches!(
+                s.modals.front(),
+                Some(Modal::Question(QuestionModal { selected: 1, .. }))
+            ),
             "clamped at the last option: {:?}",
             s.phase
         );
         let cmds = press(&mut s, KeyCode::Enter);
         // The same reply shape the digit path produces for option 2.
-        assert!(matches!(s.phase, Phase::Sampling { .. }));
+        assert!(s.modals.is_empty());
         assert!(
             matches!(&cmds[..], [Cmd::ReplyQuestion { req_id: 9, selected, free_text: None }, ..]
                 if selected == &vec!["B".to_string()]),
@@ -8260,7 +8239,7 @@ mod tests {
         assert_eq!(s.modal_scroll, 7, "paging stops at the last window");
         press(&mut s, KeyCode::PageUp);
         assert_eq!(s.modal_scroll, 7 - MODAL_PAGE);
-        s.phase = Phase::Idle;
+        s.modals.clear();
         press(&mut s, KeyCode::Char('?'));
         s.modal_rows = 2;
         for _ in 0..5 {
@@ -8292,7 +8271,7 @@ mod tests {
         assert_eq!(bells(&press(&mut s, KeyCode::Char('x'))), 0);
         assert_eq!(bells(&press(&mut s, KeyCode::PageDown)), 0);
         press(&mut s, KeyCode::Char('y'));
-        assert!(!matches!(s.phase, Phase::WaitingAsk { .. }));
+        assert!(!matches!(s.modals.front(), Some(Modal::Ask(_))));
         let cmds = update(
             &mut s,
             Msg::QuestionRequest {
@@ -8348,6 +8327,7 @@ mod tests {
     #[test]
     fn esc_interrupts_from_the_question_picker() {
         let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
         update(
             &mut s,
             Msg::QuestionRequest {
@@ -8529,14 +8509,15 @@ mod tests {
         assert_eq!(s.work_ticks, 3, "the clock survives a sub-phase change");
 
         // Blocked on the user: the cycle freezes where it stood.
-        s.phase = Phase::WaitingAsk {
+        s.modals.push_back(Modal::Ask(AskModal {
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        };
+            turn_bound: true,
+        }));
         update(&mut s, Msg::Tick);
         assert_eq!(s.work_ticks, 3, "a blocked prompt freezes the cycle");
 
@@ -9797,15 +9778,18 @@ mod tests {
                 diff: Vec::new(),
             },
         );
-        assert!(matches!(s.phase, Phase::WaitingAsk { .. }));
+        assert!(matches!(s.modals.front(), Some(Modal::Ask(_))));
         let cmds = press(&mut s, KeyCode::Char('y'));
         assert!(matches!(
             cmds[..],
-            [Cmd::ReplyPermission {
-                req_id: 9,
-                allow: true,
+            [
+                Cmd::ReplyPermission {
+                    req_id: 9,
+                    allow: true,
+                    ..
+                },
                 ..
-            }]
+            ]
         ));
         assert_eq!(s.phase, Phase::Idle, "no turn to resume");
         // A tool ask mid-turn still resumes the turn.
@@ -12033,32 +12017,35 @@ mod tests {
         assert_eq!(s.phase, Phase::Idle);
     }
 
-    fn open_ask() -> Phase {
-        Phase::WaitingAsk {
+    fn open_ask() -> Modal {
+        Modal::Ask(AskModal {
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
             input: String::new(),
             denying: false,
             diff: Vec::new(),
-        }
+            turn_bound: true,
+        })
     }
 
     #[test]
     fn an_open_ask_with_nothing_running_wants_no_tick() {
         let mut s = State::test_default();
         assert!(!s.wants_tick(), "idle");
-        s.phase = open_ask();
+        s.modals.push_back(open_ask());
         assert!(!s.wants_tick(), "an ask");
-        s.phase = Phase::WaitingQuestion {
+        s.modals.push_back(Modal::Question(QuestionModal {
             req_id: 2,
             header: "h".into(),
             prompt: "p".into(),
             options: Vec::new(),
             input: String::new(),
             selected: 0,
-        };
+            turn_bound: true,
+        }));
         assert!(!s.wants_tick(), "a question");
+        s.modals.clear();
         type_and_submit(&mut s, "!sleep 5");
         assert!(s.wants_tick(), "a running ! command");
     }
@@ -12068,7 +12055,7 @@ mod tests {
         let mut s = State::test_default();
         idle_with_background_child(&mut s);
         assert!(s.wants_tick());
-        s.phase = open_ask();
+        s.modals.push_back(open_ask());
         assert!(s.wants_tick(), "an ask with a child still working");
         s.phase = Phase::Idle;
         agent_done(&mut s, "s1", "a1b2c3", true);
@@ -12095,9 +12082,10 @@ mod tests {
         s.goal_ticks = 0;
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 0, "idle");
-        s.phase = open_ask();
+        s.modals.push_back(open_ask());
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 0, "an open ask with a background child");
+        s.modals.clear();
         s.phase = Phase::Sampling { ticks: 0 };
         update(&mut s, Msg::Tick);
         assert_eq!(s.goal_ticks, 1, "a running turn");
@@ -12240,5 +12228,172 @@ mod tests {
             last_notice(&s),
             "sub-agent d4e5f6 finished · failed · explore · look"
         );
+    }
+
+    fn egress(s: &mut State, req_id: u64, host: &str) {
+        update(
+            s,
+            Msg::EgressRequest {
+                req_id,
+                host: host.into(),
+            },
+        );
+    }
+
+    fn start_tool(s: &mut State, id: &str) {
+        upd(
+            s,
+            json!({"type": "tool_start", "id": id, "name": "bash", "summary": "run bash"}),
+        );
+    }
+
+    fn egress_replies(cmds: &[Cmd]) -> Vec<(u64, bool)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::ReplyEgress { req_id, allow } => Some((*req_id, *allow)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn permission_replies(cmds: &[Cmd]) -> Vec<(u64, bool)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::ReplyPermission { req_id, allow, .. } => Some((*req_id, *allow)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn front_req_id(s: &State) -> Option<u64> {
+        s.modals.front().map(crate::modal::Modal::req_id)
+    }
+
+    #[test]
+    fn a_tool_done_under_a_network_ask_keeps_the_ask() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        start_tool(&mut s, "a");
+        start_tool(&mut s, "b");
+        egress(&mut s, 21, "example.com");
+        upd(
+            &mut s,
+            json!({"type":"tool_done","id":"b","name":"bash","ok":true,"lines":1,"bytes":2}),
+        );
+        assert_eq!(front_req_id(&s), Some(21));
+        let cmds = press(&mut s, KeyCode::Char('y'));
+        assert_eq!(egress_replies(&cmds), [(21, true)], "{cmds:?}");
+    }
+
+    #[test]
+    fn a_text_delta_under_a_network_ask_keeps_the_ask() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        egress(&mut s, 22, "example.com");
+        upd(
+            &mut s,
+            json!({"type": "text_delta", "text": "still writing"}),
+        );
+        assert_eq!(front_req_id(&s), Some(22));
+        assert!(matches!(s.phase, Phase::Streaming { .. }), "{:?}", s.phase);
+        let cmds = press(&mut s, KeyCode::Char('y'));
+        assert_eq!(egress_replies(&cmds), [(22, true)], "{cmds:?}");
+    }
+
+    #[test]
+    fn a_network_ask_does_not_replace_a_tool_ask() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        egress(&mut s, 23, "example.com");
+        assert_eq!(front_req_id(&s), Some(7));
+        let cmds = press(&mut s, KeyCode::Char('y'));
+        assert_eq!(permission_replies(&cmds), [(7, true)], "{cmds:?}");
+        assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(23));
+        let cmds = press(&mut s, KeyCode::Char('y'));
+        assert_eq!(egress_replies(&cmds), [(23, true)], "{cmds:?}");
+        assert!(s.modals.is_empty());
+    }
+
+    #[test]
+    fn two_network_asks_are_answered_in_order() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        egress(&mut s, 24, "one.example");
+        egress(&mut s, 25, "two.example");
+        let first = press(&mut s, KeyCode::Char('y'));
+        let second = press(&mut s, KeyCode::Char('n'));
+        assert_eq!(egress_replies(&first), [(24, true)], "{first:?}");
+        assert_eq!(egress_replies(&second), [(25, false)], "{second:?}");
+        assert!(!s.waiting());
+    }
+
+    fn enter_line(s: &mut State, text: &str) -> Vec<Cmd> {
+        type_str(s, text);
+        press(s, KeyCode::Enter)
+    }
+
+    fn sends_a_prompt_not_a_steer(cmds: &[Cmd]) {
+        assert!(
+            cmds.iter().any(|c| matches!(c, Cmd::SendPrompt(_))),
+            "{cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::SendSteer(_))),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn a_network_ask_while_idle_leaves_the_session_idle() {
+        let mut s = State::test_default();
+        egress(&mut s, 26, "example.com");
+        press(&mut s, KeyCode::Char('y'));
+        assert_eq!(s.phase, Phase::Idle);
+        sends_a_prompt_not_a_steer(&enter_line(&mut s, "hello"));
+    }
+
+    #[test]
+    fn a_question_while_idle_leaves_the_session_idle() {
+        let mut s = State::test_default();
+        question(&mut s);
+        let cmds = press(&mut s, KeyCode::Char('1'));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::ReplyQuestion { req_id: 9, .. })),
+            "{cmds:?}"
+        );
+        assert_eq!(s.phase, Phase::Idle);
+        sends_a_prompt_not_a_steer(&enter_line(&mut s, "hello"));
+    }
+
+    #[test]
+    fn a_prompt_result_drops_the_turns_asks_and_keeps_a_background_one() {
+        let mut s = State::test_default();
+        egress(&mut s, 27, "background.example");
+        s.phase = Phase::Sampling { ticks: 0 };
+        ask(&mut s);
+        egress(&mut s, 28, "turn.example");
+        assert_eq!(s.modals.len(), 3);
+        let cmds = on_result(&mut s, "cancelled", None, &json!({}));
+        assert!(permission_replies(&cmds).is_empty(), "{cmds:?}");
+        assert!(egress_replies(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(s.modals.len(), 1);
+        assert_eq!(front_req_id(&s), Some(27));
+        assert!(s.waiting());
+        let cmds = press(&mut s, KeyCode::Char('y'));
+        assert_eq!(egress_replies(&cmds), [(27, true)], "{cmds:?}");
+    }
+
+    #[test]
+    fn esc_on_an_idle_network_ask_denies_it_and_sends_no_cancel() {
+        let mut s = State::test_default();
+        egress(&mut s, 29, "example.com");
+        let cmds = press(&mut s, KeyCode::Esc);
+        assert_eq!(egress_replies(&cmds), [(29, false)], "{cmds:?}");
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Cancel)), "{cmds:?}");
+        assert!(!s.waiting());
+        assert_eq!(s.phase, Phase::Idle);
     }
 }

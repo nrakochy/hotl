@@ -201,6 +201,17 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A permission ask, a network ask or a question no longer vanishes from the
+  console while it is still waiting. A tool finishing, the model writing or
+  a second ask arriving used to clear the box on screen, and the waiting
+  call then got no answer. Open asks now wait in line: the first one is on
+  screen, and its title says how many are waiting, as in
+  `waiting on you (1 of 3)`. When a turn ends, its own asks are cleared;
+  a network ask from a background job stays until you answer it.
+- Answering a network ask or a question while nothing was running no longer
+  makes the console say it is working, and the next line you send starts a
+  turn instead of going in as a steer. `Esc` on such a network ask denies
+  the host, as `n` does, instead of trying to stop a turn.
 - The console scrolls by screen rows, not by transcript items. The first
   wheel notch up from the bottom moves three rows back instead of showing a
   mostly empty screen, a scrolled-back pane is always full, every row of an
