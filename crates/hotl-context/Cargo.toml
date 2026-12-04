@@ -11,8 +11,8 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
-hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
+hotl-types = { workspace = true }
+hotl-platform = { workspace = true }
 serde_json = { workspace = true }
 dunce = { workspace = true }
 

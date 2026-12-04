@@ -18,9 +18,9 @@ default = ["minify"]
 minify = ["hotl-mcp/minify", "hotl-tools/minify"]
 
 [dependencies]
-hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = false }
-hotl-mcp = { path = "../hotl-mcp", version = "0.36.0", default-features = false }
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
+hotl-tools = { workspace = true, default-features = false }
+hotl-mcp = { workspace = true, default-features = false }
+hotl-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -28,6 +28,6 @@ tokio-util = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]
-hotl-store = { path = "../hotl-store", version = "0.36.0" }
+hotl-store = { workspace = true }
 toml = { workspace = true }
 tempfile = { workspace = true }

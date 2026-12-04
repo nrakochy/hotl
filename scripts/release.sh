@@ -178,13 +178,8 @@ awk -v v="$new" '
   { print }
 ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
 
-# Sync every internal path-dep pin (`{ path = "../x", version = "…" }`) to the
-# same version — the workspace publishes in lockstep, and a stale pin makes
-# cargo reject the local crate (or worse, resolve an old one from crates.io).
-for f in crates/*/Cargo.toml; do
-  sed -E 's#(path = "\.\./[^"]+", version = ")[0-9]+\.[0-9]+\.[0-9]+(")#\1'"$new"'\2#g' \
-    "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-done
+sed -E 's#(path = "crates/[^"]+", version = ")[0-9]+\.[0-9]+\.[0-9]+(")#\1'"$new"'\2#g' \
+  Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
 
 # The docs hero's crates.io button carries the version literally.
 sed -E 's/(text: crates\.io v)[0-9]+\.[0-9]+\.[0-9]+/\1'"$new"'/' \

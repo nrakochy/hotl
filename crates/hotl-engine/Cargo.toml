@@ -19,12 +19,12 @@ minify = ["hotl-tools/minify"]
 
 [dependencies]
 schemars = { workspace = true }
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
-hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
-hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
-hotl-context = { path = "../hotl-context", version = "0.36.0" }
-hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = false }
-hotl-store = { path = "../hotl-store", version = "0.36.0" }
+hotl-types = { workspace = true }
+hotl-platform = { workspace = true }
+hotl-provider = { workspace = true }
+hotl-context = { workspace = true }
+hotl-tools = { workspace = true, default-features = false }
+hotl-store = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # FlagKey's canonical target (0037 D5) — dunce, not std, per clippy.toml.
@@ -36,8 +36,8 @@ tokio-util = { workspace = true }
 # dependency yet outside hotl-tools/hotl, so pinned locally here too.
 
 [dev-dependencies]
-hotl-store = { path = "../hotl-store", version = "0.36.0", features = ["test-seams"] }
-hotl-provider = { path = "../hotl-provider", version = "0.36.0", features = ["testing"] }
+hotl-store = { workspace = true, features = ["test-seams"] }
+hotl-provider = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # test-util: paused-clock tests measure summarize/sample overlap deterministically.
 tokio = { workspace = true, features = ["test-util"] }

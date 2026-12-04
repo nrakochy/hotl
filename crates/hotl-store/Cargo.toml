@@ -14,8 +14,8 @@ homepage.workspace = true
 test-seams = []
 
 [dependencies]
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
-hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
+hotl-types = { workspace = true }
+hotl-platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
@@ -31,6 +31,6 @@ tempfile = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
-hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
+hotl-platform = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
 

@@ -11,9 +11,9 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
-hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
-hotl-provider-http = { path = "../hotl-provider-http", version = "0.36.0" }
+hotl-types = { workspace = true }
+hotl-provider = { workspace = true }
+hotl-provider-http = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
@@ -22,4 +22,4 @@ futures-util = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "macros", "rt"] }
-hotl-provider-http = { path = "../hotl-provider-http", version = "0.36.0", features = ["testing"] }
+hotl-provider-http = { workspace = true, features = ["testing"] }

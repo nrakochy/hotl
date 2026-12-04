@@ -14,8 +14,8 @@ homepage.workspace = true
 testing = ["tokio/net", "tokio/io-util"]
 
 [dependencies]
-hotl-provider = { path = "../hotl-provider", version = "0.36.0" }
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
+hotl-provider = { workspace = true }
+hotl-types = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true, features = ["std"] }
 tokio = { workspace = true }

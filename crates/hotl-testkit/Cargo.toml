@@ -18,25 +18,25 @@ default = ["minify"]
 minify = ["hotl-engine/minify", "hotl-retrieval/minify", "hotl-tools/minify"]
 
 [dependencies]
-hotl-types = { path = "../hotl-types", version = "0.36.0" }
-hotl-platform = { path = "../hotl-platform", version = "0.36.0" }
-hotl-provider = { path = "../hotl-provider", version = "0.36.0", features = ["testing"] }
-hotl-tools = { path = "../hotl-tools", version = "0.36.0", default-features = false }
+hotl-types = { workspace = true }
+hotl-platform = { workspace = true }
+hotl-provider = { workspace = true, features = ["testing"] }
+hotl-tools = { workspace = true, default-features = false }
 # The roster scenario prices the two per-session tools the binary registers.
-hotl-retrieval = { path = "../hotl-retrieval", version = "0.36.0", default-features = false }
-hotl-store = { path = "../hotl-store", version = "0.36.0", features = ["test-seams"] }
-hotl-engine = { path = "../hotl-engine", version = "0.36.0", default-features = false }
+hotl-retrieval = { workspace = true, default-features = false }
+hotl-store = { workspace = true, features = ["test-seams"] }
+hotl-engine = { workspace = true, default-features = false }
 # The `wire` module states its claims over *provider-serialized* request bytes,
 # so the kit needs one real dialect to serialize with. A dependency rather than
 # a dev-dependency since `wire` is public: hotl-engine's fork-cache test is a
 # consumer, and the byte-prefix claim it makes has to be the same claim the
 # in-crate cache scenarios make.
-hotl-provider-anthropic = { path = "../hotl-provider-anthropic", version = "0.36.0" }
+hotl-provider-anthropic = { workspace = true }
 # The Responses dialect's structural-prefix twin (0046) states the same claim
 # over that dialect's bytes, so the kit serializes with it too.
-hotl-provider-openai-responses = { path = "../hotl-provider-openai-responses", version = "0.36.0" }
+hotl-provider-openai-responses = { workspace = true }
 # The tmux smoke driver (0074) reuses the dashboard's pure argv builders.
-watch_tmux = { package = "hotl-watch-tmux", path = "../watch-tmux", version = "0.36.0" }
+watch_tmux = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -45,7 +45,7 @@ tempfile = { workspace = true }
 
 [dev-dependencies]
 libc = { workspace = true }
-hotl-platform = { path = "../hotl-platform", version = "0.36.0", features = ["testing"] }
+hotl-platform = { workspace = true, features = ["testing"] }
 # The minified-read savings assertion is stated on the engine's own estimator,
 # not a private one.
-hotl-context = { path = "../hotl-context", version = "0.36.0" }
+hotl-context = { workspace = true }

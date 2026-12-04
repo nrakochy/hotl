@@ -38,6 +38,29 @@ repository = "https://github.com/nrakochy/hotl"
 homepage = "https://github.com/nrakochy/hotl"
 
 [workspace.dependencies]
+hotl_theme = { package = "hotl-theme", path = "crates/hotl-theme", version = "0.36.0" }
+watch_types = { package = "hotl-watch-types", path = "crates/watch-types", version = "0.36.0" }
+watch_tmux = { package = "hotl-watch-tmux", path = "crates/watch-tmux", version = "0.36.0" }
+watch_listener = { package = "hotl-watch-listener", path = "crates/watch-listener", version = "0.36.0" }
+watch_tui = { package = "hotl-watch-tui", path = "crates/watch-tui", version = "0.36.0" }
+hotl-types = { path = "crates/hotl-types", version = "0.36.0" }
+hotl-platform = { path = "crates/hotl-platform", version = "0.36.0" }
+hotl-provider = { path = "crates/hotl-provider", version = "0.36.0" }
+hotl-provider-http = { path = "crates/hotl-provider-http", version = "0.36.0" }
+hotl-provider-anthropic = { path = "crates/hotl-provider-anthropic", version = "0.36.0" }
+hotl-provider-openai = { path = "crates/hotl-provider-openai", version = "0.36.0" }
+hotl-provider-openai-responses = { path = "crates/hotl-provider-openai-responses", version = "0.36.0" }
+hotl-minify = { path = "crates/hotl-minify", version = "0.36.0" }
+hotl-tools = { path = "crates/hotl-tools", version = "0.36.0", default-features = false }
+hotl-mcp = { path = "crates/hotl-mcp", version = "0.36.0", default-features = false }
+hotl-rpc = { path = "crates/hotl-rpc", version = "0.36.0" }
+hotl-retrieval = { path = "crates/hotl-retrieval", version = "0.36.0", default-features = false }
+hotl-store = { path = "crates/hotl-store", version = "0.36.0" }
+hotl-context = { path = "crates/hotl-context", version = "0.36.0" }
+hotl-tui = { path = "crates/hotl-tui", version = "0.36.0", default-features = false }
+hotl-engine = { path = "crates/hotl-engine", version = "0.36.0", default-features = false }
+hotl-workflow = { path = "crates/hotl-workflow", version = "0.36.0" }
+hotl-testkit = { path = "crates/hotl-testkit", version = "0.36.0", default-features = false }
 ratatui = "0.30"
 crossterm = "0.29"
 unicode-width = "0.2"
