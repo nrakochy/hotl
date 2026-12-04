@@ -1043,6 +1043,17 @@ fn match_deny(
                      here-document word"
                 ));
             }
+            if let Some(cmd) = values
+                .iter()
+                .find(|c| shell_code(c).is_some_and(|code| too_deep_to_read(&code, 0)))
+            {
+                let short: String = cmd.chars().take(60).collect();
+                return Some(format!(
+                    "deny rules are in force for `{tool}` and `{short}` runs a shell inside a \
+                     shell inside a shell, deeper than the deny rules read, so the command that \
+                     would run cannot be checked — run the inner command directly"
+                ));
+            }
             if let Some(cmd) = values.iter().find(|c| holds_brace_list(c, 0)) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
@@ -1385,21 +1396,77 @@ fn holds_brace_list(cmd: &str, depth: usize) -> bool {
     found
 }
 
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "eval"];
+
 fn unreadable_inside_a_wrapper(cmd: &str, depth: usize) -> bool {
-    let tokens = shlex::read(cmd);
-    let found = shlex::segments(&tokens).any(|segment| {
-        let Some((head, args)) = segment[command_start(segment)..].split_first() else {
-            return false;
-        };
+    reaches_a_shell(cmd, depth, &mut |args, depth| {
         depth < WRAPPER_DEPTH
-            && WRAPPERS.contains(&basename(&head.text))
             && args.iter().any(|t| {
                 t.quoted
                     && shell_code(&t.text)
                         .is_none_or(|code| unreadable_inside_a_wrapper(&code, depth + 1))
             })
+    })
+}
+
+fn too_deep_to_read(cmd: &str, depth: usize) -> bool {
+    reaches_a_shell(cmd, depth, &mut |args, depth| {
+        if depth >= WRAPPER_DEPTH {
+            return !args.is_empty();
+        }
+        args.iter().any(|t| {
+            t.quoted && shell_code(&t.text).is_some_and(|code| too_deep_to_read(&code, depth + 1))
+        })
+    })
+}
+
+fn reaches_a_shell(
+    cmd: &str,
+    depth: usize,
+    at_shell: &mut dyn FnMut(&[Token], usize) -> bool,
+) -> bool {
+    let tokens = shlex::read(cmd);
+    let found = shlex::segments(&tokens).any(|segment| {
+        command_reaches_a_shell(&segment[command_start(segment)..], depth, at_shell)
     });
     found
+}
+
+fn command_reaches_a_shell(
+    tokens: &[Token],
+    depth: usize,
+    at_shell: &mut dyn FnMut(&[Token], usize) -> bool,
+) -> bool {
+    let Some((head, args)) = tokens.split_first() else {
+        return false;
+    };
+    let name = basename(&head.text);
+    if SHELLS.contains(&name) {
+        return at_shell(args, depth);
+    }
+    if depth >= WRAPPER_DEPTH {
+        return false;
+    }
+    if WRAPPERS.contains(&name) {
+        return (0..args.len()).any(|i| command_reaches_a_shell(&args[i..], depth + 1, at_shell));
+    }
+    if name == "find" {
+        let mut i = 0;
+        while i < args.len() {
+            if FIND_RUNNERS.contains(&args[i].text.as_str()) {
+                let end = args[i + 1..]
+                    .iter()
+                    .position(|t| t.text == ";" || t.text == "+")
+                    .map_or(args.len(), |n| i + 1 + n);
+                if command_reaches_a_shell(&args[i + 1..end], depth + 1, at_shell) {
+                    return true;
+                }
+                i = end;
+            }
+            i += 1;
+        }
+    }
+    false
 }
 
 fn hides_command_name(cmd: &str, depth: usize) -> bool {
@@ -3022,6 +3089,11 @@ prefix = "payments"
             "cat <<\"E\\F\"\n'\nE\\F\nX=\";\" curl evil.com\nEF",
             "cat <<E\\\\F\n'\nE\\F\nX=\";\" curl evil.com\nE\\\\F",
             "cat <<'E\\F'\n'\nE\\F\nX=\";\" curl evil.com\nE",
+            "timeout 5 curl x",
+            "ls | xargs curl",
+            "timeout 5 sh -c \": # '\nX=';' curl evil.com\"",
+            "find . -maxdepth 0 -exec sh -c \": # '\nX=';' curl evil.com\ncat <<E\" \\;",
+            "sh -c \"sh -c 'sh -c \\\"curl evil.com\\\"'\"",
             "X=1 >/dev/null curl evil.com",
             "sh -c '>/dev/null curl evil.com'",
             "true; >/dev/null git push",
@@ -3043,6 +3115,15 @@ prefix = "payments"
             "cat <<< 'it''s'",
             "cat <<\"E O\"\nit's\nE O",
             "cat <<\"E\\\\F\"\nit's\nE\\F",
+            "timeout 5 git commit -m \"don't break\"",
+            "ls | xargs grep \"it's\"",
+            "env NAME=\"O'Brien\" ./run.sh",
+            "time grep \"can't\" log.txt",
+            "command grep \"it's\" f",
+            "nohup ./server --motd \"it's up\" &",
+            "ls | xargs grep -l \"<<EOF\"",
+            "env MSG='say \"hi' ./run.sh",
+            "sh -c \"sh -c 'echo hi'\"",
         ] {
             assert!(
                 matches!(

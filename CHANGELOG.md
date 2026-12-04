@@ -169,7 +169,12 @@ semver promise of their own.
 - A `[[deny]] bash` rule also sets comments and here-document bodies aside
   inside the command given to `sh -c "…"` (and the other shell wrappers), so
   a quote in a comment there no longer hides the command after it, and a
-  quote or here-document left open inside that command is refused.
+  quote or here-document left open inside that command is refused. Only
+  the command given to a shell (`sh -c`, `bash -c`, …) or `eval` is read
+  that way: a quoted argument to `timeout`, `xargs`, `env` and the other
+  wrappers is plain text, so `timeout 5 git commit -m "don't break"` is not
+  refused. A shell started three levels deep, or behind `find -exec`, is
+  read or refused too.
 
 - `status.showUntrackedFiles = no` in a repo no longer hides a new file from
   `hotl -p --plan`'s check or the start-up summary, and `diff.noprefix` or
