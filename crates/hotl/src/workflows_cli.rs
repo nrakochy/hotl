@@ -2,6 +2,7 @@
 //! check a plan file before saving it. Discovery only reads
 //! `<config_dir>/workflows/*.toml`; nothing here runs an agent.
 
+use crate::cli_common::{report_text, usage};
 use std::path::Path;
 
 pub fn workflows_main(args: &[String]) -> i32 {
@@ -19,15 +20,15 @@ pub fn workflows_main(args: &[String]) -> i32 {
         Some("show") => match args.get(2) {
             Some(name) => {
                 let mermaid = args.get(3).is_some_and(|a| a == "--mermaid");
-                report(show(&config_dir, name, mermaid))
+                report_text("workflows", show(&config_dir, name, mermaid))
             }
-            None => usage(),
+            None => usage(USAGE),
         },
         Some("check") => match args.get(2) {
-            Some(file) => report(check(Path::new(file))),
-            None => usage(),
+            Some(file) => report_text("workflows", check(Path::new(file))),
+            None => usage(USAGE),
         },
-        _ => usage(),
+        _ => usage(USAGE),
     }
 }
 
@@ -44,25 +45,7 @@ pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     }
 }
 
-fn report(result: Result<String, String>) -> i32 {
-    match result {
-        Ok(msg) => {
-            print!("{msg}");
-            0
-        }
-        Err(e) => {
-            eprintln!("hotl workflows: {e}");
-            1
-        }
-    }
-}
-
 pub const USAGE: &str = "usage: hotl workflows [list] | show <name> [--mermaid] | check <file>";
-
-fn usage() -> i32 {
-    eprintln!("{USAGE}");
-    2
-}
 
 /// Name, description and summary per recipe; unloadable files listed after.
 fn render_list(config_dir: &Path) -> (String, String) {

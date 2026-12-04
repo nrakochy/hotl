@@ -15,6 +15,7 @@
 //! server after showing the same screen text, and records nothing. Enforced by
 //! `test_records_no_trust`.
 
+use crate::cli_common::{report, usage};
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -34,8 +35,8 @@ pub fn mcp_main(args: &[String]) -> i32 {
             0
         }
         Some("show") => match args.get(2) {
-            Some(name) => report(show(&config_dir, &data_dir, name)),
-            None => usage(),
+            Some(name) => report("mcp", show(&config_dir, &data_dir, name)),
+            None => usage(USAGE),
         },
         Some("add") => match (args.get(2), args.get(3).map(String::as_str)) {
             // `add <name> --url <url> [--bearer-env VAR] [--header N=V]…`
@@ -45,22 +46,24 @@ pub fn mcp_main(args: &[String]) -> i32 {
                         eprintln!("hotl mcp: {e}\n{USAGE}");
                         2
                     }
-                    result => report(result),
+                    result => report("mcp", result),
                 },
-                None => usage(),
+                None => usage(USAGE),
             },
-            (Some(name), Some(command)) => report(add(&config_file, name, command, &args[4..])),
-            _ => usage(),
+            (Some(name), Some(command)) => {
+                report("mcp", add(&config_file, name, command, &args[4..]))
+            }
+            _ => usage(USAGE),
         },
         Some("untrust") => match args.get(2) {
-            Some(name) => report(untrust(&config_dir, name)),
-            None => usage(),
+            Some(name) => report("mcp", untrust(&config_dir, name)),
+            None => usage(USAGE),
         },
         Some("test") => match args.get(2) {
-            Some(name) => report(test(&config_dir, &data_dir, name)),
-            None => usage(),
+            Some(name) => report("mcp", test(&config_dir, &data_dir, name)),
+            None => usage(USAGE),
         },
-        _ => usage(),
+        _ => usage(USAGE),
     }
 }
 
@@ -75,27 +78,9 @@ pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     crate::checked_words(args, takes, named, "mcp", USAGE)
 }
 
-fn report(result: Result<String, String>) -> i32 {
-    match result {
-        Ok(msg) => {
-            println!("{msg}");
-            0
-        }
-        Err(e) => {
-            eprintln!("hotl mcp: {e}");
-            1
-        }
-    }
-}
-
 pub const USAGE: &str = "usage: hotl mcp [list] | show <name> | add <name> <command> [args...] \
      | add <name> --url <url> [--bearer-env VAR] [--header NAME=VALUE]... \
      | untrust <name>|--all | test <name>";
-
-fn usage() -> i32 {
-    eprintln!("{USAGE}");
-    2
-}
 
 /// `token: $VAR (set)` / `(unset)` for a URL server with a token, else empty.
 fn token_state(cfg: &ServerConfig) -> String {

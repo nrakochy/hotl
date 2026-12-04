@@ -28,6 +28,7 @@ mod arg_audit;
 mod attach;
 mod bg;
 mod children_tools;
+mod cli_common;
 mod cli_tables;
 mod clipboard;
 mod config;

@@ -10,6 +10,7 @@
 //! plugin's data directory (the spec MAY delete it; hotl keeps it and
 //! prints the path).
 
+use crate::cli_common::{report, usage};
 use hotl_platform::PrivateFs;
 use std::path::Path;
 
@@ -27,15 +28,20 @@ pub fn plugins_main(args: &[String]) -> i32 {
             0
         }
         Some("add") => match (args.get(2), args.get(3)) {
-            (Some(handle), Some(source)) => report(add(&config_dir, &data_dir, handle, source)),
-            _ => usage(),
+            (Some(handle), Some(source)) => {
+                report("plugins", add(&config_dir, &data_dir, handle, source))
+            }
+            _ => usage(USAGE),
         },
-        Some("update") => report(update(&config_dir, args.get(2).map(String::as_str))),
+        Some("update") => report(
+            "plugins",
+            update(&config_dir, args.get(2).map(String::as_str)),
+        ),
         Some("remove") => match args.get(2) {
-            Some(handle) => report(remove(&config_dir, &data_dir, handle)),
-            None => usage(),
+            Some(handle) => report("plugins", remove(&config_dir, &data_dir, handle)),
+            None => usage(USAGE),
         },
-        _ => usage(),
+        _ => usage(USAGE),
     }
 }
 
@@ -49,27 +55,9 @@ fn extra_words(args: &[String]) -> Option<i32> {
     crate::checked_words(args, takes, true, "plugins", USAGE)
 }
 
-fn report(result: Result<String, String>) -> i32 {
-    match result {
-        Ok(msg) => {
-            println!("{msg}");
-            0
-        }
-        Err(e) => {
-            eprintln!("hotl plugins: {e}");
-            1
-        }
-    }
-}
-
 pub const USAGE: &str =
     "usage: hotl plugins [list] | add <handle> <git-url|path> | update [handle] \
      | remove <handle>";
-
-fn usage() -> i32 {
-    eprintln!("{USAGE}");
-    2
-}
 
 /// One line per plugin (name, handle, version, component counts), its
 /// servers with trust state, then load reports and a warning per

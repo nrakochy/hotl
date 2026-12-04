@@ -6,6 +6,7 @@
 //! management (`add` / `update` / `remove`) lives here too; git runs only
 //! on those explicit commands — discovery never touches the network.
 
+use crate::cli_common::{report, usage};
 use hotl_platform::PrivateFs;
 use std::path::Path;
 
@@ -27,15 +28,18 @@ pub fn skills_main(args: &[String]) -> i32 {
             0
         }
         Some("add") => match (args.get(2), args.get(3)) {
-            (Some(name), Some(source)) => report(add(&config_dir, name, source)),
-            _ => usage(),
+            (Some(name), Some(source)) => report("skills", add(&config_dir, name, source)),
+            _ => usage(USAGE),
         },
-        Some("update") => report(update(&config_dir, args.get(2).map(String::as_str))),
+        Some("update") => report(
+            "skills",
+            update(&config_dir, args.get(2).map(String::as_str)),
+        ),
         Some("remove") => match args.get(2) {
-            Some(name) => report(remove(&config_dir, name)),
-            None => usage(),
+            Some(name) => report("skills", remove(&config_dir, name)),
+            None => usage(USAGE),
         },
-        _ => usage(),
+        _ => usage(USAGE),
     }
 }
 
@@ -47,19 +51,6 @@ fn extra_words(args: &[String]) -> Option<i32> {
         _ => return None,
     };
     crate::checked_words(args, takes, true, "skills", USAGE)
-}
-
-fn report(result: Result<String, String>) -> i32 {
-    match result {
-        Ok(msg) => {
-            println!("{msg}");
-            0
-        }
-        Err(e) => {
-            eprintln!("hotl skills: {e}");
-            1
-        }
-    }
 }
 
 /// Register a marketplace: validate the name, clone first when the source
@@ -206,11 +197,6 @@ fn git(args: &[&str]) -> Result<(), String> {
 
 pub const USAGE: &str =
     "usage: hotl skills [list] | add <name> <git-url|path> | update [name] | remove <name>";
-
-fn usage() -> i32 {
-    eprintln!("{USAGE}");
-    2
-}
 
 /// The skill tool loaded the way `build_registry` loads it — same roots,
 /// same budget, same warnings — for `hotl skills list` and `hotl doctor`.
