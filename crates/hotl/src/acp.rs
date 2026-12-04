@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use hotl_engine::{AskReply, EngineEvent, Outcome, SessionHandle};
-use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -33,6 +32,13 @@ use crate::acp_types::{
 };
 use crate::wire::{OutcomeFrameOf, UsageFrameOf};
 use hotl_rpc::ErrorObject;
+pub use hotl_wire::ext::{
+    Ack, AcpOnlyUpdate, ChildRow, ExtSessionUpdateParams, ExtUpdate, GoalAck, GrantRow, HostRow,
+    HotlInit, JobRow, MemoryEntryRow, ModelAck, QuestionReply, Queued, ReloadAck, ReloadSessionAck,
+    ReplayUpdate, RequestQuestionParams, RosterEntry, RuleRow, SessionOpenExtras, StoppedAck,
+    TurnMeta, WorktreeInfo, META_INIT, META_MODEL, META_OPEN, META_OUTPUT, META_OUTPUT_SCHEMA,
+    META_SESSION, META_TURN,
+};
 
 pub const ACP_PROTOCOL_VERSION: u16 = 1;
 
@@ -5242,19 +5248,6 @@ mod ask_reply_tests {
     }
 }
 
-// --- Typed payloads (0076 D2) -------------------------------------------------
-//
-// Every result and notification body this server writes, as types, so the
-// published schema (`acp_ext::schema`) is generated from what is actually sent.
-// Field order is the wire order (`preserve_order` serializes declaration order).
-
-/// `{name, description}` — a skill or workflow in a roster.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct RosterEntry {
-    pub name: String,
-    pub description: String,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientCaps {
     pub ext: bool,
@@ -5289,18 +5282,6 @@ pub fn client_caps_of(req: &InitializeRequest) -> ClientCaps {
     }
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HotlInit {
-    pub skills: Vec<RosterEntry>,
-    pub workflows: Vec<RosterEntry>,
-    pub default_mode: String,
-    pub default_plan: bool,
-    pub context_window: u64,
-    pub stream_idle_secs: u64,
-    pub acp_schema: String,
-}
-
 pub const AUTH_METHOD_KEY: &str = "hotl-key";
 pub const AUTH_METHOD_SETUP: &str = "hotl-setup";
 pub const NO_KEY_MESSAGE: &str = "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run `hotl doctor`";
@@ -5328,8 +5309,6 @@ fn auth_methods(client_caps: ClientCaps) -> Vec<AuthMethod> {
     }
     methods
 }
-
-pub const META_INIT: &str = "hotl.dev/init";
 
 pub fn initialize_response(info: &ServerInfo, client_caps: ClientCaps) -> InitializeResponse {
     let meta = client_caps.ext.then(|| {
@@ -5377,311 +5356,6 @@ pub fn initialize_response(info: &ServerInfo, client_caps: ClientCaps) -> Initia
         },
         meta: None,
     }
-}
-
-/// `{path, branch}` of a session's worktree.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct WorktreeInfo {
-    pub path: String,
-    pub branch: String,
-}
-
-pub const META_OPEN: &str = "hotl.dev/open";
-pub const META_SESSION: &str = "hotl.dev/session";
-pub const META_MODEL: &str = "hotl.dev/model";
-
-/// Absent keys mean something different from `null` (probe failed / never
-/// set / same model).
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionOpenExtras {
-    pub name: Option<String>,
-    pub plan: bool,
-    pub default_effort: Option<String>,
-    pub goal: Option<String>,
-    /// Feature detection: an old server never sends it.
-    pub images: bool,
-    pub todos: Vec<hotl_types::Todo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u64>,
-    /// Absent = never set; `null` = explicitly cleared.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort_schedule: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<WorktreeInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-}
-
-pub const META_TURN: &str = "hotl.dev/turn";
-
-pub const META_OUTPUT_SCHEMA: &str = "hotl.dev/outputSchema";
-
-pub const META_OUTPUT: &str = "hotl.dev/output";
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TurnMeta {
-    pub outcome: crate::wire::OutcomeFrame,
-    pub usage: crate::wire::UsageFrame,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mispredictions: Option<u32>,
-}
-
-/// `{"ok": true}`.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Ack {
-    pub ok: bool,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ModelAck {
-    pub ok: bool,
-    pub model: String,
-    /// `false` = parked until the running turn ends.
-    pub applied: bool,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct GoalAck {
-    pub ok: bool,
-    pub goal: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct StoppedAck {
-    pub ok: bool,
-    pub stopped: bool,
-}
-
-/// `_hotl/session/reload_config` with no open session.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ReloadAck {
-    pub ok: bool,
-    pub model: String,
-    pub warnings: Vec<String>,
-}
-
-/// `_hotl/session/reload_config` with an open session (it is re-opened).
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReloadSessionAck {
-    #[serde(rename = "type")]
-    pub kind: &'static str,
-    pub ok: bool,
-    pub session_id: String,
-    pub model: String,
-    pub mode: String,
-    pub plan: bool,
-    pub context_window: u64,
-    pub skills: Vec<RosterEntry>,
-    pub workflows: Vec<RosterEntry>,
-    pub warnings: Vec<String>,
-}
-
-/// `_hotl/session/steer` and `_hotl/session/aside`: `false` = there was no turn to queue on.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Queued {
-    pub queued: bool,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct MemoryEntryRow {
-    pub date: String,
-    pub note: String,
-}
-
-/// One background job in a `jobs_report`.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct JobRow {
-    pub id: String,
-    pub pid: u32,
-    pub command: String,
-    pub started_ms: u64,
-    pub detached: bool,
-    /// `running` | `done`.
-    pub state: String,
-    /// The exit status once `done`; `null` while running.
-    pub rc: Option<String>,
-    pub secs: u64,
-}
-
-/// One sub-agent in a `children_report`.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ChildRow {
-    pub id: String,
-    pub call_id: Option<String>,
-    pub agent_type: String,
-    pub summary: String,
-    pub started_ms: u64,
-    pub background: bool,
-    pub isolated: bool,
-    /// `running` | `done` | `closed`.
-    pub state: String,
-    /// Set once `done`.
-    pub ok: Option<bool>,
-    pub secs: u64,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[schemars(
-    description = "One allow or deny rule from config.toml or the admin file, in a permissions_report"
-)]
-pub struct RuleRow {
-    #[schemars(description = "allow or deny")]
-    pub kind: String,
-    #[schemars(description = "admin (the admin file) or user (config.toml)")]
-    pub source: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[schemars(
-    description = "One allow-for-this-session pass; id is the number /permissions forget takes"
-)]
-pub struct GrantRow {
-    pub id: u32,
-    pub tool: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[schemars(description = "One host a person allowed or denied at a network ask in this session")]
-pub struct HostRow {
-    pub host: String,
-    pub allowed: bool,
-}
-
-/// `session/update` bodies only the ACP surface sends.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AcpOnlyUpdate {
-    MemoryReport {
-        mode: String,
-        path: String,
-        bytes: usize,
-        cap: usize,
-        entries: Vec<MemoryEntryRow>,
-    },
-    ConfigReloadFailed {
-        reason: String,
-    },
-    ContextReport {
-        window: u64,
-        rows: Vec<hotl_types::ContextRow>,
-    },
-    JobsReport {
-        jobs: Vec<JobRow>,
-    },
-    ChildrenReport {
-        children: Vec<ChildRow>,
-    },
-    #[schemars(
-        description = "The reply to _hotl/session/permissions: the mode, the rules, the session passes and the hosts answered at a network ask"
-    )]
-    PermissionsReport {
-        mode: String,
-        plan: bool,
-        rules: Vec<RuleRow>,
-        grants: Vec<GrantRow>,
-        hosts: Vec<HostRow>,
-    },
-    #[schemars(
-        description = "The reply to _hotl/session/permissions/forget: what was removed; both lists are empty when nothing matched the target"
-    )]
-    PermissionsForgot {
-        target: String,
-        grants: Vec<GrantRow>,
-        hosts: Vec<HostRow>,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ReplayUpdate {
-    #[schemars(
-        description = "A stored ! command note, replayed as a finished shell card by session/load and by a session/resume that asked for replayTurns"
-    )]
-    ShellReplay {
-        command: String,
-        output: String,
-        exit_code: Option<i32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[schemars(description = "One of exited, signaled, failed, timed_out, cancelled")]
-        end: Option<String>,
-    },
-    #[schemars(
-        description = "Sent first by a session/resume that asked for replayTurns when earlier turns were left out"
-    )]
-    ReplayGap { turns: usize },
-    #[schemars(
-        description = "A stored prompt, replayed by a session/resume that asked for replayTurns"
-    )]
-    UserReplay { text: String, steer: bool },
-    #[schemars(
-        description = "A stored answer, replayed by a session/resume that asked for replayTurns"
-    )]
-    AssistantReplay { text: String },
-    #[schemars(
-        description = "A stored tool call, replayed by a session/resume that asked for replayTurns; it carries the counts of the result, never the result"
-    )]
-    ToolReplay {
-        id: String,
-        name: String,
-        summary: String,
-        ok: bool,
-        lines: u64,
-        bytes: u64,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum ExtUpdate {
-    Stream(crate::wire::Frame),
-    Replay(ReplayUpdate),
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtSessionUpdateParams {
-    pub session_id: String,
-    pub update: ExtUpdate,
-}
-
-/// Server → client `_hotl/session/request_question` params.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestQuestionParams {
-    pub session_id: String,
-    pub header: String,
-    pub prompt: String,
-    pub options: Vec<hotl_types::QuestionOption>,
-    pub multi: bool,
-}
-
-/// What a client answers `_hotl/session/request_question` with. Schema only.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum QuestionReply {
-    /// Option labels, as shown.
-    Selected { selected: Vec<String> },
-    FreeText {
-        #[serde(rename = "freeText")]
-        free_text: String,
-    },
 }
 
 fn to_json<T: Serialize>(payload: &T) -> Value {

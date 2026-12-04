@@ -10,26 +10,11 @@ pub mod codes {
     pub const NOT_QUEUED: i64 = -32004;
 }
 
-pub const EXT_PREFIX: &str = "_hotl/";
-
-pub const META_EXT: &str = "hotl.dev/extensions";
-
-pub const META_FRAMES: &str = "hotl.dev/frames";
-
-pub const META_SOCKET_TOKEN: &str = "hotl.dev/socketToken";
-
-pub const META_SIDE: &str = "hotl.dev/side";
-
-pub const SIDE_READY: &str = "_hotl/side/ready";
-
-pub const META_CLOSED: &str = "hotl.dev/closed";
-
-pub fn ext(method: &str) -> String {
-    format!("{EXT_PREFIX}{method}")
-}
-
+pub use hotl_wire::ext::{
+    ext, AskDetail, DiffRow, Egress, Flagged, ModelChange, EXT_PREFIX, META_CLOSED, META_EXT,
+    META_FRAMES, META_SIDE, META_SOCKET_TOKEN, SIDE_READY,
+};
 use schemars::{JsonSchema, SchemaGenerator};
-use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::acp::{
@@ -39,57 +24,6 @@ use crate::acp::{
 
 pub const SCHEMA_ID: &str =
     "https://nrakochy.github.io/hotl/schema/acp-hotl-extensions.schema.json";
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelChange {
-    pub model: String,
-    pub previous: String,
-    pub context_tokens: u64,
-    pub context_window: u64,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Flagged {
-    pub why: String,
-    pub denied: bool,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Egress {
-    pub host: String,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AskDetail {
-    pub summary: String,
-    pub protected_why: Option<String>,
-    #[schemars(
-        description = "write and edit only: the change as rows, up to 2000, then one trailer row counting the rest"
-    )]
-    pub diff: Vec<DiffRow>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "bash only: the whole command, one entry per line; control characters, escape sequences, zero-width and direction characters are shown as escapes such as \\x1b or \\u{202e}, never removed; lines longer than 2000 characters are cut with …, and a \"[+N more lines]\" entry past 400 lines"
-    )]
-    pub command: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "bash only: one line saying what the sandbox limits")]
-    pub sandbox_note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "present when the allow_session option is offered: what that option allows, in words, for example \"this exact command text, whatever it runs, until hotl exits\""
-    )]
-    pub session_grant: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct DiffRow {
-    #[schemars(description = "ctx, add, del, or trailer (the \"[+N more lines]\" row)")]
-    pub op: String,
-    pub text: String,
-}
 
 #[derive(JsonSchema)]
 #[serde(rename_all = "camelCase")]
