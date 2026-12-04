@@ -1557,98 +1557,16 @@ pub(crate) async fn run(
                 actor.set_effort(effort).await;
             }
             SessionCmd::PresentPlan { summary, nodes } => {
-                // The same durable path a `todo_write` takes — a presented
-                // plan IS the plan, not a proposal held somewhere else — plus
-                // the event that puts it in front of the human.
-                if let Some((items, decisions)) = commit_plan(
-                    &actor.shared,
-                    &mut actor.log,
-                    &mut actor.head,
-                    &mut actor.pipeline,
-                    nodes,
-                    Vec::new(),
-                    actor.shared.clock.now_ms(),
-                )
-                .await
-                {
-                    actor
-                        .shared
-                        .write_plan_artifact(&crate::plan_state::PlanState {
-                            todos: items.clone(),
-                            decisions,
-                        });
-                    let _ = actor
-                        .events
-                        .send(EngineEvent::TodosChanged {
-                            items: items.clone(),
-                        })
-                        .await;
-                    let _ = actor
-                        .events
-                        .send(EngineEvent::PlanPresented {
-                            summary,
-                            nodes: items,
-                            path: actor.shared.plan_artifact_path(),
-                        })
-                        .await;
-                }
+                actor.present_plan(summary, nodes).await;
             }
             SessionCmd::SetTodos {
                 todos: new_todos,
                 decisions: new_decisions,
             } => {
-                // Nodes replace, decisions append: the model rewrites the
-                // whole list every call, but "why we chose this" is a fact
-                // that happened — a rewrite must not be able to erase one.
-                if let Some((items, decisions)) = commit_plan(
-                    &actor.shared,
-                    &mut actor.log,
-                    &mut actor.head,
-                    &mut actor.pipeline,
-                    new_todos,
-                    new_decisions,
-                    actor.shared.clock.now_ms(),
-                )
-                .await
-                {
-                    // After the durable append, never before: the artifact is a
-                    // convenience view of the log, and a file that leads it would
-                    // be a second source of truth for the plan.
-                    actor
-                        .shared
-                        .write_plan_artifact(&crate::plan_state::PlanState {
-                            todos: items.clone(),
-                            decisions,
-                        });
-                    let _ = actor.events.send(EngineEvent::TodosChanged { items }).await;
-                }
+                actor.set_todos(new_todos, new_decisions).await;
             }
             SessionCmd::SetGoal(condition) => {
-                // The `SetTodos` append+emit shape. Clearing when no goal is
-                // active is a silent no-op — no tombstone, no event.
-                let clearing_nothing = condition.is_none() && actor.goal.is_none();
-                if !clearing_nothing {
-                    // Resume/replace restarts the counters with the rest of it.
-                    let now_ms = actor.shared.clock.now_ms();
-                    actor.goal = condition.clone().map(|c| GoalState::new(c, now_ms));
-                    let outcome = condition.is_none().then(|| "cleared".to_string());
-                    let _ = actor
-                        .shared
-                        .append(
-                            &mut actor.log,
-                            &mut actor.pipeline,
-                            &mut actor.head,
-                            EntryPayload::GoalSet {
-                                condition: condition.clone(),
-                                outcome,
-                            },
-                        )
-                        .await;
-                    let _ = actor
-                        .events
-                        .send(EngineEvent::GoalChanged { condition })
-                        .await;
-                }
+                actor.set_goal(condition).await;
             }
             SessionCmd::Remember { note, reply } => {
                 // Refused here, before any ask, unless the dial says write.

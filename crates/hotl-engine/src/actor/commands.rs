@@ -186,3 +186,101 @@ impl Actor {
             .await;
     }
 }
+
+impl Actor {
+    pub(super) async fn present_plan(&mut self, summary: String, nodes: Vec<Todo>) {
+        // The same durable path a `todo_write` takes — a presented
+        // plan IS the plan, not a proposal held somewhere else — plus
+        // the event that puts it in front of the human.
+        if let Some((items, decisions)) = commit_plan(
+            &self.shared,
+            &mut self.log,
+            &mut self.head,
+            &mut self.pipeline,
+            nodes,
+            Vec::new(),
+            self.shared.clock.now_ms(),
+        )
+        .await
+        {
+            self.shared
+                .write_plan_artifact(&crate::plan_state::PlanState {
+                    todos: items.clone(),
+                    decisions,
+                });
+            let _ = self
+                .events
+                .send(EngineEvent::TodosChanged {
+                    items: items.clone(),
+                })
+                .await;
+            let _ = self
+                .events
+                .send(EngineEvent::PlanPresented {
+                    summary,
+                    nodes: items,
+                    path: self.shared.plan_artifact_path(),
+                })
+                .await;
+        }
+    }
+
+    pub(super) async fn set_todos(
+        &mut self,
+        new_todos: Vec<Todo>,
+        new_decisions: Vec<hotl_types::Decision>,
+    ) {
+        // Nodes replace, decisions append: the model rewrites the
+        // whole list every call, but "why we chose this" is a fact
+        // that happened — a rewrite must not be able to erase one.
+        if let Some((items, decisions)) = commit_plan(
+            &self.shared,
+            &mut self.log,
+            &mut self.head,
+            &mut self.pipeline,
+            new_todos,
+            new_decisions,
+            self.shared.clock.now_ms(),
+        )
+        .await
+        {
+            // After the durable append, never before: the artifact is a
+            // convenience view of the log, and a file that leads it would
+            // be a second source of truth for the plan.
+            self.shared
+                .write_plan_artifact(&crate::plan_state::PlanState {
+                    todos: items.clone(),
+                    decisions,
+                });
+            let _ = self.events.send(EngineEvent::TodosChanged { items }).await;
+        }
+    }
+
+    pub(super) async fn set_goal(&mut self, condition: Option<String>) {
+        // The `SetTodos` append+emit shape. Clearing when no goal is
+        // active is a silent no-op — no tombstone, no event.
+        let clearing_nothing = condition.is_none() && self.goal.is_none();
+        if !clearing_nothing {
+            // Resume/replace restarts the counters with the rest of it.
+            let now_ms = self.shared.clock.now_ms();
+            self.goal = condition.clone().map(|c| GoalState::new(c, now_ms));
+            let outcome = condition.is_none().then(|| "cleared".to_string());
+            let _ = self
+                .shared
+                .append(
+                    &mut self.log,
+                    &mut self.pipeline,
+                    &mut self.head,
+                    EntryPayload::GoalSet {
+                        condition: condition.clone(),
+                        outcome,
+                    },
+                )
+                .await;
+            let _ = self
+                .events
+                .send(EngineEvent::GoalChanged { condition })
+                .await;
+        }
+    }
+}
