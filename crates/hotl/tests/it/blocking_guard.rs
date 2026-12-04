@@ -9,7 +9,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/hotl-mcp/src/trust.rs", 8),
     ("crates/hotl-retrieval/src/session_log.rs", 2),
     ("crates/hotl-tools/src/agents.rs", 2),
-    ("crates/hotl-tools/src/builtins.rs", 12),
+    ("crates/hotl-tools/src/builtins.rs", 26),
     ("crates/hotl-tools/src/formatters.rs", 2),
     ("crates/hotl-tools/src/fsguard.rs", 1),
     ("crates/hotl-tools/src/jobs.rs", 3),

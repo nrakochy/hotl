@@ -3122,6 +3122,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn run_under_real_profile(cwd: &std::path::Path, cmd: &str) -> std::process::Output {
         let profile = seatbelt_profile(false, unix_socket_policy(), automation_policy(), 0, 0);
         let mut c = std::process::Command::new("/usr/bin/sandbox-exec");

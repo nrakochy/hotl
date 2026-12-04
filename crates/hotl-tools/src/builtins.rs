@@ -2634,9 +2634,9 @@ async fn bash_impl(root: &Path, input: &Value, cancel: CancellationToken) -> Too
     if job_flags(input).0 {
         return start_job(root, input, command).await;
     }
-    let before = git_control_files(root);
+    let before = git_control_files_beside(root).await;
     let result = bash_foreground(root, input, command, cancel).await;
-    let changed = changed_git_control_files(&before, &git_control_files(root));
+    let changed = changed_git_control_files(&before, &git_control_files_beside(root).await);
     if changed.is_empty() {
         return result;
     }
@@ -2685,6 +2685,13 @@ fn git_folders(root: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> 
         Err(_) => own.clone(),
     };
     Some((own, common))
+}
+
+async fn git_control_files_beside(root: &Path) -> GitControlFiles {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || git_control_files(&root))
+        .await
+        .unwrap_or_default()
 }
 
 fn git_control_files(root: &Path) -> GitControlFiles {
@@ -7330,6 +7337,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    #[allow(clippy::disallowed_methods)]
     fn an_ordinary_git_commit_is_not_flagged() {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {

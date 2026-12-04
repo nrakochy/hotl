@@ -97,13 +97,22 @@ pub fn status(dir: &Path) -> std::io::Result<Command> {
     Ok(cmd)
 }
 
+const LISTING_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn repo_filter_names(dir: &Path) -> std::io::Result<Vec<Vec<u8>>> {
-    let mut keys = config_keys(dir, "--local")?;
+    repo_filter_names_within(dir, LISTING_LIMIT)
+}
+
+fn repo_filter_names_within(
+    dir: &Path,
+    limit: std::time::Duration,
+) -> std::io::Result<Vec<Vec<u8>>> {
+    let mut keys = config_keys(dir, "--local", limit)?;
     if keys
         .iter()
         .any(|k| k.eq_ignore_ascii_case(b"extensions.worktreeconfig"))
     {
-        keys.extend(config_keys(dir, "--worktree")?);
+        keys.extend(config_keys(dir, "--worktree", limit)?);
     }
     let mut names: Vec<Vec<u8>> = keys.iter().filter_map(|k| filter_name(k)).collect();
     names.sort();
@@ -111,12 +120,15 @@ fn repo_filter_names(dir: &Path) -> std::io::Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-fn config_keys(dir: &Path, scope: &str) -> std::io::Result<Vec<Vec<u8>>> {
-    let out = command(Some(dir))
-        .env("LC_ALL", "C")
-        .args(["config", scope, "--includes", "-z", "--list"])
-        .output()
-        .map_err(refused)?;
+fn config_keys(
+    dir: &Path,
+    scope: &str,
+    limit: std::time::Duration,
+) -> std::io::Result<Vec<Vec<u8>>> {
+    let mut cmd = command(Some(dir));
+    cmd.env("LC_ALL", "C")
+        .args(["config", scope, "--includes", "-z", "--list"]);
+    let out = bounded_output(cmd, limit).map_err(refused)?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         let why = why.lines().next().unwrap_or("").trim();
@@ -143,6 +155,64 @@ fn config_keys(dir: &Path, scope: &str) -> std::io::Result<Vec<Vec<u8>>> {
         .collect())
 }
 
+#[allow(clippy::disallowed_methods)]
+fn bounded_output(
+    mut cmd: Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + limit;
+    let mut pause = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git config did not finish in {} ms", limit.as_millis()),
+            ));
+        }
+        std::thread::sleep(pause.min(deadline - now));
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 fn filter_name(key: &[u8]) -> Option<Vec<u8>> {
     let rest = key.strip_prefix(b"filter.")?;
     let dot = rest.iter().rposition(|b| *b == b'.')?;
@@ -151,6 +221,7 @@ fn filter_name(key: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -460,6 +531,25 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!repo.marker("worktree").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_list_that_does_not_come_in_time_refuses_the_call() {
+        let Some(repo) = Repo::new() else { return };
+        let pipe = repo.markers.join("pipe");
+        assert!(Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        repo.plain(&["config", "include.path", &slashed(&pipe)]);
+        let started = std::time::Instant::now();
+        let err = repo_filter_names_within(&repo.root, std::time::Duration::from_millis(300))
+            .unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(err.to_string().contains("did not finish"), "{err}");
+        assert!(err.to_string().contains("did not run git"), "{err}");
     }
 
     #[test]
