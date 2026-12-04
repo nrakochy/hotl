@@ -234,13 +234,32 @@ fn disabled_label(by_config: bool) -> &'static str {
 }
 
 pub fn ask_note(status: &SandboxStatus, net: Option<&str>) -> String {
-    note_from(status, &status.label(), net)
+    note_from(
+        status,
+        &status.label(),
+        net,
+        NoteFacts {
+            extra_writable: extra_writable().len(),
+            secrets_hidden: crate::posture::posture().scrub_strict,
+        },
+    )
 }
 
-fn note_from(status: &SandboxStatus, label: &str, net: Option<&str>) -> String {
+#[derive(Debug, Clone, Copy)]
+struct NoteFacts {
+    extra_writable: usize,
+    secrets_hidden: bool,
+}
+
+fn note_from(status: &SandboxStatus, label: &str, net: Option<&str>, facts: NoteFacts) -> String {
     let anything = "this command can change anything you can";
     let mut out = match status {
-        SandboxStatus::Enforced(_) => "sandbox on: writes limited to this folder".to_string(),
+        SandboxStatus::Enforced(_) => match facts.extra_writable {
+            0 => "sandbox on: writes limited to this folder and the temp folder".to_string(),
+            n => format!(
+                "sandbox on: writes limited to this folder, the temp folder and {n} more from [sandbox].writable"
+            ),
+        },
         SandboxStatus::Unavailable(_) => format!("NO SANDBOX on this machine: {anything}"),
         SandboxStatus::Disabled => {
             let why = label
@@ -260,6 +279,11 @@ fn note_from(status: &SandboxStatus, label: &str, net: Option<&str>) -> String {
             });
         }
     }
+    out.push_str(if facts.secrets_hidden {
+        " · secret-looking variables hidden"
+    } else {
+        " · secret-looking variables passed (HOTL_SCRUB_ENV_STRICT=0)"
+    });
     if let Some(net) = net {
         out.push_str(" · ");
         if net == "net:off" {
@@ -1916,78 +1940,98 @@ mod env_tests {
     fn ask_note_covers_each_sandbox_state() {
         let on = SandboxStatus::Enforced("seatbelt");
         let off = SandboxStatus::Disabled;
-        let cases: [(&SandboxStatus, &str, Option<&str>, &str); 10] = [
-            (
-                &on,
-                "sandboxed:seatbelt",
-                None,
-                "sandbox on: writes limited to this folder",
-            ),
+        let plain = NoteFacts {
+            extra_writable: 0,
+            secrets_hidden: true,
+        };
+        let base = "sandbox on: writes limited to this folder and the temp folder";
+        let hidden = "secret-looking variables hidden";
+        let cases: [(&SandboxStatus, &str, Option<&str>, String); 10] = [
+            (&on, "sandboxed:seatbelt", None, format!("{base} · {hidden}")),
             (
                 &on,
                 "sandboxed:seatbelt reads:open",
                 None,
-                "sandbox on: writes limited to this folder · credential files readable",
+                format!("{base} · credential files readable · {hidden}"),
             ),
             (
                 &on,
                 "sandboxed:landlock unix:open shell:pwsh",
                 None,
-                "sandbox on: writes limited to this folder · unix:open · shell:pwsh",
+                format!("{base} · unix:open · shell:pwsh · {hidden}"),
             ),
             (
                 &off,
                 "UNSANDBOXED(by HOTL_SANDBOX=off)",
                 None,
-                "NO SANDBOX (HOTL_SANDBOX=off): this command can change anything you can",
+                format!(
+                    "NO SANDBOX (HOTL_SANDBOX=off): this command can change anything you can · {hidden}"
+                ),
             ),
             (
                 &off,
                 "UNSANDBOXED(by [behavior] sandbox = false)",
                 None,
-                "NO SANDBOX ([behavior] sandbox = false): this command can change anything you can",
+                format!(
+                    "NO SANDBOX ([behavior] sandbox = false): this command can change anything you can · {hidden}"
+                ),
             ),
             (
                 &on,
                 "sandboxed:seatbelt",
                 Some("net:off"),
-                "sandbox on: writes limited to this folder · network off",
+                format!("{base} · {hidden} · network off"),
             ),
             (
                 &on,
                 "sandboxed:seatbelt",
                 Some("net:allow(3)"),
-                "sandbox on: writes limited to this folder · network: 3 hosts allowed",
+                format!("{base} · {hidden} · network: 3 hosts allowed"),
             ),
             (
                 &on,
                 "sandboxed:seatbelt",
                 Some("NET:UNENFORCED(no proxy)"),
-                "sandbox on: writes limited to this folder · NETWORK LIMIT NOT ENFORCED (no proxy)",
+                format!("{base} · {hidden} · NETWORK LIMIT NOT ENFORCED (no proxy)"),
             ),
             (
                 &SandboxStatus::ContainerSandbox,
                 "container-sandbox",
                 Some("net:off"),
-                "no hotl sandbox: the container is the limit · network off",
+                format!("no hotl sandbox: the container is the limit · {hidden} · network off"),
             ),
             (
                 &on,
                 "sandboxed:seatbelt",
                 Some("net:other"),
-                "sandbox on: writes limited to this folder · net:other",
+                format!("{base} · {hidden} · net:other"),
             ),
         ];
         for (status, label, net, want) in cases {
-            assert_eq!(note_from(status, label, net), want, "{label} {net:?}");
+            assert_eq!(
+                note_from(status, label, net, plain),
+                want,
+                "{label} {net:?}"
+            );
         }
+        let unavailable = SandboxStatus::Unavailable("no seatbelt".into());
         assert_eq!(
-            ask_note(&SandboxStatus::Unavailable("no seatbelt".into()), None),
-            "NO SANDBOX on this machine: this command can change anything you can"
+            note_from(&unavailable, &unavailable.label(), None, plain),
+            format!(
+                "NO SANDBOX on this machine: this command can change anything you can · {hidden}"
+            )
         );
         assert_eq!(
-            ask_note(&SandboxStatus::ContainerSandbox, None),
-            "no hotl sandbox: the container is the limit"
+            note_from(
+                &on,
+                "sandboxed:seatbelt",
+                None,
+                NoteFacts {
+                    extra_writable: 2,
+                    secrets_hidden: false,
+                }
+            ),
+            "sandbox on: writes limited to this folder, the temp folder and 2 more from [sandbox].writable · secret-looking variables passed (HOTL_SCRUB_ENV_STRICT=0)"
         );
     }
 

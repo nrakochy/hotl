@@ -293,7 +293,8 @@ semver promise of their own.
   or after the first line break, was never on screen when you said yes. The
   card now reads `run this shell command?`, then a plain line saying what
   the sandbox limits (for example `sandbox on: writes limited to this
-  folder · network off`), then every line of the command on its own row,
+  folder and the temp folder · secret-looking variables hidden · network
+  off`), then every line of the command on its own row,
   scrolled with `PgUp`/`PgDn`. A line wider than the box wraps onto the
   rows below it, each starting with `↳`, so no part of it is cut off. The one-line summary in the transcript,
   `hotl attach`, headless runs and the session log still shows the

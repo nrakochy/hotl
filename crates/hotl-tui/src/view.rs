@@ -5638,7 +5638,7 @@ mod tests {
         s.modals.push_back(Modal::Ask(AskModal {
             shell: Some(crate::modal::ShellAsk {
                 command,
-                sandbox_note: Some("sandbox on: writes limited to this folder".into()),
+                sandbox_note: Some("sandbox on: writes limited to this folder and the temp folder · secret-looking variables hidden".into()),
                 background: false,
             }),
             session_grant: None,
@@ -5672,6 +5672,7 @@ mod tests {
             all.contains("sandbox on: writes limited to this folder"),
             "{all}"
         );
+        assert!(all.contains("secret-looking variables hidden"), "{all}");
         assert!(row_of(&rows, "y allow once").is_some(), "{all}");
         let first = row_of(&rows, "echo ok;").expect("first command row");
         let chars: Vec<char> = rows[first].chars().collect();

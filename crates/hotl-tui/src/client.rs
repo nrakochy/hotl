@@ -1333,7 +1333,7 @@ mod tests {
                 "rawInput": {"command": "cd /tmp\nmake", "background": true},
                 "_meta": {"hotl.dev/ask": {"summary": "bash [x]: cd /tmp …", "diff": [],
                     "command": ["cd /tmp", "make"],
-                    "sandboxNote": "sandbox on: writes limited to this folder"}}}},
+                    "sandboxNote": "sandbox on: writes limited to this folder and the temp folder · secret-looking variables hidden"}}}},
         });
         let Some(ServerMsg::PermissionRequest { shell, .. }) = decode(&msg) else {
             panic!("not a permission request");
@@ -1342,7 +1342,7 @@ mod tests {
             shell,
             Some(ShellAsk {
                 command: vec!["cd /tmp".into(), "make".into()],
-                sandbox_note: Some("sandbox on: writes limited to this folder".into()),
+                sandbox_note: Some("sandbox on: writes limited to this folder and the temp folder · secret-looking variables hidden".into()),
                 background: true,
             })
         );
