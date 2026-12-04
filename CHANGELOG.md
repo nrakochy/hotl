@@ -2183,6 +2183,11 @@ hotl does.
   `estimate_text` and `estimate_text_with`. The old paths in `hotl-tools`,
   `hotl-provider`, `hotl-context` and `hotl-workflow` still name the same
   items for one release.
+- `Phase` and `PhaseDeltaSummary`, the loop ledger's stage names and
+  timings, now live in `hotl_types::ledger`, so the `--json` stream frames
+  can name them without the engine. `hotl_engine::Phase` and
+  `hotl_engine::PhaseDeltaSummary` still name the same items for one
+  release.
 - `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
   drop `hotl-tui/minify` from any feature list that names it.
   `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.
