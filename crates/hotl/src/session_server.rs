@@ -1600,6 +1600,7 @@ mod tests {
                 tool: "bash".into(),
                 input: json!({"command": "rm -rf build"}),
                 origin: hotl_engine::AskOrigin::Tool,
+                session_grant: None,
                 reply,
             })
             .await

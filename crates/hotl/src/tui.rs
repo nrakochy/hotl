@@ -1721,6 +1721,7 @@ fn waits_for_earlier_sends(cmd: &Cmd) -> bool {
         cmd,
         Cmd::Quit
             | Cmd::ReplyPermission { .. }
+            | Cmd::ReplyPermissionForSession { .. }
             | Cmd::SetTitle(_)
             | Cmd::ProgramStatus(_)
             | Cmd::AppendHistory(_)

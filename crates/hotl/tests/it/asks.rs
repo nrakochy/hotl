@@ -145,6 +145,7 @@ async fn two_pending_asks_are_both_answerable() {
         tool: "bash".into(),
         input: json!({"command": "ls"}),
         origin: hotl_engine::AskOrigin::Tool,
+        session_grant: None,
         reply: ask_tx,
     })
     .await

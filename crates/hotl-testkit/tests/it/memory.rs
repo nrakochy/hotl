@@ -96,11 +96,13 @@ async fn remember_answering(
             tool,
             input,
             origin,
+            session_grant,
         } = ev
         else {
             panic!("expected the confirm ask, got {ev:?}");
         };
         assert_eq!(origin, hotl_engine::AskOrigin::Remember);
+        assert_eq!(session_grant, None);
         assert!(summary.contains("remember → project memory:"), "{summary}");
         assert!(protected_why.is_some(), "the why names the file");
         assert_eq!(tool, "remember");

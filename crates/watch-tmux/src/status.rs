@@ -97,6 +97,7 @@ fn tail_is_hotl_ask(tail: &str) -> bool {
         || t.contains("y allow · n deny")
         || t.contains("y allow once · n deny")
         || t.contains("y allow once · d whole diff")
+        || t.contains("y allow once · a allow for this session")
         || t.contains("1-9 pick an option")
 }
 
@@ -194,12 +195,13 @@ impl StatusDetector for HotlDetector {
             t.contains("y allow · n deny")
                 || t.contains("y allow once · n deny")
                 || t.contains("y allow once · d whole diff")
+                || t.contains("y allow once · a allow for this session")
                 || t.contains("1-9 pick an option")
         })?;
         lines[..hint_at]
             .iter()
             .rev()
-            .find(|l| !is_chrome(l))
+            .find(|l| !is_chrome(l) && !l.contains("a allows: "))
             .map(|l| l.trim().to_string())
     }
 }
@@ -348,6 +350,19 @@ allow bash: cargo test? [y/N — add a reason after 'n' to tell the model why] "
         assert_eq!(
             extract_prompt("hotl", "zsh", &tail).as_deref(),
             Some("write ./x.rs")
+        );
+    }
+
+    #[test]
+    fn hotl_blocked_on_the_key_line_with_a_session_pass() {
+        let keys = "y allow once · a allow for this session · n deny · type a reason after n";
+        assert_eq!(classify("hotl", "zsh", keys), Status::Blocked);
+        let tail = format!(
+            "run bash: cargo test\n│ a allows: this exact command, until hotl exits │\n{keys}"
+        );
+        assert_eq!(
+            extract_prompt("hotl", "zsh", &tail).as_deref(),
+            Some("run bash: cargo test")
         );
     }
 

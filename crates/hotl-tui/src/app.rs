@@ -962,6 +962,7 @@ pub enum Msg {
         /// ask until the engine's ask carries tool input (RQ-2).
         diff: Vec<DiffLine>,
         shell: Option<crate::modal::ShellAsk>,
+        session_grant: Option<String>,
     },
     QuestionRequest {
         req_id: u64,
@@ -1166,6 +1167,9 @@ pub enum Cmd {
         /// one command. Only ever set from the `s` key on a bash ask.
         secret_reads: bool,
         message: Option<String>,
+    },
+    ReplyPermissionForSession {
+        req_id: u64,
     },
     /// Answer an `elicitation/create` question. Exactly one of `selected`
     /// (a single label — v1 is single-select even when `multi` was set) or
@@ -1373,6 +1377,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             protected_why,
             diff,
             shell,
+            session_grant,
         } => {
             let turn_bound = state.phase != Phase::Idle;
             push_modal(
@@ -1386,6 +1391,7 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     diff_open: false,
                     diff,
                     shell,
+                    session_grant,
                     turn_bound,
                     shown_ms: 0,
                 }),
@@ -4323,12 +4329,14 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         denying,
         diff,
         diff_open,
+        session_grant,
         ..
     })) = state.modals.front_mut()
     else {
         return Vec::new();
     };
     let req_id = *req_id;
+    let session_grant = session_grant.clone();
     let diff_cut = diff.len() > crate::modal::CARD_DIFF_LINES;
     let offers_secret_reads = secret_read_grant_applies(summary);
     if *denying {
@@ -4361,6 +4369,18 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             *denying = true;
             Vec::new()
         }
+        KeyCode::Char('a' | 'A') => match session_grant {
+            Some(words) => {
+                notice(
+                    state,
+                    format!(
+                        "allowed for this session: {words} · /permissions lists and removes these"
+                    ),
+                );
+                answer_front(state, Cmd::ReplyPermissionForSession { req_id })
+            }
+            None => Vec::new(),
+        },
         KeyCode::Char('d' | 'D') if diff_cut => {
             *diff_open = !*diff_open;
             if !*diff_open {
@@ -5196,6 +5216,7 @@ mod tests {
             s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 7,
                 summary: "run bash: rm -rf ./x".into(),
                 protected_why: None,
@@ -6002,6 +6023,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -6372,6 +6394,7 @@ mod tests {
                 Msg::Update(json!({"type":"text_delta","text":"hi"})),
                 Msg::PermissionRequest {
                     shell: None,
+                    session_grant: None,
                     req_id: 1,
                     summary: "bash: ls".into(),
                     protected_why: None,
@@ -6424,6 +6447,7 @@ mod tests {
         assert_eq!(s.since_frame, 1, "idle ticks nothing");
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
@@ -6495,6 +6519,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 1,
                 summary: "write ./x".into(),
                 protected_why: None,
@@ -7962,6 +7987,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 7,
                 summary: "run bash".into(),
                 protected_why: Some("prod".into()),
@@ -8086,6 +8112,7 @@ mod tests {
                 s,
                 Msg::PermissionRequest {
                     shell: None,
+                    session_grant: None,
                     req_id: 7,
                     summary: summary.into(),
                     protected_why: None,
@@ -8346,6 +8373,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 9,
                 summary: "write ./x".into(),
                 protected_why: None,
@@ -8502,6 +8530,7 @@ mod tests {
             s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 7,
                 summary: "write ./x.rs".into(),
                 protected_why: None,
@@ -8560,6 +8589,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -8594,6 +8624,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 1,
                 summary: "bash: rm".into(),
                 protected_why: None,
@@ -8811,6 +8842,7 @@ mod tests {
         // Blocked on the user: the cycle freezes where it stood.
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
@@ -10076,6 +10108,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 9,
                 summary: "remember → project memory: \"x\"".into(),
                 protected_why: None,
@@ -10102,6 +10135,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 10,
                 summary: "bash: ls".into(),
                 protected_why: None,
@@ -12326,6 +12360,7 @@ mod tests {
     fn open_ask() -> Modal {
         Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
@@ -12907,6 +12942,79 @@ mod tests {
         assert_eq!(front_req_id(&s), Some(7));
     }
 
+    fn session_ask(s: &mut State, req_id: u64, offer: Option<&str>) {
+        update(
+            s,
+            Msg::PermissionRequest {
+                shell: None,
+                session_grant: offer.map(String::from),
+                req_id,
+                summary: "bash: cargo test".into(),
+                protected_why: None,
+                diff: Vec::new(),
+            },
+        );
+    }
+
+    fn session_replies(cmds: &[Cmd]) -> Vec<u64> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::ReplyPermissionForSession { req_id } => Some(*req_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_allows_for_the_session_only_when_offered() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        session_ask(&mut s, 5, None);
+        let cmds = key_at(&mut s, 600, KeyCode::Char('a'));
+        assert!(session_replies(&cmds).is_empty(), "{cmds:?}");
+        assert!(permission_replies(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(front_req_id(&s), Some(5), "a does nothing when not offered");
+        key_at(&mut s, 700, KeyCode::Char('y'));
+        assert!(s.modals.is_empty());
+
+        s.now_ms = 1_000;
+        session_ask(&mut s, 6, Some("this exact command, until hotl exits"));
+        let cmds = key_at(&mut s, 1_600, KeyCode::Char('a'));
+        assert_eq!(session_replies(&cmds), [6], "{cmds:?}");
+        assert!(s.modals.is_empty());
+        assert!(
+            s.transcript.iter().any(|i| matches!(
+                i,
+                TranscriptItem::Notice { text } if &**text
+                    == "allowed for this session: this exact command, until hotl exits · /permissions lists and removes these"
+            )),
+            "the notice says what was allowed"
+        );
+
+        s.now_ms = 2_000;
+        session_ask(&mut s, 7, Some("edits to src/lib.rs, until hotl exits"));
+        let cmds = key_at(&mut s, 2_600, KeyCode::Char('A'));
+        assert_eq!(session_replies(&cmds), [7], "{cmds:?}");
+    }
+
+    #[test]
+    fn a_stray_a_does_not_grant_a_session_allow() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 0 };
+        key_at(&mut s, 0, KeyCode::Char('c'));
+        s.now_ms = 40;
+        session_ask(&mut s, 8, Some("this exact command, until hotl exits"));
+        for (at, code) in [(60, KeyCode::Char('a')), (90, KeyCode::Char('A'))] {
+            let cmds = key_at(&mut s, at, code);
+            assert!(session_replies(&cmds).is_empty(), "{cmds:?}");
+        }
+        assert_eq!(front_req_id(&s), Some(8));
+        assert!(!s.transcript.iter().any(|i| matches!(
+            i,
+            TranscriptItem::Notice { text } if text.contains("allowed for this session")
+        )));
+    }
+
     #[test]
     fn upper_case_answers_work_on_the_tool_ask() {
         let mut s = State::test_default();
@@ -12930,6 +13038,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 8,
                 summary: "bash [sandboxed:seatbelt]: cat ~/.ssh/id_ed25519".into(),
                 protected_why: None,
@@ -12963,6 +13072,7 @@ mod tests {
             &mut s,
             Msg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 7,
                 summary: "run bash: ls".into(),
                 protected_why: None,

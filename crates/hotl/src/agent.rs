@@ -4835,6 +4835,7 @@ impl Surface {
                 tool,
                 input,
                 origin,
+                session_grant,
                 reply,
             } => {
                 if !self.json {
@@ -4850,6 +4851,7 @@ impl Surface {
                     tool,
                     input,
                     origin,
+                    session_grant,
                     reply: dead,
                 }
             }
@@ -14543,6 +14545,7 @@ mod headless_output_tests {
                 tool: "bash".into(),
                 input: serde_json::json!({"command": "cargo test"}),
                 origin: hotl_engine::AskOrigin::Tool,
+                session_grant: None,
                 reply,
             })
             .await;

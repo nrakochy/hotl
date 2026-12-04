@@ -684,6 +684,7 @@ pub(crate) struct SharedDeps {
     rosters: Rosters,
     pub registry: Arc<Registry>,
     pub rules: Arc<Rules>,
+    pub grants: Arc<hotl_tools::rules::SessionGrants>,
     /// The session's *current effective* permission mode — separate from
     /// `rules.mode()` (the startup default) so `SetMode` can flip it without
     /// reallocating `Rules` (task 4: mode moves, `Rules` stays a plain
@@ -894,6 +895,7 @@ impl SharedDeps {
             rosters: Rosters::of(&deps.registry),
             registry: deps.registry,
             rules: deps.rules,
+            grants: Arc::new(hotl_tools::rules::SessionGrants::new(deps.cwd.clone())),
             mode,
             plan,
             wrapup: AtomicBool::new(false),
@@ -1334,6 +1336,7 @@ pub(crate) async fn run(
     head_tx: tokio::sync::watch::Sender<Arc<ProjectionHead>>,
     meter: crate::Meter,
     cancels: Arc<crate::CancelEpochs>,
+    grants: Arc<hotl_tools::rules::SessionGrants>,
 ) {
     // Resumed history is repaired on the way in, both for a steer that landed
     // mid-batch (`pair_tool_results`) and for a crash that persisted an
@@ -1441,6 +1444,7 @@ pub(crate) async fn run(
     let (mut shared, mut log) = SharedDeps::new(deps, notifications, head_rx, jobs, children);
     shared.meter = meter;
     shared.cancels = cancels;
+    shared.grants = grants;
     shared.plan_writer = shared
         .plan_files
         .clone()

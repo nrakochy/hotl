@@ -23,6 +23,7 @@ pub struct AskModal {
     pub diff: Vec<DiffLine>,
     pub diff_open: bool,
     pub shell: Option<ShellAsk>,
+    pub session_grant: Option<String>,
     pub turn_bound: bool,
     pub shown_ms: u64,
 }

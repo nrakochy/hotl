@@ -68,6 +68,7 @@ mod queued_notice;
 mod recall;
 mod rename;
 mod resume_turn;
+mod session_grants;
 mod set_mode;
 mod set_model;
 mod shell_note;

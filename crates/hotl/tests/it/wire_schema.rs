@@ -299,6 +299,7 @@ fn every_hotl_meta_payload_validates_against_the_published_schema() {
                 input: &json!({"path": "x.txt", "old_string": "a", "new_string": "b"}),
                 summary: "edit x.txt",
                 protected_why: Some("protected"),
+                session_grant: None,
             },
             &caps,
         ))

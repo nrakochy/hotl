@@ -39,6 +39,7 @@ pub const ELICITATION_OTHER: &str = "other";
 pub const OPTION_ALLOW: &str = "allow";
 pub const OPTION_DENY: &str = "deny";
 pub const OPTION_SECRET_READS: &str = "allow-secret-reads";
+pub const OPTION_SESSION: &str = "allow_session";
 
 const CHILD_TEXT_MAX: usize = 8 * 1024;
 
@@ -232,6 +233,7 @@ pub struct AskView<'a> {
     pub input: &'a Value,
     pub summary: &'a str,
     pub protected_why: Option<&'a str>,
+    pub session_grant: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +243,7 @@ pub struct Asked {
     input: Value,
     summary: String,
     protected_why: Option<String>,
+    session_grant: Option<String>,
     before: Option<hotl_tools::Before>,
     path: Option<String>,
     locations: Option<Vec<ToolCallLocation>>,
@@ -269,6 +272,7 @@ impl ToolCalls {
             input: ask.input.clone(),
             summary: ask.summary.to_string(),
             protected_why: ask.protected_why.map(str::to_string),
+            session_grant: ask.session_grant.map(str::to_string),
             before,
             path: self.path(ask.input),
             locations: self.locations(ask.tool, ask.input),
@@ -359,6 +363,7 @@ impl Asked {
                             hotl_tools::net::label_suffix().as_deref(),
                         )
                     }),
+                    session_grant: self.session_grant.clone(),
                 })
                 .unwrap_or_default(),
             );
@@ -392,7 +397,7 @@ fn option(id: &str, name: &str, kind: PermissionOptionKind) -> PermissionOption 
     }
 }
 
-pub fn ask_options(summary: &str) -> Vec<PermissionOption> {
+pub fn ask_options(summary: &str, session_grant: bool) -> Vec<PermissionOption> {
     let mut options = vec![option(
         OPTION_ALLOW,
         "Allow",
@@ -403,6 +408,13 @@ pub fn ask_options(summary: &str) -> Vec<PermissionOption> {
             OPTION_SECRET_READS,
             "Allow, including secret files",
             PermissionOptionKind::AllowOnce,
+        ));
+    }
+    if session_grant {
+        options.push(option(
+            OPTION_SESSION,
+            "Allow for this session",
+            PermissionOptionKind::AllowAlways,
         ));
     }
     options.push(option(
@@ -433,6 +445,7 @@ pub fn ask_reply(
         OPTION_DENY => AskReply::Deny {
             message: field("message").and_then(Value::as_str).map(String::from),
         },
+        OPTION_SESSION => AskReply::AllowForSession,
         OPTION_ALLOW | OPTION_SECRET_READS => {
             if let Some(content) = field("respond").and_then(Value::as_str) {
                 return AskReply::Respond {
@@ -2860,6 +2873,7 @@ mod tests {
                 tool: "bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 origin: hotl_engine::AskOrigin::Tool,
+                session_grant: None,
                 reply: tokio::sync::oneshot::channel().0,
             },
             EngineEvent::Question {
@@ -3376,6 +3390,7 @@ mod tests {
             input,
             summary: "the summary",
             protected_why: why,
+            session_grant: None,
         }
     }
 
@@ -3409,6 +3424,7 @@ mod tests {
                 input: &input,
                 summary: "web_fetch https://example.com",
                 protected_why: None,
+                session_grant: None,
             },
             &caps,
         );
@@ -3491,7 +3507,7 @@ mod tests {
                 "rawInput": input,
             })
         );
-        let ids: Vec<String> = ask_options("the summary")
+        let ids: Vec<String> = ask_options("the summary", false)
             .into_iter()
             .map(|o| o.option_id)
             .collect();
@@ -3623,7 +3639,7 @@ mod tests {
     #[test]
     fn a_bash_ask_offers_secret_reads_once_they_are_still_denied() {
         let ids = |summary: &str| -> Vec<String> {
-            ask_options(summary)
+            ask_options(summary, false)
                 .into_iter()
                 .map(|o| o.option_id)
                 .collect()
@@ -3636,7 +3652,7 @@ mod tests {
             ids("bash [sandboxed:seatbelt reads:open]: cat x"),
             [OPTION_ALLOW, OPTION_DENY]
         );
-        let options = ask_options("bash [sandboxed:seatbelt]: cat x");
+        let options = ask_options("bash [sandboxed:seatbelt]: cat x", false);
         assert_eq!(options[1].name, "Allow, including secret files");
         assert_eq!(options[1].kind, PermissionOptionKind::AllowOnce);
         assert_eq!(options[2].kind, PermissionOptionKind::RejectOnce);
@@ -3644,7 +3660,7 @@ mod tests {
 
     #[test]
     fn cancelled_outcome_denies() {
-        let offered = ask_options("x");
+        let offered = ask_options("x", false);
         assert_eq!(
             ask_reply(&RequestPermissionOutcome::Cancelled, None, true, &offered),
             AskReply::Deny { message: None }
@@ -3653,7 +3669,7 @@ mod tests {
 
     #[test]
     fn unknown_option_denies() {
-        let offered = ask_options("edit a.rs");
+        let offered = ask_options("edit a.rs", false);
         for id in ["maybe", OPTION_SECRET_READS, ""] {
             assert_eq!(
                 ask_reply(&selected(id), None, true, &offered),
@@ -3668,8 +3684,70 @@ mod tests {
     }
 
     #[test]
+    fn the_session_option_is_offered_only_with_a_grant() {
+        let ids = |session: bool| -> Vec<String> {
+            ask_options("bash [sandboxed:seatbelt]: cat ~/.aws/credentials", session)
+                .into_iter()
+                .map(|o| o.option_id)
+                .collect()
+        };
+        assert_eq!(ids(false), [OPTION_ALLOW, OPTION_SECRET_READS, OPTION_DENY]);
+        assert_eq!(
+            ids(true),
+            [
+                OPTION_ALLOW,
+                OPTION_SECRET_READS,
+                OPTION_SESSION,
+                OPTION_DENY
+            ]
+        );
+        let options = ask_options("bash: cargo test", true);
+        assert_eq!(OPTION_SESSION, "allow_session");
+        assert_eq!(options[1].option_id, OPTION_SESSION);
+        assert_eq!(options[1].name, "Allow for this session");
+        assert_eq!(options[1].kind, PermissionOptionKind::AllowAlways);
+        assert_eq!(
+            ask_reply(&selected(OPTION_SESSION), None, true, &options),
+            AskReply::AllowForSession
+        );
+        assert_eq!(
+            ask_reply(&selected(OPTION_SESSION), None, false, &options),
+            AskReply::AllowForSession
+        );
+        let input = json!({"command": "cargo test"});
+        let mut calls = ToolCalls::rooted(root());
+        let view = AskView {
+            session_grant: Some("this exact command, until hotl exits"),
+            ..asked("t", "bash", &input, None)
+        };
+        let ext = serde_json::to_value(calls.ask(&view, &opted_in())).unwrap();
+        assert_eq!(
+            ext["_meta"][META_ASK]["sessionGrant"], "this exact command, until hotl exits",
+            "{ext}"
+        );
+        let without =
+            serde_json::to_value(calls.ask(&asked("u", "bash", &input, None), &opted_in()))
+                .unwrap();
+        assert!(
+            without["_meta"][META_ASK].get("sessionGrant").is_none(),
+            "{without}"
+        );
+    }
+
+    #[test]
+    fn an_unoffered_session_reply_is_a_deny() {
+        let offered = ask_options("bash: cargo test", false);
+        for ext in [true, false] {
+            assert_eq!(
+                ask_reply(&selected(OPTION_SESSION), None, ext, &offered),
+                AskReply::Deny { message: None }
+            );
+        }
+    }
+
+    #[test]
     fn respond_meta_ignored_for_plain_client() {
-        let offered = ask_options("x");
+        let offered = ask_options("x", false);
         let respond = reply_meta(json!({"respond": "use main"}));
         let edited = reply_meta(json!({"input": {"a": 1}}));
         let said_no = reply_meta(json!({"message": "not now"}));

@@ -3401,12 +3401,19 @@ fn draw_ask(
         input,
         denying,
         diff,
+        session_grant,
         ..
     })) = state.modals.front()
     else {
         return 0;
     };
     let mut foot: Body = vec![(Line::raw(""), Fold::Prose)];
+    if let (Some(words), false) = (session_grant, *denying) {
+        foot.push((
+            Line::styled(format!("a allows: {words}"), Style::new().fg(p.faint)),
+            Fold::Prose,
+        ));
+    }
     if *denying {
         foot.push((
             Line::styled(format!("deny reason: {input}"), Style::new().fg(p.ink)),
@@ -3420,12 +3427,27 @@ fn draw_ask(
             Line::styled(
                 key_line(
                     state,
-                    if crate::app::secret_read_grant_applies(summary) {
-                        "y allow once · s allow + credential reads (this command only) · n deny"
-                    } else if diff.len() > CARD_DIFF_LINES {
-                        "y allow once · d whole diff · n deny · type a reason after n"
-                    } else {
-                        "y allow once · n deny · type a reason after n"
+                    match (
+                        crate::app::secret_read_grant_applies(summary),
+                        diff.len() > CARD_DIFF_LINES,
+                        session_grant.is_some(),
+                    ) {
+                        (true, _, true) => {
+                            "y allow once · s allow + credential reads (this command only) · a allow for this session · n deny"
+                        }
+                        (true, _, false) => {
+                            "y allow once · s allow + credential reads (this command only) · n deny"
+                        }
+                        (false, true, true) => {
+                            "y allow once · a allow for this session · d whole diff · n deny · type a reason after n"
+                        }
+                        (false, true, false) => {
+                            "y allow once · d whole diff · n deny · type a reason after n"
+                        }
+                        (false, false, true) => {
+                            "y allow once · a allow for this session · n deny · type a reason after n"
+                        }
+                        (false, false, false) => "y allow once · n deny · type a reason after n",
                     },
                 ),
                 Style::new().fg(p.faint),
@@ -4289,6 +4311,7 @@ mod tests {
         s.copy_notice = Some(3);
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "run rm -rf".into(),
             protected_why: None,
@@ -4312,6 +4335,7 @@ mod tests {
         let mut ask = State::test_default();
         ask.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash: npm install".into(),
             protected_why: None,
@@ -4384,6 +4408,7 @@ mod tests {
         let mut s = State::test_default();
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "edit ./x.rs".into(),
             protected_why: None,
@@ -4419,6 +4444,7 @@ mod tests {
         let mut s = State::test_default();
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "write ./x".into(),
             protected_why: None,
@@ -4471,6 +4497,7 @@ mod tests {
             .handle(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "write ./x".into(),
             protected_why: None,
@@ -5246,6 +5273,7 @@ mod tests {
         s.now_ms = 1_000;
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "edit crates/gw/src/send.rs".into(),
             protected_why: None,
@@ -5271,6 +5299,7 @@ mod tests {
         let mut s = State::test_default();
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash [sandboxed:seatbelt]: cat ~/.ssh/id_ed25519".into(),
             protected_why: None,
@@ -5295,6 +5324,7 @@ mod tests {
         let mut s = State::test_default();
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "write ./x.rs".into(),
             protected_why: None,
@@ -5431,6 +5461,7 @@ mod tests {
                 sandbox_note: Some("sandbox on: writes limited to this folder".into()),
                 background: false,
             }),
+            session_grant: None,
             req_id: 1,
             summary: format!("bash [sandboxed:seatbelt]: {first} … (+240 more characters)"),
             protected_why: None,
@@ -5574,6 +5605,44 @@ mod tests {
         );
         assert!(row_of(&rows, "d whole diff").is_none(), "{rows:#?}");
         assert!(row_of(&rows, "d shows all").is_none(), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_card_says_what_a_allows() {
+        let mut s = ask_with_diff(3);
+        let rows = draw_at(&s, 120, 30);
+        assert!(row_of(&rows, "a allows").is_none(), "{rows:#?}");
+        assert!(
+            row_of(&rows, "y allow once · n deny · type a reason after n").is_some(),
+            "{rows:#?}"
+        );
+
+        if let Some(Modal::Ask(a)) = s.modals.front_mut() {
+            a.session_grant = Some("edits to crates/gw/src/send.rs, until hotl exits".into());
+        }
+        let rows = draw_at(&s, 120, 30);
+        let words = row_of(
+            &rows,
+            "a allows: edits to crates/gw/src/send.rs, until hotl exits",
+        )
+        .expect("the offer row");
+        let keys = row_of(
+            &rows,
+            "y allow once · a allow for this session · n deny · type a reason after n",
+        )
+        .expect("the key line");
+        assert_eq!(words + 1, keys, "{rows:#?}");
+
+        s.now_ms = 0;
+        s.front_armed = false;
+        if let Some(Modal::Ask(a)) = s.modals.front_mut() {
+            a.shown_ms = 0;
+        }
+        let rows = draw_at(&s, 120, 30);
+        assert!(
+            row_of(&rows, "a allow for this session").is_none(),
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -6043,6 +6112,7 @@ mod tests {
         let mut s = State::new(true, "m".into());
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 7,
             summary: "run bash: rm -rf ./x".into(),
             protected_why: Some("protected path".into()),
@@ -6064,6 +6134,7 @@ mod tests {
     fn the_card_title_counts_the_queue() {
         let ask = Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash: ls".into(),
             protected_why: None,
@@ -6998,6 +7069,7 @@ mod tests {
         let raw = "bash: cd /Users/x/sources/hotl && cargo test";
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: raw.into(),
             protected_why: None,
@@ -7618,6 +7690,7 @@ mod tests {
         let cmd = "cargo test --workspace --all-features -- --nocapture --test-threads 1";
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 7,
             summary: format!("run bash: {cmd}"),
             protected_why: None,
@@ -7712,6 +7785,7 @@ mod tests {
         assert!(s.completion.is_some(), "popup open before the ask arrives");
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 7,
             summary: "run bash: rm -rf ./x".into(),
             protected_why: None,
@@ -9415,6 +9489,7 @@ mod tests {
     fn ask_modal(denying: bool, input: &str) -> Modal {
         Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "bash [seatbelt]: rm -rf ./x".into(),
             protected_why: None,

@@ -424,6 +424,7 @@ pub enum AskReply {
     /// command (plan 0022). Never reachable headless or from a sub-agent, and
     /// scoped to the single `Tool::run` future so it cannot outlive the call.
     AllowWithSecretReads,
+    AllowForSession,
     Deny {
         message: Option<String>,
     },
@@ -803,6 +804,7 @@ pub enum EngineEvent {
         tool: String,
         input: serde_json::Value,
         origin: AskOrigin,
+        session_grant: Option<String>,
         reply: oneshot::Sender<AskReply>,
     },
     /// A structured `ask_user` question (tier-1 gap #4) — NOT a permission
@@ -1699,6 +1701,7 @@ pub struct SessionHandle {
     actor: tokio::task::JoinHandle<()>,
     prices: Arc<hotl_provider::catalog::PriceBook>,
     kept: Vec<Box<dyn std::any::Any + Send + Sync>>,
+    grants: Arc<hotl_tools::rules::SessionGrants>,
 }
 
 impl SessionHandle {
@@ -1708,6 +1711,10 @@ impl SessionHandle {
 
     pub fn keep_until_dropped(&mut self, value: Box<dyn std::any::Any + Send + Sync>) {
         self.kept.push(value);
+    }
+
+    pub fn session_grants(&self) -> Arc<hotl_tools::rules::SessionGrants> {
+        Arc::clone(&self.grants)
     }
 
     /// A read-only view of the actor's published projection head
@@ -2231,6 +2238,7 @@ pub fn spawn_session_with_channels(
     let (head_tx, head_rx) = actor::head_channel();
     let meter = Meter::default();
     let cancels = Arc::new(CancelEpochs::default());
+    let grants = Arc::new(hotl_tools::rules::SessionGrants::new(deps.cwd.clone()));
     let prices = Arc::clone(&deps.config.prices);
     // The actor gets only a weak sender: strong senders are the handle and
     // any in-flight turn task, so dropping the handle lets the command
@@ -2245,6 +2253,7 @@ pub fn spawn_session_with_channels(
         head_tx,
         meter.clone(),
         cancels.clone(),
+        grants.clone(),
     ));
     let actor = tokio::spawn(watch_actor(watched, event_tx));
     SessionHandle {
@@ -2258,6 +2267,7 @@ pub fn spawn_session_with_channels(
         actor,
         prices,
         kept: Vec::new(),
+        grants,
     }
 }
 
@@ -2512,6 +2522,7 @@ pub(crate) fn memory_confirm(
                 tool: "remember".into(),
                 input: serde_json::json!({"note": note}),
                 origin: AskOrigin::Remember,
+                session_grant: None,
                 reply: ask_tx,
             })
             .await
@@ -2529,7 +2540,10 @@ pub(crate) fn memory_confirm(
         };
         let allowed = matches!(
             answer,
-            AskReply::Allow | AskReply::AllowWithSecretReads | AskReply::AllowEdited { .. }
+            AskReply::Allow
+                | AskReply::AllowWithSecretReads
+                | AskReply::AllowForSession
+                | AskReply::AllowEdited { .. }
         );
         propose_via(&cmd_tx, vec![EntryPayload::AskResolved { id, allowed }]).await;
         let result = if !allowed {

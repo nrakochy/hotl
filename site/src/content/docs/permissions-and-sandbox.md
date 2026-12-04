@@ -458,11 +458,20 @@ Writing a file is usually harmless until *later*. A `.git/hooks/pre-commit`, a `
 
 hotl keeps a list of these **protected paths** and escalates their write ask with a warning that says *why* it's dangerous. A protected path can never be silently auto-approved by an allow-rule, no matter what your `config.toml's [[allow]]` says — it asks under `ask`/`dontask`/plan, and under the default `bypass` it runs with a loud ⚑ notice instead of a prompt (see the mode descriptions at the top). The list covers git hooks/config, build entrypoints (`Makefile`, `build.rs`, `conftest.py`, `setup.py`), toolchain entrypoints that run a command on the next ordinary invocation (`.cargo/config.toml`, `package.json` npm scripts, `.envrc`, `.pre-commit-config.yaml`, compose files, `.vscode/tasks.json` and `launch.json`), CI workflows under `.github/workflows/` (they run on your next push, with the repo's secrets), agent-instruction files (`AGENTS.md`, `CLAUDE.md`), harness settings and project skills (`.hotl/`, `.claude/`, `.agents/` — a skill planted there is read by the next session), the whole shell-startup family (`.profile`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bashrc`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`), hotl's own config directory (`~/.config/hotl/`, including `config.toml` and its `api_key_helper` command), SSH keys and config, cloud and package-registry credentials (`.aws/`, `.npmrc`, `.pypirc`, `.netrc`, …), and cron/systemd units.
 
-## Why allow-rules are a file you edit
+## Lasting rules are a file you edit; a session pass is one key
 
 Approving every `cargo test` gets tedious, and tedium is a security problem: a person mashing `y` to clear prompts will eventually approve something they shouldn't. That's *ask-fatigue*, and it's how well-meaning tools grow an ungoverned "allow everything" habit.
 
-hotl's answer: you can pre-approve trusted command families and file scopes — but **only by editing the `[[allow]]` section of `~/.config/hotl/config.toml` deliberately.** There is no in-console "always allow this" button, because a button is exactly the fatigue-driven reflex we want to avoid. Persisting trust should be a considered act with an editor, not a keystroke mid-task.
+hotl gives you two ways out, and they are deliberately different sizes.
+
+**A lasting rule is a file you edit.** You can pre-approve trusted command families and file scopes, but only by editing the `[[allow]]` section of `~/.config/hotl/config.toml`. There is no key that writes a rule for you: trust that outlives the session should be a considered act with an editor, not a keystroke mid-task.
+
+**A session pass is one key, and it covers only what you just read.** When an ask offers it, the card shows `a allows: …` and the key line names `a allow for this session`. Pressing `a` allows this call now and lets the same call run again without asking until hotl exits:
+
+- for `bash`, the exact command text (spaces at the start and end aside) run the same way: a command started in the background is a different call from the same command in the foreground. A changed argument, an added flag or a chained command asks again.
+- for `write` and `edit`, the same file, found the way the file tools find it (so `src/lib.rs`, `./src/lib.rs` and its full path are one file). A pass for one file covers both tools on that file and nothing else.
+
+A session pass is never offered for a protected path, for a job that outlives the session (`detach: true`), or for any other tool. While plan mode is on it is neither offered nor used for a file change. Deny rules still win over it. It lives in memory only: it is never written to `config.toml`, it is gone when hotl exits, and resuming a session or `/reload` does not bring it back. A sub-agent starts with none and cannot get one. A call allowed by a session pass is shown as allowed by `session: …` in the transcript, and it counts as allowed by a rule, not by you: when network access is limited, a host the command reaches is asked about as if nobody had read the command. Headless runs (`-p`, `--json`) and `hotl approve` never choose it.
 
 Even then, allow-rules are trust *grants*, not fine scopes, and hotl treats them cautiously:
 - A `bash` prefix like `cargo ` is a grant to that command family — so a command that tacks on `; curl … | sh` or `&& rm -rf ~` (any shell chaining/redirection) drops back to asking. The prefix isn't a leash on the rest of the line.
@@ -484,7 +493,7 @@ Approval is a judgment call, and judgment is fallible — but rolling an edit ba
 | Agent reads an in-tree secret (`.env`) and exfiltrates it | **your reading of each approved command**, plus `[network].egress` if you set it | the read carve (in-tree secrets are out of scope) and the default open egress |
 | A file tool reading or writing outside the project | the workspace boundary, enforced on the fd — out-of-tree `read` is a protected ask, and no file tool follows a symlink | `bash` — an approved command still reads anything you can read |
 | A benign-looking write that runs code later | protected-path escalation | — |
-| Ask-fatigue growing a blanket allowlist | file-only allow-rules, no in-console button | — |
+| Ask-fatigue growing a blanket allowlist | lasting allow-rules only by editing the file; the `a` session pass covers one exact command or one file and ends when hotl exits | — |
 
 The gate is the wall. The sandbox and protected paths make the wall livable. None of them replaces you looking at what you approve.
 

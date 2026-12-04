@@ -3367,6 +3367,94 @@ pub(crate) mod tests {
         assert_eq!(drained.usage.output_tokens, 5);
     }
 
+    struct CountingBash(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Tool for CountingBash {
+        fn name(&self) -> &'static str {
+            "bash"
+        }
+        fn description(&self) -> &str {
+            "counts runs"
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn permission(&self, input: &Value) -> Permission {
+            Permission::Ask {
+                summary: format!("bash: {}", input["command"].as_str().unwrap_or("")),
+            }
+        }
+        fn run<'a>(
+            &'a self,
+            _input: Value,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::ready(ToolOutcome::ok("ran")))
+        }
+    }
+
+    fn bash_session(
+        script: Vec<Vec<Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>>>,
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> SessionHandle {
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 0).unwrap();
+        std::mem::forget(dir);
+        let mut registry = Registry::builtin();
+        registry.replace(Box::new(CountingBash(runs)));
+        let mut deps = hotl_testkit::session_deps(Arc::new(ScriptedProvider::new(script)), log);
+        deps.registry = Arc::new(registry);
+        deps.system = "child".into();
+        deps.config = EngineConfig {
+            max_turns: 4,
+            ..Default::default()
+        };
+        spawn_session(deps)
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_does_not_inherit_session_grants() {
+        let command = json!({"command": "cargo test"});
+        let parent = bash_session(Vec::new(), Arc::default());
+        parent.session_grants().add("bash", &command).unwrap();
+        assert!(parent.session_grants().matches("bash", &command).is_some());
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let child = bash_session(
+            vec![
+                ScriptedProvider::tool_call("c1", "bash", command.clone()),
+                ScriptedProvider::text_reply("done"),
+            ],
+            runs.clone(),
+        );
+        assert!(child.session_grants().list().is_empty());
+        let mut child: Box<dyn crate::spawn::ChildSession> = Box::new(child);
+        child.prompt("go".into()).await;
+        let drained = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            drain_child(
+                &mut *child,
+                &CancellationToken::new(),
+                None,
+                None,
+                Default::default(),
+                None,
+            ),
+        )
+        .await
+        .expect("the child finishes");
+        assert!(
+            matches!(drained.outcome, Outcome::Done { .. }),
+            "{:?}",
+            drained.outcome
+        );
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the child's ask was denied, not allowed by the parent's grant"
+        );
+    }
+
     /// A child whose first turn is a batch of two paged reads — distinct
     /// offsets, so 0037 D6 dedup never collapses them.
     struct ToolRunningChild;

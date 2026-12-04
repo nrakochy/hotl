@@ -77,6 +77,11 @@ pub struct AskDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "bash only: one line saying what the sandbox limits")]
     pub sandbox_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "present when the allow_session option is offered: what that option allows, in words, for example \"this exact command, until hotl exits\""
+    )]
+    pub session_grant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

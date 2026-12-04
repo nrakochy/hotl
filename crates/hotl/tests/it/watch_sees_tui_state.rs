@@ -72,6 +72,7 @@ fn ask(state: &mut State) -> Vec<Cmd> {
             protected_why: None,
             diff: Vec::new(),
             shell: None,
+            session_grant: None,
         },
     )
 }

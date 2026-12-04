@@ -1637,6 +1637,7 @@ impl Turn {
                     AskCall::Loop,
                     format!("the agent keeps repeating: {pattern} — let it continue?"),
                     None,
+                    None,
                 )
                 .await;
             !matches!(cont, AskReply::Allow | AskReply::AllowEdited { .. })
@@ -2184,7 +2185,7 @@ impl Turn {
                 ));
             }
             match reply {
-                AskReply::Allow => {}
+                AskReply::Allow | AskReply::AllowForSession => {}
                 // Plan 0022: approved *and* the credential read-deny lifted,
                 // for this call only. Carried on the Gate rather than in the
                 // tool input — the model writes the input, so a grant living
@@ -2633,10 +2634,36 @@ impl Turn {
             }
             // The only path through `Turn::ask`, and therefore the only path
             // on which a human read the summary.
-            Verdict::Ask => Approval {
-                reply: self.ask(AskCall::Tool(tu, input), summary, why).await,
-                by_human: true,
-            },
+            Verdict::Ask => {
+                let plan = self.shared.effective_plan();
+                if class.is_none() && !(plan && facts.edits_files) {
+                    if let Some(label) = self.shared.grants.matches(&tu.name, input) {
+                        self.emit(EngineEvent::ToolAutoAllowed {
+                            id: tu.id.clone(),
+                            name: tu.name.clone(),
+                            rule: format!("session: {label}"),
+                        })
+                        .await;
+                        return Approval::by_rule(AskReply::Allow);
+                    }
+                }
+                let offer = self.shared.grants.offer(&tu.name, input, facts, plan);
+                let reply = self
+                    .ask(AskCall::Tool(tu, input), summary, why, offer.clone())
+                    .await;
+                let reply = match reply {
+                    AskReply::AllowForSession if offer.is_some() => {
+                        self.shared.grants.add(&tu.name, input);
+                        AskReply::Allow
+                    }
+                    AskReply::AllowForSession => AskReply::Deny { message: None },
+                    other => other,
+                };
+                Approval {
+                    reply,
+                    by_human: true,
+                }
+            }
         }
     }
 
@@ -3575,7 +3602,13 @@ impl Turn {
     /// and its resolution *after* (`ask_resolved`) — so a process that dies
     /// mid-ask leaves a dangling record that resume re-surfaces. The log
     /// records are best-effort: a sealed log never blocks the ask itself.
-    async fn ask(&self, call: AskCall<'_>, summary: String, why: Option<String>) -> AskReply {
+    async fn ask(
+        &self,
+        call: AskCall<'_>,
+        summary: String,
+        why: Option<String>,
+        session_grant: Option<String>,
+    ) -> AskReply {
         // Chokepoint (Vuln 8): `summary`/`why` are model-influenced text about
         // to be rendered into the human's y/N prompt. Flatten each to a single
         // control-free line here — once, for every tool — so none can smuggle a
@@ -3647,6 +3680,7 @@ impl Turn {
             tool,
             input,
             origin,
+            session_grant,
             reply: tx,
         };
         let interrupted = || AskReply::Deny {
@@ -3675,6 +3709,7 @@ impl Turn {
             reply,
             AskReply::Allow
                 | AskReply::AllowWithSecretReads
+                | AskReply::AllowForSession
                 | AskReply::AllowEdited { .. }
                 | AskReply::Respond { .. }
         );

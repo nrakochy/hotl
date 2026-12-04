@@ -3440,6 +3440,7 @@ async fn drain_events(
                 tool,
                 input,
                 origin,
+                session_grant,
                 reply,
             } => {
                 let view = crate::acp_map::AskView {
@@ -3448,6 +3449,7 @@ async fn drain_events(
                     input: &input,
                     summary: &summary,
                     protected_why: protected_why.as_deref(),
+                    session_grant: session_grant.as_deref(),
                 };
                 let announced = calls.announced(&call_id);
                 let before = read_before_off_thread(calls.root(), &tool, &input).await;
@@ -3466,13 +3468,18 @@ async fn drain_events(
                         session_id.clone(),
                         asked.tool_call_id(),
                         |r: &AskReply| {
-                            matches!(r, AskReply::Allow | AskReply::AllowWithSecretReads)
+                            matches!(
+                                r,
+                                AskReply::Allow
+                                    | AskReply::AllowWithSecretReads
+                                    | AskReply::AllowForSession
+                            )
                         },
                     )
                 } else {
                     reply
                 };
-                let options = crate::acp_map::ask_options(&summary);
+                let options = crate::acp_map::ask_options(&summary, session_grant.is_some());
                 park(&parked, |id| {
                     let what = Request::Ask {
                         session_id: session_id.clone(),
@@ -4652,7 +4659,7 @@ mod parked_tests {
         (
             AskSlot {
                 reply,
-                offered: crate::acp_map::ask_options("bash: ls"),
+                offered: crate::acp_map::ask_options("bash: ls", false),
                 ext: true,
                 sent: sent_at(ask_request("bash: ls"), at),
             },
@@ -4781,6 +4788,7 @@ mod parked_tests {
             tool: "write".into(),
             input: json!({"path": "old.txt", "content": "after\n"}),
             origin: hotl_engine::AskOrigin::Tool,
+            session_grant: None,
             reply,
         })
         .await
@@ -4861,19 +4869,20 @@ mod parked_tests {
             input: &input,
             summary: "edit a.rs",
             protected_why: Some("a protected file"),
+            session_grant: None,
         };
         let asked = crate::acp_map::ToolCalls::rooted("/r").asked(&view, None);
         let (reply, _rx) = oneshot::channel();
         park(&connection.parked, |_| {
             Parked::Ask(AskSlot {
                 reply,
-                offered: crate::acp_map::ask_options("edit a.rs"),
+                offered: crate::acp_map::ask_options("edit a.rs", false),
                 ext: true,
                 sent: sent_at(
                     Request::Ask {
                         session_id: "s".into(),
                         asked: Box::new(asked),
-                        options: crate::acp_map::ask_options("edit a.rs"),
+                        options: crate::acp_map::ask_options("edit a.rs", false),
                     },
                     std::time::Instant::now(),
                 ),
@@ -4910,12 +4919,13 @@ fn ask_request(summary: &str) -> Request {
         input: &input,
         summary,
         protected_why: None,
+        session_grant: None,
     };
     let mut calls = crate::acp_map::ToolCalls::default();
     Request::Ask {
         session_id: "s".into(),
         asked: Box::new(calls.asked(&view, None)),
-        options: crate::acp_map::ask_options(summary),
+        options: crate::acp_map::ask_options(summary, false),
     }
 }
 
@@ -4975,7 +4985,7 @@ mod ask_reply_tests {
         (
             AskSlot {
                 reply,
-                offered: crate::acp_map::ask_options(summary),
+                offered: crate::acp_map::ask_options(summary, false),
                 ext,
                 sent: Sent {
                     what: ask_request(summary),

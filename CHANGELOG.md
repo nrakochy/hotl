@@ -92,6 +92,16 @@ semver promise of their own.
   given. `--dry-run` only lists.
 - Tab completion in zsh, bash and fish now offers `-w`/`--worktree`,
   `--no-worktree`, `--sandbox` and `--shell-trace`.
+- A permission ask for a shell command, or for a write or edit to a file,
+  can now be allowed for the rest of the session with `a`: the same exact
+  command, or edits to the same file, then run without asking until hotl
+  exits. The card says what `a` would allow (`a allows: this exact command,
+  until hotl exits`), and the transcript notes what was allowed. It is never
+  offered for a protected path, a job that outlives the session, a file
+  change in plan mode, or any other tool; deny rules still win; nothing is
+  written to `config.toml`, and resume, `/reload` and sub-agents start
+  without it. ACP clients see it as the `allow_session` option, with the
+  words in the ask's `sessionGrant` field.
 
 ### Changed
 

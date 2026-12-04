@@ -872,6 +872,7 @@ mod tests {
         asked.phase = Phase::Sampling { ticks: 0 };
         asked.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,
@@ -996,6 +997,7 @@ mod tests {
         assert_eq!(strip_text(&s), "bash · 0s");
         s.modals.push_back(Modal::Ask(AskModal {
             shell: None,
+            session_grant: None,
             req_id: 1,
             summary: "s".into(),
             protected_why: None,

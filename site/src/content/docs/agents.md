@@ -563,7 +563,10 @@ runs `hotl setup` for it.
   and `/plan`.
 - **Permission asks** offer Allow and Deny. A sandboxed shell command also
   offers "Allow, including secret files", which lets that one command read the
-  files the sandbox normally hides. hotl never offers "always allow";
+  files the sandbox normally hides. A shell command, or a write or edit to a
+  file that is not a protected path, also offers "Allow for this session",
+  which lets the same exact command, or edits to the same file, run again
+  without asking until hotl exits. hotl never offers "always allow";
   standing permission lives in your `[[allow]]` rules. A network ask (with
   `[network].allow` set) arrives as a permission ask too.
 - **Questions** from the model appear as a form when the editor supports

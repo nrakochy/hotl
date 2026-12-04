@@ -89,6 +89,7 @@ pub enum ServerMsg {
         protected_why: Option<String>,
         diff: Vec<DiffLine>,
         shell: Option<ShellAsk>,
+        session_grant: Option<String>,
     },
     /// An `elicitation/create` reverse-request (`ask_user`, tier-1
     /// gap #4) — NOT a permission gate; answering it never authorizes a tool.
@@ -235,6 +236,10 @@ impl AcpClient {
             result["_meta"] = json!({"hotl.dev/reply": {"message": m}});
         }
         self.send(&json!({"jsonrpc": "2.0", "id": req_id, "result": result}))
+    }
+
+    pub fn reply_permission_for_session(&mut self, req_id: u64) -> io::Result<()> {
+        self.send(&json!({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "selected", "optionId": "allow_session"}}}))
     }
 
     /// Answer a network `session/request_permission` (plan 0026). Two answers, both
@@ -475,6 +480,7 @@ pub fn decode(msg: &Value) -> Option<ServerMsg> {
                 protected_why: text("protectedWhy").map(String::from),
                 diff: decode_diff(ask.and_then(|a| a.get("diff"))),
                 shell: ask.and_then(|a| decode_shell(a, call.get("rawInput"))),
+                session_grant: text("sessionGrant").map(String::from),
             })
         }
         Some("elicitation/create") => {
@@ -523,12 +529,14 @@ pub fn translate(msg: ServerMsg, sent: &mut HashMap<u64, Sent>) -> Option<Msg> {
             protected_why,
             diff,
             shell,
+            session_grant,
         } => Some(Msg::PermissionRequest {
             req_id,
             summary,
             protected_why,
             diff,
             shell,
+            session_grant,
         }),
         ServerMsg::QuestionRequest { req_id, question } => {
             Some(Msg::QuestionRequest { req_id, question })
@@ -763,6 +771,7 @@ pub async fn exec_wire_cmd(cmd: Cmd, client: &mut AcpClient) -> io::Result<Optio
             secret_reads,
             message,
         } => client.reply_permission(req_id, allow, secret_reads, message)?,
+        Cmd::ReplyPermissionForSession { req_id } => client.reply_permission_for_session(req_id)?,
         Cmd::ReplyEgress { req_id, allow } => client.reply_egress(req_id, allow)?,
         Cmd::ReplyQuestion {
             req_id,
@@ -1236,6 +1245,7 @@ mod tests {
             read_server_msg(&mut r).await,
             Some(ServerMsg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 7,
                 summary: "run bash".into(),
                 protected_why: Some("prod".into()),
@@ -1293,6 +1303,7 @@ mod tests {
             decode(&bare),
             Some(ServerMsg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 3,
                 summary: "edit ./x — why".into(),
                 protected_why: None,
@@ -1333,6 +1344,28 @@ mod tests {
         assert_eq!(shell, None);
     }
 
+    #[test]
+    fn an_ask_decodes_its_session_offer() {
+        let with = json!({"method": "session/request_permission", "id": 5,
+            "params": {"toolCall": {"toolCallId": "t", "title": "edit ./x",
+                "_meta": {"hotl.dev/ask": {"summary": "edit ./x", "diff": [],
+                    "sessionGrant": "edits to x, until hotl exits"}}}}});
+        let Some(ServerMsg::PermissionRequest { session_grant, .. }) = decode(&with) else {
+            panic!("not a permission request");
+        };
+        assert_eq!(
+            session_grant.as_deref(),
+            Some("edits to x, until hotl exits")
+        );
+        let without = json!({"method": "session/request_permission", "id": 6,
+            "params": {"toolCall": {"toolCallId": "t", "title": "edit ./x",
+                "_meta": {"hotl.dev/ask": {"summary": "edit ./x", "diff": []}}}}});
+        let Some(ServerMsg::PermissionRequest { session_grant, .. }) = decode(&without) else {
+            panic!("not a permission request");
+        };
+        assert_eq!(session_grant, None);
+    }
+
     #[tokio::test]
     async fn read_decodes_an_egress_request() {
         let (client, mut server) = tokio::io::duplex(4096);
@@ -1364,6 +1397,7 @@ mod tests {
             decode(&msg),
             Some(ServerMsg::PermissionRequest {
                 shell: None,
+                session_grant: None,
                 req_id: 3,
                 summary: "web_fetch https://evil.example".into(),
                 protected_why: None,
@@ -1502,6 +1536,7 @@ mod tests {
         client.reply_permission(9, true, true, None).unwrap();
         client.reply_egress(10, true).unwrap();
         client.reply_egress(11, false).unwrap();
+        client.reply_permission_for_session(12).unwrap();
         drop(client);
         let mut out = String::new();
         read.read_to_string(&mut out).await.unwrap();
@@ -1518,6 +1553,7 @@ mod tests {
         assert_eq!(lines[2], picked(9, "allow-secret-reads"));
         assert_eq!(lines[3], picked(10, "allow"));
         assert_eq!(lines[4], picked(11, "deny"));
+        assert_eq!(lines[5], picked(12, "allow_session"));
     }
 
     /// The wire-compat pin: a text-only payload serializes byte-identically

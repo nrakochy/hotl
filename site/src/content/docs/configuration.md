@@ -388,7 +388,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 
 ### Allow-rules (`[[allow]]`)
 
-Auto-approve tool calls so you aren't prompted for trusted operations. Deliberately config-only — there is no in-console "always allow" (that is by design; see [permissions-and-sandbox.md](../permissions-and-sandbox/#why-allow-rules-are-a-file-you-edit)).
+Auto-approve tool calls so you aren't prompted for trusted operations. Deliberately config-only — there is no in-console "always allow"; the console's `a` key only allows one exact command or one file until hotl exits (that is by design; see [permissions-and-sandbox.md](../permissions-and-sandbox/#lasting-rules-are-a-file-you-edit-a-session-pass-is-one-key)).
 
 ```toml
 [[allow]]

@@ -1,0 +1,177 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use hotl_engine::{spawn_session, AskReply, EngineConfig, EngineEvent, SessionHandle};
+use hotl_provider::ScriptedProvider;
+use hotl_store::{Masker, SessionLog};
+use hotl_testkit::session_deps;
+use hotl_tools::{rules::Rules, Permission, Registry, Tool, ToolOutcome};
+use serde_json::{json, Value};
+
+struct FakeBash {
+    host: String,
+    ran: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Tool for FakeBash {
+    fn name(&self) -> &'static str {
+        "bash"
+    }
+    fn description(&self) -> &str {
+        "test stand-in for bash"
+    }
+    fn schema(&self) -> Value {
+        json!({"type": "object", "properties": {"command": {"type": "string"}}})
+    }
+    fn permission(&self, input: &Value) -> Permission {
+        Permission::Ask {
+            summary: format!(
+                "bash: {}",
+                input.get("command").and_then(Value::as_str).unwrap_or("")
+            ),
+        }
+    }
+    fn run<'a>(
+        &'a self,
+        _input: Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push(hotl_tools::net::host_was_shown(&self.host));
+        Box::pin(std::future::ready(ToolOutcome::ok("ran")))
+    }
+}
+
+struct Session {
+    handle: SessionHandle,
+    ran: Arc<Mutex<Vec<bool>>>,
+    #[allow(dead_code)]
+    dir: tempfile::TempDir,
+}
+
+fn session(host: &str, commands: &[&str], rules: Rules) -> Session {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::builtin();
+    registry.replace(Box::new(FakeBash {
+        host: host.to_string(),
+        ran: ran.clone(),
+    }));
+    let mut script: Vec<_> = commands
+        .iter()
+        .enumerate()
+        .map(|(i, cmd)| {
+            ScriptedProvider::tool_call(&format!("t{i}"), "bash", json!({"command": cmd}))
+        })
+        .collect();
+    script.push(ScriptedProvider::text_reply("done"));
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(script)), log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(rules);
+    deps.system = "sys".into();
+    deps.config = config;
+    Session {
+        handle: spawn_session(deps),
+        ran,
+        dir,
+    }
+}
+
+#[derive(Default, Debug)]
+struct Seen {
+    offers: Vec<Option<String>>,
+    auto: Vec<String>,
+    denied: usize,
+}
+
+async fn run_turn(s: &mut Session, answer: AskReply) -> Seen {
+    s.handle.prompt("go".into()).await;
+    let drive = async {
+        let mut seen = Seen::default();
+        while let Some(event) = s.handle.events.recv().await {
+            match event {
+                EngineEvent::Ask {
+                    session_grant,
+                    reply,
+                    ..
+                } => {
+                    seen.offers.push(session_grant);
+                    let _ = reply.send(answer.clone());
+                }
+                EngineEvent::ToolAutoAllowed { rule, .. } => seen.auto.push(rule),
+                EngineEvent::ToolDenied { .. } => seen.denied += 1,
+                EngineEvent::TurnDone { .. } => return seen,
+                _ => {}
+            }
+        }
+        seen
+    };
+    tokio::time::timeout(Duration::from_secs(20), drive)
+        .await
+        .expect("turn should not hang")
+}
+
+#[tokio::test]
+async fn a_granted_command_runs_again_without_an_ask() {
+    let mut s = session(
+        "grant-again.invalid",
+        &["cargo test", "  cargo test ", "cargo build"],
+        Rules::default(),
+    );
+    let seen = run_turn(&mut s, AskReply::AllowForSession).await;
+    assert_eq!(
+        seen.offers,
+        vec![
+            Some("this exact command, until hotl exits".to_string()),
+            Some("this exact command, until hotl exits".to_string()),
+        ],
+        "the first and third calls ask, the repeat does not"
+    );
+    assert_eq!(seen.auto, vec!["session: bash cargo test".to_string()]);
+    assert_eq!(s.ran.lock().unwrap().len(), 3);
+    assert_eq!(s.handle.session_grants().list().len(), 2);
+}
+
+#[tokio::test]
+async fn a_deny_rule_beats_a_session_grant() {
+    let rules = Rules::from_toml("[[deny]]\ntool = \"bash\"\nprefix = \"cargo test\"\n").unwrap();
+    let mut s = session("grant-deny.invalid", &["cargo test"], rules);
+    s.handle
+        .session_grants()
+        .add("bash", &json!({"command": "cargo test"}))
+        .unwrap();
+    let seen = run_turn(&mut s, AskReply::Allow).await;
+    assert!(seen.offers.is_empty(), "{seen:?}");
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert_eq!(seen.denied, 1);
+    assert!(s.ran.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_granted_call_does_not_mark_its_hosts_as_shown() {
+    let host = "grant-shown.invalid";
+    let cmd = format!("curl https://{host}/x");
+    let mut s = session(host, &[&cmd, &cmd], Rules::default());
+    let seen = run_turn(&mut s, AskReply::AllowForSession).await;
+    assert_eq!(seen.offers.len(), 1, "{seen:?}");
+    assert_eq!(seen.auto.len(), 1, "{seen:?}");
+    assert_eq!(
+        *s.ran.lock().unwrap(),
+        vec![true, false],
+        "the person read the host on the first call; nobody read it on the second"
+    );
+}
+
+#[tokio::test]
+async fn a_denied_ask_adds_no_session_grant() {
+    let mut s = session("grant-plain.invalid", &["cargo test"], Rules::default());
+    let seen = run_turn(&mut s, AskReply::Deny { message: None }).await;
+    assert_eq!(seen.offers.len(), 1);
+    assert!(s.ran.lock().unwrap().is_empty());
+    assert!(s.handle.session_grants().list().is_empty());
+}
