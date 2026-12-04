@@ -35,3 +35,5 @@ hotl-platform = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
 tokio = { workspace = true }
 
+[lints]
+workspace = true

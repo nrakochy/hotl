@@ -5,6 +5,8 @@
 //! single test fn, so nothing races the init-before-probe ordering the
 //! production wiring promises.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::net::EgressState;
 use hotl_tools::sandbox::{self, FileToolsMode, ReadDeny, SandboxExtras, SandboxStatus};
 

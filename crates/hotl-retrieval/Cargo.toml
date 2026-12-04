@@ -31,3 +31,6 @@ futures-util = { workspace = true }
 hotl-store = { workspace = true }
 toml = { workspace = true }
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

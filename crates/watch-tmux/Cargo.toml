@@ -18,3 +18,6 @@ path = "src/lib.rs"
 
 [dependencies]
 watch_types = { workspace = true }
+
+[lints]
+workspace = true

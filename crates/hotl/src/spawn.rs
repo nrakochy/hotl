@@ -1844,7 +1844,7 @@ pub(crate) async fn drain_child(
                     idle: !reported,
                 };
             }
-            text = async { steer.as_mut().unwrap().recv().await }, if steer.is_some() => {
+            text = async { steer.as_mut().expect("the branch runs only when steer is set").recv().await }, if steer.is_some() => {
                 match text {
                     Some(text) => child.steer(text).await,
                     // The sender is gone: stop polling a closed channel.

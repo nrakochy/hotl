@@ -30,3 +30,6 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 # tests assert the bound without spending wall-clock time on CI.
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
+
+[lints]
+workspace = true

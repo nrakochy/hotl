@@ -157,19 +157,31 @@ impl SessionConcurrency {
     /// call), so prep work stays concurrent and only the true choke point
     /// queues.
     pub async fn agent(&self) -> OwnedSemaphorePermit {
-        self.agents.clone().acquire_owned().await.unwrap()
+        self.agents
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("hotl never closes this semaphore")
     }
 
     /// Acquire one of the `requests` permits (a `web_fetch`/`web_search`
     /// socket).
     pub async fn request(&self) -> OwnedSemaphorePermit {
-        self.requests.clone().acquire_owned().await.unwrap()
+        self.requests
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("hotl never closes this semaphore")
     }
 
     /// Acquire one of the `subprocs` permits (a `bash`/`grep`/hook child
     /// process).
     pub async fn subproc(&self) -> OwnedSemaphorePermit {
-        self.subprocs.clone().acquire_owned().await.unwrap()
+        self.subprocs
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("hotl never closes this semaphore")
     }
 
     /// A `subprocs` permit if one is free right now (0061 T17). `None` means
@@ -204,7 +216,11 @@ pub struct SubprocQueue {
 
 impl SubprocQueue {
     pub async fn acquire(self) -> OwnedSemaphorePermit {
-        self.subprocs.clone().acquire_owned().await.unwrap()
+        self.subprocs
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("hotl never closes this semaphore")
     }
 
     pub async fn acquire_until(
@@ -214,7 +230,7 @@ impl SubprocQueue {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => None,
-            permit = self.subprocs.clone().acquire_owned() => Some(permit.unwrap()),
+            permit = self.subprocs.clone().acquire_owned() => Some(permit.expect("hotl never closes this semaphore")),
         }
     }
 }

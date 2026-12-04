@@ -692,6 +692,7 @@ pub fn spawn_arm(client: reqwest::Client, url: String, armed: Arc<AtomicU64>) ->
 }
 
 #[cfg(any(test, feature = "testing"))]
+#[allow(clippy::unwrap_used)]
 pub mod test_support {
     use std::sync::{Arc, Mutex};
 

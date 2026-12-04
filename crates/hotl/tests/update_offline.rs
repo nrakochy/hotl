@@ -1,6 +1,8 @@
 //! End-to-end `hotl update` install against a local server: fetch, verify,
 //! extract, probe, swap. No network, no real release.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../src/update.rs"]
 #[allow(dead_code)]
 mod update;

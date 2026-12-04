@@ -1,5 +1,8 @@
 // End-to-end: a raw Ctrl-k / Ctrl-j keystroke flows through decode_key and
 // update to a pane switch, while plain j/k stay list navigation.
+
+#![allow(clippy::unwrap_used)]
+
 use crossterm::event::{KeyCode, KeyModifiers};
 use watch_tui::{decode_key, update, AppState, Cmd, Msg};
 use watch_types::{Agent, AgentObservation, Dir, Location, LocationHandle, Source, Status};

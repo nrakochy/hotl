@@ -21,3 +21,6 @@ hotl_theme = { workspace = true, features = ["ratatui"] }
 watch_types = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
+
+[lints]
+workspace = true

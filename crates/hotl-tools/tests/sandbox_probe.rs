@@ -2,6 +2,8 @@
 //! host", never "the mechanism's binary exists on disk". Its own test binary
 //! because it spawns processes and writes outside the workspace.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::sandbox::{self, SandboxStatus};
 
 #[test]

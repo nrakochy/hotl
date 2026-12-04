@@ -1,6 +1,8 @@
 //! 0063 T4: under an allowlist that names the host, a URL server connects
 //! with no ask. Its own binary because `net::init` is process-wide, set-once.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 
 use hotl_mcp::config::ServerConfig;

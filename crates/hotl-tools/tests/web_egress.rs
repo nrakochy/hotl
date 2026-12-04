@@ -9,6 +9,8 @@
 //! itself) is covered by the pure `net::verdict_for` unit tests in
 //! `net.rs`, which take the policy as a parameter and need no global state.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::concurrency::{ConcurrencyLimits, SessionConcurrency};
 use hotl_tools::net::{self, EgressPolicy};
 use hotl_tools::web::{SearchBackend, WebFetchTool, WebSearchTool};

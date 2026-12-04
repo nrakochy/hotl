@@ -122,7 +122,7 @@ impl HelperKey {
     }
 
     fn cached_fresh(&self) -> Option<String> {
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.lock().expect("the key cache lock is poisoned");
         let (key, at) = cache.as_ref()?;
         match self.ttl {
             Some(ttl) if at.elapsed() >= ttl => None,
@@ -142,7 +142,8 @@ impl KeySource for HelperKey {
                 return Ok(Some(key));
             }
             let key = self.run_helper().await?;
-            *self.cache.lock().unwrap() = Some((key.clone(), Instant::now()));
+            *self.cache.lock().expect("the key cache lock is poisoned") =
+                Some((key.clone(), Instant::now()));
             Ok(Some(key))
         })
     }
@@ -150,7 +151,8 @@ impl KeySource for HelperKey {
     fn refresh(&self) -> BoxFuture<'_, Result<(), KeyError>> {
         Box::pin(async move {
             let key = self.run_helper().await?;
-            *self.cache.lock().unwrap() = Some((key, Instant::now()));
+            *self.cache.lock().expect("the key cache lock is poisoned") =
+                Some((key, Instant::now()));
             Ok(())
         })
     }

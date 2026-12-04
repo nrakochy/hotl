@@ -133,6 +133,14 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 png = "0.18"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+await_holding_lock = "deny"
+unwrap_used = "warn"
+
 [profile.dev]
 debug = "line-tables-only"
 

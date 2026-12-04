@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 
 use hotl_store::{replay, Masker, SessionLog};

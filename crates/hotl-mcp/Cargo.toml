@@ -35,3 +35,6 @@ hotl-rpc = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 hotl-platform = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

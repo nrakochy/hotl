@@ -50,3 +50,6 @@ hotl-platform = { workspace = true, features = ["testing"] }
 # The minified-read savings assertion is stated on the engine's own estimator,
 # not a private one.
 hotl-context = { workspace = true }
+
+[lints]
+workspace = true

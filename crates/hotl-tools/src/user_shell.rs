@@ -146,7 +146,8 @@ pub async fn run(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     #[test]
     fn a_capped_run_carries_exactly_one_omission_marker() {
@@ -388,7 +389,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 mod windows_tests {
     use super::*;
 

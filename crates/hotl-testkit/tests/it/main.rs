@@ -1,6 +1,8 @@
 //! Every hotl-testkit integration test but `loop_overhead`. `loop_overhead`
 //! keeps its own binary: it is a timing gate that wants the machine to itself.
 
+#![allow(clippy::unwrap_used)]
+
 mod ack_modes;
 mod admission_speculation;
 mod alloc_count;

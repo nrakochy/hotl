@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::rules::{argv, CallFacts, PermissionMode, Rules, Verdict};
 use hotl_tools::ProtectedClass;
 use proptest::prelude::*;

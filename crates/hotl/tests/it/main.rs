@@ -6,6 +6,8 @@
 //! in by path, once, at the root: `acp.rs` reaches `crate::wire` and
 //! `crate::images` the same way it does in the binary.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../src/acp.rs"]
 #[allow(dead_code)]
 mod acp;

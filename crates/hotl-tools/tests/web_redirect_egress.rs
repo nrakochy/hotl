@@ -16,6 +16,8 @@
 //! unit-test binary, or adding a second `net::init` call to `web_egress.rs`,
 //! would race with that file's own `Off` policy inside one shared process.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::concurrency::{ConcurrencyLimits, SessionConcurrency};
 use hotl_tools::net::{self, EgressPolicy};
 use hotl_tools::web::WebFetchTool;

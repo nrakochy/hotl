@@ -1,6 +1,8 @@
 //! 0063 T4: a URL server takes the same egress check `web_fetch` does, before
 //! any socket. Its own binary because `net::init` is process-wide, set-once.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 
 use hotl_mcp::config::ServerConfig;

@@ -6,6 +6,8 @@
 //! protocol: the log fixes exactly one order for every interleaving the
 //! harness can produce.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 
 use hotl_engine::{

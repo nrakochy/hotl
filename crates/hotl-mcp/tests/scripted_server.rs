@@ -10,6 +10,8 @@
 //! reaching the server. Transport-level failure modes (string ids, oversized
 //! lines, blocked writers, stderr capture) live in `src/client.rs`.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::{Arc, Mutex};
 
 use hotl_mcp::client::Client;

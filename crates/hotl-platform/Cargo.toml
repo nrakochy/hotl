@@ -49,3 +49,6 @@ windows-sys = { workspace = true, features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
 ] }
+
+[lints]
+workspace = true

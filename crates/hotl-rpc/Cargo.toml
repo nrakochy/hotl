@@ -22,3 +22,6 @@ tokio-util = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

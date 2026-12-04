@@ -34,6 +34,8 @@
 //! HOTL_UPDATE_LOOP_BASELINE=1 cargo test -p hotl-testkit --test loop_overhead
 //! ```
 
+#![allow(clippy::unwrap_used)]
+
 use futures_util::future::BoxFuture;
 use hotl_engine::{EngineConfig, Outcome};
 use hotl_provider::ScriptedProvider;

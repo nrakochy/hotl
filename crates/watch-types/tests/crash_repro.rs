@@ -1,5 +1,8 @@
 // Regression: a 6-byte, non-char-boundary color must not panic and must warn.
 // This is the exact input that crashed the TUI via view::hex before the fix.
+
+#![allow(clippy::unwrap_used)]
+
 use hotl_theme::parse_hex;
 use watch_types::HotlConfig;
 

@@ -3,6 +3,8 @@
 //! themselves. Its own test binary because `EXTRAS` is process-wide and
 //! set-once, and the rest of the suite asserts an *empty* carve.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::sandbox::{self, FileToolsMode, ReadDeny, SandboxExtras};
 use hotl_tools::{EditTool, Permission, ReadTool, Tool, WriteTool};
 use serde_json::json;

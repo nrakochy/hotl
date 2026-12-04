@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use hotl_provider::repair::{parse_args, ParsedArgs};
 use hotl_provider::SseParser;
 use proptest::prelude::*;

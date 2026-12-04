@@ -16,3 +16,4 @@ disallowed-methods = [
   { path = "std::process::Child::wait", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
   { path = "std::thread::sleep", reason = "blocks the one runtime thread: use spawn_blocking with a time limit, or tokio::process" },
 ]
+allow-unwrap-in-tests = true

@@ -8,6 +8,8 @@
 //! against them and fails intermittently. One test, one process, one pid makes
 //! the count deterministic.
 
+#![allow(clippy::unwrap_used)]
+
 use hotl_tools::sandbox;
 
 #[test]

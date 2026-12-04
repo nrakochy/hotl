@@ -171,13 +171,15 @@ pub(crate) fn assert_private_fs_contract<P: PrivateFs>(fs: &P, scratch: &Path) {
     assert!(fs.effective_access(&file).unwrap().owner_only);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 fn loosen(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 fn loosen(path: &Path) {
     // Re-enable inheritance, which is how a Windows object picks up readers it
     // was not created with. `harden_existing` must put `SE_DACL_PROTECTED`

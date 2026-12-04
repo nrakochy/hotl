@@ -9,6 +9,7 @@
 //! time, `.config/nextest.toml`) and this binary's own mutex for `cargo
 //! test`. Private servers would not collide; timing assertions want the CPU.
 
+#![allow(clippy::unwrap_used)]
 #![cfg(unix)]
 
 use std::ops::Range;
