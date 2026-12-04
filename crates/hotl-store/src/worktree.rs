@@ -128,14 +128,27 @@ impl Git {
         if !added.status.success() {
             return Ok(added);
         }
-        let filled = self.run(path, &["reset", "--hard", "-q", "HEAD"], self.limits.add);
-        if !filled.as_ref().is_ok_and(|o| o.status.success()) {
+        let filled = self
+            .run(path, &["reset", "--hard", "-q", "HEAD"], self.limits.add)
+            .and_then(|out| {
+                if out.status.success() {
+                    Ok(out)
+                } else {
+                    Err(format!(
+                        "the new worktree could not be filled: {}",
+                        git_reason(&out.stderr)
+                    ))
+                }
+            });
+        if filled.is_err() {
             let path_s = path.display().to_string();
             let _ = self.run(
                 top,
                 &["worktree", "remove", "--force", "--force", &path_s],
                 self.limits.remove,
             );
+            let _ = std::fs::remove_dir_all(path);
+            let _ = self.run(top, &["worktree", "prune"], self.limits.remove);
         }
         filled
     }
@@ -1683,7 +1696,7 @@ mod tests {
             .ok()
     }
 
-    const FAKE_GIT_HELPERS: &str = "sub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\n";
+    pub(super) const FAKE_GIT_HELPERS: &str = "sub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\n";
 
     #[cfg(unix)]
     fn fake_git(dir: &Path, body: &str) -> PathBuf {
@@ -1986,6 +1999,46 @@ mod session_tests {
         assert!(
             !has_branch(root, "slow-new"),
             "the new branch was left behind"
+        );
+        assert_eq!(worktree_lines(root), 1);
+    }
+
+    #[cfg(unix)]
+    fn failing_fill_git() -> (tempfile::TempDir, Git) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let fake = bin.path().join("fake-git");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n{}if [ \"$(sub1 \"$@\")\" = \"reset\" ]; then echo 'fill refused' >&2; exit 1; fi\nexec git \"$@\"\n",
+                tests::FAKE_GIT_HELPERS
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, Git::at(&fake, Limits::default()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_fill_leaves_no_worktree_folder_or_new_branch_behind() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let (_bin, git) = failing_fill_git();
+        let err = SessionWorktree::open_with(&git, root, "half-made").unwrap_err();
+        assert!(err.contains("fill refused"), "{err}");
+        let top = dunce::canonicalize(root).unwrap();
+        assert!(!session_path(&top, "half-made").exists());
+        assert!(
+            !has_branch(root, "half-made"),
+            "the new branch was left behind"
+        );
+        assert_eq!(worktree_lines(root), 1);
+        let created = Worktree::create_with(&git, root, "01JHALF", "01JPARENT");
+        assert!(
+            !matches!(created, Ok(Ok(_))),
+            "an unfilled worktree was handed out"
         );
         assert_eq!(worktree_lines(root), 1);
     }
