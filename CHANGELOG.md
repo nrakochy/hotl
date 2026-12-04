@@ -32,13 +32,13 @@ semver promise of their own.
   writing a new copy and renaming it (`sed -i`, `ssh-keygen -R`) still
   needs the folder listed. A listed file inside a folder sandboxed commands
   may not read, such as `~/.ssh`, is readable as well, and start-up says
-  so. With `file_tools = "writable"`, `write` and `edit` change a listed
-  file in place, without a temporary copy, so a crash mid-write can leave
-  it half-written. `hotl doctor` prints listed files after the directories,
+  so. Any file under `~/.ssh`, `known_hosts` included, also gets the
+  start-up warning that it is a file that runs or grants access later.
+  With `file_tools = "writable"`, `write` and `edit` change a listed file
+  in place, without a temporary copy, so a crash mid-write can leave it
+  half-written. `hotl doctor` prints listed files after the directories,
   as `· files: …`, and when a sandboxed command is refused a write, the
-  note the model gets says to add that directory, or that one file. A
-  file or directory entry inside a path a `[[deny]]` rule makes unreadable
-  is now refused with a warning.
+  note the model gets says to add that directory, or that one file.
 
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
@@ -150,6 +150,12 @@ semver promise of their own.
 - `/mode <name>` says what the mode means (`mode bypass — tool calls now run
   without asking`), and a bare `/mode` names the mode in use. `/exit` leaves
   the console like `/quit`, and `/color random` picks a color.
+- A `[sandbox].writable` entry, file or directory, that is or sits inside
+  a path a `[[deny]]` rule makes unreadable is now refused with a warning.
+  Before, a directory entry there was honored, and on Linux it made the
+  denied path readable again to sandboxed commands. If your config has such
+  an entry, it now gives no grant.
+
 - A `[sandbox].writable` entry that does not exist is created as a
   directory only when it ends in `/`. Before, every missing entry was made
   a directory, which turned a file entry such as `~/.ssh/known_hosts` on a
