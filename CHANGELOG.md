@@ -220,6 +220,21 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- `Ctrl-C` with nothing running no longer quits on the first press, so a
+  draft is not lost to a stray key. With a draft in the input it clears the
+  draft (`↑` brings it back) and the hint row reads
+  `draft cleared (↑ brings it back) · ctrl-c again to quit`; with the input
+  empty it reads `ctrl-c again to quit`. A second `Ctrl-C` within 2 seconds
+  quits, and any other key cancels it. `/quit` still quits at once.
+- `Esc` during a turn interrupts it with a draft in the input too, and the
+  draft stays. Before, the hint row said `esc interrupt` while `Esc` did
+  nothing until the input was empty. The hint row now names only keys that
+  work: `esc interrupt · enter steer · alt-enter newline` while you type
+  during a turn, `enter send · alt-enter newline · ctrl-c clear` while you
+  type with nothing running. Taking control back with a second `Esc` says
+  `control is yours · the turn is abandoned · edits already made are kept`,
+  and adds `· the running command was stopped` when a shell command was
+  running. Vim mode is unchanged.
 - A permission ask for a long write or edit can show the whole change. The
   card still opens with the first 40 rows of the diff and used to stop
   there with `[+N more lines]`, so most of a large write was never seen

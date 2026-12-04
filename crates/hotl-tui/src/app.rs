@@ -569,6 +569,8 @@ pub struct State {
     pub modals: std::collections::VecDeque<Modal>,
     pub now_ms: u64,
     pub last_key_ms: u64,
+    pub quit_armed_ms: Option<u64>,
+    pub draft_cleared: bool,
     pub front_armed: bool,
     pub plan_focus: bool,
     /// `tool_auto_allowed` arrives before its `tool_start`; each rule parks
@@ -789,6 +791,8 @@ impl State {
             modals: VecDeque::new(),
             now_ms: 0,
             last_key_ms: 0,
+            quit_armed_ms: None,
+            draft_cleared: false,
             front_armed: false,
             plan_focus: false,
             pending_auto_rules: std::collections::HashMap::new(),
@@ -3076,10 +3080,6 @@ fn accept_selected(state: &mut State) {
 }
 
 fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    // Ctrl-C outranks every transient owner of the keyboard (help overlay,
-    // popup, modals): idle it quits, busy it interrupts, and once an
-    // interrupt is pending — from either key — it quits outright, so two
-    // presses always suffice to leave.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         state.help_open = false;
         let mut cmds: Vec<Cmd> = state
@@ -3088,16 +3088,24 @@ fn on_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             .map(|picker| Cmd::PreviewTheme(picker.original))
             .into_iter()
             .collect();
-        if state.phase == Phase::Idle || state.interrupt_sent {
+        let picker_closed = !cmds.is_empty();
+        if state.interrupt_sent || (state.phase == Phase::Idle && picker_closed) {
             cmds.push(Cmd::Quit);
             return cmds;
         }
+        if state.phase == Phase::Idle {
+            return idle_ctrl_c(state);
+        }
+        state.quit_armed_ms = None;
+        state.draft_cleared = false;
         state.interrupt_sent = true;
         // No notice (0061 T20): the strip says `interrupting` and the hint
         // names the second press — a transcript item said it a third time.
         cmds.push(Cmd::Cancel);
         return cmds;
     }
+    state.quit_armed_ms = None;
+    state.draft_cleared = false;
     if focus(state) == Focus::Modal {
         if state.card_held() {
             return held_key(state, key);
@@ -3369,9 +3377,6 @@ pub fn fire_queued_submit(state: &mut State) -> Vec<Cmd> {
     on_key(state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
 }
 
-/// Is this esc the app's to walk the ladder with (0042 D2)? Vim: Normal with
-/// nothing pending — Insert esc always reaches the editor and never
-/// interrupts. Non-vim: the shipped empty-editor rule, unchanged.
 fn plan_card_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     state.plan_focus = false;
     match key.code {
@@ -3400,8 +3405,42 @@ fn esc_at_top_level(state: &State) -> bool {
     if state.vim_mode {
         state.editor.mode() == crate::vim::Mode::Normal && !state.editor.pending_active()
     } else {
-        state.editor.is_empty()
+        state.completion.is_none() && state.editor.search_prompt().is_none()
     }
+}
+
+const QUIT_ARM_MS: u64 = 2_000;
+
+pub(crate) fn quit_armed(state: &State) -> bool {
+    state
+        .quit_armed_ms
+        .is_some_and(|at| state.now_ms < at.saturating_add(QUIT_ARM_MS))
+}
+
+fn idle_ctrl_c(state: &mut State) -> Vec<Cmd> {
+    if !state.waiting() && !state.editor.is_empty() {
+        let text = state.editor.text();
+        state
+            .editor
+            .remember(paste::expand_for_history(&text, &state.attachments));
+        state.editor.clear();
+        state.attachments.clear();
+        state
+            .editor
+            .set_live_tokens(paste::live_tokens(&state.attachments));
+        refresh(state);
+        state.draft_cleared = true;
+    } else if quit_armed(state) {
+        state.quit_armed_ms = None;
+        state.draft_cleared = false;
+        return vec![Cmd::Quit];
+    } else {
+        state.draft_cleared = false;
+    }
+    state.quit_armed_ms = Some(state.now_ms);
+    vec![Cmd::Wake {
+        after_ms: QUIT_ARM_MS,
+    }]
 }
 
 /// The band cursor (0043 D3) over rows `[main, spawn₁..spawnₙ]`, clamped at
@@ -3495,6 +3534,9 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     if state.phase == Phase::Idle {
         return vec![Cmd::Cancel];
     }
+    let bash_was_running = state.transcript.iter().any(|item| {
+        matches!(item, TranscriptItem::Tool { name, status: ToolStatus::Running, .. } if name == "bash")
+    });
     state.detached_turns += 1;
     state.phase = Phase::Idle;
     let wake = drop_turn_cards(state);
@@ -3503,10 +3545,12 @@ fn interrupt_or_detach(state: &mut State) -> Vec<Cmd> {
     band_tidy(state);
     state.work_ticks = 0;
     state.interrupt_sent = false;
-    notice(
-        state,
-        "control is yours — the interrupted turn is abandoned".into(),
-    );
+    let mut text =
+        String::from("control is yours · the turn is abandoned · edits already made are kept");
+    if bash_was_running {
+        text.push_str(" · the running command was stopped");
+    }
+    notice(state, text);
     // One more cancel for the road: harmless if the turn is already dead,
     // decisive if the first one raced the wire.
     let mut cmds = vec![Cmd::Cancel];
@@ -8768,7 +8812,7 @@ mod tests {
     fn ctrl_c_is_never_swallowed_by_the_help_overlay() {
         let mut s = State::test_default();
         s.help_open = true;
-        assert!(matches!(ctrl(&mut s, 'c')[..], [Cmd::Quit]));
+        assert_eq!(ctrl(&mut s, 'c'), vec![Cmd::Wake { after_ms: 2_000 }]);
         assert!(!s.help_open);
     }
 
@@ -8999,9 +9043,143 @@ mod tests {
     #[test]
     fn ctrl_c_quits_when_idle_cancels_when_running() {
         let mut s = State::test_default();
+        ctrl(&mut s, 'c');
         assert!(matches!(ctrl(&mut s, 'c')[..], [Cmd::Quit]));
+        s.quit_armed_ms = None;
         s.phase = Phase::Streaming { ticks: 0, chars: 0 };
         assert!(matches!(ctrl(&mut s, 'c')[..], [Cmd::Cancel]));
+    }
+
+    fn plain_state() -> State {
+        State::new(false, "test-model".into())
+    }
+
+    #[test]
+    fn ctrl_c_at_idle_with_a_draft_clears_it_and_does_not_quit() {
+        let mut s = plain_state();
+        type_str(&mut s, "half a thought ");
+        update(&mut s, Msg::Paste("one\ntwo\nthree\nfour".into()));
+        assert!(!s.attachments.is_empty());
+        s.now_ms = 50_000;
+        let cmds = ctrl(&mut s, 'c');
+        assert!(!cmds.contains(&Cmd::Quit), "{cmds:?}");
+        assert!(s.editor.is_empty(), "{:?}", s.editor.text());
+        assert!(s.attachments.is_empty());
+        assert_eq!(s.quit_armed_ms, Some(50_000));
+        assert!(s.draft_cleared);
+    }
+
+    #[test]
+    fn up_brings_the_cleared_draft_back() {
+        let mut s = plain_state();
+        type_str(&mut s, "half a thought");
+        ctrl(&mut s, 'c');
+        assert!(s.editor.is_empty());
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.editor.text(), "half a thought");
+    }
+
+    #[test]
+    fn ctrl_c_twice_at_idle_quits() {
+        let mut s = plain_state();
+        s.now_ms = 10_000;
+        let first = ctrl(&mut s, 'c');
+        assert_eq!(first, vec![Cmd::Wake { after_ms: 2_000 }]);
+        assert_eq!(s.quit_armed_ms, Some(10_000));
+        assert!(!s.draft_cleared);
+        s.now_ms = 11_500;
+        assert_eq!(ctrl(&mut s, 'c'), vec![Cmd::Quit]);
+    }
+
+    #[test]
+    fn ctrl_c_at_idle_after_clearing_a_draft_quits_on_the_next_press() {
+        let mut s = plain_state();
+        type_str(&mut s, "draft");
+        s.now_ms = 20_000;
+        ctrl(&mut s, 'c');
+        s.now_ms = 20_400;
+        assert_eq!(ctrl(&mut s, 'c'), vec![Cmd::Quit]);
+    }
+
+    #[test]
+    fn ctrl_c_then_a_key_then_ctrl_c_does_not_quit() {
+        let mut s = plain_state();
+        s.now_ms = 10_000;
+        ctrl(&mut s, 'c');
+        key_at(&mut s, 10_100, KeyCode::Left);
+        assert_eq!(s.quit_armed_ms, None);
+        s.now_ms = 10_200;
+        let cmds = ctrl(&mut s, 'c');
+        assert!(!cmds.contains(&Cmd::Quit), "{cmds:?}");
+        assert_eq!(s.quit_armed_ms, Some(10_200));
+    }
+
+    #[test]
+    fn ctrl_c_after_two_seconds_arms_again() {
+        let mut s = plain_state();
+        s.now_ms = 10_000;
+        ctrl(&mut s, 'c');
+        s.now_ms = 12_000;
+        let cmds = ctrl(&mut s, 'c');
+        assert_eq!(cmds, vec![Cmd::Wake { after_ms: 2_000 }]);
+        assert_eq!(s.quit_armed_ms, Some(12_000));
+    }
+
+    #[test]
+    fn ctrl_c_during_a_turn_still_interrupts_then_quits() {
+        let mut s = plain_state();
+        type_str(&mut s, "a steer");
+        s.phase = Phase::Streaming { ticks: 0, chars: 0 };
+        assert_eq!(ctrl(&mut s, 'c'), vec![Cmd::Cancel]);
+        assert_eq!(s.editor.text(), "a steer");
+        assert_eq!(s.quit_armed_ms, None);
+        assert_eq!(ctrl(&mut s, 'c'), vec![Cmd::Quit]);
+    }
+
+    #[test]
+    fn esc_interrupts_a_turn_with_a_draft_and_keeps_the_draft() {
+        let mut s = plain_state();
+        type_str(&mut s, "a steer");
+        s.phase = Phase::Streaming { ticks: 0, chars: 0 };
+        assert_eq!(press(&mut s, KeyCode::Esc), vec![Cmd::Cancel]);
+        assert!(s.interrupt_sent);
+        assert_eq!(s.editor.text(), "a steer");
+        let cmds = press(&mut s, KeyCode::Esc);
+        assert!(cmds.contains(&Cmd::Cancel), "{cmds:?}");
+        assert_eq!(s.phase, Phase::Idle);
+        assert_eq!(s.editor.text(), "a steer");
+        assert_eq!(
+            last_notice(&s),
+            "control is yours · the turn is abandoned · edits already made are kept"
+        );
+    }
+
+    #[test]
+    fn taking_control_back_during_a_bash_call_says_the_command_was_stopped() {
+        let mut s = plain_state();
+        upd(
+            &mut s,
+            json!({"type":"tool_start","id":"b1","name":"bash","summary":"bash: sleep 60"}),
+        );
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(
+            last_notice(&s),
+            "control is yours · the turn is abandoned · edits already made are kept \
+             · the running command was stopped"
+        );
+    }
+
+    #[test]
+    fn vim_insert_esc_with_a_draft_still_only_changes_mode() {
+        let mut s = State::test_default();
+        type_str(&mut s, "a steer");
+        s.phase = Phase::Streaming { ticks: 0, chars: 0 };
+        let cmds = press(&mut s, KeyCode::Esc);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(!s.interrupt_sent);
+        assert_eq!(s.editor.mode(), crate::vim::Mode::Normal);
+        assert_eq!(s.editor.text(), "a steer");
     }
 
     fn with_skills(names: &[(&str, &str)]) -> State {

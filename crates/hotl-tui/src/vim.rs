@@ -188,6 +188,15 @@ impl Editor {
         self.lines.join("\n")
     }
 
+    pub fn clear(&mut self) {
+        self.lines = vec![String::new()];
+        self.cursor = (0, 0);
+        self.pending = Pending::default();
+        self.undo = None;
+        self.end_recall();
+        self.search = None;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.len() == 1 && self.lines[0].is_empty()
     }

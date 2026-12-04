@@ -3182,14 +3182,22 @@ fn editor_hint(state: &State) -> &'static str {
         // 0061 T20: the first Esc is spent; say what the second one does.
         // Below the modal hints, whose handlers own the keyboard outright.
         _ if state.interrupt_sent => "esc again takes control back · ctrl-c quits",
+        _ if crate::app::quit_armed(state) && state.draft_cleared => {
+            "draft cleared (↑ brings it back) · ctrl-c again to quit"
+        }
+        _ if crate::app::quit_armed(state) => "ctrl-c again to quit",
         (Phase::Idle, ..) if state.editor.is_empty() && crate::app::live_plan(state).is_some() => {
             "tab answer the plan · ? help · / commands"
         }
         // Phase-aware (0049 T8): `esc interrupt` only while something runs.
         (Phase::Idle, true, Mode::Normal) => "i insert · j/k scroll · ? help · ctrl-g editor",
         (_, true, Mode::Normal) => "esc interrupt · i insert · ? help",
+        (Phase::Idle, ..) if !state.editor.is_empty() => {
+            "enter send · alt-enter newline · ctrl-c clear"
+        }
         (Phase::Idle, ..) => "? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor",
-        _ => "esc interrupt · enter steer · ? help",
+        _ if !state.editor.is_empty() => "esc interrupt · enter steer · alt-enter newline",
+        _ => "esc interrupt · enter steer · ctrl-t thinking · ctrl-o tools · ? help",
     }
 }
 
@@ -3775,7 +3783,10 @@ pub(crate) fn help_lines(state: &State) -> Vec<(&'static str, String)> {
                 "↑↓ band · enter open · esc back"
             },
         ),
-        row("interrupt", "esc (empty) · esc again insists · ctrl-c quit"),
+        row(
+            "interrupt",
+            "esc · esc again takes control back · ctrl-c, twice to quit",
+        ),
         row("plan", "tab (empty draft) answers a live plan card"),
         row(
             "asks",
@@ -4893,6 +4904,53 @@ mod tests {
         };
         let busy = draw(&s)[HINT].clone();
         assert!(busy.starts_with("esc interrupt"), "{busy:?}");
+    }
+
+    #[test]
+    fn the_busy_hint_row_with_a_draft_names_only_keys_that_work() {
+        let mut s = State::new(false, "m".into());
+        s.phase = Phase::Streaming { ticks: 0, chars: 0 };
+        assert_eq!(
+            hint_text(&s),
+            "esc interrupt · enter steer · ctrl-t thinking · ctrl-o tools · ? help"
+        );
+        s.editor.set_text("a steer");
+        assert_eq!(
+            hint_text(&s),
+            "esc interrupt · enter steer · alt-enter newline"
+        );
+        s.phase = Phase::Idle;
+        assert_eq!(
+            hint_text(&s),
+            "enter send · alt-enter newline · ctrl-c clear"
+        );
+        s.editor.set_text("");
+        assert_eq!(
+            hint_text(&s),
+            "? help · / commands · ↑↓ history · ctrl-r search · ctrl-g editor"
+        );
+    }
+
+    #[test]
+    fn the_hint_row_says_ctrl_c_again_quits_while_armed() {
+        let mut s = State::new(false, "m".into());
+        s.now_ms = 5_000;
+        crate::app::update(
+            &mut s,
+            crate::app::Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        );
+        assert_eq!(hint_text(&s), "ctrl-c again to quit");
+        s.now_ms = 7_000;
+        assert_ne!(hint_text(&s), "ctrl-c again to quit");
+        s.editor.set_text("draft");
+        crate::app::update(
+            &mut s,
+            crate::app::Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        );
+        assert_eq!(
+            hint_text(&s),
+            "draft cleared (↑ brings it back) · ctrl-c again to quit"
+        );
     }
 
     #[test]
@@ -7588,7 +7646,7 @@ mod tests {
             "the cursor's row stays in view: {body:#?}"
         );
         assert!(
-            rows.iter().any(|r| r.contains("? help")),
+            rows.iter().any(|r| r.contains("enter send")),
             "the hint row is not pushed off screen"
         );
     }

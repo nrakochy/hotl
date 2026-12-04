@@ -240,9 +240,9 @@ child finishes; then a notice says `sub-agent <id> finished · completed · …`
 and the row leaves. `/agents` lists them, `/agents stop <id>` interrupts one.
 
 `Esc` walks back one rung per press: an open agent stream returns to main
-(highlight kept), an engaged highlight disengages, and only then — with the
-input empty, and under vim from Normal mode — does it interrupt the running
-turn.
+(highlight kept), an engaged highlight disengages, and only then does it
+interrupt the running turn — with or without a draft in the input, and under
+vim from Normal mode.
 
 ### Selecting and copying
 
@@ -631,12 +631,31 @@ In headless (`-p`) or JSON mode there is no one to ask, so the question resolves
 
 ## Interrupting
 
-- `Esc` (with the input empty) — interrupt the running turn; press again to insist.
+- `Esc` — interrupt the running turn. It works with a draft in the input
+  too, and the draft stays where it is. The hint row then reads
+  `esc again takes control back · ctrl-c quits`. A second `Esc` gives you
+  the prompt back without waiting for the turn to wind down, and the
+  transcript says `control is yours · the turn is abandoned · edits already
+  made are kept`: files the turn already changed stay changed. When a shell
+  command from the model was running, the line ends
+  `· the running command was stopped`: the interrupt stops that command.
   With `vim_mode = true` the interrupt fires from **Normal** mode only —
   `Esc` in Insert just changes mode (so it is `Esc Esc` from a fresh
   prompt), and a shown agent stream or a band highlight backs out first,
   one rung per press.
-- `Ctrl-C` — cancel the turn while one runs; quit from idle.
+- `Ctrl-C` — while a turn runs, interrupt it; a second press quits.
+  With nothing running it never quits on the first press. With a draft in
+  the input, it clears the draft and its pasted attachments, and the hint
+  row reads `draft cleared (↑ brings it back) · ctrl-c again to quit`;
+  `↑` brings the draft back. With the input empty, the hint row reads
+  `ctrl-c again to quit`, and a second `Ctrl-C` within 2 seconds quits. Any
+  other key, or 2 seconds passing, cancels it. `/quit` quits at once.
+
+While a turn runs, the hint row reads
+`esc interrupt · enter steer · ctrl-t thinking · ctrl-o tools · ? help`, or
+`esc interrupt · enter steer · alt-enter newline` once you type. With nothing
+running and a draft in the input it reads
+`enter send · alt-enter newline · ctrl-c clear`.
 
 ## Vim keys
 

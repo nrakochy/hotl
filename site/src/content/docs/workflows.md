@@ -75,8 +75,8 @@ queue on the shared-tree lock (below). A saved name can be whitelisted like
 any tool — `[[allow]] tool = "workflow", prefix = "review-"` — and then runs
 without the ask; an inline plan has no name, so allow rules never match it.
 
-The tool call **waits** for the whole run. Interrupting the turn (`Esc` with
-the input empty in the console; `ctrl-c` headless) cancels it: every
+The tool call **waits** for the whole run. Interrupting the turn (`Esc` in the
+console; `ctrl-c` headless) cancels it: every
 in-flight agent is interrupted, their worktrees are removed with their diffs,
 and the result reads `Workflow cancelled after N of M agents` with the
 partial outputs' path. A run waiting on a `human_input` step stops at once
