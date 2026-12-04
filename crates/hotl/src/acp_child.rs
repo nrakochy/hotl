@@ -368,6 +368,9 @@ impl AcpChild {
                 let cmd = self.spec.command(&egress)?;
                 let (child, pipes) =
                     hotl_rpc::ChildStdio::spawn_as(cmd, &self.spec.program, self.spec.grace)?;
+                hotl_types::debug_log::spawned("acp.agent", child.pid(), || {
+                    self.spec.program.clone()
+                });
                 *lock(&self.shared.stderr) = child.stderr();
                 let no_reaper = child.reaper_error().is_some();
                 *lock(&self.shared.child) = Some(child);
