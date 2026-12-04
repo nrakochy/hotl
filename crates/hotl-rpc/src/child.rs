@@ -242,7 +242,7 @@ mod tests {
     #[cfg(windows)]
     fn shell(script: &str) -> Command {
         let mut c = Command::new("cmd.exe");
-        c.arg("/c").arg(script);
+        c.arg("/c").raw_arg(script);
         c
     }
 
