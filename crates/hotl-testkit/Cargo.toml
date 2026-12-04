@@ -44,6 +44,7 @@ futures-util = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 libc = { workspace = true }
 hotl-platform = { workspace = true, features = ["testing"] }
 # The minified-read savings assertion is stated on the engine's own estimator,

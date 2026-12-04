@@ -100,12 +100,12 @@ tempfile = { workspace = true }
 dunce = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 hotl-provider = { workspace = true, features = ["testing"] }
 hotl-platform = { workspace = true, features = ["testing"] }
 # The tmux smoke (tests/tmux_smoke.rs) drives the real binary against the
 # testkit's scripted Anthropic server under a private tmux.
 hotl-testkit = { workspace = true, default-features = false }
-tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
