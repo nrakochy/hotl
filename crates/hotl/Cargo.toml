@@ -49,7 +49,7 @@ default = ["minify"]
 security-enforced = ["hotl-tools/security-enforced"]
 # Forwarded tree-sitter minified read/edit (Decision D1). Default on;
 # `cargo install hotl --no-default-features` is a pure-Rust build.
-minify = ["hotl-mcp/minify", "hotl-retrieval/minify", "hotl-engine/minify", "hotl-tui/minify", "hotl-tools/minify"]
+minify = ["hotl-mcp/minify", "hotl-retrieval/minify", "hotl-engine/minify", "hotl-tools/minify"]
 
 [dependencies]
 schemars = { workspace = true }

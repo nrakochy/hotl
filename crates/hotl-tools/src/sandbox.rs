@@ -517,9 +517,7 @@ pub fn credential_read_paths(home: &std::path::Path) -> Vec<PathBuf> {
 
 static EXTRAS: std::sync::OnceLock<SandboxExtras> = std::sync::OnceLock::new();
 
-pub fn secret_read_grant_applies(summary: &str) -> bool {
-    summary.starts_with("bash [") && !summary.contains("reads:open")
-}
+pub use hotl_types::permission::secret_read_grant_applies;
 
 /// Install the configured extras, process-wide and set-once (the `net::init`
 /// convention — nothing downstream can widen or replace the set afterwards).

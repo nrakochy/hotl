@@ -2,10 +2,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hotl_theme::Palette;
-use hotl_tools::user_shell::ShellEnd;
 use hotl_tui::app::{update, Msg, State};
 use hotl_tui::view::{view, TranscriptCache};
 use hotl_tui::wrap;
+use hotl_types::ShellEnd;
 use ratatui::backend::TestBackend;
 use ratatui::text::Line;
 use ratatui::Terminal;

@@ -18,8 +18,23 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub mod debug_log;
+pub mod effort;
+pub mod permission;
 pub mod sanitize;
+pub mod shell;
 pub mod text;
+pub mod tokens;
+
+#[cfg(unix)]
+pub use shell::signal_name;
+pub use shell::{ShellEnd, USER_SHELL_TIMEOUT};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
 
 /// Bumped only on breaking changes to the persisted entry format.
 pub const FORMAT_VERSION: u32 = 1;

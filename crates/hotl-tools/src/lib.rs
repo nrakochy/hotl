@@ -56,7 +56,7 @@ pub use web::{WebFetchTool, WebSearchTool};
 use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
-use hotl_provider::ToolDef;
+use hotl_types::ToolDef;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 

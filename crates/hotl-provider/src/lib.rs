@@ -51,12 +51,7 @@ pub mod timeouts {
     pub const FLOOR: Duration = Duration::from_secs(15);
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolDef {
-    pub name: String,
-    pub description: String,
-    pub input_schema: Value,
-}
+pub use hotl_types::ToolDef;
 
 /// Wrap plain items as a `SamplingRequest` item list (0033 Task 5: the
 /// projection holds `Arc<Item>` elements; fixtures and one-shot calls start
@@ -1486,7 +1481,7 @@ pub mod repair {
 
 pub mod api_error;
 pub mod catalog;
-pub mod effort;
+pub use hotl_types::effort;
 pub mod key;
 pub mod openai_cache;
 pub mod openai_wire;

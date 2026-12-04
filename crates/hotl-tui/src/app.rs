@@ -5,8 +5,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::VecDeque;
 
-use hotl_tools::ask::Question;
-use hotl_tools::user_shell::ShellEnd;
+use hotl_types::Question;
+use hotl_types::ShellEnd;
 use hotl_types::{ContextKind, ContextRow};
 use serde_json::Value;
 
@@ -162,7 +162,7 @@ pub enum TranscriptItem {
     Shell {
         command: String,
         output: String,
-        end: Option<hotl_tools::user_shell::ShellEnd>,
+        end: Option<hotl_types::ShellEnd>,
         running: bool,
         ticks: u64,
     },
@@ -673,7 +673,7 @@ pub struct State {
     pub measure: usize,
     /// The `todo_write` checklist, from `todos_changed` updates. Empty means
     /// either no list yet or the model cleared it — both render as nothing.
-    pub todos: Vec<hotl_tools::todo::Todo>,
+    pub todos: Vec<hotl_types::Todo>,
     /// The active `/goal` condition. Seeded from the open handshake (resume
     /// restores it) and corrected by every `goal_changed` — which also
     /// carries the engine's own clears (met/impossible verdicts).
@@ -980,7 +980,7 @@ impl State {
 pub enum Msg {
     ShellDone {
         output: String,
-        end: hotl_tools::user_shell::ShellEnd,
+        end: hotl_types::ShellEnd,
     },
     /// The `update` object from a `session/update` notification.
     Update(Value),
@@ -3804,8 +3804,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
         "rename" => {
             // The one source of truth for what a session name may be — the
             // same function `acp.rs` validates against, so the TUI and the
-            // wire can never disagree (this file already imports
-            // `hotl_tools::rules::PermissionMode` for exactly that reason).
+            // wire can never disagree.
             let Some(name) = hotl_types::normalize_session_name(arg) else {
                 notice(state, "usage: /rename <name> (1–64 chars)".into());
                 return Vec::new();
@@ -3925,7 +3924,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             // never disagree with what the alias actually meant.
             // `/mode plan` predates the split; send the user to `/plan`
             // rather than calling their old muscle memory a typo.
-            if hotl_tools::rules::is_legacy_plan_word(arg.trim()) {
+            if hotl_types::permission::is_legacy_plan_word(arg.trim()) {
                 notice(state, "plan is now its own toggle — use /plan".into());
                 return Vec::new();
             }
@@ -3934,7 +3933,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
                 notice(state, report);
                 return Vec::new();
             }
-            let Some(mode) = hotl_tools::rules::PermissionMode::from_str(arg.trim()) else {
+            let Some(mode) = hotl_types::permission::PermissionMode::from_str(arg.trim()) else {
                 notice(state, "usage: /mode <ask|bypass|dontask>".into());
                 return Vec::new();
             };
@@ -3959,7 +3958,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
                 Vec::new()
             }
             "default" | "unset" | "none" => set_effort(state, None),
-            other => match other.parse::<hotl_tools::agents::Effort>() {
+            other => match other.parse::<hotl_types::effort::Effort>() {
                 Ok(e) => set_effort(state, Some(e.as_str())),
                 Err(_) => {
                     notice(
@@ -4639,7 +4638,7 @@ fn on_ask_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 /// process globals is deliberate: in attach mode the TUI is a *different
 /// process* from the engine, where those globals are un-inited.
 pub(crate) fn secret_read_grant_applies(summary: &str) -> bool {
-    hotl_tools::sandbox::secret_read_grant_applies(summary)
+    hotl_types::permission::secret_read_grant_applies(summary)
 }
 
 /// `ask_user`'s modal (tier-1 gap #4): number keys 1-N pick an option
@@ -5222,7 +5221,7 @@ fn set_plan(state: &mut State, plan: bool) -> Vec<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotl_tools::ask::QuestionOption;
+    use hotl_types::QuestionOption;
     use serde_json::json;
 
     fn upd(s: &mut State, v: Value) -> Vec<Cmd> {
@@ -7230,7 +7229,7 @@ mod tests {
         );
         assert_eq!(s.todos.len(), 2);
         assert_eq!(s.todos[0].content, "wire the gate");
-        assert_eq!(s.todos[0].status, hotl_tools::todo::TodoStatus::InProgress);
+        assert_eq!(s.todos[0].status, hotl_types::TodoStatus::InProgress);
 
         // A later `todos_changed` fully replaces the list (including down
         // to empty — the model clearing it is a real, renderable state).

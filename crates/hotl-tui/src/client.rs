@@ -7,7 +7,7 @@
 //! U+2028 caveat applies to Node's readline splitting on Unicode line
 //! separators, not to byte-linewise framing of serde output.)
 
-use hotl_tools::ask::{Question, QuestionOption};
+use hotl_types::{Question, QuestionOption};
 
 use crate::app::{Cmd, DiffLine, DiffOp, Msg};
 use crate::modal::ShellAsk;

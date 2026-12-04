@@ -1280,7 +1280,6 @@ dependencies = [
  "hotl-context",
  "hotl-minify",
  "hotl-platform",
- "hotl-provider",
  "hotl-types",
  "ignore",
  "landlock",
@@ -1304,7 +1303,6 @@ dependencies = [
  "crossterm",
  "hotl-rpc",
  "hotl-theme",
- "hotl-tools",
  "hotl-types",
  "ratatui",
  "serde_json",
@@ -1316,6 +1314,7 @@ dependencies = [
 name = "hotl-types"
 version = "0.36.0"
 dependencies = [
+ "libc",
  "schemars",
  "serde",
  "serde_json",
@@ -1361,7 +1360,7 @@ name = "hotl-workflow"
 version = "0.36.0"
 dependencies = [
  "futures-util",
- "hotl-provider",
+ "hotl-types",
  "jsonschema",
  "serde",
  "serde_json",

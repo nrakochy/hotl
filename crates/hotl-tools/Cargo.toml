@@ -25,7 +25,6 @@ minify = ["dep:hotl-minify"]
 dunce = { workspace = true }
 hotl-platform = { workspace = true }
 hotl-minify = { workspace = true, optional = true }
-hotl-provider = { workspace = true }
 hotl-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -2174,6 +2174,18 @@ hotl does.
 - New in `hotl-mcp`: `trust::approved_and_unchanged` and
   `trust::RetryWords`, the one check that an MCP server's command is still
   the one you approved before hotl starts it.
+- Small plain types now live in `hotl-types`, so a crate can use them without
+  pulling in the tools or a provider: `ShellEnd` and `USER_SHELL_TIMEOUT`
+  (and, on Unix, `signal_name`), the `permission` module with
+  `PermissionMode`, `is_legacy_plan_word` and `secret_read_grant_applies`,
+  the `effort` module with `Effort`, `EFFORT_LEVELS` and the rest of the
+  effort ladder, `ToolDef`, and the `tokens` module with `TokenProfile`,
+  `estimate_text` and `estimate_text_with`. The old paths in `hotl-tools`,
+  `hotl-provider`, `hotl-context` and `hotl-workflow` still name the same
+  items for one release.
+- `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
+  drop `hotl-tui/minify` from any feature list that names it.
+  `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.
 - The Windows download is now `hotl-x86_64-pc-windows-msvc.tar.gz`, not
   `hotl-x86_64-pc-windows-msvc.zip`, the same kind of file as the macOS and
   Linux downloads. The PowerShell install line works as before. If you

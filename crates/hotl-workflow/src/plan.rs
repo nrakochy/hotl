@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use hotl_provider::Effort;
+pub use hotl_types::effort::Effort;
 
 use crate::select::{is_ident, Selector};
 use crate::template::Template;

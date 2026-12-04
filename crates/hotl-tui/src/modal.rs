@@ -1,4 +1,4 @@
-use hotl_tools::ask::QuestionOption;
+use hotl_types::QuestionOption;
 
 use crate::app::DiffLine;
 

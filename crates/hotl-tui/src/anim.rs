@@ -695,13 +695,13 @@ pub fn strip_line(state: &State) -> String {
 /// something to show progress on. A failed step is a third number (`3/7 ·1!`)
 /// rather than a share of `done`: it is neither done nor still ahead of you,
 /// and folding it into either would hide the one number worth acting on.
-fn todos_count(todos: &[hotl_tools::todo::Todo]) -> Option<String> {
+fn todos_count(todos: &[hotl_types::Todo]) -> Option<String> {
     if todos.is_empty() {
         return None;
     }
     let count = |s| todos.iter().filter(|t| t.status == s).count();
-    let done = count(hotl_tools::todo::TodoStatus::Completed);
-    let failed = count(hotl_tools::todo::TodoStatus::Failed);
+    let done = count(hotl_types::TodoStatus::Completed);
+    let failed = count(hotl_types::TodoStatus::Failed);
     let base = format!("{done}/{}", todos.len());
     Some(if failed > 0 {
         format!("{base} ·{failed}!")
@@ -712,10 +712,10 @@ fn todos_count(todos: &[hotl_tools::todo::Todo]) -> Option<String> {
 
 /// What follows the count in full: the in-progress item's `active_form`
 /// (falling back to `content`), or `todos` when nothing is in progress.
-fn todos_label(todos: &[hotl_tools::todo::Todo]) -> String {
+fn todos_label(todos: &[hotl_types::Todo]) -> String {
     todos
         .iter()
-        .find(|t| t.status == hotl_tools::todo::TodoStatus::InProgress)
+        .find(|t| t.status == hotl_types::TodoStatus::InProgress)
         .map(|t| t.active_form.as_deref().unwrap_or(&t.content).to_string())
         .unwrap_or_else(|| "todos".to_string())
 }
@@ -724,7 +724,7 @@ fn todos_label(todos: &[hotl_tools::todo::Todo]) -> String {
 mod tests {
     use super::*;
     use crate::modal::{AskModal, QuestionModal};
-    use hotl_tools::todo::{Todo, TodoStatus};
+    use hotl_types::{Todo, TodoStatus};
 
     fn todo(content: &str, status: TodoStatus, active_form: Option<&str>) -> Todo {
         Todo {

@@ -11,10 +11,9 @@ repository.workspace = true
 homepage.workspace = true
 
 # No `hotl-tools` on purpose: this crate stays outside the `minify` feature
-# chain and needs no `[features]` of its own. `hotl-provider` is featureless
-# and pure, pulled in for `Effort` alone.
+# chain and needs no `[features]` of its own.
 [dependencies]
-hotl-provider = { workspace = true }
+hotl-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

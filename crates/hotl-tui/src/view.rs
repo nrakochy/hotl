@@ -4024,7 +4024,7 @@ mod tests {
     use crate::app::Scroll;
     use crate::app::State;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use hotl_tools::todo::{Todo, TodoStatus};
+    use hotl_types::{Todo, TodoStatus};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -4712,15 +4712,15 @@ mod tests {
     fn strip_renders_todo_progress_and_the_active_items_text() {
         let mut s = State::new(true, "m".into());
         s.todos = vec![
-            hotl_tools::todo::Todo {
+            hotl_types::Todo {
                 content: "done thing".into(),
-                status: hotl_tools::todo::TodoStatus::Completed,
+                status: hotl_types::TodoStatus::Completed,
                 active_form: None,
                 ..Default::default()
             },
-            hotl_tools::todo::Todo {
+            hotl_types::Todo {
                 content: "wire the gate".into(),
-                status: hotl_tools::todo::TodoStatus::InProgress,
+                status: hotl_types::TodoStatus::InProgress,
                 active_form: Some("wiring the gate".into()),
                 ..Default::default()
             },
@@ -5955,11 +5955,11 @@ mod tests {
             input: String::new(),
             selected: 0,
             options: vec![
-                hotl_tools::ask::QuestionOption {
+                hotl_types::QuestionOption {
                     label: "A".into(),
                     description: Some("first".into()),
                 },
-                hotl_tools::ask::QuestionOption {
+                hotl_types::QuestionOption {
                     label: "B".into(),
                     description: None,
                 },
@@ -5990,7 +5990,7 @@ mod tests {
             prompt: "p".into(),
             input: String::new(),
             selected: 0,
-            options: vec![hotl_tools::ask::QuestionOption {
+            options: vec![hotl_types::QuestionOption {
                 label: "A".into(),
                 description: Some("word ".repeat(30).trim().into()),
             }],
@@ -6451,11 +6451,11 @@ mod tests {
             header: "Scope".into(),
             prompt: "How far?".into(),
             options: vec![
-                hotl_tools::ask::QuestionOption {
+                hotl_types::QuestionOption {
                     label: "MVP".into(),
                     description: None,
                 },
-                hotl_tools::ask::QuestionOption {
+                hotl_types::QuestionOption {
                     label: "Full".into(),
                     description: Some("everything".into()),
                 },
@@ -6485,7 +6485,7 @@ mod tests {
             req_id: 9,
             header: "Scope".into(),
             prompt: "How far?".into(),
-            options: vec![hotl_tools::ask::QuestionOption {
+            options: vec![hotl_types::QuestionOption {
                 label: "MVP".into(),
                 description: None,
             }],
@@ -9371,7 +9371,7 @@ mod tests {
         assert!(text.iter().any(|l| l.contains("messages")), "{text:?}");
     }
 
-    fn shell_rows(output: &str, end: Option<hotl_tools::user_shell::ShellEnd>) -> String {
+    fn shell_rows(output: &str, end: Option<hotl_types::ShellEnd>) -> String {
         let mut s = State::new(true, "m".into());
         s.transcript.push(TranscriptItem::Shell {
             command: "run".into(),
@@ -9407,7 +9407,7 @@ mod tests {
     #[test]
     fn a_long_card_shows_its_last_twenty_lines() {
         let output: String = (1..=45).map(|n| format!("line{n:02}\n")).collect();
-        let rows = shell_rows(&output, Some(hotl_tools::user_shell::ShellEnd::Exited(0)));
+        let rows = shell_rows(&output, Some(hotl_types::ShellEnd::Exited(0)));
         assert!(rows.contains("… 25 earlier lines"), "{rows}");
         assert!(rows.contains("line26") && rows.contains("line45"), "{rows}");
         assert!(
@@ -9418,13 +9418,13 @@ mod tests {
 
     #[test]
     fn a_short_card_shows_everything() {
-        let rows = shell_rows("a\nb\n", Some(hotl_tools::user_shell::ShellEnd::Exited(0)));
+        let rows = shell_rows("a\nb\n", Some(hotl_types::ShellEnd::Exited(0)));
         assert!(rows.contains('a') && !rows.contains("earlier"), "{rows}");
     }
 
     #[test]
     fn each_end_renders_its_label() {
-        use hotl_tools::user_shell::ShellEnd;
+        use hotl_types::ShellEnd;
         let cases = [
             (ShellEnd::Exited(7), "[exit 7]"),
             (ShellEnd::TimedOut, "[timed out after 120s]"),
@@ -9491,10 +9491,7 @@ mod tests {
 
     #[test]
     fn shell_output_keeps_tab_columns() {
-        let rows = shell_rows(
-            "a\tb\nabcde\tf\n",
-            Some(hotl_tools::user_shell::ShellEnd::Exited(0)),
-        );
+        let rows = shell_rows("a\tb\nabcde\tf\n", Some(hotl_types::ShellEnd::Exited(0)));
         assert!(rows.contains("a   b"), "{rows}");
         assert!(rows.contains("abcde   f"), "{rows}");
     }
@@ -9513,10 +9510,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_signal_death_renders_its_name() {
-        let rows = shell_rows(
-            "out\n",
-            Some(hotl_tools::user_shell::ShellEnd::Signaled(15)),
-        );
+        let rows = shell_rows("out\n", Some(hotl_types::ShellEnd::Signaled(15)));
         assert!(rows.contains("[killed by SIGTERM]"), "{rows}");
     }
 
@@ -9932,7 +9926,7 @@ mod tests {
         let shell = |fill: char| TranscriptItem::Shell {
             command: "cat big.log".into(),
             output: std::iter::repeat_n(fill, 1 << 20).collect(),
-            end: Some(hotl_tools::user_shell::ShellEnd::Exited(0)),
+            end: Some(hotl_types::ShellEnd::Exited(0)),
             running: false,
             ticks: 90,
         };

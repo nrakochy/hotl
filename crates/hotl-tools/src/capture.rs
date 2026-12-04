@@ -415,22 +415,7 @@ fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
 }
 
 #[cfg(unix)]
-pub(crate) fn signal_name(sig: i32) -> String {
-    match sig {
-        libc::SIGHUP => "SIGHUP".to_string(),
-        libc::SIGINT => "SIGINT".to_string(),
-        libc::SIGQUIT => "SIGQUIT".to_string(),
-        libc::SIGILL => "SIGILL".to_string(),
-        libc::SIGABRT => "SIGABRT".to_string(),
-        libc::SIGFPE => "SIGFPE".to_string(),
-        libc::SIGKILL => "SIGKILL".to_string(),
-        libc::SIGSEGV => "SIGSEGV".to_string(),
-        libc::SIGPIPE => "SIGPIPE".to_string(),
-        libc::SIGALRM => "SIGALRM".to_string(),
-        libc::SIGTERM => "SIGTERM".to_string(),
-        other => format!("signal {other}"),
-    }
-}
+pub(crate) use hotl_types::signal_name;
 
 async fn wait_while_draining(
     mut child: tokio::process::Child,

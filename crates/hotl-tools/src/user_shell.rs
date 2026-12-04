@@ -8,85 +8,20 @@ use crate::capture::RunEnd;
 
 pub use crate::capture::clean_terminal_text as sanitize;
 
-pub const USER_SHELL_TIMEOUT: Duration = Duration::from_secs(120);
+pub use hotl_types::{ShellEnd, USER_SHELL_TIMEOUT};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShellEnd {
-    Exited(i32),
+fn shell_end_from_status(status: std::process::ExitStatus) -> ShellEnd {
+    if let Some(code) = status.code() {
+        return ShellEnd::Exited(code);
+    }
     #[cfg(unix)]
-    Signaled(i32),
-    TimedOut,
-    Cancelled,
-    Failed,
-}
-
-impl ShellEnd {
-    pub fn label(self) -> Option<String> {
-        match self {
-            ShellEnd::Exited(0) => None,
-            ShellEnd::Exited(n) => crash_label(n).or_else(|| Some(format!("[exit {n}]"))),
-            #[cfg(unix)]
-            ShellEnd::Signaled(sig) => {
-                Some(format!("[killed by {}]", crate::capture::signal_name(sig)))
-            }
-            ShellEnd::TimedOut => Some(format!(
-                "[timed out after {}s]",
-                USER_SHELL_TIMEOUT.as_secs()
-            )),
-            ShellEnd::Cancelled => Some("[cancelled]".to_string()),
-            ShellEnd::Failed => Some("[could not start]".to_string()),
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return ShellEnd::Signaled(sig);
         }
     }
-
-    pub fn shared_label(self) -> Option<String> {
-        match self {
-            ShellEnd::Exited(n) => crash_label(n),
-            ShellEnd::Cancelled | ShellEnd::Failed => None,
-            _ => self.label(),
-        }
-    }
-
-    pub fn wire(self) -> &'static str {
-        match self {
-            ShellEnd::Exited(_) => "exited",
-            #[cfg(unix)]
-            ShellEnd::Signaled(_) => "signaled",
-            ShellEnd::TimedOut => "timed_out",
-            ShellEnd::Cancelled => "cancelled",
-            ShellEnd::Failed => "failed",
-        }
-    }
-
-    pub fn exit_code(self) -> Option<i32> {
-        match self {
-            ShellEnd::Exited(n) => Some(n),
-            _ => None,
-        }
-    }
-
-    fn from_status(status: std::process::ExitStatus) -> Self {
-        if let Some(code) = status.code() {
-            return ShellEnd::Exited(code);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            if let Some(sig) = status.signal() {
-                return ShellEnd::Signaled(sig);
-            }
-        }
-        ShellEnd::Failed
-    }
-}
-
-#[cfg(windows)]
-fn crash_label(code: i32) -> Option<String> {
-    crate::builtins::windows_crash_name(code).map(|name| format!("[killed by {name}]"))
-}
-
-#[cfg(not(windows))]
-fn crash_label(_code: i32) -> Option<String> {
-    None
+    ShellEnd::Failed
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +68,7 @@ pub async fn run(
     drop(cmd);
     let run = crate::capture::run_merged(child, pipe, &reaper, timeout, &cancel, None).await;
     let end = match run.end {
-        RunEnd::Exited(status) => ShellEnd::from_status(status),
+        RunEnd::Exited(status) => shell_end_from_status(status),
         RunEnd::TimedOut => ShellEnd::TimedOut,
         RunEnd::Cancelled => ShellEnd::Cancelled,
         RunEnd::WaitFailed(e) => {

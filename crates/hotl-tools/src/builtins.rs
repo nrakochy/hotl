@@ -3254,16 +3254,7 @@ fn death_trailer(status: &std::process::ExitStatus) -> Option<(String, String)> 
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_crash_name(code: i32) -> Option<&'static str> {
-    match code as u32 {
-        0xC000_0005 => Some("ACCESS_VIOLATION"),
-        0xC000_013A => Some("CONTROL_C_EXIT"),
-        0xC000_00FD => Some("STACK_OVERFLOW"),
-        0xC000_0374 => Some("HEAP_CORRUPTION"),
-        0x4001_0004 => Some("DBG_TERMINATE_PROCESS"),
-        _ => None,
-    }
-}
+pub(crate) use hotl_types::shell::windows_crash_name;
 
 /// A reaper for one spawned child and everything it goes on to spawn, plus the
 /// child itself. Shared with the diagnostics runner (H-11).
