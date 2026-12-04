@@ -1696,6 +1696,7 @@ mod tests {
             .ok()
     }
 
+    #[cfg(unix)]
     pub(super) const FAKE_GIT_HELPERS: &str = "sub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\n";
 
     #[cfg(unix)]
