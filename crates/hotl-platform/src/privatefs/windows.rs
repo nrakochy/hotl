@@ -170,11 +170,12 @@ impl PrivateFs for WindowsPrivateFs {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: a fresh handle from `CreateFileW`, owned by nothing else.
+        let file = unsafe { File::from_raw_handle(handle as _) };
         // `CREATE_ALWAYS` ignores `sa` when the file already existed, so narrow
         // it now — the window the trait doc names.
         self.harden_existing(path)?;
-        // SAFETY: a fresh handle from `CreateFileW`, owned by nothing else.
-        Ok(unsafe { File::from_raw_handle(handle as _) })
+        Ok(file)
     }
 
     fn harden_existing(&self, path: &Path) -> io::Result<()> {
@@ -581,6 +582,69 @@ mod tests {
         crate::PRIVATE_FS.harden_existing(&file).unwrap();
         assert!(dacl_is_protected(&file).unwrap());
 
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    fn set_dacl_from_sddl(path: &Path, sddl: &str) {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::SetFileSecurityW;
+        let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        let converted = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(converted, 0, "{}", io::Error::last_os_error());
+        let owned = LocalOwned(sd);
+        let wide = wide(path);
+        let set = unsafe {
+            SetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                owned.0,
+            )
+        };
+        assert_ne!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn a_truncate_whose_hardening_fails_does_not_keep_the_file_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scratch = std::env::temp_dir().join(format!("hotl-dacl-leak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        crate::PRIVATE_FS.create_dir(&scratch).unwrap();
+        let file = scratch.join("log");
+        drop(
+            crate::PRIVATE_FS
+                .create_file_new(&file, crate::privatefs::Writes::FromStart)
+                .unwrap(),
+        );
+        set_dacl_from_sddl(&file, "D:P(A;;FRFW;;;OW)");
+        drop(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&file)
+                .unwrap(),
+        );
+
+        assert!(crate::PRIVATE_FS.create_file_truncate(&file).is_err());
+        let alone = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file);
+        assert!(
+            alone.is_ok(),
+            "the failed truncate left a handle open: {alone:?}"
+        );
+
+        drop(alone);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

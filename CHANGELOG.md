@@ -278,6 +278,10 @@ semver promise of their own.
 - On Windows, a file moved to a longer path at the moment hotl reads its
   full path no longer stops hotl; it reads the path again.
 
+- On Windows, when hotl rewrites one of its private files and cannot then
+  make it readable only by you, it closes the file before it reports the
+  error. The file used to stay open until hotl quit.
+
 - When a crash elsewhere in hotl happens while it holds the `api_key_helper`
   key, later requests still get the key and can refresh it, instead of
   failing on every call.
