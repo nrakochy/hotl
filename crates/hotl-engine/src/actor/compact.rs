@@ -52,377 +52,368 @@ pub(crate) struct Folded {
     estimate: u64,
 }
 
-/// Run a human fold now: `Compacted` on success (the digest's spend joins
-/// `carry_usage`, billed by the next `TurnDone`), `FoldSkipped` when there is
-/// nothing to fold. No streak accounting — a fold with nothing between it
-/// and the last one is the human's call.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn fold_now(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    focus: Option<&str>,
-    events: &mpsc::Sender<EngineEvent>,
-    carry_usage: &mut TokenUsage,
-    current_turn: &Arc<Mutex<crate::TurnSlot>>,
-    inbox: &mut Inbox,
-) {
-    let cancel = install_turn_token(current_turn);
-    let folded = compact(
-        shared, log, head, pipeline, None, events, focus, &cancel, inbox,
-    )
-    .await;
-    install_idle_token(current_turn);
-    match folded {
-        Ok(folded) => {
-            *carry_usage += folded.usage;
-            let _ = events
-                .send(EngineEvent::Compacted {
-                    degraded: folded.degraded,
-                    focus: focus.map(str::to_owned),
-                    usage: folded.usage,
-                    estimate: folded.estimate,
-                })
-                .await;
-        }
-        Err(FoldError::Stopped(spent)) => {
-            *carry_usage += spent;
-            let _ = events
-                .send(EngineEvent::FoldSkipped {
-                    reason: FOLD_STOPPED.into(),
-                })
-                .await;
-        }
-        Err(FoldError::Failed(reason, spent)) => {
-            *carry_usage += spent;
-            let _ = events.send(EngineEvent::FoldSkipped { reason }).await;
-        }
-    }
-}
-
-/// One compaction attempt on behalf of a turn that hit the threshold: fold,
-/// announce, respawn the continuation. `Some(outcome)` means compaction can't
-/// proceed (streak cap, nothing to fold, sealed log) and the turn ends.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn try_compact(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    compact_streak: &mut u32,
-    spec: Option<crate::SpecDigest>,
-    cont: Box<crate::TurnContinuation>,
-    cmd_tx: &mpsc::WeakSender<SessionCmd>,
-    events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<crate::TurnSlot>>,
-    // Set when the streak cap is what ended the turn: no retry, fallback or
-    // further fold can make room, so the goal gate must tombstone (0051 G6).
-    unrecoverable: &mut bool,
-    // The fold's own summarize is spend the turn pays for, so it joins the
-    // ending segment's on the way to carry and to the goal (0051 decision 6).
-    folded: &mut TokenUsage,
-    // A human fold that was waiting for this boundary (0066): one fold, not
-    // two. A focused one drops the speculative digest, which never saw it.
-    pending_fold: &mut Option<FoldRequest>,
-    inbox: &mut Inbox,
-) -> Option<Outcome> {
-    let focus = pending_fold.take().and_then(|r| r.focus);
-    let spec_usage = spec.as_ref().map(|s| s.usage).unwrap_or_default();
-    *folded += spec_usage;
-    let spec = if focus.is_none() { spec } else { None };
-    // INVARIANT: the streak counts folds with no intervening completed sample
-    // — a long, productive turn folds as often as it needs to, and only a
-    // fold-the-digest spiral (no progress between folds) trips the cap.
-    // Enforced by `three_folds_with_progress_do_not_exhaust_the_streak`.
-    if cont.counters.samples_since_compact > 0 {
-        *compact_streak = 0;
-    }
-    *compact_streak += 1;
-    // The token interrupt() cancels right now belongs to the turn that just
-    // ended with `Compact`. Honor it through the whole compaction window —
-    // race the inline summarize against it, and hand the *same* token to the
-    // continuation — so an interrupt anywhere in the window ends the logical
-    // turn instead of being silently swallowed.
-    let cancel = current_turn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .token
-        .clone();
-    let compacted = if *compact_streak > MAX_COMPACT_STREAK {
-        *unrecoverable = true;
-        Err("context window exhausted — compaction can no longer make room".into())
-    } else if cancel.is_cancelled() {
-        return Some(Outcome::Cancelled);
-    } else {
-        compact(
-            shared,
-            log,
-            head,
-            pipeline,
-            spec,
-            events,
-            focus.as_deref(),
-            &cancel,
-            inbox,
-        )
-        .await
-    };
-    match compacted {
-        Ok(f) => {
-            *folded += f.usage;
-            let mut usage = f.usage;
-            usage += spec_usage;
-            let _ = events
-                .send(EngineEvent::Compacted {
-                    degraded: f.degraded,
-                    focus,
-                    usage,
-                    estimate: f.estimate,
-                })
-                .await;
-            if cancel.is_cancelled() {
-                return Some(Outcome::Cancelled);
+impl Actor {
+    /// Run a human fold now: `Compacted` on success (the digest's spend joins
+    /// `carry_usage`, billed by the next `TurnDone`), `FoldSkipped` when there is
+    /// nothing to fold. No streak accounting — a fold with nothing between it
+    /// and the last one is the human's call.
+    pub(super) async fn fold_now(&mut self, focus: Option<&str>) {
+        let cancel = install_turn_token(&self.current_turn);
+        let folded = self.compact(None, focus, &cancel).await;
+        let Self {
+            ref events,
+            ref mut carry_usage,
+            ref current_turn,
+            ..
+        } = *self;
+        install_idle_token(current_turn);
+        match folded {
+            Ok(folded) => {
+                *carry_usage += folded.usage;
+                let _ = events
+                    .send(EngineEvent::Compacted {
+                        degraded: folded.degraded,
+                        focus: focus.map(str::to_owned),
+                        usage: folded.usage,
+                        estimate: folded.estimate,
+                    })
+                    .await;
             }
-            respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
-            None // still running: same logical turn continues
-        }
-        Err(FoldError::Stopped(spent)) => {
-            *folded += spent;
-            Some(Outcome::Cancelled)
-        }
-        Err(FoldError::Failed(message, spent)) => {
-            *folded += spent;
-            Some(Outcome::Error { message })
-        }
-    }
-}
-
-/// The ladder's cheap rung (0057): commit one `Cleared` entry, re-point the
-/// projection to the stubs, and respawn the continuation. No streak cap —
-/// unlike a fold this spends no model call and, being once per prompt
-/// (`TurnContinuation::cleared`), it cannot spiral.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn try_clear(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    ids: Vec<String>,
-    cont: Box<crate::TurnContinuation>,
-    cmd_tx: &mpsc::WeakSender<SessionCmd>,
-    events: &mpsc::Sender<EngineEvent>,
-    current_turn: &Arc<Mutex<crate::TurnSlot>>,
-) -> Option<Outcome> {
-    let cancel = current_turn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .token
-        .clone();
-    // Drain before reading `items`, exactly as `compact` does: a rewrite
-    // planned against the pre-drain projection would miss entries the drain
-    // landed.
-    pipeline.drain(head, Resolution::Abort).await;
-    if !shared
-        .append(
-            log,
-            pipeline,
-            head,
-            EntryPayload::Cleared { ids: ids.clone() },
-        )
-        .await
-    {
-        return Some(Outcome::Error {
-            message: "session log is sealed".into(),
-        });
-    }
-    let mut items = head.items().as_ref().clone();
-    let count = hotl_types::clear_results(&mut items, &ids);
-    head.repoint(items);
-    let _ = events.send(EngineEvent::Cleared { count }).await;
-    if cancel.is_cancelled() {
-        return Some(Outcome::Cancelled);
-    }
-    respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
-    None // still running: same logical turn continues
-}
-
-/// Compact the projection (M2): fold `[prefix..kept_from)` into a typed
-/// digest via the fast model, floor to a placeholder if summarize fails, and
-/// re-point the projection with an appended `compaction` entry — the log
-/// keeps everything.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn compact(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    spec: Option<crate::SpecDigest>,
-    events: &mpsc::Sender<EngineEvent>,
-    focus: Option<&str>,
-    cancel: &CancellationToken,
-    inbox: &mut Inbox,
-) -> Result<Folded, FoldError> {
-    // Drain-before-BUILD-and-mint (commit-protocol.md §conflict table, the
-    // Abort arm's steps 3→5). Both halves are load-bearing and fail
-    // differently: minting after the drain keeps the fold chained onto the
-    // drained leaf, and *building* after it is what makes the digest's
-    // content and visibility set cover every entry the drain landed — a fold
-    // computed against the pre-drain projection would leave a pipeline of
-    // assistant blocks visible below a fold that never saw them. Every
-    // `items` read below therefore happens after this line, and the tickets
-    // resolve `Aborted`: the bytes are canon, the turn's claim on them is
-    // not.
-    pipeline.drain(head, Resolution::Abort).await;
-    // Speculative hit: the digest was planned against this same projection
-    // lineage (it only appends between folds), so its indices still name the
-    // same items. Reset mode folds a wider span than the speculation covered,
-    // so it never uses one; the turn doesn't speculate in reset mode.
-    // A spec digest never saw a focus, so a focused fold pays for a fresh one.
-    if !shared.config.compaction_reset && focus.is_none() {
-        if let Some(spec) = spec {
-            if spec.prefix_end < spec.kept_from && spec.kept_from <= head.items().len() {
-                let plan = compaction::Plan {
-                    prefix_end: spec.prefix_end,
-                    kept_from: spec.kept_from,
-                };
-                let pins = pre_compact_pins(shared, head, &plan, None, cancel).await;
-                if cancel.is_cancelled() {
-                    return Err(FoldError::Stopped(TokenUsage::default()));
-                }
-                let digest = vec![compaction::digest_item(&spec.text)];
-                let payload = EntryPayload::Compaction {
-                    digest: digest.clone(),
-                    prefix_end: spec.prefix_end,
-                    kept_from: spec.kept_from,
-                    degraded: false,
-                    pinned: pins.clone(),
-                    source_range: head.fold_span(),
-                    focus: None,
-                };
-                if !shared.append(log, pipeline, head, payload).await {
-                    return Err("session log is sealed".into());
-                }
-                head.last_fold = head.leaf.clone();
-                head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
-                post_compact(shared, &spec.text).await;
-                return Ok(Folded {
-                    degraded: false,
-                    usage: TokenUsage::default(),
-                    estimate: head.estimated,
-                });
+            Err(FoldError::Stopped(spent)) => {
+                *carry_usage += spent;
+                let _ = events
+                    .send(EngineEvent::FoldSkipped {
+                        reason: FOLD_STOPPED.into(),
+                    })
+                    .await;
+            }
+            Err(FoldError::Failed(reason, spent)) => {
+                *carry_usage += spent;
+                let _ = events.send(EngineEvent::FoldSkipped { reason }).await;
             }
         }
     }
-    let tail_budget = (shared.active().profile.context_window as f64 * TAIL_RATIO) as u64;
-    let Some(plan) = compaction::plan(head.items(), tail_budget, hotl_types::IMAGE_B64_BUDGET)
-    else {
-        return Err("context window exhausted — nothing left to compact".into());
-    };
-    // Reset mode (#9): fold *everything* after the preserved prefix into the
-    // digest and keep no verbatim tail — the continuation is a fresh slate.
-    // In-place mode (default): fold [prefix..kept_from) and keep the tail.
-    let plan = if shared.config.compaction_reset {
-        compaction::Plan {
-            prefix_end: plan.prefix_end,
-            kept_from: head.items().len(),
+
+    /// One compaction attempt on behalf of a turn that hit the threshold: fold,
+    /// announce, respawn the continuation. `Some(outcome)` means compaction can't
+    /// proceed (streak cap, nothing to fold, sealed log) and the turn ends.
+    pub(super) async fn try_compact(
+        &mut self,
+        spec: Option<crate::SpecDigest>,
+        cont: Box<crate::TurnContinuation>,
+        // Set when the streak cap is what ended the turn: no retry, fallback or
+        // further fold can make room, so the goal gate must tombstone (0051 G6).
+        unrecoverable: &mut bool,
+        // The fold's own summarize is spend the turn pays for, so it joins the
+        // ending segment's on the way to carry and to the goal (0051 decision 6).
+        folded: &mut TokenUsage,
+    ) -> Option<Outcome> {
+        let Self {
+            ref mut compact_streak,
+            ref current_turn,
+            // A human fold that was waiting for this boundary (0066): one fold, not
+            // two. A focused one drops the speculative digest, which never saw it.
+            ref mut pending_fold,
+            ..
+        } = *self;
+        let focus = pending_fold.take().and_then(|r| r.focus);
+        let spec_usage = spec.as_ref().map(|s| s.usage).unwrap_or_default();
+        *folded += spec_usage;
+        let spec = if focus.is_none() { spec } else { None };
+        // INVARIANT: the streak counts folds with no intervening completed sample
+        // — a long, productive turn folds as often as it needs to, and only a
+        // fold-the-digest spiral (no progress between folds) trips the cap.
+        // Enforced by `three_folds_with_progress_do_not_exhaust_the_streak`.
+        if cont.counters.samples_since_compact > 0 {
+            *compact_streak = 0;
         }
-    } else {
-        plan
-    };
-    // The window opens here (0061 T14, tracker #35): the `PreCompact` hook is
-    // allowed 15 s of its own and the summarize is a model call, so both
-    // belong inside the announced silence rather than before it.
-    let _ = events
-        .send(EngineEvent::Compacting {
-            items: plan.kept_from - plan.prefix_end,
-        })
-        .await;
-    let snapshot = Arc::clone(head.items());
-    let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
-    if cancel.is_cancelled() {
-        return Err(FoldError::Stopped(TokenUsage::default()));
-    }
-    let billed = Arc::new(std::sync::Mutex::new(TokenUsage::default()));
-    let spent = || {
-        *billed
+        *compact_streak += 1;
+        // The token interrupt() cancels right now belongs to the turn that just
+        // ended with `Compact`. Honor it through the whole compaction window —
+        // race the inline summarize against it, and hand the *same* token to the
+        // continuation — so an interrupt anywhere in the window ends the logical
+        // turn instead of being silently swallowed.
+        let cancel = current_turn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    let id = inbox.mint();
-    let task = {
-        let shared = Arc::clone(shared);
-        let billed = Arc::clone(&billed);
-        let events = events.clone();
-        let focus = focus.map(str::to_owned);
-        let tx = inbox.tx.clone();
-        let span = plan.prefix_end..plan.kept_from;
-        tokio::spawn(async move {
-            // Timeout or two failed attempts: the floor digest keeps the session moving
-            // rather than ending the turn on housekeeping.
-            let summary = summarize_bounded(
-                summarize(
-                    &shared,
-                    &snapshot[span],
-                    Some(&events),
-                    focus.as_deref(),
-                    &billed,
-                ),
-                COMPACT_SUMMARIZE_TIMEOUT,
+            .token
+            .clone();
+        let compacted = if *compact_streak > MAX_COMPACT_STREAK {
+            *unrecoverable = true;
+            Err("context window exhausted — compaction can no longer make room".into())
+        } else if cancel.is_cancelled() {
+            return Some(Outcome::Cancelled);
+        } else {
+            self.compact(spec, focus.as_deref(), &cancel).await
+        };
+        let Self {
+            ref shared,
+            ref cmd_tx,
+            ref events,
+            ..
+        } = *self;
+        match compacted {
+            Ok(f) => {
+                *folded += f.usage;
+                let mut usage = f.usage;
+                usage += spec_usage;
+                let _ = events
+                    .send(EngineEvent::Compacted {
+                        degraded: f.degraded,
+                        focus,
+                        usage,
+                        estimate: f.estimate,
+                    })
+                    .await;
+                if cancel.is_cancelled() {
+                    return Some(Outcome::Cancelled);
+                }
+                respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
+                None // still running: same logical turn continues
+            }
+            Err(FoldError::Stopped(spent)) => {
+                *folded += spent;
+                Some(Outcome::Cancelled)
+            }
+            Err(FoldError::Failed(message, spent)) => {
+                *folded += spent;
+                Some(Outcome::Error { message })
+            }
+        }
+    }
+
+    /// The ladder's cheap rung (0057): commit one `Cleared` entry, re-point the
+    /// projection to the stubs, and respawn the continuation. No streak cap —
+    /// unlike a fold this spends no model call and, being once per prompt
+    /// (`TurnContinuation::cleared`), it cannot spiral.
+    pub(super) async fn try_clear(
+        &mut self,
+        ids: Vec<String>,
+        cont: Box<crate::TurnContinuation>,
+    ) -> Option<Outcome> {
+        let Self {
+            ref shared,
+            ref mut log,
+            ref mut head,
+            ref mut pipeline,
+            ref cmd_tx,
+            ref events,
+            ref current_turn,
+            ..
+        } = *self;
+        let cancel = current_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .token
+            .clone();
+        // Drain before reading `items`, exactly as `compact` does: a rewrite
+        // planned against the pre-drain projection would miss entries the drain
+        // landed.
+        pipeline.drain(head, Resolution::Abort).await;
+        if !shared
+            .append(
+                log,
+                pipeline,
+                head,
+                EntryPayload::Cleared { ids: ids.clone() },
+            )
+            .await
+        {
+            return Some(Outcome::Error {
+                message: "session log is sealed".into(),
+            });
+        }
+        let mut items = head.items().as_ref().clone();
+        let count = hotl_types::clear_results(&mut items, &ids);
+        head.repoint(items);
+        let _ = events.send(EngineEvent::Cleared { count }).await;
+        if cancel.is_cancelled() {
+            return Some(Outcome::Cancelled);
+        }
+        respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
+        None // still running: same logical turn continues
+    }
+
+    /// Compact the projection (M2): fold `[prefix..kept_from)` into a typed
+    /// digest via the fast model, floor to a placeholder if summarize fails, and
+    /// re-point the projection with an appended `compaction` entry — the log
+    /// keeps everything.
+    pub(super) async fn compact(
+        &mut self,
+        spec: Option<crate::SpecDigest>,
+        focus: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Folded, FoldError> {
+        let Self {
+            ref shared,
+            ref mut log,
+            ref mut head,
+            ref mut pipeline,
+            ref events,
+            ref mut inbox,
+            ..
+        } = *self;
+        // Drain-before-BUILD-and-mint (commit-protocol.md §conflict table, the
+        // Abort arm's steps 3→5). Both halves are load-bearing and fail
+        // differently: minting after the drain keeps the fold chained onto the
+        // drained leaf, and *building* after it is what makes the digest's
+        // content and visibility set cover every entry the drain landed — a fold
+        // computed against the pre-drain projection would leave a pipeline of
+        // assistant blocks visible below a fold that never saw them. Every
+        // `items` read below therefore happens after this line, and the tickets
+        // resolve `Aborted`: the bytes are canon, the turn's claim on them is
+        // not.
+        pipeline.drain(head, Resolution::Abort).await;
+        // Speculative hit: the digest was planned against this same projection
+        // lineage (it only appends between folds), so its indices still name the
+        // same items. Reset mode folds a wider span than the speculation covered,
+        // so it never uses one; the turn doesn't speculate in reset mode.
+        // A spec digest never saw a focus, so a focused fold pays for a fresh one.
+        if !shared.config.compaction_reset && focus.is_none() {
+            if let Some(spec) = spec {
+                if spec.prefix_end < spec.kept_from && spec.kept_from <= head.items().len() {
+                    let plan = compaction::Plan {
+                        prefix_end: spec.prefix_end,
+                        kept_from: spec.kept_from,
+                    };
+                    let pins = pre_compact_pins(shared, head, &plan, None, cancel).await;
+                    if cancel.is_cancelled() {
+                        return Err(FoldError::Stopped(TokenUsage::default()));
+                    }
+                    let digest = vec![compaction::digest_item(&spec.text)];
+                    let payload = EntryPayload::Compaction {
+                        digest: digest.clone(),
+                        prefix_end: spec.prefix_end,
+                        kept_from: spec.kept_from,
+                        degraded: false,
+                        pinned: pins.clone(),
+                        source_range: head.fold_span(),
+                        focus: None,
+                    };
+                    if !shared.append(log, pipeline, head, payload).await {
+                        return Err("session log is sealed".into());
+                    }
+                    head.last_fold = head.leaf.clone();
+                    head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
+                    post_compact(shared, &spec.text).await;
+                    return Ok(Folded {
+                        degraded: false,
+                        usage: TokenUsage::default(),
+                        estimate: head.estimated,
+                    });
+                }
+            }
+        }
+        let tail_budget = (shared.active().profile.context_window as f64 * TAIL_RATIO) as u64;
+        let Some(plan) = compaction::plan(head.items(), tail_budget, hotl_types::IMAGE_B64_BUDGET)
+        else {
+            return Err("context window exhausted — nothing left to compact".into());
+        };
+        // Reset mode (#9): fold *everything* after the preserved prefix into the
+        // digest and keep no verbatim tail — the continuation is a fresh slate.
+        // In-place mode (default): fold [prefix..kept_from) and keep the tail.
+        let plan = if shared.config.compaction_reset {
+            compaction::Plan {
+                prefix_end: plan.prefix_end,
+                kept_from: head.items().len(),
+            }
+        } else {
+            plan
+        };
+        // The window opens here (0061 T14, tracker #35): the `PreCompact` hook is
+        // allowed 15 s of its own and the summarize is a model call, so both
+        // belong inside the announced silence rather than before it.
+        let _ = events
+            .send(EngineEvent::Compacting {
+                items: plan.kept_from - plan.prefix_end,
+            })
+            .await;
+        let snapshot = Arc::clone(head.items());
+        let pins = pre_compact_pins(shared, head, &plan, focus, cancel).await;
+        if cancel.is_cancelled() {
+            return Err(FoldError::Stopped(TokenUsage::default()));
+        }
+        let billed = Arc::new(std::sync::Mutex::new(TokenUsage::default()));
+        let spent = || {
+            *billed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let id = inbox.mint();
+        let task = {
+            let shared = Arc::clone(shared);
+            let billed = Arc::clone(&billed);
+            let events = events.clone();
+            let focus = focus.map(str::to_owned);
+            let tx = inbox.tx.clone();
+            let span = plan.prefix_end..plan.kept_from;
+            tokio::spawn(async move {
+                // Timeout or two failed attempts: the floor digest keeps the session moving
+                // rather than ending the turn on housekeeping.
+                let summary = summarize_bounded(
+                    summarize(
+                        &shared,
+                        &snapshot[span],
+                        Some(&events),
+                        focus.as_deref(),
+                        &billed,
+                    ),
+                    COMPACT_SUMMARIZE_TIMEOUT,
+                )
+                .await;
+                if let Some(tx) = tx.upgrade() {
+                    let _ = tx.send(SessionCmd::FoldReady { id, summary }).await;
+                }
+            })
+        };
+        let ready = inbox
+            .wait_for(
+                shared,
+                head,
+                cancel,
+                task,
+                |cmd| matches!(cmd, SessionCmd::FoldReady { id: got, .. } if *got == id),
             )
             .await;
-            if let Some(tx) = tx.upgrade() {
-                let _ = tx.send(SessionCmd::FoldReady { id, summary }).await;
-            }
+        let summary = match ready {
+            Waited::Mine(SessionCmd::FoldReady {
+                summary: (summary, _),
+                ..
+            }) => summary,
+            Waited::Lost => None,
+            _ => return Err(FoldError::Stopped(spent())),
+        };
+        let fold_usage = spent();
+        // `text` is the digest body the `PostCompact` hook reads; the floor
+        // digest has no summary to hand it, so it hands the empty string.
+        let (digest, degraded, text) = match summary {
+            Some(text) => (vec![compaction::digest_item(&text)], false, text),
+            None => (vec![compaction::floor_digest()], true, String::new()),
+        };
+        let payload = EntryPayload::Compaction {
+            digest: digest.clone(),
+            prefix_end: plan.prefix_end,
+            kept_from: plan.kept_from,
+            degraded,
+            pinned: pins.clone(),
+            source_range: head.fold_span(),
+            focus: focus.map(str::to_owned),
+        };
+        if !shared.append(log, pipeline, head, payload).await {
+            return Err(FoldError::Failed(
+                "session log is sealed".into(),
+                fold_usage,
+            ));
+        }
+        head.last_fold = head.leaf.clone();
+        head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
+        post_compact(shared, &text).await;
+        Ok(Folded {
+            degraded,
+            usage: fold_usage,
+            estimate: head.estimated,
         })
-    };
-    let ready = inbox
-        .wait_for(
-            shared,
-            head,
-            cancel,
-            task,
-            |cmd| matches!(cmd, SessionCmd::FoldReady { id: got, .. } if *got == id),
-        )
-        .await;
-    let summary = match ready {
-        Waited::Mine(SessionCmd::FoldReady {
-            summary: (summary, _),
-            ..
-        }) => summary,
-        Waited::Lost => None,
-        _ => return Err(FoldError::Stopped(spent())),
-    };
-    let fold_usage = spent();
-    // `text` is the digest body the `PostCompact` hook reads; the floor
-    // digest has no summary to hand it, so it hands the empty string.
-    let (digest, degraded, text) = match summary {
-        Some(text) => (vec![compaction::digest_item(&text)], false, text),
-        None => (vec![compaction::floor_digest()], true, String::new()),
-    };
-    let payload = EntryPayload::Compaction {
-        digest: digest.clone(),
-        prefix_end: plan.prefix_end,
-        kept_from: plan.kept_from,
-        degraded,
-        pinned: pins.clone(),
-        source_range: head.fold_span(),
-        focus: focus.map(str::to_owned),
-    };
-    if !shared.append(log, pipeline, head, payload).await {
-        return Err(FoldError::Failed(
-            "session log is sealed".into(),
-            fold_usage,
-        ));
     }
-    head.last_fold = head.leaf.clone();
-    head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
-    post_compact(shared, &text).await;
-    Ok(Folded {
-        degraded,
-        usage: fold_usage,
-        estimate: head.estimated,
-    })
 }
 
 /// Ask the `PreCompact` hooks what to keep. Bounded by

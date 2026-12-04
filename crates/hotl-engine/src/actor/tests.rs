@@ -1,9 +1,8 @@
 use super::COMPACT_SUMMARIZE_TIMEOUT;
 use super::{
-    awaiting_tool_results, close_dangling_batches, commit_prepared, compact, fold_images,
-    fold_into, pair_tool_results, push_or_fold_steer, release_steers, summarize_bounded, Head,
-    HeldSteer, Pipeline, ProjectionHead, Resolution, SharedDeps, FOLD_MARK, HELD_BYTES_MAX,
-    HELD_IMAGE_B64_MAX,
+    awaiting_tool_results, close_dangling_batches, commit_prepared, fold_images, fold_into,
+    pair_tool_results, push_or_fold_steer, summarize_bounded, Actor, Head, HeldSteer, Pipeline,
+    ProjectionHead, Resolution, SharedDeps, FOLD_MARK, HELD_BYTES_MAX, HELD_IMAGE_B64_MAX,
 };
 
 #[tokio::test(flavor = "current_thread")]
@@ -669,6 +668,32 @@ fn test_shared_with(
     (Arc::new(shared), log, head)
 }
 
+fn test_actor(
+    shared: Arc<SharedDeps>,
+    log: SessionLog,
+    head: super::Head,
+) -> (
+    Actor,
+    tokio::sync::mpsc::Receiver<crate::EngineEvent>,
+    tokio::sync::mpsc::Sender<crate::SessionCmd>,
+) {
+    let (events, events_rx) = tokio::sync::mpsc::channel(8);
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(8);
+    let actor = Actor::new(
+        shared,
+        log,
+        head,
+        super::Inbox::new(cmd_rx, cmd_tx.downgrade()),
+        cmd_tx.downgrade(),
+        events,
+        Arc::new(std::sync::Mutex::new(crate::TurnSlot {
+            token: tokio_util::sync::CancellationToken::new(),
+            idle: true,
+        })),
+    );
+    (actor, events_rx, cmd_tx)
+}
+
 pub(crate) fn test_shared_deps(dir: &std::path::Path) -> Arc<SharedDeps> {
     test_shared(dir).0
 }
@@ -1140,21 +1165,16 @@ async fn a_compaction_drains_the_pipeline_before_it_builds_and_mints() {
         text: "folded".into(),
         usage: hotl_types::TokenUsage::default(),
     };
-    let (events, _rx) = tokio::sync::mpsc::channel(8);
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(8);
-    let folded = compact(
-        &shared,
-        &mut log,
-        &mut head,
-        &mut pipeline,
-        Some(spec),
-        &events,
-        None,
-        &tokio_util::sync::CancellationToken::new(),
-        &mut super::Inbox::new(cmd_rx, cmd_tx.downgrade()),
-    )
-    .await
-    .expect("the fold must see the drained projection");
+    let (mut actor, _events, _cmd) = test_actor(shared, log, head);
+    actor.pipeline = pipeline;
+    let folded = actor
+        .compact(
+            Some(spec),
+            None,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("the fold must see the drained projection");
     assert!(!folded.degraded);
 
     for ticket in tickets {
@@ -1167,7 +1187,7 @@ async fn a_compaction_drains_the_pipeline_before_it_builds_and_mints() {
 
     // The bytes are canon and the aborting entry chains onto them: the
     // compaction entry's parent is the last entry the drain landed.
-    let entries: Vec<hotl_types::Entry> = std::fs::read_to_string(log.path())
+    let entries: Vec<hotl_types::Entry> = std::fs::read_to_string(actor.log.path())
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).expect("entry"))
@@ -1209,32 +1229,25 @@ async fn a_compaction_drains_the_pipeline_before_it_builds_and_mints() {
 #[should_panic(expected = "a held steer may only land between samples")]
 async fn an_in_sample_commit_is_not_a_boundary_a_held_steer_may_land_at() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, mut log, mut head) = test_shared(dir.path());
-    let mut held = vec![super::HeldSteer {
+    let (shared, log, head) = test_shared(dir.path());
+    let (mut actor, _events, _cmd) = test_actor(shared, log, head);
+    actor.held_steers = vec![super::HeldSteer {
         text: "hold me".to_string(),
         images: Vec::new(),
         synthetic: SyntheticReason::Steer,
         key: None,
     }];
-    release_steers(
-        &shared,
-        &mut log,
-        &mut head,
-        &mut Pipeline::default(),
-        &mut held,
-        &mut super::PlanNote::new(false),
-        super::Boundary::CommitSettled {
+    actor
+        .release_steers(super::Boundary::CommitSettled {
             stage: crate::SampleStage::InSample,
-        },
-        &tokio::sync::mpsc::channel(8).0,
-    )
-    .await;
+        })
+        .await;
 }
 
 #[tokio::test]
 async fn every_steer_lost_to_a_sealed_log_is_counted() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, mut log, mut head) = test_shared(dir.path());
+    let (shared, log, head) = test_shared(dir.path());
     log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
     let steer = |text: &str| super::HeldSteer {
         text: text.to_string(),
@@ -1242,20 +1255,11 @@ async fn every_steer_lost_to_a_sealed_log_is_counted() {
         synthetic: SyntheticReason::Steer,
         key: None,
     };
-    let mut held = vec![steer("one"), steer("two"), steer("three")];
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let (mut actor, mut rx, _cmd) = test_actor(shared, log, head);
+    actor.held_steers = vec![steer("one"), steer("two"), steer("three")];
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        release_steers(
-            &shared,
-            &mut log,
-            &mut head,
-            &mut Pipeline::default(),
-            &mut held,
-            &mut super::PlanNote::new(false),
-            super::Boundary::TurnEnded,
-            &tx,
-        ),
+        actor.release_steers(super::Boundary::TurnEnded),
     )
     .await
     .expect("the release never finished");
@@ -1274,27 +1278,18 @@ async fn every_steer_lost_to_a_sealed_log_is_counted() {
 #[tokio::test]
 async fn a_steer_released_onto_a_sealed_log_is_reported() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, mut log, mut head) = test_shared(dir.path());
+    let (shared, log, head) = test_shared(dir.path());
     log.inject_fault(hotl_store::WriteFault::FailBeforeWrite);
-    let mut held = vec![super::HeldSteer {
+    let (mut actor, mut rx, _cmd) = test_actor(shared, log, head);
+    actor.held_steers = vec![super::HeldSteer {
         text: "keep me".to_string(),
         images: Vec::new(),
         synthetic: SyntheticReason::Steer,
         key: None,
     }];
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        release_steers(
-            &shared,
-            &mut log,
-            &mut head,
-            &mut Pipeline::default(),
-            &mut held,
-            &mut super::PlanNote::new(false),
-            super::Boundary::TurnEnded,
-            &tx,
-        ),
+        actor.release_steers(super::Boundary::TurnEnded),
     )
     .await
     .expect("the release never finished");
@@ -1308,35 +1303,28 @@ async fn a_steer_released_onto_a_sealed_log_is_reported() {
         notices,
         vec!["your message was not saved: the session log is sealed".to_string()]
     );
-    assert!(head.items().is_empty());
+    assert!(actor.head.items().is_empty());
 }
 
 /// …and the boundary every shipped site actually declares does release.
 #[tokio::test]
 async fn a_commit_that_closed_its_sample_releases_the_steer_it_held() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, mut log, mut head) = test_shared(dir.path());
-    let mut held = vec![super::HeldSteer {
+    let (shared, log, head) = test_shared(dir.path());
+    let (mut actor, _events, _cmd) = test_actor(shared, log, head);
+    actor.held_steers = vec![super::HeldSteer {
         text: "hold me".to_string(),
         images: Vec::new(),
         synthetic: SyntheticReason::Steer,
         key: None,
     }];
-    release_steers(
-        &shared,
-        &mut log,
-        &mut head,
-        &mut Pipeline::default(),
-        &mut held,
-        &mut super::PlanNote::new(false),
-        super::Boundary::CommitSettled {
+    actor
+        .release_steers(super::Boundary::CommitSettled {
             stage: crate::SampleStage::AtBoundary,
-        },
-        &tokio::sync::mpsc::channel(8).0,
-    )
-    .await;
-    assert!(held.is_empty(), "the steer must have landed");
-    assert_eq!(head.items().len(), 1, "…and reached the projection");
+        })
+        .await;
+    assert!(actor.held_steers.is_empty(), "the steer must have landed");
+    assert_eq!(actor.head.items().len(), 1, "…and reached the projection");
 }
 
 #[tokio::test]

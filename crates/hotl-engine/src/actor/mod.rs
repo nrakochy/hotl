@@ -610,8 +610,6 @@ fn apply_ack(
     }
 }
 
-/// Dependencies shared with turn tasks. The log is *not* here: only the actor
-/// loop writes it, so it lives as a local in [`run`].
 /// The model a session is running right now (0067): model, provider, window,
 /// output cap and tokenizer profile change together or not at all. A turn
 /// takes the `Arc` once, so "a switch lands on a turn boundary" is a property
@@ -1086,6 +1084,85 @@ impl SharedDeps {
     }
 }
 
+pub(super) struct Actor {
+    shared: Arc<SharedDeps>,
+    log: SessionLog,
+    head: Head,
+    pipeline: Pipeline,
+    inbox: Inbox,
+    cmd_tx: mpsc::WeakSender<SessionCmd>,
+    events: mpsc::Sender<EngineEvent>,
+    current_turn: Arc<Mutex<crate::TurnSlot>>,
+    running: bool,
+    // The active goal (0034). In-memory beyond the seed, so the turn counter
+    // resets on resume by design; the condition itself is durable (`GoalSet`).
+    goal: Option<GoalState>,
+    queue: VecDeque<QueuedPrompt>,
+    // Steers that arrived while a turn was live (or a tool batch open),
+    // waiting for a boundary before they can be appended.
+    held_steers: Vec<HeldSteer>,
+    // A notification released at a mid-turn commit boundary that the model
+    // may never sample against (the sample it landed behind ended the turn):
+    // `TurnFinished` turns it into a `Continue` (0064 D3, 0072 T3).
+    released_notice: bool,
+    plan_note: PlanNote,
+    // Usage carried across compaction respawns within one logical turn.
+    carry_usage: TokenUsage,
+    // The misprediction count's twin of `carry_usage` (0050 T5): a compaction
+    // respawn or a goal-loop continuation is still one prompt, and the single
+    // `TurnDone` reports the whole prompt's number.
+    carry_mispredictions: u32,
+    compact_streak: u32,
+    // A human fold waiting for the turn boundary (0066). Newest wins; a
+    // process exit drops it (decision 6).
+    pending_fold: Option<FoldRequest>,
+    // A `/model` switch waiting for the turn boundary (0067). Newest wins.
+    pending_model: Option<crate::ModelSwitch>,
+    // Auto-title bookkeeping (0071 T4): at most one title call per process,
+    // and a `/rename` that lands first wins over it.
+    title: TitleState,
+}
+
+impl Actor {
+    fn new(
+        shared: Arc<SharedDeps>,
+        log: SessionLog,
+        head: Head,
+        inbox: Inbox,
+        cmd_tx: mpsc::WeakSender<SessionCmd>,
+        events: mpsc::Sender<EngineEvent>,
+        current_turn: Arc<Mutex<crate::TurnSlot>>,
+    ) -> Self {
+        let plan_note = PlanNote::new(shared.effective_plan());
+        let title = TitleState {
+            armed: shared.config.auto_title,
+            renamed: false,
+        };
+        Self {
+            shared,
+            log,
+            head,
+            pipeline: Pipeline::default(),
+            inbox,
+            cmd_tx,
+            events,
+            current_turn,
+            running: false,
+            goal: None,
+            queue: VecDeque::new(),
+            held_steers: Vec::new(),
+            released_notice: false,
+            plan_note,
+            carry_usage: TokenUsage::default(),
+            carry_mispredictions: 0,
+            compact_streak: 0,
+            pending_fold: None,
+            pending_model: None,
+            title,
+        }
+    }
+}
+
 const PLAN_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[allow(clippy::too_many_arguments)]
@@ -1113,29 +1190,18 @@ pub(crate) async fn run(
     // block. A resumed session seeds it from its replayed `Todos` entry
     // (`SessionDeps::initial_todos`); a fresh session starts empty.
     let head_rx = head_tx.subscribe();
-    let mut head = Head::new(
+    let head = Head::new(
         head_tx,
         close_dangling_batches(pair_tool_results(std::mem::take(&mut deps.initial_items))),
         std::mem::take(&mut deps.initial_todos),
         std::mem::take(&mut deps.initial_decisions),
         deps.config.token_profile,
     );
-    let mut running = false;
-    // The active goal (0034). In-memory beyond the seed, so the turn counter
-    // resets on resume by design; the condition itself is durable (`GoalSet`).
     let goal_started_ms = deps.clock.now_ms();
-    let mut goal: Option<GoalState> = deps
+    let goal: Option<GoalState> = deps
         .initial_goal
         .take()
         .map(|c| GoalState::new(c, goal_started_ms));
-    let mut queue: VecDeque<QueuedPrompt> = VecDeque::new();
-    // Steers that arrived while a turn was live (or a tool batch open),
-    // waiting for a boundary before they can be appended.
-    let mut held_steers: Vec<HeldSteer> = Vec::new();
-    // A notification released at a mid-turn commit boundary that the model
-    // may never sample against (the sample it landed behind ended the turn):
-    // `TurnFinished` turns it into a `Continue` (0064 D3, 0072 T3).
-    let mut released_notice = false;
     // The job registry (0064): `<session>.jobs` beside the log. Its notify
     // closure reaches this very actor — a weak sender, like every sink the
     // actor's own state holds — and a completion rides `send` on a spawned
@@ -1204,7 +1270,7 @@ pub(crate) async fn run(
     let children = Arc::new(hotl_tools::children::Children::new(
         deps.config.max_children,
     ));
-    let (mut shared, mut log) = SharedDeps::new(deps, notifications, head_rx, jobs, children);
+    let (mut shared, log) = SharedDeps::new(deps, notifications, head_rx, jobs, children);
     shared.meter = meter;
     shared.cancels = cancels;
     shared.grants = grants;
@@ -1213,42 +1279,16 @@ pub(crate) async fn run(
         .clone()
         .map(crate::plan_state::PlanWriter::spawn);
     let shared = Arc::new(shared);
-    let mut plan_note = PlanNote::new(shared.effective_plan());
-    // Usage carried across compaction respawns within one logical turn.
-    let mut carry_usage = TokenUsage::default();
-    // The misprediction count's twin of `carry_usage` (0050 T5): a compaction
-    // respawn or a goal-loop continuation is still one prompt, and the single
-    // `TurnDone` reports the whole prompt's number.
-    let mut carry_mispredictions: u32 = 0;
-    let mut compact_streak: u32 = 0;
-    let mut pipeline = Pipeline::default();
-    // A human fold waiting for the turn boundary (0066). Newest wins; a
-    // process exit drops it (decision 6).
-    let mut pending_fold: Option<FoldRequest> = None;
-    // A `/model` switch waiting for the turn boundary (0067). Newest wins.
-    let mut pending_model: Option<crate::ModelSwitch> = None;
-    // Auto-title bookkeeping (0071 T4): at most one title call per process,
-    // and a `/rename` that lands first wins over it.
-    let mut title = TitleState {
-        armed: shared.config.auto_title,
-        renamed: false,
-    };
-    let mut inbox = Inbox::new(cmd_rx, cmd_tx.clone());
+    let inbox = Inbox::new(cmd_rx, cmd_tx.clone());
+    let mut actor = Actor::new(shared, log, head, inbox, cmd_tx, events, current_turn);
+    actor.goal = goal;
 
     loop {
-        let held = match inbox.held.pop_front() {
+        let held = match actor.inbox.held.pop_front() {
             Some(Held::Model(switch)) => {
-                pending_model = Some(switch);
-                if !running && !awaiting_tool_results(head.items()) {
-                    land_parked_switch(
-                        &shared,
-                        &mut log,
-                        &mut head,
-                        &mut pipeline,
-                        &mut pending_model,
-                        &events,
-                    )
-                    .await;
+                actor.pending_model = Some(switch);
+                if !actor.running && !awaiting_tool_results(actor.head.items()) {
+                    actor.land_parked_switch().await;
                 }
                 continue;
             }
@@ -1262,7 +1302,7 @@ pub(crate) async fn run(
         // handler's own drain still sees a whole FIFO.
         let mut front = match held {
             Some(_) => None,
-            None => pipeline.fifo.pop_front(),
+            None => actor.pipeline.fifo.pop_front(),
         };
         // Acks are polled first: the projection is what every command reads,
         // and the FIFO is bounded, so this can never starve the mailbox.
@@ -1271,7 +1311,7 @@ pub(crate) async fn run(
             None => tokio::select! {
                 biased;
                 acked = next_ack(&mut front) => Woke::Ack(acked),
-                cmd = inbox.rx.recv() => Woke::Cmd(cmd),
+                cmd = actor.inbox.rx.recv() => Woke::Cmd(cmd),
             },
         };
         let cmd = match woke {
@@ -1280,32 +1320,24 @@ pub(crate) async fn run(
                     continue;
                 };
                 let stage = entry.stage;
-                let settled = apply_ack(entry, acked, &mut head, Resolution::Ack);
+                let settled = apply_ack(entry, acked, &mut actor.head, Resolution::Ack);
                 // A commit this turn made just landed: that is the boundary a
                 // held steer was waiting for. It is appended BEFORE the
                 // publish below, so a turn's refresh sees the commit and the
                 // steer as one step — which is what turns a steer at the
                 // boundary into a clean adoption miss instead of a race
                 // (commit-protocol.md §Causal groups, the adoption rule).
-                released_notice |= release_steers(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut held_steers,
-                    &mut plan_note,
-                    Boundary::CommitSettled { stage },
-                    &events,
-                )
-                .await;
-                head.publish();
+                actor.released_notice |= actor
+                    .release_steers(Boundary::CommitSettled { stage })
+                    .await;
+                actor.head.publish();
                 // The turn may have finished while this ack was in flight —
                 // its `TurnFinished` arm has run and found nothing to
                 // release. A notice released here, behind that turn, has
                 // nobody to answer it: ask for the continuation now (0064
                 // D3), the same way `TurnFinished` does.
-                if !running && std::mem::take(&mut released_notice) {
-                    if let Some(tx) = cmd_tx.upgrade() {
+                if !actor.running && std::mem::take(&mut actor.released_notice) {
+                    if let Some(tx) = actor.cmd_tx.upgrade() {
                         tokio::spawn(async move {
                             let _ = tx.send(SessionCmd::Continue).await;
                         });
@@ -1316,7 +1348,7 @@ pub(crate) async fn run(
             }
             Woke::Cmd(cmd) => {
                 if let Some(entry) = front {
-                    pipeline.fifo.push_front(entry);
+                    actor.pipeline.fifo.push_front(entry);
                 }
                 match cmd {
                     Some(cmd) => cmd,
@@ -1324,7 +1356,7 @@ pub(crate) async fn run(
                 }
             }
         };
-        let Some(cmd) = answer_read(&shared, &head, cmd) else {
+        let Some(cmd) = answer_read(&actor.shared, &actor.head, cmd) else {
             continue;
         };
         match cmd {
@@ -1335,28 +1367,19 @@ pub(crate) async fn run(
                 epoch,
                 refused,
             } => {
-                running = admit_prompt(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut queue,
-                    running,
-                    QueuedPrompt {
-                        text,
-                        images,
-                        synthetic: None,
-                        output_format: None,
-                        tags: tag.into_iter().collect(),
-                        epoch,
-                    },
-                    &cmd_tx,
-                    &events,
-                    &current_turn,
-                    !held_steers.is_empty(),
-                    refused,
-                )
-                .await;
+                actor.running = actor
+                    .admit_prompt(
+                        QueuedPrompt {
+                            text,
+                            images,
+                            synthetic: None,
+                            output_format: None,
+                            tags: tag.into_iter().collect(),
+                            epoch,
+                        },
+                        refused,
+                    )
+                    .await;
             }
             SessionCmd::PromptTagged {
                 text,
@@ -1366,86 +1389,69 @@ pub(crate) async fn run(
                 epoch,
                 refused,
             } => {
-                running = admit_prompt(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut queue,
-                    running,
-                    QueuedPrompt {
-                        text,
-                        images: Vec::new(),
-                        synthetic: Some(synthetic),
-                        output_format,
-                        tags: tag.into_iter().collect(),
-                        epoch,
-                    },
-                    &cmd_tx,
-                    &events,
-                    &current_turn,
-                    !held_steers.is_empty(),
-                    refused,
-                )
-                .await;
+                actor.running = actor
+                    .admit_prompt(
+                        QueuedPrompt {
+                            text,
+                            images: Vec::new(),
+                            synthetic: Some(synthetic),
+                            output_format,
+                            tags: tag.into_iter().collect(),
+                            epoch,
+                        },
+                        refused,
+                    )
+                    .await;
             }
             SessionCmd::DropQueued { upto, reply } => {
                 let mut dropped = Vec::new();
-                queue.retain(|q| {
+                actor.queue.retain(|q| {
                     if q.tags.is_empty() || q.epoch >= upto {
                         return true;
                     }
                     dropped.extend(q.tags.iter().copied());
                     false
                 });
-                shared.cancels.handle(upto);
+                actor.shared.cancels.handle(upto);
                 let _ = reply.send(dropped);
             }
             SessionCmd::Continue => {
-                if !running && crate::needs_continuation(head.items()) {
-                    let token = install_turn_token(&current_turn);
-                    let _ = events
+                if !actor.running && crate::needs_continuation(actor.head.items()) {
+                    let token = install_turn_token(&actor.current_turn);
+                    let _ = actor
+                        .events
                         .send(EngineEvent::TurnStarted { tags: Vec::new() })
                         .await;
-                    spawn_turn(&shared, &cmd_tx, &events, token, None, None);
-                    running = true;
+                    spawn_turn(
+                        &actor.shared,
+                        &actor.cmd_tx,
+                        &actor.events,
+                        token,
+                        None,
+                        None,
+                    );
+                    actor.running = true;
                 }
             }
             SessionCmd::Steer { text, images } => {
-                admit_steer(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut held_steers,
-                    running,
-                    HeldSteer {
+                actor
+                    .admit_steer(HeldSteer {
                         text,
                         images,
                         synthetic: SyntheticReason::Steer,
                         key: None,
-                    },
-                    &events,
-                )
-                .await
+                    })
+                    .await
             }
             SessionCmd::ShellNote { text } => {
-                admit_steer(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut held_steers,
-                    running,
-                    HeldSteer {
+                actor
+                    .admit_steer(HeldSteer {
                         text,
                         images: Vec::new(),
                         synthetic: SyntheticReason::ShellCommand,
                         key: None,
-                    },
-                    &events,
-                )
-                .await
+                    })
+                    .await
             }
             SessionCmd::Notify {
                 text,
@@ -1456,21 +1462,21 @@ pub(crate) async fn run(
                 // A child's bill is spend the moment it is known (0072 D11),
                 // whether the text lands now or at the next boundary.
                 if let Some(c) = charge {
-                    shared.tell_unpriced(&events, &c.model);
-                    if let Some(pct) = shared.charge_child(&c) {
-                        let _ = events.try_send(EngineEvent::BudgetNotice {
+                    actor.shared.tell_unpriced(&actor.events, &c.model);
+                    if let Some(pct) = actor.shared.charge_child(&c) {
+                        let _ = actor.events.try_send(EngineEvent::BudgetNotice {
                             pct,
-                            used_usd: shared.spent_usd(),
-                            cap_usd: shared.config.max_cost_usd,
+                            used_usd: actor.shared.spent_usd(),
+                            cap_usd: actor.shared.config.max_cost_usd,
                         });
                     }
                 }
                 // D3: idle → a tagged turn starts; running → held like a
                 // steer, so it can never split a tool batch or precede the
                 // assistant item the model is still producing.
-                if running || awaiting_tool_results(head.items()) {
+                if actor.running || awaiting_tool_results(actor.head.items()) {
                     push_or_fold_steer(
-                        &mut held_steers,
+                        &mut actor.held_steers,
                         HeldSteer {
                             text,
                             images: Vec::new(),
@@ -1479,34 +1485,27 @@ pub(crate) async fn run(
                         },
                     );
                 } else {
-                    running = admit_prompt(
-                        &shared,
-                        &mut log,
-                        &mut head,
-                        &mut pipeline,
-                        &mut queue,
-                        running,
-                        QueuedPrompt {
-                            text,
-                            images: Vec::new(),
-                            synthetic: Some(synthetic),
-                            output_format: None,
-                            tags: Vec::new(),
-                            epoch: 0,
-                        },
-                        &cmd_tx,
-                        &events,
-                        &current_turn,
-                        !held_steers.is_empty(),
-                        None,
-                    )
-                    .await;
+                    actor.running = actor
+                        .admit_prompt(
+                            QueuedPrompt {
+                                text,
+                                images: Vec::new(),
+                                synthetic: Some(synthetic),
+                                output_format: None,
+                                tags: Vec::new(),
+                                epoch: 0,
+                            },
+                            None,
+                        )
+                        .await;
                 }
             }
             SessionCmd::Unnotify { key } => {
                 // Held means not yet seen; released means the model has it,
                 // and the duplicate is its own (D5).
-                held_steers.retain(|s| s.key.as_deref() != Some(key.as_str()));
+                actor
+                    .held_steers
+                    .retain(|s| s.key.as_deref() != Some(key.as_str()));
             }
             SessionCmd::Children { .. }
             | SessionCmd::Jobs { .. }
@@ -1515,55 +1514,52 @@ pub(crate) async fn run(
             | SessionCmd::FoldReady { .. }
             | SessionCmd::GoalVerdict { .. } => {}
             SessionCmd::StopChild { id, reply } => {
-                let _ = reply.send(shared.children.stop(&id));
+                let _ = reply.send(actor.shared.children.stop(&id));
             }
             SessionCmd::StopJob { id, reply } => {
-                let _ = reply.send(shared.jobs.jobs.stop(&id));
+                let _ = reply.send(actor.shared.jobs.jobs.stop(&id));
             }
             SessionCmd::Rename(name) => {
-                title.renamed = true;
-                let _ = shared
+                actor.title.renamed = true;
+                let _ = actor
+                    .shared
                     .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
+                        &mut actor.log,
+                        &mut actor.pipeline,
+                        &mut actor.head,
                         EntryPayload::Rename { name },
                     )
                     .await;
             }
             SessionCmd::SetColor(color) => {
-                let _ = shared
+                let _ = actor
+                    .shared
                     .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
+                        &mut actor.log,
+                        &mut actor.pipeline,
+                        &mut actor.head,
                         EntryPayload::ColorSet { color },
                     )
                     .await;
             }
             SessionCmd::Aside { question } => {
-                spawn_aside(&shared, &cmd_tx, &events, &head, question);
+                spawn_aside(
+                    &actor.shared,
+                    &actor.cmd_tx,
+                    &actor.events,
+                    &actor.head,
+                    question,
+                );
             }
             SessionCmd::Fold { focus, reply } => {
-                if running {
-                    pending_fold = Some(FoldRequest { focus });
+                if actor.running {
+                    actor.pending_fold = Some(FoldRequest { focus });
                     let _ = reply.send(crate::FoldAdmission::Queued);
                 } else {
                     // Reply first: the ACP arm awaits it, and the fold can
                     // take two minutes.
                     let _ = reply.send(crate::FoldAdmission::Started);
-                    fold_now(
-                        &shared,
-                        &mut log,
-                        &mut head,
-                        &mut pipeline,
-                        focus.as_deref(),
-                        &events,
-                        &mut carry_usage,
-                        &current_turn,
-                        &mut inbox,
-                    )
-                    .await;
+                    actor.fold_now(focus.as_deref()).await;
                 }
             }
             SessionCmd::AsideResult { question, result } => {
@@ -1571,11 +1567,12 @@ pub(crate) async fn run(
                 // so compaction and replay never see the aside.
                 let event = match result {
                     Ok((text, usage)) => {
-                        let _ = shared
+                        let _ = actor
+                            .shared
                             .append(
-                                &mut log,
-                                &mut pipeline,
-                                &mut head,
+                                &mut actor.log,
+                                &mut actor.pipeline,
+                                &mut actor.head,
                                 EntryPayload::Usage {
                                     usage,
                                     request_id: None,
@@ -1590,23 +1587,25 @@ pub(crate) async fn run(
                     }
                     Err(reason) => EngineEvent::AsideFailed { question, reason },
                 };
-                let _ = events.send(event).await;
+                let _ = actor.events.send(event).await;
             }
             SessionCmd::SetTitle { title: t, usage } => {
                 // A name that landed meanwhile outranks the title: the entry
                 // is not written, the spend is still reported.
-                let t = t.filter(|_| !title.renamed);
+                let t = t.filter(|_| !actor.title.renamed);
                 if let Some(t) = &t {
-                    let _ = shared
+                    let _ = actor
+                        .shared
                         .append(
-                            &mut log,
-                            &mut pipeline,
-                            &mut head,
+                            &mut actor.log,
+                            &mut actor.pipeline,
+                            &mut actor.head,
                             EntryPayload::Title { title: t.clone() },
                         )
                         .await;
                 }
-                let _ = events
+                let _ = actor
+                    .events
                     .send(EngineEvent::SessionTitled { title: t, usage })
                     .await;
             }
@@ -1617,43 +1616,51 @@ pub(crate) async fn run(
                 // records the post-coercion mode, so a security-enforced
                 // build's log never claims `bypass` while it actually ran
                 // `ask`.
-                let mode = shared.set_mode(mode);
-                let _ = shared
+                let mode = actor.shared.set_mode(mode);
+                let _ = actor
+                    .shared
                     .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
+                        &mut actor.log,
+                        &mut actor.pipeline,
+                        &mut actor.head,
                         EntryPayload::ModeSet {
                             mode: mode.as_str().into(),
                         },
                     )
                     .await;
             }
-            SessionCmd::SetWrapUp(on) => shared.set_wrapup(on),
+            SessionCmd::SetWrapUp(on) => actor.shared.set_wrapup(on),
             SessionCmd::SetPlan(plan) => {
                 // The plan axis, same shape as `SetMode`: atomic first so it
                 // gates the running session immediately, then the durable
                 // entry `hotl resume` replays. No coercion — see `set_plan`.
-                shared.set_plan(plan);
-                let _ = shared
+                actor.shared.set_plan(plan);
+                let _ = actor
+                    .shared
                     .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
+                        &mut actor.log,
+                        &mut actor.pipeline,
+                        &mut actor.head,
                         EntryPayload::PlanSet { on: plan },
                     )
                     .await;
-                plan_note.set(plan);
-                if !running && !awaiting_tool_results(head.items()) {
-                    if let Some(on) = plan_note.take() {
-                        let _ = shared
-                            .append(&mut log, &mut pipeline, &mut head, plan_reminder(on))
+                actor.plan_note.set(plan);
+                if !actor.running && !awaiting_tool_results(actor.head.items()) {
+                    if let Some(on) = actor.plan_note.take() {
+                        let _ = actor
+                            .shared
+                            .append(
+                                &mut actor.log,
+                                &mut actor.pipeline,
+                                &mut actor.head,
+                                plan_reminder(on),
+                            )
                             .await;
                     }
                 }
             }
             SessionCmd::SetModel { switch, reply } => {
-                let verdict = admit_model_switch(&shared, &head, &switch);
+                let verdict = admit_model_switch(&actor.shared, &actor.head, &switch);
                 match verdict {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1661,20 +1668,12 @@ pub(crate) async fn run(
                     Ok(false) => {
                         let _ = reply.send(Ok(true)); // already the active model
                     }
-                    Ok(true) if running || awaiting_tool_results(head.items()) => {
-                        pending_model = Some(switch);
+                    Ok(true) if actor.running || awaiting_tool_results(actor.head.items()) => {
+                        actor.pending_model = Some(switch);
                         let _ = reply.send(Ok(false));
                     }
                     Ok(true) => {
-                        apply_model_switch(
-                            &shared,
-                            &mut log,
-                            &mut head,
-                            &mut pipeline,
-                            switch,
-                            &events,
-                        )
-                        .await;
+                        actor.apply_model_switch(switch).await;
                         let _ = reply.send(Ok(true));
                     }
                 }
@@ -1685,12 +1684,13 @@ pub(crate) async fn run(
                 // Without the entry a resumed session would silently revert to
                 // the config default while the status line still showed what
                 // the user set.
-                shared.set_effort(effort);
-                let _ = shared
+                actor.shared.set_effort(effort);
+                let _ = actor
+                    .shared
                     .append(
-                        &mut log,
-                        &mut pipeline,
-                        &mut head,
+                        &mut actor.log,
+                        &mut actor.pipeline,
+                        &mut actor.head,
                         EntryPayload::EffortSet {
                             effort: effort.map(|e| e.as_str().to_string()),
                         },
@@ -1702,30 +1702,34 @@ pub(crate) async fn run(
                 // plan IS the plan, not a proposal held somewhere else — plus
                 // the event that puts it in front of the human.
                 if let Some((items, decisions)) = commit_plan(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
+                    &actor.shared,
+                    &mut actor.log,
+                    &mut actor.head,
+                    &mut actor.pipeline,
                     nodes,
                     Vec::new(),
-                    shared.clock.now_ms(),
+                    actor.shared.clock.now_ms(),
                 )
                 .await
                 {
-                    shared.write_plan_artifact(&crate::plan_state::PlanState {
-                        todos: items.clone(),
-                        decisions,
-                    });
-                    let _ = events
+                    actor
+                        .shared
+                        .write_plan_artifact(&crate::plan_state::PlanState {
+                            todos: items.clone(),
+                            decisions,
+                        });
+                    let _ = actor
+                        .events
                         .send(EngineEvent::TodosChanged {
                             items: items.clone(),
                         })
                         .await;
-                    let _ = events
+                    let _ = actor
+                        .events
                         .send(EngineEvent::PlanPresented {
                             summary,
                             nodes: items,
-                            path: shared.plan_artifact_path(),
+                            path: actor.shared.plan_artifact_path(),
                         })
                         .await;
                 }
@@ -1738,60 +1742,66 @@ pub(crate) async fn run(
                 // whole list every call, but "why we chose this" is a fact
                 // that happened — a rewrite must not be able to erase one.
                 if let Some((items, decisions)) = commit_plan(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
+                    &actor.shared,
+                    &mut actor.log,
+                    &mut actor.head,
+                    &mut actor.pipeline,
                     new_todos,
                     new_decisions,
-                    shared.clock.now_ms(),
+                    actor.shared.clock.now_ms(),
                 )
                 .await
                 {
                     // After the durable append, never before: the artifact is a
                     // convenience view of the log, and a file that leads it would
                     // be a second source of truth for the plan.
-                    shared.write_plan_artifact(&crate::plan_state::PlanState {
-                        todos: items.clone(),
-                        decisions,
-                    });
-                    let _ = events.send(EngineEvent::TodosChanged { items }).await;
+                    actor
+                        .shared
+                        .write_plan_artifact(&crate::plan_state::PlanState {
+                            todos: items.clone(),
+                            decisions,
+                        });
+                    let _ = actor.events.send(EngineEvent::TodosChanged { items }).await;
                 }
             }
             SessionCmd::SetGoal(condition) => {
                 // The `SetTodos` append+emit shape. Clearing when no goal is
                 // active is a silent no-op — no tombstone, no event.
-                let clearing_nothing = condition.is_none() && goal.is_none();
+                let clearing_nothing = condition.is_none() && actor.goal.is_none();
                 if !clearing_nothing {
                     // Resume/replace restarts the counters with the rest of it.
-                    let now_ms = shared.clock.now_ms();
-                    goal = condition.clone().map(|c| GoalState::new(c, now_ms));
+                    let now_ms = actor.shared.clock.now_ms();
+                    actor.goal = condition.clone().map(|c| GoalState::new(c, now_ms));
                     let outcome = condition.is_none().then(|| "cleared".to_string());
-                    let _ = shared
+                    let _ = actor
+                        .shared
                         .append(
-                            &mut log,
-                            &mut pipeline,
-                            &mut head,
+                            &mut actor.log,
+                            &mut actor.pipeline,
+                            &mut actor.head,
                             EntryPayload::GoalSet {
                                 condition: condition.clone(),
                                 outcome,
                             },
                         )
                         .await;
-                    let _ = events.send(EngineEvent::GoalChanged { condition }).await;
+                    let _ = actor
+                        .events
+                        .send(EngineEvent::GoalChanged { condition })
+                        .await;
                 }
             }
             SessionCmd::Remember { note, reply } => {
                 // Refused here, before any ask, unless the dial says write.
-                match shared.config.memory_files.as_ref().map(|f| f.mode) {
+                match actor.shared.config.memory_files.as_ref().map(|f| f.mode) {
                     Some(crate::MemoryMode::ReadWrite) => {
                         crate::memory_confirm(
-                            cmd_tx.clone(),
-                            events.clone(),
-                            shared.hooks.clone(),
-                            shared.hook_mask(),
-                            shared.notifications.clone(),
-                            shared.config.ask_expiry,
+                            actor.cmd_tx.clone(),
+                            actor.events.clone(),
+                            actor.shared.hooks.clone(),
+                            actor.shared.hook_mask(),
+                            actor.shared.notifications.clone(),
+                            actor.shared.config.ask_expiry,
                             note,
                             reply,
                         );
@@ -1805,14 +1815,14 @@ pub(crate) async fn run(
                 // The one writer. The confirm already happened (slash task or
                 // tool gate); the dial is checked again because the tool path
                 // reaches here directly.
-                let files = match shared.config.memory_files.as_ref() {
+                let files = match actor.shared.config.memory_files.as_ref() {
                     Some(f) if f.mode == crate::MemoryMode::ReadWrite => f,
                     _ => {
                         let _ = reply.send(Err("memory is read-only ([memory] mode)".into()));
                         continue;
                     }
                 };
-                let date = hotl_context::civil_date_utc(shared.clock.now_ms());
+                let date = hotl_context::civil_date_utc(actor.shared.clock.now_ms());
                 let (dir, project, line, day) = (
                     files.dir.clone(),
                     files.project.clone(),
@@ -1828,11 +1838,12 @@ pub(crate) async fn run(
                 match appended {
                     Ok(appended) => {
                         let path = appended.path.display().to_string();
-                        let _ = shared
+                        let _ = actor
+                            .shared
                             .append(
-                                &mut log,
-                                &mut pipeline,
-                                &mut head,
+                                &mut actor.log,
+                                &mut actor.pipeline,
+                                &mut actor.head,
                                 EntryPayload::MemoryAppended {
                                     path: path.clone(),
                                     note: note.clone(),
@@ -1840,7 +1851,8 @@ pub(crate) async fn run(
                                 },
                             )
                             .await;
-                        let _ = events
+                        let _ = actor
+                            .events
                             .send(EngineEvent::MemoryChanged {
                                 note,
                                 date,
@@ -1856,7 +1868,14 @@ pub(crate) async fn run(
                 }
             }
             SessionCmd::Propose { entries, reply } => {
-                let committed = commit(&shared, &mut log, &mut head, &mut pipeline, entries).await;
+                let committed = commit(
+                    &actor.shared,
+                    &mut actor.log,
+                    &mut actor.head,
+                    &mut actor.pipeline,
+                    entries,
+                )
+                .await;
                 let _ = reply.send(committed);
             }
             SessionCmd::ProposePrepared {
@@ -1866,10 +1885,10 @@ pub(crate) async fn run(
                 reply,
             } => {
                 let result = commit_prepared(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
+                    &actor.shared,
+                    &mut actor.log,
+                    &mut actor.head,
+                    &mut actor.pipeline,
                     proposal,
                     mode,
                     stage,
@@ -1885,17 +1904,9 @@ pub(crate) async fn run(
                 if mode == crate::AckMode::Sync
                     && !matches!(result, crate::ProposeReply::StaleEpoch)
                 {
-                    released_notice |= release_steers(
-                        &shared,
-                        &mut log,
-                        &mut head,
-                        &mut pipeline,
-                        &mut held_steers,
-                        &mut plan_note,
-                        Boundary::CommitSettled { stage },
-                        &events,
-                    )
-                    .await;
+                    actor.released_notice |= actor
+                        .release_steers(Boundary::CommitSettled { stage })
+                        .await;
                 }
                 let _ = reply.send(result);
             }
@@ -1904,7 +1915,7 @@ pub(crate) async fn run(
                 content,
                 reply,
             } => {
-                let result = match log.write_blob_acked(&tool_use_id, &content).await {
+                let result = match actor.log.write_blob_acked(&tool_use_id, &content).await {
                     Ok(path) => Ok(path.display().to_string()),
                     Err(_) => Err(content), // hand the content back — never lose it
                 };
@@ -1921,53 +1932,24 @@ pub(crate) async fn run(
                 // Close it, then let held steers land before a queued prompt
                 // starts the next turn behind them.
                 // A turn that died mid-sample must not strand its steers.
-                close_open_batch(&shared, &mut log, &mut head, &mut pipeline).await;
-                let notified = release_steers(
-                    &shared,
-                    &mut log,
-                    &mut head,
-                    &mut pipeline,
-                    &mut held_steers,
-                    &mut plan_note,
-                    Boundary::TurnEnded,
-                    &events,
+                close_open_batch(
+                    &actor.shared,
+                    &mut actor.log,
+                    &mut actor.head,
+                    &mut actor.pipeline,
                 )
                 .await;
-                on_turn_finished(
-                    TurnFinishedCtx {
-                        shared: &shared,
-                        steers_held: !held_steers.is_empty(),
-                        log: &mut log,
-                        head: &mut head,
-                        pipeline: &mut pipeline,
-                        queue: &mut queue,
-                        running: &mut running,
-                        carry_usage: &mut carry_usage,
-                        carry_mispredictions: &mut carry_mispredictions,
-                        compact_streak: &mut compact_streak,
-                        goal: &mut goal,
-                        title: &mut title,
-                        pending_fold: &mut pending_fold,
-                        pending_model: &mut pending_model,
-                        cmd_tx: &cmd_tx,
-                        events: &events,
-                        current_turn: &current_turn,
-                        inbox: &mut inbox,
-                    },
-                    end,
-                    usage,
-                    mispredictions,
-                    tools_ran,
-                    unrecoverable,
-                )
-                .await;
+                let notified = actor.release_steers(Boundary::TurnEnded).await;
+                actor
+                    .on_turn_finished(end, usage, mispredictions, tools_ran, unrecoverable)
+                    .await;
                 // A notification released at turn end — or behind the sample
                 // that ended the turn — has nobody to answer it: ask for a
                 // continuation (D3). A turn that did answer it, or a queued
                 // prompt that just started, makes it a no-op (the last item
                 // is then not a user item); a closing session drops it.
-                if notified || std::mem::take(&mut released_notice) {
-                    if let Some(tx) = cmd_tx.upgrade() {
+                if notified || std::mem::take(&mut actor.released_notice) {
+                    if let Some(tx) = actor.cmd_tx.upgrade() {
                         tokio::spawn(async move {
                             let _ = tx.send(SessionCmd::Continue).await;
                         });
@@ -1975,15 +1957,15 @@ pub(crate) async fn run(
                 }
             }
             SessionCmd::BumpRulesEpoch => {
-                shared.rules_epoch.fetch_add(1, Ordering::Relaxed);
+                actor.shared.rules_epoch.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
     // Jobs and children die with the session (0064 D5, 0072 D6), before the
     // hook sees the end.
-    shared.jobs.jobs.kill_all();
-    shared.children.stop_all();
-    if let Some(writer) = shared.plan_writer.as_ref() {
+    actor.shared.jobs.jobs.kill_all();
+    actor.shared.children.stop_all();
+    if let Some(writer) = actor.shared.plan_writer.as_ref() {
         writer.settle(PLAN_SETTLE_LIMIT).await;
     }
     // SessionEnd (Finding 1 fix): AWAITED, not fire-and-forget — the command
@@ -1997,8 +1979,8 @@ pub(crate) async fn run(
     // §S1 HookRouter gate: a masked-off (or hook-less) session skips the
     // call (and its timeout registration) entirely.
     crate::hooks::hook_gate!(
-        shared.hooks,
-        shared.hook_mask(),
+        actor.shared.hooks,
+        actor.shared.hook_mask(),
         crate::hooks::EventMask::SESSION_END,
         |hooks| {
             crate::hooks::call_session_end(hooks, crate::hooks::ACTOR_MAIN).await;
@@ -2031,73 +2013,70 @@ fn admit_model_switch(
     Ok(true)
 }
 
-async fn land_parked_switch(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    pending: &mut Option<crate::ModelSwitch>,
-    events: &mpsc::Sender<EngineEvent>,
-) {
-    let Some(switch) = pending.take() else {
-        return;
-    };
-    match admit_model_switch(shared, head, &switch) {
-        Ok(true) => apply_model_switch(shared, log, head, pipeline, switch, events).await,
-        Ok(false) => {}
-        Err(reason) => {
-            let _ = events
-                .send(EngineEvent::ModelSwitchSkipped { reason })
-                .await;
+impl Actor {
+    async fn land_parked_switch(&mut self) {
+        let Some(switch) = self.pending_model.take() else {
+            return;
+        };
+        match admit_model_switch(&self.shared, &self.head, &switch) {
+            Ok(true) => self.apply_model_switch(switch).await,
+            Ok(false) => {}
+            Err(reason) => {
+                let _ = self
+                    .events
+                    .send(EngineEvent::ModelSwitchSkipped { reason })
+                    .await;
+            }
         }
     }
-}
 
-/// Install the switch: swap the active model, then the durable `ModelSet`,
-/// then the event — a reader of the log sees the entry before any item the
-/// new model produced (0067 decision 9).
-async fn apply_model_switch(
-    shared: &Arc<SharedDeps>,
-    log: &mut SessionLog,
-    head: &mut Head,
-    pipeline: &mut Pipeline,
-    switch: crate::ModelSwitch,
-    events: &mpsc::Sender<EngineEvent>,
-) {
-    let current = shared.active();
-    let dialect_changed = current.dialect_changed || switch.provider.is_some();
-    let next = Arc::new(ActiveModel {
-        spec: switch.spec.clone(),
-        model: switch.model,
-        provider: switch
-            .provider
-            .unwrap_or_else(|| Arc::clone(&current.provider)),
-        profile: switch.profile,
-        dialect_changed,
-    });
-    let context_window = next.profile.context_window;
-    let unpriced = shared.unpriced_notice(&next.model);
-    shared.set_active(Arc::clone(&next));
-    let _ = shared
-        .append(
-            log,
-            pipeline,
-            head,
-            EntryPayload::ModelSet {
-                model: switch.spec.clone(),
-            },
-        )
-        .await;
-    let _ = events
-        .send(EngineEvent::ModelChanged {
-            model: switch.spec,
-            previous: current.spec.clone(),
-            context_tokens: head.estimated,
-            context_window,
-        })
-        .await;
-    if let Some(notice) = unpriced {
-        let _ = events.send(notice).await;
+    /// Install the switch: swap the active model, then the durable `ModelSet`,
+    /// then the event — a reader of the log sees the entry before any item the
+    /// new model produced (0067 decision 9).
+    async fn apply_model_switch(&mut self, switch: crate::ModelSwitch) {
+        let Self {
+            ref shared,
+            ref mut log,
+            ref mut head,
+            ref mut pipeline,
+            ref events,
+            ..
+        } = *self;
+        let current = shared.active();
+        let dialect_changed = current.dialect_changed || switch.provider.is_some();
+        let next = Arc::new(ActiveModel {
+            spec: switch.spec.clone(),
+            model: switch.model,
+            provider: switch
+                .provider
+                .unwrap_or_else(|| Arc::clone(&current.provider)),
+            profile: switch.profile,
+            dialect_changed,
+        });
+        let context_window = next.profile.context_window;
+        let unpriced = shared.unpriced_notice(&next.model);
+        shared.set_active(Arc::clone(&next));
+        let _ = shared
+            .append(
+                log,
+                pipeline,
+                head,
+                EntryPayload::ModelSet {
+                    model: switch.spec.clone(),
+                },
+            )
+            .await;
+        let _ = events
+            .send(EngineEvent::ModelChanged {
+                model: switch.spec,
+                previous: current.spec.clone(),
+                context_tokens: head.estimated,
+                context_window,
+            })
+            .await;
+        if let Some(notice) = unpriced {
+            let _ = events.send(notice).await;
+        }
     }
 }
 
@@ -2259,7 +2238,6 @@ fn awaiting_tool_results<I: std::borrow::Borrow<Item>>(items: &[I]) -> bool {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn commit_plan(
     shared: &SharedDeps,
     log: &mut SessionLog,
