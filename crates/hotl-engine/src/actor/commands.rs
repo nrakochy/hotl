@@ -284,3 +284,74 @@ impl Actor {
         }
     }
 }
+
+impl Actor {
+    pub(super) async fn fold(
+        &mut self,
+        focus: Option<String>,
+        reply: tokio::sync::oneshot::Sender<crate::FoldAdmission>,
+    ) {
+        if self.running {
+            self.pending_fold = Some(FoldRequest { focus });
+            let _ = reply.send(crate::FoldAdmission::Queued);
+        } else {
+            // Reply first: the ACP arm awaits it, and the fold can
+            // take two minutes.
+            let _ = reply.send(crate::FoldAdmission::Started);
+            self.fold_now(focus.as_deref()).await;
+        }
+    }
+
+    pub(super) async fn aside_result(
+        &mut self,
+        question: String,
+        result: Result<(String, TokenUsage), String>,
+    ) {
+        // Log-only spend: replay drops `Usage`, no `Item` is written,
+        // so compaction and replay never see the aside.
+        let event = match result {
+            Ok((text, usage)) => {
+                let _ = self
+                    .shared
+                    .append(
+                        &mut self.log,
+                        &mut self.pipeline,
+                        &mut self.head,
+                        EntryPayload::Usage {
+                            usage,
+                            request_id: None,
+                        },
+                    )
+                    .await;
+                EngineEvent::AsideDone {
+                    question,
+                    text,
+                    usage,
+                }
+            }
+            Err(reason) => EngineEvent::AsideFailed { question, reason },
+        };
+        let _ = self.events.send(event).await;
+    }
+
+    pub(super) async fn set_title(&mut self, t: Option<String>, usage: TokenUsage) {
+        // A name that landed meanwhile outranks the title: the entry
+        // is not written, the spend is still reported.
+        let t = t.filter(|_| !self.title.renamed);
+        if let Some(t) = &t {
+            let _ = self
+                .shared
+                .append(
+                    &mut self.log,
+                    &mut self.pipeline,
+                    &mut self.head,
+                    EntryPayload::Title { title: t.clone() },
+                )
+                .await;
+        }
+        let _ = self
+            .events
+            .send(EngineEvent::SessionTitled { title: t, usage })
+            .await;
+    }
+}

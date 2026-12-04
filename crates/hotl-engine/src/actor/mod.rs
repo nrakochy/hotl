@@ -1486,62 +1486,13 @@ pub(crate) async fn run(
                 );
             }
             SessionCmd::Fold { focus, reply } => {
-                if actor.running {
-                    actor.pending_fold = Some(FoldRequest { focus });
-                    let _ = reply.send(crate::FoldAdmission::Queued);
-                } else {
-                    // Reply first: the ACP arm awaits it, and the fold can
-                    // take two minutes.
-                    let _ = reply.send(crate::FoldAdmission::Started);
-                    actor.fold_now(focus.as_deref()).await;
-                }
+                actor.fold(focus, reply).await;
             }
             SessionCmd::AsideResult { question, result } => {
-                // Log-only spend: replay drops `Usage`, no `Item` is written,
-                // so compaction and replay never see the aside.
-                let event = match result {
-                    Ok((text, usage)) => {
-                        let _ = actor
-                            .shared
-                            .append(
-                                &mut actor.log,
-                                &mut actor.pipeline,
-                                &mut actor.head,
-                                EntryPayload::Usage {
-                                    usage,
-                                    request_id: None,
-                                },
-                            )
-                            .await;
-                        EngineEvent::AsideDone {
-                            question,
-                            text,
-                            usage,
-                        }
-                    }
-                    Err(reason) => EngineEvent::AsideFailed { question, reason },
-                };
-                let _ = actor.events.send(event).await;
+                actor.aside_result(question, result).await;
             }
             SessionCmd::SetTitle { title: t, usage } => {
-                // A name that landed meanwhile outranks the title: the entry
-                // is not written, the spend is still reported.
-                let t = t.filter(|_| !actor.title.renamed);
-                if let Some(t) = &t {
-                    let _ = actor
-                        .shared
-                        .append(
-                            &mut actor.log,
-                            &mut actor.pipeline,
-                            &mut actor.head,
-                            EntryPayload::Title { title: t.clone() },
-                        )
-                        .await;
-                }
-                let _ = actor
-                    .events
-                    .send(EngineEvent::SessionTitled { title: t, usage })
-                    .await;
+                actor.set_title(t, usage).await;
             }
             SessionCmd::SetMode(mode) => {
                 actor.set_mode(mode).await;
