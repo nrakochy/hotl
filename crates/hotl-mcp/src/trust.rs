@@ -337,6 +337,37 @@ impl fmt::Display for Fingerprint {
     }
 }
 
+pub struct RetryWords<'a> {
+    pub action: &'a str,
+    pub kind: &'a str,
+}
+
+pub fn approved_and_unchanged(
+    name: &str,
+    shown: Option<&Fingerprint>,
+    fresh: &Fingerprint,
+    words: &RetryWords<'_>,
+    forget: impl FnOnce(),
+) -> Result<(), String> {
+    let RetryWords { action, kind } = words;
+    match shown {
+        None => Err(format!(
+            "`{name}` has not been through the approval screen in this session, so \
+             hotl did not start it. Retry this {action} — you will be asked to \
+             approve the {kind} first."
+        )),
+        Some(shown) if shown.key() != fresh.key() => {
+            forget();
+            Err(format!(
+                "the program for `{name}` changed since you approved it, so hotl did \
+                 not start it. Retry this {action} — you will be asked to approve \
+                 the new program."
+            ))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// What hotl will do the next time a turn reaches this server. Reporting-only:
 /// every variant is derived from [`TrustStore::is_trusted`], so a roster can
 /// never claim something the gate would contradict.
@@ -1159,5 +1190,46 @@ mod tests {
         assert!(h.starts_with("sha256:"));
         assert_eq!(h, binary_hash(bin.to_str().unwrap()), "deterministic");
         assert!(binary_hash("/definitely/not/here").starts_with("unavailable:"));
+    }
+
+    #[test]
+    fn a_server_starts_only_when_the_screen_showed_the_program_it_is_now() {
+        let words = RetryWords {
+            action: "search",
+            kind: "backend",
+        };
+        let shown = Fingerprint::of(&url_cfg("https://a.example/mcp", &[], None));
+        let other = Fingerprint::of(&url_cfg("https://b.example/mcp", &[], None));
+
+        let mut forgot = false;
+        assert_eq!(
+            approved_and_unchanged("docs", Some(&shown), &shown, &words, || forgot = true),
+            Ok(())
+        );
+        assert!(!forgot);
+
+        let mut forgot = false;
+        assert_eq!(
+            approved_and_unchanged("docs", None, &shown, &words, || forgot = true),
+            Err(
+                "`docs` has not been through the approval screen in this session, so \
+                 hotl did not start it. Retry this search — you will be asked to \
+                 approve the backend first."
+                    .to_string()
+            )
+        );
+        assert!(!forgot);
+
+        let mut forgot = false;
+        assert_eq!(
+            approved_and_unchanged("docs", Some(&shown), &other, &words, || forgot = true),
+            Err(
+                "the program for `docs` changed since you approved it, so hotl did \
+                 not start it. Retry this search — you will be asked to approve \
+                 the new program."
+                    .to_string()
+            )
+        );
+        assert!(forgot);
     }
 }
