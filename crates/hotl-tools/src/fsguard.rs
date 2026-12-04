@@ -1114,4 +1114,35 @@ pub(crate) mod tests {
             Err(GuardError::Escape { .. })
         ));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_entry_clean_up_matches_the_tool_reading_and_refuses_a_parent_past_the_root() {
+        let table: &[(&str, Option<&str>)] = &[
+            ("/a/./b", Some("/a/b")),
+            ("/a//b", Some("/a/b")),
+            ("/a/b/", Some("/a/b")),
+            ("/a/b/../c", Some("/a/c")),
+            ("/", Some("/")),
+            ("/../x", None),
+            ("/a/../../x", None),
+            ("a/b", None),
+            ("../x", None),
+            ("", None),
+        ];
+        for (input, want) in table {
+            assert_eq!(
+                lexical_absolute(input).as_deref(),
+                want.map(Path::new),
+                "file entry reading of {input:?}"
+            );
+            if let Some(want) = want {
+                assert_eq!(
+                    crate::builtins::lexical_normalize(Path::new(input)),
+                    Path::new(want),
+                    "tool reading of {input:?}"
+                );
+            }
+        }
+    }
 }
