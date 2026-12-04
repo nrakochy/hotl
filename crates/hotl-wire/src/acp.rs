@@ -4,8 +4,6 @@ use serde_json::Value;
 
 pub type Meta = serde_json::Map<String, Value>;
 
-pub use hotl_rpc::ErrorObject;
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeRequest {

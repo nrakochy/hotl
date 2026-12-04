@@ -66,6 +66,7 @@ watch_tui = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 hotl-types = { workspace = true }
+hotl-wire = { workspace = true }
 hotl-platform = { workspace = true }
 hotl-provider = { workspace = true }
 hotl-provider-anthropic = { workspace = true }

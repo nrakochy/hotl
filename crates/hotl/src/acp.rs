@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::acp_ext::codes;
 use crate::acp_types::{
     AgentCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, CloseSessionRequest,
-    ConfigOptionUpdate, Cost, CurrentModeUpdate, ErrorObject, Implementation, InitializeRequest,
+    ConfigOptionUpdate, Cost, CurrentModeUpdate, Implementation, InitializeRequest,
     InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
     LoadSessionResponse, McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, Notice,
     NoticeSeverity, PromptCapabilities, PromptRequest, PromptResponse, RequestPermissionRequest,
@@ -31,6 +31,7 @@ use crate::acp_types::{
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     TurnErrorData, UsageUpdate,
 };
+use hotl_rpc::ErrorObject;
 
 pub const ACP_PROTOCOL_VERSION: u16 = 1;
 

@@ -1015,6 +1015,7 @@ dependencies = [
  "hotl-watch-tmux",
  "hotl-watch-tui",
  "hotl-watch-types",
+ "hotl-wire",
  "hotl-workflow",
  "jsonschema",
  "libc",
