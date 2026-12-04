@@ -18,12 +18,12 @@ use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
     ClientCapabilities, Field, FileSystemCapability, InitializeRequest, InitializeResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, RequestPermissionRequest,
+    NewSessionRequest, NewSessionResponse, PromptResponse, RequestPermissionRequest,
     SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
-    CancelNotification, ContentBlock, Implementation, SetSessionModeRequest, StopReason,
-    ToolCallStatus,
+    CancelNotification, ContentBlock, Implementation, PromptRequest, SetSessionModeRequest,
+    StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -625,8 +625,9 @@ async fn prompt_outcome(
         Err(message) => return Outcome::Error { message },
     };
     let prompt = PromptRequest {
-        session_id: sid.clone(),
+        session_id: Some(sid.clone()),
         prompt: vec![ContentBlock::text(text)],
+        meta: None,
     };
     let mut rx = match peer.issue("session/prompt", &prompt) {
         Ok(issued) => issued.reply,
@@ -2635,8 +2636,9 @@ pub(crate) mod tests {
     #[test]
     fn a_prompt_request_carries_the_session_and_the_text() {
         let sent = PromptRequest {
-            session_id: "s1".into(),
+            session_id: Some("s1".into()),
             prompt: vec![ContentBlock::text("go")],
+            meta: None,
         };
         assert_eq!(
             serde_json::to_string(&sent).unwrap(),

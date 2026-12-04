@@ -488,13 +488,13 @@ pub struct BlobResourceContents {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub prompt: Vec<ContentBlock>,
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -1135,13 +1135,6 @@ pub mod client {
     pub struct SessionModeState {
         #[serde(default)]
         pub available_modes: Items<SessionMode>,
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct PromptRequest {
-        pub session_id: String,
-        pub prompt: Vec<ContentBlock>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
