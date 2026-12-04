@@ -446,16 +446,7 @@ impl Actor {
                     // Sealed at forward time: the same failure surface the
                     // awaited path reports below.
                     Err(_) => {
-                        install_idle_token(current_turn);
-                        let _ = events
-                            .send(EngineEvent::TurnDone {
-                                outcome: Outcome::Error {
-                                    message: "session log is sealed".into(),
-                                },
-                                usage: TokenUsage::default(),
-                                mispredictions: 0,
-                            })
-                            .await;
+                        sealed_turn(current_turn, events).await;
                         return false;
                     }
                 }
@@ -467,16 +458,7 @@ impl Actor {
             item: Arc::unwrap_or_clone(item),
         };
         if !shared.append(log, pipeline, head, payload).await {
-            install_idle_token(current_turn);
-            let _ = events
-                .send(EngineEvent::TurnDone {
-                    outcome: Outcome::Error {
-                        message: "session log is sealed".into(),
-                    },
-                    usage: TokenUsage::default(),
-                    mispredictions: 0,
-                })
-                .await;
+            sealed_turn(current_turn, events).await;
             return false;
         }
         // UserPromptSubmit: a hook's `additionalContext` becomes one tagged
@@ -523,6 +505,22 @@ impl Actor {
         spawn_turn(shared, cmd_tx, events, token, None, output_format);
         true
     }
+}
+
+async fn sealed_turn(
+    current_turn: &Arc<Mutex<crate::TurnSlot>>,
+    events: &mpsc::Sender<EngineEvent>,
+) {
+    install_idle_token(current_turn);
+    let _ = events
+        .send(EngineEvent::TurnDone {
+            outcome: Outcome::Error {
+                message: "session log is sealed".into(),
+            },
+            usage: TokenUsage::default(),
+            mispredictions: 0,
+        })
+        .await;
 }
 
 pub(super) fn install_turn_token(current_turn: &Arc<Mutex<crate::TurnSlot>>) -> CancellationToken {
