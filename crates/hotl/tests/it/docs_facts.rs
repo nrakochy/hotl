@@ -39,7 +39,7 @@ const RETIRED_CLAIMS: &[(&str, &str, &str)] = &[
 type Generator = fn() -> String;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it")).join("../..")
 }
 
 fn docs_dir() -> PathBuf {
