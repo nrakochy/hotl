@@ -3291,7 +3291,7 @@ async fn try_compact(
     // — a long, productive turn folds as often as it needs to, and only a
     // fold-the-digest spiral (no progress between folds) trips the cap.
     // Enforced by `three_folds_with_progress_do_not_exhaust_the_streak`.
-    if cont.samples_since_compact > 0 {
+    if cont.counters.samples_since_compact > 0 {
         *compact_streak = 0;
     }
     *compact_streak += 1;
@@ -4927,8 +4927,10 @@ fn spawn_turn(
         events,
         token,
         crate::TurnContinuation {
-            output_format,
-            ..Default::default()
+            counters: crate::PromptCounters {
+                output_format,
+                ..Default::default()
+            },
         },
         admission,
     );

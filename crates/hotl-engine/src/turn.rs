@@ -197,8 +197,8 @@ pub(crate) async fn run(
     // errors included.
     let end = seal_end(end, turn.pipeline.drain().await);
     let usage = turn.usage;
-    let mispredictions = turn.mispredictions;
-    let tools_ran = turn.tools_ran;
+    let mispredictions = turn.counters.mispredictions;
+    let tools_ran = turn.counters.tools_ran;
     let unrecoverable = turn.unrecoverable;
     // Flush the ledger (§S1) on the existing event channel — never the
     // canon log — before telling the actor the turn is over.
@@ -927,17 +927,7 @@ struct Turn {
     /// `new` (0067): a `/model` switch never reaches a running turn.
     active: Arc<crate::actor::ActiveModel>,
     models: Vec<String>,
-    model_idx: usize,
-    /// The trailing tool-call signatures the doom-loop detector reads —
-    /// bounded to [`DOOM_WINDOW`], not the whole turn.
-    call_sigs: VecDeque<CallSig>,
-    /// The softer stagnation detectors (0059 T4) — each says its piece once
-    /// per turn, and the doom detector above stays the hard stop.
-    nudges: crate::nudge::Detectors,
-    /// Flagged decisions already notified this prompt (0037 D5) — the floor
-    /// still evaluates every call; only the notice fan-out is coalesced.
-    flagged: HashSet<FlagKey>,
-    consecutive_failures: HashMap<String, u32>,
+    counters: crate::PromptCounters,
     usage: TokenUsage,
     /// (provider-reported tokens, projection length) at the last completed
     /// sample — the anchor for context estimates (A12b).
@@ -954,51 +944,14 @@ struct Turn {
     /// The last sample's own usage, not the turn's total: what the next
     /// sample would rewrite if the cache went cold.
     last_usage: TokenUsage,
-    /// The schema every sample of this turn is constrained to (0073 D8);
-    /// `compose_request` and `speculative_request` read the same field, so an
-    /// adopted request and the sequential rebuild agree.
-    output_format: Option<Arc<serde_json::Value>>,
     /// In-flight speculative compaction digest: fired once the estimate
     /// crosses [`SPECULATE_TRIGGER`], consumed when the turn ends in
     /// `Compact`, aborted otherwise.
     speculation: Option<SpecTask>,
-    /// Shared per-prompt "reminder and continue" budget (index E4) — see
-    /// [`TURN_EXTENSION_MAX`]. Carried across a compaction respawn (one logical
-    /// *prompt*, not one `drive()` call); the TodoGate is the only consumer
-    /// today, bounded further by [`TODO_GATE_MAX`].
-    turn_extensions: u32,
-    /// Tool results that missed the `expect` the model stated (0050 T5).
-    /// Cumulative per prompt, so it crosses a fold like `turn_extensions` —
-    /// what the number measures is the model's calibration over one piece of
-    /// work, and a compaction is not the end of that work.
-    mispredictions: u32,
     /// What this turn delegated (0058 T2). Not carried across a compaction
     /// respawn: each `Turn` task emits its own frame when it ends, exactly
     /// like the ledger beside it.
     delegation: DelegationTally,
-    /// Truncation-recovery continues spent ([`MAX_TOKENS_CONTINUE_MAX`]);
-    /// crosses folds like `turn_extensions`.
-    max_tokens_continues: u32,
-    /// This prompt already spent its clearing pass (0057); crosses a fold
-    /// like the other per-prompt budgets.
-    cleared: bool,
-    /// Steps spent against `EngineConfig::max_turns`. A `Turn` field rather
-    /// than a `drive()` local precisely so it can cross a fold (T2-2).
-    spent: i64,
-    /// When this turn started, for the MOIM's `elapsed_s` (0059 T3). Crosses a
-    /// fold like `spent`: a compaction respawn is the same turn, and a clock
-    /// that restarted there would understate every long turn.
-    started_ms: u64,
-    /// Completed samples since the last fold — the "intervening progress" the
-    /// compaction streak is defined against (T2-3).
-    samples_since_compact: u32,
-    /// Calls that executed this logical turn, denials and hook blocks
-    /// excluded (0051 G1). Crosses a fold: the goal gate reads it to tell a
-    /// turn that did something from one that only talked.
-    tools_ran: u32,
-    /// Denials in a row, and in total, this logical turn (0059 T5).
-    denials_consecutive: u32,
-    denials_total: u32,
     /// A spiral this batch tripped, read once the batch's results are
     /// committed — the same shape as `budget_blown`.
     denial_spiral: Option<(u32, u32)>,
@@ -1059,8 +1012,15 @@ impl Turn {
             models.extend(shared.config.fallback_models.iter().cloned());
         }
         let head = shared.head();
-        let started_ms = shared.clock.now_ms();
-        let model_idx = cont.model_idx.min(models.len() - 1);
+        let mut counters = cont.counters;
+        counters
+            .started_ms
+            .get_or_insert_with(|| shared.clock.now_ms());
+        counters.model_idx = counters.model_idx.min(models.len() - 1);
+        // A continuation starts a fresh progress count: the value it
+        // inherited was already read by `try_compact`, and re-carrying it
+        // would let one productive stretch excuse every later fold.
+        counters.samples_since_compact = 0;
         Self {
             shared,
             active,
@@ -1068,11 +1028,7 @@ impl Turn {
             events,
             cancel,
             models,
-            model_idx,
-            call_sigs: cont.call_sigs,
-            nudges: cont.nudges,
-            flagged: cont.flagged,
-            consecutive_failures: cont.consecutive_failures,
+            counters,
             usage: TokenUsage::default(),
             // `anchor`/`injected_hints`/`last_snapshot` deliberately do NOT
             // carry: the fold rewrites the projection, so a stale anchor would
@@ -1087,20 +1043,6 @@ impl Turn {
             last_dispatched: None,
             last_usage: TokenUsage::default(),
             speculation: None,
-            turn_extensions: cont.turn_extensions,
-            mispredictions: cont.mispredictions,
-            max_tokens_continues: cont.max_tokens_continues,
-            cleared: cont.cleared,
-            spent: cont.spent,
-            output_format: cont.output_format,
-            started_ms: cont.started_ms.unwrap_or(started_ms),
-            // A continuation starts a fresh progress count: the value it
-            // inherited was already read by `try_compact`, and re-carrying it
-            // would let one productive stretch excuse every later fold.
-            samples_since_compact: 0,
-            tools_ran: cont.tools_ran,
-            denials_consecutive: cont.denials_consecutive,
-            denials_total: cont.denials_total,
             denial_spiral: None,
             unrecoverable: false,
             // Deliberately NOT carried across a compaction respawn: each
@@ -1118,22 +1060,7 @@ impl Turn {
     /// The state the continuation inherits.
     fn continuation(&mut self) -> crate::TurnContinuation {
         crate::TurnContinuation {
-            spent: self.spent,
-            started_ms: Some(self.started_ms),
-            model_idx: self.model_idx,
-            call_sigs: std::mem::take(&mut self.call_sigs),
-            nudges: std::mem::take(&mut self.nudges),
-            flagged: std::mem::take(&mut self.flagged),
-            consecutive_failures: std::mem::take(&mut self.consecutive_failures),
-            turn_extensions: self.turn_extensions,
-            mispredictions: self.mispredictions,
-            max_tokens_continues: self.max_tokens_continues,
-            cleared: self.cleared,
-            samples_since_compact: self.samples_since_compact,
-            tools_ran: self.tools_ran,
-            denials_consecutive: self.denials_consecutive,
-            denials_total: self.denials_total,
-            output_format: self.output_format.clone(),
+            counters: std::mem::take(&mut self.counters),
         }
     }
 
@@ -1143,8 +1070,8 @@ impl Turn {
         // branches below — done, cancelled, compaction, refusal, tool budget
         // — so cancellation and the context-full path stay the real floor.
         let bound = self.shared.config.max_turns;
-        while bound < 0 || self.spent < bound {
-            self.spent += 1;
+        while bound < 0 || self.counters.spent < bound {
+            self.counters.spent += 1;
             // `BoundaryEnd` (§S1) closes the ledger slot `sample()` opened
             // with `BoundaryStart` — stamped at every way this iteration can
             // end (return or `continue`), never by falling off the loop body,
@@ -1168,17 +1095,17 @@ impl Turn {
                 }
                 SampleEnd::Clear { ids } => {
                     self.ledger.stamp(Phase::BoundaryEnd);
-                    self.cleared = true;
+                    self.counters.cleared = true;
                     return TurnEnd::Clear {
                         ids,
                         spec_usage: self.abandon_speculation(),
                         cont: Box::new(self.continuation()),
                     };
                 }
-                SampleEnd::Unavailable(_) if self.model_idx + 1 < self.models.len() => {
-                    self.model_idx += 1;
+                SampleEnd::Unavailable(_) if self.counters.model_idx + 1 < self.models.len() => {
+                    self.counters.model_idx += 1;
                     self.emit(EngineEvent::FallbackModel {
-                        model: self.models[self.model_idx].clone(),
+                        model: self.models[self.counters.model_idx].clone(),
                     })
                     .await;
                     self.ledger.stamp(Phase::BoundaryEnd);
@@ -1201,8 +1128,8 @@ impl Turn {
                 }
             };
             if !cut_off.is_empty() && matches!(stop, StopReason::ToolUse | StopReason::MaxTokens) {
-                let end_with = if self.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
-                    self.max_tokens_continues += 1;
+                let end_with = if self.counters.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
+                    self.counters.max_tokens_continues += 1;
                     None
                 } else {
                     let times = MAX_TOKENS_CONTINUE_MAX + 1;
@@ -1255,8 +1182,8 @@ impl Turn {
                         if let Some(outcome) = outcome {
                             return TurnEnd::Outcome(outcome);
                         }
-                    } else if self.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
-                        self.max_tokens_continues += 1;
+                    } else if self.counters.max_tokens_continues < MAX_TOKENS_CONTINUE_MAX {
+                        self.counters.max_tokens_continues += 1;
                         let commit = self
                             .inject_reminder(
                                 "Your previous response was cut off at the \
@@ -1299,7 +1226,7 @@ impl Turn {
                     let todo_fires = self.todo_gate_should_fire();
                     let stop_reason = self.consult_stop(&text).await;
                     if (todo_fires || stop_reason.is_some()) && !self.cancel.is_cancelled() {
-                        self.turn_extensions += 1;
+                        self.counters.turn_extensions += 1;
                         let commit = self.inject_gate_nudge(todo_fires, stop_reason).await;
                         if !commit.ok() {
                             // The reminder never landed: looping would burn a
@@ -1329,7 +1256,7 @@ impl Turn {
         // `TODO_GATE_MAX` (it's the smaller constant), but writing it this
         // way keeps the check correct if a second gate ever starts drawing
         // down the same shared `turn_extensions` counter ahead of this one.
-        self.turn_extensions < TODO_GATE_MAX.min(TURN_EXTENSION_MAX)
+        self.counters.turn_extensions < TODO_GATE_MAX.min(TURN_EXTENSION_MAX)
             && self
                 .last_snapshot
                 .as_ref()
@@ -1344,7 +1271,7 @@ impl Turn {
     /// blocks can compose with the TodoGate without multiplying worst-case
     /// turn extensions (index E4).
     async fn consult_stop(&self, outcome_text: &str) -> Option<String> {
-        if self.turn_extensions >= TURN_EXTENSION_MAX {
+        if self.counters.turn_extensions >= TURN_EXTENSION_MAX {
             return None;
         }
         // §S1 HookRouter gate: a masked-off (or hook-less) session skips the
@@ -1529,7 +1456,7 @@ impl Turn {
         self.bill(usage).await;
         // A completed sample is the "intervening progress" the compaction
         // streak is defined against (T2-3).
-        self.samples_since_compact += 1;
+        self.counters.samples_since_compact += 1;
         // Anchor: what the provider says this request cost, plus its output —
         // the base cost of the next request before any new items.
         let reported = usage.input_tokens
@@ -1548,7 +1475,7 @@ impl Turn {
         // (`is_structural_prefix`) keeps matching.
         let assistant = Arc::new(Item::Assistant {
             blocks: blocks.clone(),
-            model: Some(self.models[self.model_idx].clone()),
+            model: Some(self.models[self.counters.model_idx].clone()),
         });
         self.projected_tail.push(Arc::clone(&assistant));
         self.ledger.stamp(Phase::BatchProposed);
@@ -1608,8 +1535,8 @@ impl Turn {
     /// check it (§S1 diet 2: `fold_call_sigs` — at dispatch time, not a
     /// batch pass between the tool join and the next sample).
     fn fold_doom_window(&mut self, uses: &[ToolUse]) -> Option<String> {
-        fold_call_sigs(&mut self.call_sigs, uses);
-        detect_doom_loop(self.call_sigs.make_contiguous())
+        fold_call_sigs(&mut self.counters.call_sigs, uses);
+        detect_doom_loop(self.counters.call_sigs.make_contiguous())
     }
 
     /// A detected pattern: hard-stop in an unattended mode, else ask
@@ -1653,7 +1580,7 @@ impl Turn {
             }
             return Some(Outcome::DoomLoop { pattern });
         }
-        self.call_sigs.clear();
+        self.counters.call_sigs.clear();
         None
     }
 
@@ -1849,7 +1776,7 @@ impl Turn {
         }
         // Results are final: stamp them onto this batch's window entries so
         // the next dispatch's doom check can tell repetition from polling.
-        backfill_result_hashes(&mut self.call_sigs, &results);
+        backfill_result_hashes(&mut self.counters.call_sigs, &results);
         let nudge_calls = nudge_ledger(uses, &results, &self.shared.registry);
         results.extend(refused_results(refused, cut_off));
         let cancelled = self.cancel.is_cancelled();
@@ -1887,7 +1814,7 @@ impl Turn {
         // the results, for the misprediction reminder's reason: a second
         // proposal after `speculate()` is a request the speculation never
         // predicted, and so a billed mispredict.
-        for body in self.nudges.observe(&nudge_calls) {
+        for body in self.counters.nudges.observe(&nudge_calls) {
             entries.push(Proposed::item(Item::User {
                 text: format!("<system-reminder>{body}</system-reminder>"),
                 synthetic: Some(hotl_types::SyntheticReason::SystemReminder),
@@ -1982,18 +1909,21 @@ impl Turn {
         let exit = executed.outcome.facts.exit;
         let (mut content, failed) = self.apply_failure_budget(tu, executed, budget_blown);
         if call_executed(failed, chargeable) {
-            self.tools_ran += 1;
-            self.denials_consecutive = 0;
+            self.counters.tools_ran += 1;
+            self.counters.denials_consecutive = 0;
         } else {
             // The not-a-malfunction-and-not-retryable branch: a human said no,
             // a hook blocked it, or the turn was interrupted (0059 T5).
-            self.denials_consecutive += 1;
-            self.denials_total += 1;
-            if (self.denials_consecutive >= crate::DENIAL_SPIRAL_CONSECUTIVE
-                || self.denials_total >= crate::DENIAL_SPIRAL_TOTAL)
+            self.counters.denials_consecutive += 1;
+            self.counters.denials_total += 1;
+            if (self.counters.denials_consecutive >= crate::DENIAL_SPIRAL_CONSECUTIVE
+                || self.counters.denials_total >= crate::DENIAL_SPIRAL_TOTAL)
                 && self.denial_spiral.is_none()
             {
-                self.denial_spiral = Some((self.denials_consecutive, self.denials_total));
+                self.denial_spiral = Some((
+                    self.counters.denials_consecutive,
+                    self.counters.denials_total,
+                ));
             }
         }
         self.record_evidence(tu, exit, failed, &content);
@@ -2002,7 +1932,7 @@ impl Turn {
             // A malformed prediction is the model's own mistake, not a
             // surprise about the world: it is reported and the batch runs on.
             if !matches!(m, crate::expect::Miss::Malformed(_)) {
-                self.mispredictions += 1;
+                self.counters.mispredictions += 1;
                 *miss = Some((call_index, m));
             }
         }
@@ -2065,6 +1995,7 @@ impl Turn {
         }
         if outcome.is_error {
             let n = self
+                .counters
                 .consecutive_failures
                 .entry(tu.name.clone())
                 .or_insert(0);
@@ -2084,7 +2015,7 @@ impl Turn {
             }
         } else {
             // Missing key == zero; keeps the map bounded to failing tools.
-            self.consecutive_failures.remove(&tu.name);
+            self.counters.consecutive_failures.remove(&tu.name);
         }
         (content, outcome.is_error)
     }
@@ -2679,7 +2610,9 @@ impl Turn {
         class: Option<hotl_tools::ProtectedClass>,
         denied: bool,
     ) -> bool {
-        self.flagged.insert(FlagKey::new(tu, input, class, denied))
+        self.counters
+            .flagged
+            .insert(FlagKey::new(tu, input, class, denied))
     }
 
     /// Complete protocol pairing for a batch that will not execute.
@@ -2743,7 +2676,7 @@ impl Turn {
         window: u64,
     ) -> Option<Vec<String>> {
         let keep = self.shared.config.keep_results_turns;
-        if self.cleared || keep == 0 || estimate < (window as f64 * CLEAR_TRIGGER) as u64 {
+        if self.counters.cleared || keep == 0 || estimate < (window as f64 * CLEAR_TRIGGER) as u64 {
             return None;
         }
         let ids = crate::clearing::candidates(&snapshot.durable, keep);
@@ -2759,7 +2692,7 @@ impl Turn {
             .shared
             .config
             .prices
-            .prices(&self.models[self.model_idx])?;
+            .prices(&self.models[self.counters.model_idx])?;
         let projected = self.shared.spent_usd()
             + (estimate as f64 * info.input_usd_per_mtok
                 + self.active.profile.max_tokens as f64 * info.output_usd_per_mtok)
@@ -2857,9 +2790,9 @@ impl Turn {
                 // speculative build runs one step ahead of `spent` (admission
                 // dispatches before `drive` counts). The larger is the step
                 // this request actually is.
-                spent: self.spent.max(sample_no as i64),
+                spent: self.counters.spent.max(sample_no as i64),
                 max: self.shared.config.max_turns,
-                elapsed_s: now_ms.saturating_sub(self.started_ms) / 1000,
+                elapsed_s: now_ms.saturating_sub(self.counters.started_ms.unwrap_or(now_ms)) / 1000,
                 // No producer yet: the goal loop is deliberately uncapped
                 // (0048 OD1) and a workflow's deadline never reaches the
                 // engine. The seam is here for the first one that does.
@@ -2867,7 +2800,7 @@ impl Turn {
             },
         );
         SamplingRequest {
-            model: self.models[self.model_idx].clone(),
+            model: self.models[self.counters.model_idx].clone(),
             max_tokens: self.active.profile.max_tokens,
             system: Arc::clone(&self.shared.system),
             items: Arc::clone(&snapshot.durable),
@@ -2884,7 +2817,7 @@ impl Turn {
             },
             turn_context: Some(turn_context),
             cache_key: Some(Arc::clone(&self.shared.session_id)),
-            output_format: self.output_format.clone(),
+            output_format: self.counters.output_format.clone(),
         }
     }
 
@@ -3251,7 +3184,7 @@ impl Turn {
             .shared
             .config
             .prices
-            .cost_usd(&self.models[self.model_idx], &usage);
+            .cost_usd(&self.models[self.counters.model_idx], &usage);
         if let Some(pct) = self.shared.add_spend(cost.unwrap_or(0.0)) {
             self.emit(EngineEvent::BudgetNotice {
                 pct,
@@ -3356,7 +3289,7 @@ impl Turn {
         // billed call for a sample that never happens. Mirrors `drive`'s own
         // loop condition, negative = unlimited included.
         let bound = self.shared.config.max_turns;
-        let will_sample_again = bound < 0 || self.spent < bound;
+        let will_sample_again = bound < 0 || self.counters.spent < bound;
         if self.cancel.is_cancelled() || self.speculative.is_some() || !will_sample_again {
             return;
         }
@@ -3389,7 +3322,7 @@ impl Turn {
         use crate::keepalive;
         let last = self.last_request.as_ref()?;
         let dispatched = self.last_dispatched?;
-        let model = &self.models[self.model_idx];
+        let model = &self.models[self.counters.model_idx];
         let prefix = keepalive::prefix_tokens(&self.last_usage);
         let book = &self.shared.config.prices;
         let saving = keepalive::projected_saving_usd(book, model, prefix);
@@ -5144,16 +5077,123 @@ mod tests {
         let (cmd_tx, _cmd_rx) = mpsc::channel(4);
         let (events, _events_rx) = mpsc::channel(4);
         let cont = crate::TurnContinuation {
-            model_idx: 3,
-            ..Default::default()
+            counters: crate::PromptCounters {
+                model_idx: 3,
+                ..Default::default()
+            },
         };
         let turn = Turn::new(shared, cmd_tx, events, CancellationToken::new(), cont);
         assert_eq!(turn.models.len(), 1);
-        assert_eq!(turn.model_idx, 0);
+        assert_eq!(turn.counters.model_idx, 0);
         assert_eq!(
-            turn.models[turn.model_idx],
+            turn.models[turn.counters.model_idx],
             crate::EngineConfig::default().model
         );
+    }
+
+    #[tokio::test]
+    async fn every_prompt_counter_crosses_a_fold_as_one_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::actor::tests::test_shared_deps(dir.path());
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let (events, _events_rx) = mpsc::channel(4);
+        let mut nudges = crate::nudge::Detectors::default();
+        nudges.observe(&[crate::nudge::Call {
+            tool: "edit".into(),
+            args_hash: 1,
+            result_hash: 2,
+            failure_hash: 3,
+            is_error: true,
+            target: Some("a.rs".into()),
+            error_line: "no match".into(),
+        }]);
+        let nudges_text = format!("{nudges:?}");
+        let schema = Arc::new(json!({"type": "object"}));
+        let counters = crate::PromptCounters {
+            spent: 5,
+            started_ms: Some(1_000),
+            model_idx: 0,
+            call_sigs: VecDeque::from([CallSig::new(&ToolUse {
+                id: "t1".into(),
+                name: "read".into(),
+                input: json!({"path": "a.rs"}),
+            })]),
+            nudges,
+            flagged: HashSet::from([FlagKey {
+                name: "bash".into(),
+                class: None,
+                target: "ls".into(),
+                denied: true,
+            }]),
+            consecutive_failures: HashMap::from([("bash".to_string(), 2)]),
+            turn_extensions: 3,
+            mispredictions: 4,
+            cleared: true,
+            max_tokens_continues: 6,
+            samples_since_compact: 7,
+            tools_ran: 8,
+            denials_consecutive: 9,
+            denials_total: 10,
+            output_format: Some(Arc::clone(&schema)),
+        };
+        let expected = format!("{counters:?}");
+        let mut first = Turn::new(
+            shared.clone(),
+            cmd_tx.clone(),
+            events.clone(),
+            CancellationToken::new(),
+            crate::TurnContinuation { counters },
+        );
+        assert_eq!(first.counters.samples_since_compact, 0);
+        first.counters.samples_since_compact = 7;
+        let cont = first.continuation();
+        assert_eq!(format!("{:?}", cont.counters), expected);
+
+        let second = Turn::new(shared, cmd_tx, events, CancellationToken::new(), cont);
+        let crate::PromptCounters {
+            spent,
+            started_ms,
+            model_idx,
+            call_sigs,
+            nudges,
+            flagged,
+            consecutive_failures,
+            turn_extensions,
+            mispredictions,
+            cleared,
+            max_tokens_continues,
+            samples_since_compact,
+            tools_ran,
+            denials_consecutive,
+            denials_total,
+            output_format,
+        } = &second.counters;
+        assert_eq!(*spent, 5);
+        assert_eq!(*started_ms, Some(1_000));
+        assert_eq!(*model_idx, 0);
+        assert_eq!(call_sigs.len(), 1);
+        assert_eq!(call_sigs[0].display, r#"read({"path":"a.rs"})"#);
+        assert_eq!(format!("{nudges:?}"), nudges_text);
+        assert!(flagged.contains(&FlagKey {
+            name: "bash".into(),
+            class: None,
+            target: "ls".into(),
+            denied: true,
+        }));
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(consecutive_failures.get("bash"), Some(&2));
+        assert_eq!(consecutive_failures.len(), 1);
+        assert_eq!(*turn_extensions, 3);
+        assert_eq!(*mispredictions, 4);
+        assert!(*cleared);
+        assert_eq!(*max_tokens_continues, 6);
+        assert_eq!(*samples_since_compact, 0);
+        assert_eq!(*tools_ran, 8);
+        assert_eq!(*denials_consecutive, 9);
+        assert_eq!(*denials_total, 10);
+        assert!(output_format
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(f, &schema)));
     }
 
     #[tokio::test]

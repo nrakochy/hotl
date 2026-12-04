@@ -352,6 +352,11 @@ pub enum TurnEnd {
 /// `three_folds_with_progress_do_not_exhaust_the_streak`.
 #[derive(Debug, Default)]
 pub struct TurnContinuation {
+    pub(crate) counters: PromptCounters,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PromptCounters {
     /// Steps already spent against [`EngineConfig::max_turns`].
     pub(crate) spent: i64,
     /// When the logical turn started (0059 T3). `None` on a fresh turn — the
