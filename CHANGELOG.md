@@ -239,6 +239,11 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- Nine new tmux smoke scenarios drive the real binary through the new ask and
+  input rules: typing through an ask, a long shell command, a tall diff, the
+  session pass and `/permissions forget`, a plan reply starting with `a`,
+  `Ctrl-C` and `Esc` with a draft, `Ctrl-J` and `Alt-Enter`, and a prompt
+  that starts with a path.
 - A prompt that starts with a path, such as `/etc/hosts has a duplicate
   entry`, is sent as a prompt instead of being refused as an unknown
   command. A mistyped command keeps what you typed in the input and names

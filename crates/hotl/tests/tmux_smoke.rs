@@ -938,7 +938,7 @@ async fn wheel_up_from_the_bottom_shows_earlier_rows_and_a_full_pane() {
     }
     let rows = smoke.tmux.wait_for(
         "the pane scrolled back",
-        |rows| rows.len() > STRIP && !rows[TRANSCRIPT].iter().any(|r| r.contains("line 60 of")),
+        |rows| rows.len() > STRIP && !rows[TRANSCRIPT].iter().any(|r| r.contains("line 54 of")),
         s(10),
     );
     let pane = &rows[TRANSCRIPT];
@@ -1239,5 +1239,387 @@ async fn no_color_draws_no_colour_sequences() {
     assert!(
         !pane.contains("48;"),
         "a background colour was drawn: {pane:?}"
+    );
+}
+
+fn ask_mode() -> SmokeConfig {
+    SmokeConfig {
+        mode: "ask",
+        ..SmokeConfig::default()
+    }
+}
+
+fn composer_rows(rows: &[String]) -> Vec<String> {
+    let top = rows.iter().rposition(|r| r.starts_with("  ┌"));
+    let bottom = rows.iter().rposition(|r| r.starts_with("  └"));
+    match (top, bottom) {
+        (Some(t), Some(b)) if t < b => rows[t + 1..b].to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+fn composer_has(rows: &[String], needle: &str) -> bool {
+    composer_rows(rows).iter().any(|r| r.contains(needle))
+}
+
+#[allow(clippy::disallowed_methods)]
+fn wait_requests(smoke: &Smoke, n: usize, within: Duration) {
+    let deadline = std::time::Instant::now() + within;
+    while smoke.fake.request_count() < n {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "waited for {n} requests, saw {}:\n{}",
+            smoke.fake.request_count(),
+            smoke.tmux.capture().join("\n")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
+async fn typing_through_an_ask_does_not_approve_it() {
+    let Some((smoke, _serial)) = launch(
+        ask_mode(),
+        Script::queue(vec![
+            fake::tool_use(
+                "t1",
+                "bash",
+                serde_json::json!({"command": "echo typed-$((40+2))"}),
+            )
+            .after(s(1))
+            .into(),
+            fake::text("ran it after the pause").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("go");
+    wait_requests(&smoke, 1, s(10));
+    for ch in "try the other way".chars() {
+        smoke.tmux.type_text(&ch.to_string());
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let rows = smoke.tmux.wait_for(
+        "the held card",
+        |rows| {
+            rows.iter().any(|r| r.contains("run this shell command?"))
+                && rows.iter().any(|r| r.contains("hold on"))
+        },
+        s(2),
+    );
+    assert!(rows[STRIP].contains("waiting on you"), "{rows:#?}");
+    assert_eq!(smoke.fake.request_count(), 1, "the tool must not have run");
+    smoke.wait_any_row("the armed key line", "y allow once", s(5));
+    assert_eq!(smoke.fake.request_count(), 1, "the tool must not have run");
+    smoke.tmux.send_keys(&["y"]);
+    smoke.wait_any_row("the answer", "ran it after the pause", s(15));
+    let bodies = smoke.fake.bodies();
+    assert_eq!(bodies.len(), 2, "{bodies:#?}");
+    assert!(bodies[1].contains("typed-42"), "{}", bodies[1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_bash_command_is_readable_in_the_ask() {
+    let command = format!(
+        "echo {}\necho {}\necho last-line-of-three {}",
+        "a".repeat(95),
+        "b".repeat(95),
+        "c".repeat(76)
+    );
+    assert!(command.len() >= 300, "{}", command.len());
+    let Some((smoke, _serial)) = launch(
+        ask_mode(),
+        Script::queue(vec![
+            fake::tool_use("t1", "bash", serde_json::json!({"command": command})).into(),
+            fake::text("left it alone").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("go");
+    let rows = smoke.tmux.wait_for(
+        "the shell card with its last line and keys",
+        |rows| {
+            rows.iter().any(|r| r.contains("run this shell command?"))
+                && rows.iter().any(|r| r.contains("echo last-line-of-three"))
+                && rows.iter().any(|r| r.contains("y allow once"))
+        },
+        s(15),
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("echo aaaa")),
+        "the first line too: {rows:#?}"
+    );
+    smoke.tmux.send_keys(&["n"]);
+    smoke.wait_any_row("the deny-reason field", "deny reason", s(5));
+    smoke.tmux.send_keys(&["Enter"]);
+    smoke.wait_any_row("the answer", "left it alone", s(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tall_diff_keeps_the_keys_on_screen() {
+    let content: String = (1..=120)
+        .map(|i| format!("row {i} of the tall file\n"))
+        .collect();
+    let Some((smoke, _serial)) = launch(
+        ask_mode(),
+        Script::queue(vec![
+            fake::tool_use(
+                "t1",
+                "write",
+                serde_json::json!({"path": "tall.txt", "content": content}),
+            )
+            .into(),
+            fake::text("wrote the tall file").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("go");
+    let rows = smoke.tmux.wait_for(
+        "the write card with its keys",
+        |rows| {
+            rows.iter().any(|r| r.contains("row 1 of the tall file"))
+                && rows.iter().any(|r| r.contains("y allow once"))
+        },
+        s(15),
+    );
+    assert!(rows.iter().any(|r| r.contains("d whole diff")), "{rows:#?}");
+    assert!(rows[STRIP].contains("waiting on you"), "{rows:#?}");
+    smoke.tmux.send_keys(&["d"]);
+    smoke.tmux.send_keys(&["NPage", "NPage", "NPage"]);
+    let rows = smoke.tmux.wait_for(
+        "the diff paged with the keys still there",
+        |rows| {
+            !rows.iter().any(|r| r.contains("row 1 of the tall file"))
+                && rows.iter().any(|r| r.contains("of the tall file"))
+                && rows.iter().any(|r| r.contains("y allow once"))
+        },
+        s(5),
+    );
+    assert!(rows.iter().any(|r| r.contains("d whole diff")), "{rows:#?}");
+    smoke.tmux.send_keys(&["y"]);
+    smoke.wait_any_row("the answer", "wrote the tall file", s(15));
+    let written = std::fs::read_to_string(smoke.file("tall.txt")).expect("tall.txt");
+    assert_eq!(written.lines().count(), 120);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allow_for_this_session_stops_the_second_ask() {
+    let run = |id: &str| -> fake::Reply {
+        fake::tool_use(
+            id,
+            "bash",
+            serde_json::json!({"command": "echo pass-$((1+1))"}),
+        )
+        .into()
+    };
+    let Some((smoke, _serial)) = launch(
+        ask_mode(),
+        Script::queue(vec![
+            run("t1"),
+            run("t2"),
+            fake::text("first round done").into(),
+            run("t3"),
+            fake::text("second round done").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    let session_key = "allow for this session · n deny";
+    smoke.tmux.type_line("go");
+    smoke.wait_any_row("the first ask, armed", session_key, s(15));
+    smoke.tmux.send_keys(&["a"]);
+    smoke.wait_any_row(
+        "the first round, with no second card",
+        "first round done",
+        s(15),
+    );
+    smoke.wait_at_rest(s(10));
+    assert_eq!(smoke.fake.request_count(), 3);
+    smoke.tmux.type_line("/permissions");
+    let rows = smoke.tmux.wait_for(
+        "the session pass listed",
+        |rows| rows.iter().any(|r| r.contains("1  bash")),
+        s(5),
+    );
+    assert!(rows.iter().any(|r| r.contains("this session")), "{rows:#?}");
+    smoke.tmux.type_line("/permissions forget 1");
+    smoke.wait_any_row("the forget notice", "forgot session pass 1", s(5));
+    smoke.tmux.type_line("again");
+    smoke.wait_any_row("the third run asks again", session_key, s(15));
+    assert_eq!(smoke.fake.request_count(), 4);
+    smoke.tmux.send_keys(&["y"]);
+    smoke.wait_any_row("the second round", "second round done", s(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_reply_starting_with_a_is_typed_not_approved() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            mode: "plan",
+            ..SmokeConfig::default()
+        },
+        Script::queue(vec![
+            fake::tool_use(
+                "t1",
+                "present_plan",
+                serde_json::json!({"summary": "swap the parser", "todos": [{"content": "swap it", "status": "completed"}]}),
+            )
+            .into(),
+            fake::text("the plan is up").into(),
+            fake::text("revised as asked").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("make a plan");
+    smoke.wait_any_row("the plan card", "tab to answer", s(15));
+    smoke.wait_at_rest(s(10));
+    smoke.tmux.type_text("add tests too");
+    smoke.tmux.wait_for(
+        "the reply typed into the composer",
+        |rows| composer_has(rows, "add tests too"),
+        s(5),
+    );
+    smoke.tmux.send_keys(&["Enter"]);
+    let rows = smoke.wait_any_row("the reply's answer", "revised as asked", s(15));
+    assert!(
+        !rows.iter().any(|r| r.contains("plan approved")),
+        "{rows:#?}"
+    );
+    let bodies = smoke.fake.bodies();
+    assert_eq!(bodies.len(), 3, "{bodies:#?}");
+    assert!(bodies[2].contains("add tests too"), "{}", bodies[2]);
+    assert!(
+        !bodies
+            .iter()
+            .any(|b| b.contains("Approved. Implement the plan")),
+        "{bodies:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_with_a_draft_clears_it_first() {
+    let Some((smoke, _serial)) = launch(SmokeConfig::default(), Script::default()).await else {
+        return;
+    };
+    smoke.tmux.type_text("half a thought");
+    smoke.tmux.wait_for(
+        "the draft",
+        |rows| composer_has(rows, "half a thought"),
+        s(5),
+    );
+    smoke.tmux.send_keys(&["C-c"]);
+    let rows = smoke.wait_any_row("the cleared hint", "draft cleared", s(5));
+    assert!(!composer_has(&rows, "half a thought"), "{rows:#?}");
+    assert!(TmuxSession::server_alive(smoke.tmux.socket()));
+    smoke.tmux.send_keys(&["Up"]);
+    smoke.tmux.wait_for(
+        "the draft brought back",
+        |rows| composer_has(rows, "half a thought"),
+        s(5),
+    );
+    smoke.tmux.send_keys(&["C-c"]);
+    smoke.wait_any_row("the cleared hint again", "ctrl-c again to quit", s(5));
+    assert!(TmuxSession::server_alive(smoke.tmux.socket()));
+    smoke.tmux.send_keys(&["C-c"]);
+    smoke.wait_exit();
+    assert_eq!(smoke.fake.request_count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn esc_with_a_draft_interrupts_and_keeps_the_draft() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig::default(),
+        Script::queue(vec![fake::text("far too slow").after(s(30)).into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("go");
+    wait_requests(&smoke, 1, s(10));
+    smoke.wait_any_row("the busy hint", "esc interrupt", s(10));
+    smoke.tmux.type_text("keep this draft");
+    smoke.tmux.wait_for(
+        "the draft",
+        |rows| composer_has(rows, "keep this draft"),
+        s(5),
+    );
+    smoke.tmux.send_keys(&["Escape"]);
+    let rows = smoke.wait_at_rest(s(5));
+    assert!(composer_has(&rows, "keep this draft"), "{rows:#?}");
+    assert!(
+        !rows.iter().any(|r| r.contains("far too slow")),
+        "{rows:#?}"
+    );
+    assert_eq!(smoke.fake.request_count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_j_and_alt_enter_make_a_newline_under_tmux() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig::default(),
+        Script::queue(vec![fake::text("got three lines").into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_text("one");
+    smoke.tmux.send_keys(&["C-j"]);
+    smoke.tmux.type_text("two");
+    smoke.tmux.send_keys(&["M-Enter"]);
+    smoke.tmux.type_text("three");
+    smoke.tmux.wait_for(
+        "three rows in the composer",
+        |rows| {
+            let inside = composer_rows(rows);
+            ["one", "two", "three"].iter().all(|w| {
+                inside
+                    .iter()
+                    .any(|r| r.trim_end().trim_end_matches('│').trim_end().ends_with(w))
+            })
+        },
+        s(5),
+    );
+    assert_eq!(smoke.fake.request_count(), 0, "a newline sends nothing");
+    smoke.tmux.send_keys(&["Enter"]);
+    smoke.wait_any_row("the answer", "got three lines", s(15));
+    let bodies = smoke.fake.bodies();
+    assert_eq!(bodies.len(), 1, "{bodies:#?}");
+    assert!(bodies[0].contains("one\\ntwo\\nthree"), "{}", bodies[0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_prompt_is_sent_not_rejected() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig::default(),
+        Script::queue(vec![fake::text("looked at the hosts file").into()]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("/etc/hosts has a duplicate");
+    smoke.wait_any_row("the answer", "looked at the hosts file", s(15));
+    let bodies = smoke.fake.bodies();
+    assert_eq!(bodies.len(), 1, "{bodies:#?}");
+    assert!(
+        bodies[0].contains("/etc/hosts has a duplicate"),
+        "{}",
+        bodies[0]
     );
 }
