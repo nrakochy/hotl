@@ -37,7 +37,8 @@ semver promise of their own.
   start-up warning that it is a file that runs or grants access later.
   With `file_tools = "writable"`, `write` and `edit` change a listed file
   in place, without a temporary copy, so a crash mid-write can leave it
-  half-written. `hotl doctor` prints listed files after the directories,
+  half-written, and they refuse the file if its folder has been swapped
+  for a link since start-up. `hotl doctor` prints listed files after the directories,
   as `· files: …`, and when a sandboxed command is refused a write, the
   note the model gets says to add that directory, or that one file.
 
