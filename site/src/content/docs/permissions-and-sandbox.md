@@ -234,8 +234,8 @@ the same way any large file does.
 
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
-`find . -exec curl`, a redirection in front such as `>/dev/null curl`, a quote hidden in a comment or here-document), and while one is set a command named by a wildcard
-(`/usr/bin/cur?`) or holding a brace list (`{curl,x}`), or with a quote or here-document that is never closed, is refused; see
+`find . -exec curl`, a redirection in front such as `>/dev/null curl`, a quote hidden in a comment or here-document, including a here-document word in quotes or one that holds a space or `;`), and while one is set a command named by a wildcard
+(`/usr/bin/cur?`) or holding a brace list (`{curl,x}`), or with a quote or here-document that is never closed, or a `<<` inside `(( ))`, is refused; see
 [deny rules](../configuration/#deny-rules-deny).
 
 **It denies contents, not existence.** `ls ~` and `ls -la ~` keep working — the carve blocks reading file data, not `stat`. One honest platform difference: on Linux `ls ~/.ssh` still lists filenames (Landlock has no sub-path carve-out, so the parent's directory-listing right is hierarchical) where macOS hides them. File contents are denied on both.

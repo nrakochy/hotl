@@ -128,6 +128,15 @@ semver promise of their own.
 
 ### Fixed
 
+- A `[[deny]] bash` rule reads the command the way the shell does in nine
+  more places: a no-break space, carriage return or vertical tab no longer
+  ends a word (so `a<no-break space># ; curl …` is not taken as a comment),
+  `<<<` is a here-string and not a here-document, a here-document word in
+  quotes may hold a space or `;`, and a backslash at the end of a line
+  inside that word joins the lines. A `<<` inside `(( ))` is refused while a
+  bash deny rule is set. A plain here-string such as `cat <<<hello` is no
+  longer refused.
+
 - `status.showUntrackedFiles = no` in a repo no longer hides a new file from
   `hotl -p --plan`'s check or the start-up summary, and `diff.noprefix` or
   `color.diff = always` no longer spoil the patch hotl copies into a

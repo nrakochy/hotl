@@ -70,6 +70,7 @@ enum Layer {
         op: &'static str,
     },
     Redirect(&'static str),
+    Around(&'static str, &'static str),
 }
 
 fn layer() -> impl Strategy<Value = Layer> {
@@ -120,6 +121,18 @@ fn layer() -> impl Strategy<Value = Layer> {
             "cat <<EOF\nit's\nEOF\n",
         ])
         .prop_map(Layer::Redirect),
+        prop::sample::select(vec![
+            (": # '\nY=a\u{a0}# ; X=\";\" ", ""),
+            (": # '\nY=a\r# ; X=\";\" ", ""),
+            (": # '\nY=a\u{b}# ; X=\";\" ", ""),
+            (": # '\ncat <<E\u{a0}F\nE\u{a0}F\nX=\";\" ", "\nE"),
+            (": # '\ncat <<<EOF\nX=\";\" ", "\nEOF"),
+            ("cat <<\"E O\"\n\"\nE O\nX=';' ", "\nE"),
+            ("cat <<\"A;B\"\n\"\nA;B\nX=';' ", "\nA"),
+            (": # '\ncat <<E\\\nF\nEF\nX=';' ", "\nE"),
+            (": # '\n((a=1<<b))\nX=\";\" ", "\nb"),
+        ])
+        .prop_map(|(before, after)| Layer::Around(before, after)),
     ]
 }
 
@@ -172,6 +185,7 @@ fn wrap(core: &str, layers: &[Layer]) -> String {
             Layer::Wrapper(w) => format!("{w} {cmd}"),
             Layer::After { before, op } => format!("{before}{op}{cmd}"),
             Layer::Redirect(r) => format!("{r}{cmd}"),
+            Layer::Around(before, after) => format!("{before}{cmd}{after}"),
         };
     }
     cmd
