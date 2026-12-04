@@ -175,6 +175,11 @@ semver promise of their own.
   bash deny rule is set. A plain here-string such as `cat <<<hello` is no
   longer refused.
 
+- A `[[deny]] bash` rule also sets comments and here-document bodies aside
+  inside the command given to `sh -c "…"` (and the other shell wrappers), so
+  a quote in a comment there no longer hides the command after it, and a
+  quote or here-document left open inside that command is refused.
+
 - `status.showUntrackedFiles = no` in a repo no longer hides a new file from
   `hotl -p --plan`'s check or the start-up summary, and `diff.noprefix` or
   `color.diff = always` no longer spoil the patch hotl copies into a
