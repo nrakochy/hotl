@@ -93,7 +93,7 @@ impl PrivateFs for WindowsPrivateFs {
             lpSecurityDescriptor: sd.as_mut_ptr(),
             bInheritHandle: 0,
         };
-        let wide = wide(path);
+        let wide = wide(path)?;
         // SAFETY: `wide` is NUL-terminated and outlives the call; `sa` points at
         // a descriptor whose DACL is owned by `acl` for the same scope.
         if unsafe { CreateDirectoryW(wide.as_ptr(), &sa) } == 0 {
@@ -117,7 +117,7 @@ impl PrivateFs for WindowsPrivateFs {
             lpSecurityDescriptor: sd.as_mut_ptr(),
             bInheritHandle: 0,
         };
-        let wide = wide(path);
+        let wide = wide(path)?;
         // `FILE_GENERIC_WRITE` minus `FILE_WRITE_DATA` is Windows' `O_APPEND`:
         // what is left includes `FILE_APPEND_DATA`, and without write-data the
         // handle *cannot* address any offset but the end.
@@ -153,7 +153,7 @@ impl PrivateFs for WindowsPrivateFs {
             lpSecurityDescriptor: sd.as_mut_ptr(),
             bInheritHandle: 0,
         };
-        let wide = wide(path);
+        let wide = wide(path)?;
         // SAFETY: NUL-terminated path; `sa` is live for the call and its DACL
         // is owned by `acl` for the same scope.
         let handle = unsafe {
@@ -181,7 +181,7 @@ impl PrivateFs for WindowsPrivateFs {
     fn harden_existing(&self, path: &Path) -> io::Result<()> {
         let sid = current_user_sid()?;
         let acl = one_ace_dacl(sid.as_psid(), FILE_ALL_ACCESS)?;
-        let mut wide = wide(path);
+        let mut wide = wide(path)?;
         // `PROTECTED_DACL_SECURITY_INFORMATION` is `SE_DACL_PROTECTED`'s
         // equivalent on this call: it detaches the object from the parent's
         // inheritable ACEs rather than merging with them.
@@ -206,7 +206,7 @@ impl PrivateFs for WindowsPrivateFs {
 
     fn effective_access(&self, path: &Path) -> io::Result<EffectiveAccess> {
         let me = current_user_sid()?;
-        let mut wide = wide(path);
+        let mut wide = wide(path)?;
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: out-params are live for the call; `sd` is freed below and is
@@ -489,8 +489,16 @@ impl Drop for LocalOwned {
     }
 }
 
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let mut out: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if out.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path holds a NUL character",
+        ));
+    }
+    out.push(0);
+    Ok(out)
 }
 
 /// Whether the object's DACL is detached from its parent's inheritable ACEs.
@@ -501,7 +509,7 @@ fn wide(path: &Path) -> Vec<u16> {
 #[cfg(test)]
 pub(crate) fn dacl_is_protected(path: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Security::GetSecurityDescriptorControl;
-    let mut wide = wide(path);
+    let mut wide = wide(path)?;
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
     let mut dacl: *mut ACL = ptr::null_mut();
     // SAFETY: live out-params; `sd` owns the memory and is freed below.
@@ -536,7 +544,7 @@ pub(crate) fn dacl_is_protected(path: &Path) -> io::Result<bool> {
 /// loosening something so `harden_existing` has work to do.
 #[cfg(test)]
 pub(crate) fn allow_inheritance(path: &Path) -> io::Result<()> {
-    let mut wide = wide(path);
+    let mut wide = wide(path)?;
     // No `PROTECTED_DACL_SECURITY_INFORMATION`, and a null DACL pointer with
     // `UNPROTECTED` semantics: inheritable ACEs flow back in.
     // SAFETY: NUL-terminated path; nulls for everything not being set.
@@ -589,6 +597,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    #[test]
+    fn a_path_with_a_nul_is_refused_not_cut_at_the_nul() {
+        let scratch = std::env::temp_dir().join(format!("hotl-dacl-nul-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        crate::PRIVATE_FS.create_dir(&scratch).unwrap();
+
+        assert!(crate::PRIVATE_FS.create_dir(&scratch.join("a\0b")).is_err());
+        assert!(crate::PRIVATE_FS
+            .create_file_new(&scratch.join("c\0d"), crate::privatefs::Writes::FromStart)
+            .is_err());
+        assert!(!scratch.join("a").exists());
+        assert!(!scratch.join("c").exists());
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     fn set_dacl_from_sddl(path: &Path, sddl: &str) {
         use windows_sys::Win32::Security::Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -606,7 +630,7 @@ mod tests {
         };
         assert_ne!(converted, 0, "{}", io::Error::last_os_error());
         let owned = LocalOwned(sd);
-        let wide = wide(path);
+        let wide = wide(path).unwrap();
         let set = unsafe {
             SetFileSecurityW(
                 wide.as_ptr(),

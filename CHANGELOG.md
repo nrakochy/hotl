@@ -282,6 +282,10 @@ semver promise of their own.
   make it readable only by you, it closes the file before it reports the
   error. The file used to stay open until hotl quit.
 
+- On Windows, a private file or folder path that holds a NUL character is
+  refused. Windows used to read the path only up to the NUL, so hotl made
+  or changed a different file.
+
 - When a crash elsewhere in hotl happens while it holds the `api_key_helper`
   key, later requests still get the key and can refresh it, instead of
   failing on every call.
