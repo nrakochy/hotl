@@ -517,12 +517,12 @@ pub enum StopReason {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelNotification {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -1149,12 +1149,6 @@ pub mod client {
                 _ => Err(raw),
             }
         }
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct CancelNotification {
-        pub session_id: String,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

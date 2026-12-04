@@ -17,12 +17,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    CancelNotification, ClientCapabilities, Field, FileSystemCapability, InitializeRequest,
-    InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
-    RequestPermissionRequest, SessionNotification, SessionUpdate, SetSessionModeRequest,
-    ToolCallUpdate,
+    ClientCapabilities, Field, FileSystemCapability, InitializeRequest, InitializeResponse,
+    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, RequestPermissionRequest,
+    SessionNotification, SessionUpdate, SetSessionModeRequest, ToolCallUpdate,
 };
-use hotl_wire::acp::{ContentBlock, Implementation, StopReason, ToolCallStatus};
+use hotl_wire::acp::{
+    CancelNotification, ContentBlock, Implementation, StopReason, ToolCallStatus,
+};
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
                                stopping it may leave its own child processes running";
@@ -679,7 +680,10 @@ async fn prompt_outcome(
 }
 
 fn cancel_notice(session_id: String) -> CancelNotification {
-    CancelNotification { session_id }
+    CancelNotification {
+        session_id: Some(session_id),
+        meta: None,
+    }
 }
 
 /// A `session/prompt` reply as the turn's outcome.
