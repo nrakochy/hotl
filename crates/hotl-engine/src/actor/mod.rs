@@ -26,6 +26,7 @@ use hotl_context::goal::GoalVerdict;
 
 mod admit;
 mod budget;
+mod commands;
 mod compact;
 mod oneshot;
 mod turn_end;
@@ -1367,8 +1368,8 @@ pub(crate) async fn run(
                 epoch,
                 refused,
             } => {
-                actor.running = actor
-                    .admit_prompt(
+                actor
+                    .prompt(
                         QueuedPrompt {
                             text,
                             images,
@@ -1389,8 +1390,8 @@ pub(crate) async fn run(
                 epoch,
                 refused,
             } => {
-                actor.running = actor
-                    .admit_prompt(
+                actor
+                    .prompt(
                         QueuedPrompt {
                             text,
                             images: Vec::new(),
@@ -1404,34 +1405,10 @@ pub(crate) async fn run(
                     .await;
             }
             SessionCmd::DropQueued { upto, reply } => {
-                let mut dropped = Vec::new();
-                actor.queue.retain(|q| {
-                    if q.tags.is_empty() || q.epoch >= upto {
-                        return true;
-                    }
-                    dropped.extend(q.tags.iter().copied());
-                    false
-                });
-                actor.shared.cancels.handle(upto);
-                let _ = reply.send(dropped);
+                actor.drop_queued(upto, reply);
             }
             SessionCmd::Continue => {
-                if !actor.running && crate::needs_continuation(actor.head.items()) {
-                    let token = install_turn_token(&actor.current_turn);
-                    let _ = actor
-                        .events
-                        .send(EngineEvent::TurnStarted { tags: Vec::new() })
-                        .await;
-                    spawn_turn(
-                        &actor.shared,
-                        &actor.cmd_tx,
-                        &actor.events,
-                        token,
-                        None,
-                        None,
-                    );
-                    actor.running = true;
-                }
+                actor.continue_turn().await;
             }
             SessionCmd::Steer { text, images } => {
                 actor
@@ -1459,53 +1436,10 @@ pub(crate) async fn run(
                 key,
                 charge,
             } => {
-                // A child's bill is spend the moment it is known (0072 D11),
-                // whether the text lands now or at the next boundary.
-                if let Some(c) = charge {
-                    actor.shared.tell_unpriced(&actor.events, &c.model);
-                    if let Some(pct) = actor.shared.charge_child(&c) {
-                        let _ = actor.events.try_send(EngineEvent::BudgetNotice {
-                            pct,
-                            used_usd: actor.shared.spent_usd(),
-                            cap_usd: actor.shared.config.max_cost_usd,
-                        });
-                    }
-                }
-                // D3: idle → a tagged turn starts; running → held like a
-                // steer, so it can never split a tool batch or precede the
-                // assistant item the model is still producing.
-                if actor.running || awaiting_tool_results(actor.head.items()) {
-                    push_or_fold_steer(
-                        &mut actor.held_steers,
-                        HeldSteer {
-                            text,
-                            images: Vec::new(),
-                            synthetic,
-                            key,
-                        },
-                    );
-                } else {
-                    actor.running = actor
-                        .admit_prompt(
-                            QueuedPrompt {
-                                text,
-                                images: Vec::new(),
-                                synthetic: Some(synthetic),
-                                output_format: None,
-                                tags: Vec::new(),
-                                epoch: 0,
-                            },
-                            None,
-                        )
-                        .await;
-                }
+                actor.notify(text, synthetic, key, charge).await;
             }
             SessionCmd::Unnotify { key } => {
-                // Held means not yet seen; released means the model has it,
-                // and the duplicate is its own (D5).
-                actor
-                    .held_steers
-                    .retain(|s| s.key.as_deref() != Some(key.as_str()));
+                actor.unnotify(key);
             }
             SessionCmd::Children { .. }
             | SessionCmd::Jobs { .. }
