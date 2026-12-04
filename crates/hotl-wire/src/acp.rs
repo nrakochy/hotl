@@ -355,10 +355,12 @@ pub struct SessionRowMeta {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionModeState {
+    #[serde(default, deserialize_with = "or_default")]
     pub current_mode_id: String,
+    #[serde(default, deserialize_with = "valid_items")]
     pub available_modes: Vec<SessionMode>,
 }
 
@@ -920,6 +922,21 @@ where
     })
 }
 
+fn valid_items<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(client::Items::deserialize(d)?
+        .0
+        .into_iter()
+        .filter_map(|f| match f {
+            client::Field::Valid(t) => Some(t),
+            _ => None,
+        })
+        .collect())
+}
+
 fn meta_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Meta>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Object(m) => Some(m),
@@ -1039,7 +1056,7 @@ pub mod client {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{ContentBlock, PermissionOptionKind, SessionMode, StopReason, ToolCallStatus};
+    use super::{ContentBlock, PermissionOptionKind, SessionModeState, StopReason, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1118,13 +1135,6 @@ pub mod client {
         pub session_id: Field<String>,
         #[serde(default)]
         pub modes: Field<SessionModeState>,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct SessionModeState {
-        #[serde(default)]
-        pub available_modes: Items<SessionMode>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

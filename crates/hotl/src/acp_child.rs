@@ -445,7 +445,7 @@ impl AcpChild {
         if let Some(mode) = &self.spec.mode {
             let offered: Vec<&str> = new
                 .and_then(|n| n.modes.valid())
-                .map(|m| m.available_modes.valid().map(|m| m.id.as_str()).collect())
+                .map(|m| m.available_modes.iter().map(|m| m.id.as_str()).collect())
                 .unwrap_or_default();
             if !offered.contains(&mode.as_str()) {
                 return Err(format!(
@@ -2701,9 +2701,9 @@ pub(crate) mod tests {
     #[test]
     fn a_mode_state_an_agent_sends_reads_to_the_same_offer() {
         let offer = |v: Value| -> Option<Vec<String>> {
-            Field::<hotl_wire::acp::client::SessionModeState>::from_value(v)
+            Field::<hotl_wire::acp::SessionModeState>::from_value(v)
                 .valid()
-                .map(|m| m.available_modes.valid().map(|m| m.id.clone()).collect())
+                .map(|m| m.available_modes.iter().map(|m| m.id.clone()).collect())
         };
         assert_eq!(
             offer(
