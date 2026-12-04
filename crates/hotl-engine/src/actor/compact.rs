@@ -281,26 +281,22 @@ impl Actor {
                         return Err(FoldError::Stopped(TokenUsage::default()));
                     }
                     let digest = vec![compaction::digest_item(&spec.text)];
-                    let payload = EntryPayload::Compaction {
-                        digest: digest.clone(),
-                        prefix_end: spec.prefix_end,
-                        kept_from: spec.kept_from,
-                        degraded: false,
-                        pinned: pins.clone(),
-                        source_range: head.fold_span(),
-                        focus: None,
-                    };
-                    if !shared.append(log, pipeline, head, payload).await {
-                        return Err("session log is sealed".into());
-                    }
-                    head.last_fold = head.leaf.clone();
-                    head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
-                    post_compact(shared, &spec.text).await;
-                    return Ok(Folded {
-                        degraded: false,
-                        usage: TokenUsage::default(),
-                        estimate: head.estimated,
-                    });
+                    return land_fold(
+                        shared,
+                        log,
+                        head,
+                        pipeline,
+                        Landing {
+                            plan,
+                            digest,
+                            degraded: false,
+                            pins,
+                            focus: None,
+                            text: &spec.text,
+                            usage: TokenUsage::default(),
+                        },
+                    )
+                    .await;
                 }
             }
         }
@@ -390,30 +386,70 @@ impl Actor {
             Some(text) => (vec![compaction::digest_item(&text)], false, text),
             None => (vec![compaction::floor_digest()], true, String::new()),
         };
-        let payload = EntryPayload::Compaction {
-            digest: digest.clone(),
-            prefix_end: plan.prefix_end,
-            kept_from: plan.kept_from,
-            degraded,
-            pinned: pins.clone(),
-            source_range: head.fold_span(),
-            focus: focus.map(str::to_owned),
-        };
-        if !shared.append(log, pipeline, head, payload).await {
-            return Err(FoldError::Failed(
-                "session log is sealed".into(),
-                fold_usage,
-            ));
-        }
-        head.last_fold = head.leaf.clone();
-        head.repoint(compaction::apply(head.items(), &plan, &digest, &pins));
-        post_compact(shared, &text).await;
-        Ok(Folded {
-            degraded,
-            usage: fold_usage,
-            estimate: head.estimated,
-        })
+        land_fold(
+            shared,
+            log,
+            head,
+            pipeline,
+            Landing {
+                plan,
+                digest,
+                degraded,
+                pins,
+                focus,
+                text: &text,
+                usage: fold_usage,
+            },
+        )
+        .await
     }
+}
+
+struct Landing<'a> {
+    plan: compaction::Plan,
+    digest: Vec<Item>,
+    degraded: bool,
+    pins: Vec<String>,
+    focus: Option<&'a str>,
+    text: &'a str,
+    usage: TokenUsage,
+}
+
+async fn land_fold(
+    shared: &SharedDeps,
+    log: &mut SessionLog,
+    head: &mut Head,
+    pipeline: &mut Pipeline,
+    fold: Landing<'_>,
+) -> Result<Folded, FoldError> {
+    let payload = EntryPayload::Compaction {
+        digest: fold.digest.clone(),
+        prefix_end: fold.plan.prefix_end,
+        kept_from: fold.plan.kept_from,
+        degraded: fold.degraded,
+        pinned: fold.pins.clone(),
+        source_range: head.fold_span(),
+        focus: fold.focus.map(str::to_owned),
+    };
+    if !shared.append(log, pipeline, head, payload).await {
+        return Err(FoldError::Failed(
+            "session log is sealed".into(),
+            fold.usage,
+        ));
+    }
+    head.last_fold = head.leaf.clone();
+    head.repoint(compaction::apply(
+        head.items(),
+        &fold.plan,
+        &fold.digest,
+        &fold.pins,
+    ));
+    post_compact(shared, fold.text).await;
+    Ok(Folded {
+        degraded: fold.degraded,
+        usage: fold.usage,
+        estimate: head.estimated,
+    })
 }
 
 /// Ask the `PreCompact` hooks what to keep. Bounded by
