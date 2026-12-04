@@ -324,7 +324,11 @@ impl OwnedSid {
     fn as_psid(&self) -> PSID {
         // SAFETY: the buffer holds a `TOKEN_USER` whose first field is the SID
         // pointer the OS wrote.
-        unsafe { (*(self.0.as_ptr() as *const TOKEN_USER)).User.Sid }
+        unsafe {
+            ptr::read_unaligned(self.0.as_ptr().cast::<TOKEN_USER>())
+                .User
+                .Sid
+        }
     }
 }
 

@@ -326,5 +326,9 @@ fn token_user(thread: bool) -> io::Result<Vec<u8>> {
 fn sid_of(buf: &[u8]) -> PSID {
     // SAFETY: the buffer holds a `TOKEN_USER` whose first field is the SID
     // pointer the OS wrote.
-    unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid }
+    unsafe {
+        ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>())
+            .User
+            .Sid
+    }
 }
