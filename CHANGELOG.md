@@ -2142,7 +2142,7 @@ hotl does.
   process left, which `atomic_write` does before each write. Also new:
   `now_ms`, `paths::expand_home` and, on Unix,
   `process::has_exited(&child)`.
-- New in `hotl-types`: the `text` module with `clip_bytes`, `ellipsize`,
+- New in `hotl-types`: the `text` module with `clip_bytes`, `tail_bytes`, `ellipsize`,
   `human_bytes` and `elapsed`, and in `sanitize`: `defang`, `defang_tags`
   and `Envelope`, the one wrapper for text hotl did not write.
   `hotl_context::defang` is now the same function, so it still works.

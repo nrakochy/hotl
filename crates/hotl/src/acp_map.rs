@@ -177,13 +177,8 @@ impl ToolCalls {
         let child = self.child_text.entry(parent.to_string()).or_default();
         let all = &mut child.text;
         all.push_str(text);
-        if all.len() > CHILD_TEXT_MAX {
-            let mut cut = all.len() - CHILD_TEXT_MAX;
-            while !all.is_char_boundary(cut) {
-                cut += 1;
-            }
-            all.drain(..cut);
-        }
+        let cut = all.len() - hotl_types::text::tail_bytes(all, CHILD_TEXT_MAX).len();
+        all.drain(..cut);
         if child
             .sent_at
             .is_some_and(|at| now.saturating_duration_since(at) < CHILD_TEXT_INTERVAL)

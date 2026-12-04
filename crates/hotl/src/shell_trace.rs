@@ -71,11 +71,7 @@ fn parse(text: &str, cap: usize) -> Result<ShellTrace, String> {
     let body: Vec<&str> = lines.collect();
     let mut body = body.join("\n");
     if body.len() > cap {
-        let mut cut = body.len() - cap;
-        while !body.is_char_boundary(cut) {
-            cut += 1;
-        }
-        body = body[cut..].to_string();
+        body = hotl_types::text::tail_bytes(&body, cap).to_string();
         trace.truncated = true;
     }
     trace.body = body;

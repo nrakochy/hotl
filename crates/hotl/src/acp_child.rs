@@ -955,12 +955,7 @@ async fn on_update(shared: &Arc<Shared>, u: &SessionUpdate) {
 }
 
 fn keep_tail(text: &mut String, max: usize) {
-    let Some(mut cut) = text.len().checked_sub(max) else {
-        return;
-    };
-    while !text.is_char_boundary(cut) {
-        cut += 1;
-    }
+    let cut = text.len() - hotl_types::text::tail_bytes(text, max).len();
     text.drain(..cut);
 }
 

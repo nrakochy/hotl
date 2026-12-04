@@ -9,6 +9,17 @@ pub fn clip_bytes(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+pub fn tail_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
 pub fn ellipsize(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         Some((at, _)) => format!("{}…", &s[..at]),
@@ -59,6 +70,25 @@ mod tests {
             ("ab🦀cd", 5, "ab"),
         ] {
             assert_eq!(clip_bytes(text, max), want, "{text:?} at {max}");
+        }
+    }
+
+    #[test]
+    fn tail_bytes_keeps_whole_characters_within_the_byte_cap_from_the_end() {
+        for (text, max, want) in [
+            ("", 0, ""),
+            ("abc", 0, ""),
+            ("abc", 2, "bc"),
+            ("abc", 3, "abc"),
+            ("abc", 9, "abc"),
+            ("héllo", 4, "llo"),
+            ("héllo", 5, "éllo"),
+            ("日本語", 4, "語"),
+            ("日本語", 6, "本語"),
+            ("🦀🦀", 7, "🦀"),
+            ("ab🦀cd", 5, "cd"),
+        ] {
+            assert_eq!(tail_bytes(text, max), want, "{text:?} at {max}");
         }
     }
 

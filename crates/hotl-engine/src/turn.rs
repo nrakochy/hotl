@@ -3829,10 +3829,7 @@ fn spill_preview(content: &str) -> (String, usize) {
         return (content.to_string(), 1);
     }
     let head = hotl_types::text::clip_bytes(content, EVICT_HEAD_CHARS);
-    let mut start = content.len() - EVICT_TAIL_CHARS;
-    while !content.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = content.len() - hotl_types::text::tail_bytes(content, EVICT_TAIL_CHARS).len();
     let omitted = start - head.len();
     let tail_line = content[..start].matches('\n').count() + 1;
     (
