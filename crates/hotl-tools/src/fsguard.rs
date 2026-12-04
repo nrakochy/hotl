@@ -116,6 +116,11 @@ pub(crate) fn overwrite_in_place(file: &Path, bytes: &[u8]) -> Result<(), GuardE
     };
     let named = Path::new(leaf);
     components_of(named)?;
+    if dunce::canonicalize(parent).map_err(GuardError::Io)? != parent {
+        return Err(GuardError::Escape {
+            at: parent.to_path_buf(),
+        });
+    }
     let dir = Dir::open_root(parent).map_err(|e| at(e, parent))?;
     match dir.child_kind(leaf) {
         Some(NodeKind::RegularFile) => {}
@@ -1053,6 +1058,23 @@ pub(crate) mod tests {
         let err = overwrite_in_place(&link, b"evil\n").unwrap_err();
         assert!(matches!(err, GuardError::Escape { .. }), "{err:?}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn overwrite_in_place_refuses_a_parent_swapped_for_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("known_hosts"), "keep\n").unwrap();
+        let parent = base.join("listed");
+        symlink_or_skip!(&elsewhere, &parent);
+        let err = overwrite_in_place(&parent.join("known_hosts"), b"evil\n").unwrap_err();
+        assert!(matches!(err, GuardError::Escape { .. }), "{err:?}");
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("known_hosts")).unwrap(),
+            "keep\n"
+        );
     }
 
     #[test]
