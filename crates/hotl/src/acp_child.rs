@@ -2659,4 +2659,19 @@ pub(crate) mod tests {
             r#"{"cwd":"/w","mcpServers":[]}"#
         );
     }
+
+    #[test]
+    fn the_client_capabilities_offer_no_files_and_no_terminal() {
+        let sent = ClientCapabilities {
+            fs: FileSystemCapability {
+                read_text_file: false,
+                write_text_file: false,
+            },
+            terminal: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}"#
+        );
+    }
 }
