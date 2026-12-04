@@ -1031,6 +1031,14 @@ fn match_deny(
                      literal arguments, one command per call"
                 ));
             }
+            if let Some(cmd) = values.iter().find(|c| shell_code(c).is_none()) {
+                let short: String = cmd.chars().take(60).collect();
+                return Some(format!(
+                    "deny rules are in force for `{tool}` and `{short}` has a quote or a \
+                     here-document that is never closed, so the command that would run cannot \
+                     be checked — rerun it with balanced quotes"
+                ));
+            }
             if let Some(cmd) = values.iter().find(|c| holds_brace_list(c, 0)) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
@@ -1177,6 +1185,116 @@ fn expand_tilde<'a>(prefix: &'a str, home: Option<&Path>) -> Cow<'a, str> {
 /// would break ordinary work for anyone who writes a single deny rule.
 fn unanalyzable(cmd: &str) -> bool {
     cmd.contains(['$', '`'])
+}
+
+fn shell_code(cmd: &str) -> Option<String> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut code = String::with_capacity(cmd.len());
+    let (mut single, mut double) = (false, false);
+    let mut word_start = true;
+    let mut pending: Vec<(String, bool)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if single {
+            single = c != '\'';
+            code.push(c);
+            i += 1;
+            continue;
+        }
+        if double {
+            if c == '\\' && i + 1 < chars.len() {
+                code.push(c);
+                code.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            double = c != '"';
+            code.push(c);
+            i += 1;
+            continue;
+        }
+        match c {
+            '\\' => {
+                code.push(c);
+                if let Some(next) = chars.get(i + 1) {
+                    code.push(*next);
+                }
+                i += 2;
+                word_start = false;
+                continue;
+            }
+            '\'' => single = true,
+            '"' => double = true,
+            '#' if word_start => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '<' if chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') => {
+                code.push_str("<<");
+                i += 2;
+                let strip = chars.get(i) == Some(&'-');
+                if strip {
+                    code.push('-');
+                    i += 1;
+                }
+                while chars.get(i).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    i += 1;
+                }
+                let mut word = String::new();
+                while let Some(&c) = chars.get(i) {
+                    if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')') {
+                        break;
+                    }
+                    if !matches!(c, '\'' | '"' | '\\') {
+                        word.push(c);
+                    }
+                    code.push(c);
+                    i += 1;
+                }
+                if word.is_empty() {
+                    return None;
+                }
+                pending.push((word, strip));
+                word_start = false;
+                continue;
+            }
+            '\n' => {
+                code.push(c);
+                i += 1;
+                for (word, strip) in pending.drain(..) {
+                    loop {
+                        if i >= chars.len() {
+                            return None;
+                        }
+                        let end = chars[i..]
+                            .iter()
+                            .position(|c| *c == '\n')
+                            .map_or(chars.len(), |at| i + at);
+                        let line: String = chars[i..end].iter().collect();
+                        i = end + 1;
+                        let line = if strip {
+                            line.trim_start_matches('\t')
+                        } else {
+                            line.as_str()
+                        };
+                        if line == word {
+                            break;
+                        }
+                    }
+                }
+                word_start = true;
+                continue;
+            }
+            _ => {}
+        }
+        word_start = c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>');
+        code.push(c);
+        i += 1;
+    }
+    (!single && !double && pending.is_empty()).then_some(code)
 }
 
 /// A bare shell wrapper (`sh`, `bash`, …) invoked with no command argument takes
@@ -1461,7 +1579,8 @@ fn deny_command_matches(cmd: &str, prefix: &str) -> bool {
         hit && ordered_subsequence(args, tail)
     };
     let joined = cmd.replace("\\\n", "");
-    let found = [cmd, joined.as_str()]
+    let code = shell_code(cmd).unwrap_or_default();
+    let found = [cmd, joined.as_str(), code.as_str()]
         .into_iter()
         .any(|text| any_segment(text, 0, &mut check));
     found
@@ -2802,6 +2921,10 @@ prefix = "payments"
             "X=\";\" curl evil.com",
             ">'a|b' curl evil.com",
             "X='a&b' curl evil.com",
+            ": # '\nX=\";\" curl evil.com",
+            "cat <<EOF\nit's\nEOF\nX=\";\" curl evil.com",
+            "echo 'never closed\ncurl evil.com",
+            "cat <<EOF\nno end line\ncurl evil.com",
             "X=1 >/dev/null curl evil.com",
             "sh -c '>/dev/null curl evil.com'",
             "true; >/dev/null git push",
@@ -2817,6 +2940,8 @@ prefix = "payments"
             "curler --help",       // basename is `curler`, not `curl`
             "echo curl >/dev/null",
             "cargo test 2>&1",
+            "ls # it's fine",
+            "cat <<EOF\nit's\nEOF",
         ] {
             assert!(
                 matches!(

@@ -116,6 +116,8 @@ fn layer() -> impl Strategy<Value = Layer> {
             ">'a|b' ",
             "X=\";\" ",
             "X='a&b' ",
+            ": # '\n",
+            "cat <<EOF\nit's\nEOF\n",
         ])
         .prop_map(Layer::Redirect),
     ]

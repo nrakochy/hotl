@@ -1260,7 +1260,10 @@ semver promise of their own.
   `find … -exec curl`, `env git push`, `timeout 5 git push`, `git pus?` and
   a redirection written before the command name (`>/dev/null curl …`,
   `2>&1 curl …`, also when a quoted word in front holds `;`, `|` or `&`, as
-  in `>";" curl …` or `X=";" curl …`) are refused by the rule they spell. While any `bash` deny rule is set, a
+  in `>";" curl …` or `X=";" curl …`, and when a quote sits in a comment or
+  a here-document on an earlier line) are refused by the rule they spell.
+  While a bash deny rule is set, a command with a quote or a here-document
+  that is never closed is refused, since what would run cannot be checked. While any `bash` deny rule is set, a
   command whose name is a wildcard (`/usr/bin/cur? x`), or that holds a brace
   list (`{curl,x}`), is refused and the model is asked for the plain command
   name, or to write each name of a brace list out; wildcards in arguments
