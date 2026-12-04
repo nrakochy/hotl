@@ -212,28 +212,6 @@ impl PlanWriter {
     }
 }
 
-fn temp_path(path: &Path) -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
-}
-
-fn scratch_owner(path: &Path, candidate: &str) -> Option<u32> {
-    let name = path.file_name()?.to_str()?;
-    let middle = candidate
-        .strip_prefix('.')?
-        .strip_prefix(name)?
-        .strip_prefix('.')?
-        .strip_suffix(".tmp")?;
-    let (pid, n) = middle.split_once('.')?;
-    n.parse::<u64>().ok()?;
-    pid.parse().ok()
-}
-
 fn remove_stale_scratch(path: &Path, alive: impl Fn(u32) -> bool) {
     let Some(dir) = path.parent() else {
         return;
@@ -243,7 +221,10 @@ fn remove_stale_scratch(path: &Path, alive: impl Fn(u32) -> bool) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| scratch_owner(path, n)) else {
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| hotl_platform::atomic::temp_owner(path, n))
+        else {
             continue;
         };
         if pid != std::process::id() && !alive(pid) {
@@ -254,18 +235,7 @@ fn remove_stale_scratch(path: &Path, alive: impl Fn(u32) -> bool) {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     remove_stale_scratch(path, hotl_platform::process::pid_alive);
-    let tmp = temp_path(path);
-    let written = (|| {
-        use std::io::Write;
-        let mut f = hotl_platform::PRIVATE_FS.create_file_truncate(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    hotl_platform::atomic_write(path, bytes, hotl_platform::AtomicOptions::default())
 }
 
 /// Read a project's artifact back, if one parses.
@@ -317,18 +287,6 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    #[test]
-    fn two_writers_do_not_share_a_temp_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let json = dir.path().join("current.json");
-        let first = temp_path(&json);
-        let second = temp_path(&json);
-        assert_ne!(first, second);
-        assert_ne!(first, temp_path(&dir.path().join("current.md")));
-        assert_eq!(first.parent(), Some(dir.path()));
-        assert_eq!(second.parent(), Some(dir.path()));
     }
 
     #[test]
