@@ -1951,7 +1951,9 @@ impl SessionGrants {
             return None;
         }
         match grant_key(&self.root, tool, input)? {
-            GrantKey::Command { .. } => Some("this exact command, until hotl exits".into()),
+            GrantKey::Command { .. } => {
+                Some("this exact command text, whatever it runs, until hotl exits".into())
+            }
             GrantKey::File(path) => Some(format!(
                 "edits to {}, until hotl exits",
                 self.shown_path(&path)
@@ -2089,7 +2091,7 @@ mod session_grant_tests {
         let input = json!({"command": "cargo test -p hotl-tui"});
         assert_eq!(
             g.offer("bash", &input, plain(), false).as_deref(),
-            Some("this exact command, until hotl exits")
+            Some("this exact command text, whatever it runs, until hotl exits")
         );
         assert_eq!(g.matches("bash", &input), None);
         let grant = g.add("bash", &input).unwrap();

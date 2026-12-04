@@ -358,7 +358,7 @@ allow bash: cargo test? [y/N — add a reason after 'n' to tell the model why] "
         let keys = "y allow once · a allow for this session · n deny · type a reason after n";
         assert_eq!(classify("hotl", "zsh", keys), Status::Blocked);
         let tail = format!(
-            "run bash: cargo test\n│ a allows: this exact command, until hotl exits │\n{keys}"
+            "run bash: cargo test\n│ a allows: this exact command text, whatever it runs, until hotl exits │\n{keys}"
         );
         assert_eq!(
             extract_prompt("hotl", "zsh", &tail).as_deref(),

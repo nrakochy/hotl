@@ -199,8 +199,8 @@ async fn a_granted_command_runs_again_without_an_ask() {
     assert_eq!(
         seen.offers,
         vec![
-            Some("this exact command, until hotl exits".to_string()),
-            Some("this exact command, until hotl exits".to_string()),
+            Some("this exact command text, whatever it runs, until hotl exits".to_string()),
+            Some("this exact command text, whatever it runs, until hotl exits".to_string()),
         ],
         "the first and third calls ask, the repeat does not"
     );

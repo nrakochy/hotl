@@ -3728,12 +3728,13 @@ mod tests {
         let input = json!({"command": "cargo test"});
         let mut calls = ToolCalls::rooted(root());
         let view = AskView {
-            session_grant: Some("this exact command, until hotl exits"),
+            session_grant: Some("this exact command text, whatever it runs, until hotl exits"),
             ..asked("t", "bash", &input, None)
         };
         let ext = serde_json::to_value(calls.ask(&view, &opted_in())).unwrap();
         assert_eq!(
-            ext["_meta"][META_ASK]["sessionGrant"], "this exact command, until hotl exits",
+            ext["_meta"][META_ASK]["sessionGrant"],
+            "this exact command text, whatever it runs, until hotl exits",
             "{ext}"
         );
         let without =

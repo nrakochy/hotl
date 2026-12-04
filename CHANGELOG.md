@@ -168,6 +168,12 @@ semver promise of their own.
 
 ### Fixed
 
+- The `a` line on a shell command ask now reads `a allows: this exact
+  command text, whatever it runs, until hotl exits`, and the permissions
+  page no longer says a session pass covers only what you read: a file pass
+  covers later edits to that file, and a pass for `make test` or `./run.sh`
+  runs whatever those files contain later.
+
 - A letter typed with `Ctrl`, `Alt` or `Cmd` held (`Alt-y`, `Ctrl-a`, …)
   no longer answers a permission ask, a network ask or the plan card; only
   the plain letter does.

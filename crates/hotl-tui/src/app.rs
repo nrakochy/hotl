@@ -13646,7 +13646,11 @@ mod tests {
         ];
         let mut s = State::test_default();
         s.phase = Phase::Sampling { ticks: 0 };
-        session_ask(&mut s, 5, Some("this exact command, until hotl exits"));
+        session_ask(
+            &mut s,
+            5,
+            Some("this exact command text, whatever it runs, until hotl exits"),
+        );
         s.now_ms = 600;
         for m in chords {
             for c in ['y', 'Y', 'a', 'A', 'n', 's'] {
@@ -13712,7 +13716,11 @@ mod tests {
         assert!(s.modals.is_empty());
 
         s.now_ms = 1_000;
-        session_ask(&mut s, 6, Some("this exact command, until hotl exits"));
+        session_ask(
+            &mut s,
+            6,
+            Some("this exact command text, whatever it runs, until hotl exits"),
+        );
         let cmds = key_at(&mut s, 1_600, KeyCode::Char('a'));
         assert_eq!(session_replies(&cmds), [6], "{cmds:?}");
         assert!(s.modals.is_empty());
@@ -13720,7 +13728,7 @@ mod tests {
             s.transcript.iter().any(|i| matches!(
                 i,
                 TranscriptItem::Notice { text } if &**text
-                    == "allowed for this session: this exact command, until hotl exits · /permissions lists and removes these"
+                    == "allowed for this session: this exact command text, whatever it runs, until hotl exits · /permissions lists and removes these"
             )),
             "the notice says what was allowed"
         );
@@ -13737,7 +13745,11 @@ mod tests {
         s.phase = Phase::Sampling { ticks: 0 };
         key_at(&mut s, 0, KeyCode::Char('c'));
         s.now_ms = 40;
-        session_ask(&mut s, 8, Some("this exact command, until hotl exits"));
+        session_ask(
+            &mut s,
+            8,
+            Some("this exact command text, whatever it runs, until hotl exits"),
+        );
         for (at, code) in [(60, KeyCode::Char('a')), (90, KeyCode::Char('A'))] {
             let cmds = key_at(&mut s, at, code);
             assert!(session_replies(&cmds).is_empty(), "{cmds:?}");
