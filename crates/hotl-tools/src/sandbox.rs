@@ -3848,6 +3848,71 @@ mod tests {
         );
     }
 
+    async fn seatbelt_lifted_swap_reads(lifted_rel: &str, swap: &str) -> (bool, bool, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = canon(dir.path().to_path_buf()).join("creds");
+        let cm = creds.join("cm");
+        std::fs::create_dir_all(cm.join("sub")).unwrap();
+        std::fs::write(creds.join("id_secret"), "secret-canary").unwrap();
+        let lifted_path = cm.join(lifted_rel);
+        std::fs::write(&lifted_path, "lifted").unwrap();
+        let extras = vec![cm.clone()];
+        let noread = vec![creds.clone()];
+        let lifted = vec![lifted_path.clone()];
+        let run = |script: String| {
+            let mut cmd = seatbelt_base_in(&cm, &EgressState::Open, &extras, &[], &noread, &lifted);
+            cmd.current_dir(&cm).arg("sh").arg("-c").arg(script);
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
+                    .await
+                    .expect("the child must exit within 30 s")
+                    .expect("spawn")
+            }
+        };
+        let before = run(format!("cat {}", lifted_path.display())).await;
+        let swapped = run(swap.to_string()).await;
+        let after = run(format!(
+            "cat {}; cat {}",
+            lifted_path.display(),
+            creds.join("id_secret").display()
+        ))
+        .await;
+        (
+            before.status.success() && String::from_utf8_lossy(&before.stdout) == "lifted",
+            swapped.status.success(),
+            String::from_utf8_lossy(&after.stdout).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing() {
+        let (before, swapped, after) =
+            seatbelt_lifted_swap_reads("id_secret", "ln -sfn ../id_secret id_secret").await;
+        assert!(before, "the lifted file must read before the swap");
+        assert!(swapped, "the writable folder must allow the swap");
+        assert!(
+            !after.contains("secret-canary"),
+            "a link at the lifted name read the secret"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing() {
+        let (before, swapped, after) = seatbelt_lifted_swap_reads(
+            "sub/id_secret",
+            "rm sub/id_secret && rmdir sub && ln -s .. sub",
+        )
+        .await;
+        assert!(before, "the lifted file must read before the swap");
+        assert!(swapped, "the writable folder must allow the swap");
+        assert!(
+            !after.contains("secret-canary"),
+            "a link in the lifted path's folder read the secret"
+        );
+    }
+
     #[tokio::test]
     async fn a_lifted_directory_inside_a_read_denied_directory_can_be_read() {
         let dir = tempfile::tempdir().expect("tempdir");
