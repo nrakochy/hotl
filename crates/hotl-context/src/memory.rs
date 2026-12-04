@@ -3,12 +3,10 @@
 //! file, and appended to one dated line at a time after the owner's yes.
 //! Pure over a `&Path`: the project id and the data dir are passed in.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use hotl_platform::{PrivateFs as _, Writes};
+use hotl_platform::{AtomicOptions, PrivateFs as _, Writes};
 use hotl_types::{Item, SyntheticReason};
 
 pub const MEMORY_FILE: &str = "MEMORY.md";
@@ -163,7 +161,7 @@ fn append_waiting(
         });
     }
     text.push_str(&line);
-    replace_file(dir, &path, text.as_bytes())?;
+    hotl_platform::atomic_write(&path, text.as_bytes(), AtomicOptions::default())?;
     Ok(Appended {
         path,
         bytes: text.len(),
@@ -232,50 +230,16 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    replace_file_then(dir, path, bytes, sync_dir)
-}
-
-fn replace_file_then(
-    dir: &Path,
-    path: &Path,
-    bytes: &[u8],
-    sync_dir: impl Fn(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(
-        "{MEMORY_FILE}.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut f = hotl_platform::PRIVATE_FS.create_file_new(&tmp, Writes::FromStart)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    let _ = sync_dir(dir);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_temp_file_in(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| !e.file_name().to_string_lossy().contains(".tmp"))
+    }
 
     #[test]
     fn a_folder_that_cannot_lock_still_takes_the_note() {
@@ -303,17 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_sync_that_fails_after_the_rename_still_reports_the_note_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(MEMORY_FILE);
-        replace_file_then(dir.path(), &path, b"kept\n", |_| {
-            Err(std::io::Error::other("no folder sync here"))
-        })
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept\n");
-    }
-
-    #[test]
     fn append_creates_header_and_notes_section_on_first_write() {
         let dir = tempfile::tempdir().unwrap();
         let mem = dir.path().join("memory/abc");
@@ -325,7 +278,7 @@ mod tests {
             "# Memory — abc\n\n## Notes\n- 2026-10-22: tests need nextest\n"
         );
         assert_eq!(a.bytes, text.len());
-        assert!(!mem.join("MEMORY.tmp").exists());
+        assert!(no_temp_file_in(&mem));
     }
 
     #[test]
@@ -367,7 +320,7 @@ mod tests {
         }
         assert!(err.to_string().contains("prune it by hand"));
         assert_eq!(std::fs::read_to_string(mem.join("MEMORY.md")).unwrap(), big);
-        assert!(!mem.join("MEMORY.tmp").exists());
+        assert!(no_temp_file_in(mem));
     }
 
     #[test]
