@@ -222,6 +222,13 @@ semver promise of their own.
 
 ### Fixed
 
+- A `bash` deny rule (for example one that refuses `curl`) can no longer be
+  walked past with a here-document whose end line is split by a `\` at the
+  end of a line, followed by a `<<` inside `(( ))`: hotl read the rest of
+  the command as part of the here-document, while bash ends the
+  here-document there and runs what follows. Such a command is now refused
+  while a deny rule is in force.
+
 - On Windows, `/remember` no longer fails with "the process cannot access
   the file because it is being used by another process" when two sessions
   save a note to a project for the first time at the same moment; the

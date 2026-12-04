@@ -1074,10 +1074,11 @@ fn match_deny(
                      literal arguments, one command per call"
                 ));
             }
-            if let Some(cmd) = values
-                .iter()
-                .find(|c| read_shell_code(c) == Err(Unread::ShiftInArithmetic))
-            {
+            if let Some(cmd) = values.iter().find(|c| {
+                as_written_and_joined(c)
+                    .iter()
+                    .any(|t| read_shell_code(t) == Err(Unread::ShiftInArithmetic))
+            }) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
                     "deny rules are in force for `{tool}` and `{short}` has `<<` inside `(( ))`, \
@@ -1085,10 +1086,11 @@ fn match_deny(
                      that would run cannot be checked — write the shift as a multiplication"
                 ));
             }
-            if let Some(cmd) = values
-                .iter()
-                .find(|c| shell_code(c).is_none_or(|code| unreadable_inside_a_wrapper(&code, 0)))
-            {
+            if let Some(cmd) = values.iter().find(|c| {
+                as_written_and_joined(c)
+                    .iter()
+                    .any(|t| shell_code(t).is_none_or(|code| unreadable_inside_a_wrapper(&code, 0)))
+            }) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
                     "deny rules are in force for `{tool}` and `{short}` has a quote or a \
@@ -1097,10 +1099,11 @@ fn match_deny(
                      here-document word"
                 ));
             }
-            if let Some(cmd) = values
-                .iter()
-                .find(|c| shell_code(c).is_some_and(|code| too_deep_to_read(&code, 0)))
-            {
+            if let Some(cmd) = values.iter().find(|c| {
+                as_written_and_joined(c)
+                    .iter()
+                    .any(|t| shell_code(t).is_some_and(|code| too_deep_to_read(&code, 0)))
+            }) {
                 let short: String = cmd.chars().take(60).collect();
                 return Some(format!(
                     "deny rules are in force for `{tool}` and `{short}` runs a shell inside a \
@@ -1260,6 +1263,10 @@ fn unanalyzable(cmd: &str) -> bool {
 enum Unread {
     LeftOpen,
     ShiftInArithmetic,
+}
+
+fn as_written_and_joined(cmd: &str) -> [String; 2] {
+    [cmd.to_string(), cmd.replace("\\\n", "")]
 }
 
 fn shell_code(cmd: &str) -> Option<String> {
@@ -3657,6 +3664,7 @@ prefix = "payments"
             "timeout 5 curl x",
             "ls | xargs curl",
             "cat <<EOF\n'\nE\\\nOF\nX=\";\" curl evil.com\nEOF",
+            "cat <<EOF\n'\nE\\\nOF\n((a=1<<b))\nX=\";\" curl\nb\nEOF",
             ": \\\n# '\nX=\";\" curl evil.com\n: \\\n# '",
             "timeout 5 sh -c \": # '\nX=';' curl evil.com\"",
             "find . -maxdepth 0 -exec sh -c \": # '\nX=';' curl evil.com\ncat <<E\" \\;",
