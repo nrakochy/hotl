@@ -216,6 +216,10 @@ semver promise of their own.
   `1m 5s` and `1h 02m` instead of `1m05s` and `62m05s`, both in the
   console's workflow rows and in the result line the model gets.
 
+- An external agent's `state_dirs:` entry of a bare `~` no longer opens your
+  whole home folder to it; only `~/` followed by a folder is read against
+  your home, the way every other path in hotl's settings already was.
+
 ### Fixed
 
 - On Windows, `/remember` no longer fails with "the process cannot access

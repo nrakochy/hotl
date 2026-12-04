@@ -430,7 +430,7 @@ fn parse_def_into(
                 raw.split(',')
                     .map(str::trim)
                     .filter(|d| !d.is_empty())
-                    .map(expand_home)
+                    .map(hotl_platform::paths::expand_home)
                     .collect()
             })
             .unwrap_or_default();
@@ -462,19 +462,6 @@ fn parse_def_into(
         timeout,
         mode,
     })
-}
-
-/// `~/x` against the platform home; anything else verbatim.
-fn expand_home(raw: &str) -> PathBuf {
-    use hotl_platform::KnownPaths as _;
-    match raw.strip_prefix("~/") {
-        Some(rest) => hotl_platform::KNOWN_PATHS
-            .home()
-            .unwrap_or_default()
-            .join(rest),
-        None if raw == "~" => hotl_platform::KNOWN_PATHS.home().unwrap_or_default(),
-        None => PathBuf::from(raw),
-    }
 }
 
 /// `all` | `read-only`/`readonly` | a comma list of tool names.
@@ -1099,6 +1086,13 @@ mod tests {
                 "(z)"
             ]
         );
+    }
+
+    #[test]
+    fn a_bare_tilde_state_dir_is_not_the_whole_home() {
+        let md = "---\nname: g\nbackend: acp\ncommand: g --acp\nstate_dirs: ~\n---\n";
+        let d = parse_def(md, AgentSource::User).0.unwrap();
+        assert_eq!(d.state_dirs, vec![PathBuf::from("~")]);
     }
 
     #[test]
