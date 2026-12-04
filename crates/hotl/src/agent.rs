@@ -5686,6 +5686,7 @@ impl GitReads {
                 "--no-optional-locks",
                 "status",
                 "--porcelain",
+                "--untracked-files=normal",
                 hotl_platform::git::IGNORE_SUBMODULES,
             ]),
             commits: git(&[

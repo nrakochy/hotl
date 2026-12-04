@@ -20,6 +20,12 @@ pub fn command(dir: Option<&Path>) -> Command {
         .args(["-c", "diff.external="])
         .args(["-c", "protocol.ext.allow=never"])
         .args(["-c", "submodule.recurse=false"])
+        .args(["-c", "diff.noprefix=false"])
+        .args(["-c", "diff.mnemonicPrefix=false"])
+        .args(["-c", "color.ui=never"])
+        .args(["-c", "color.diff=never"])
+        .args(["-c", "color.status=never"])
+        .args(["-c", "core.quotePath=true"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
@@ -107,6 +113,7 @@ pub fn status(dir: &Path) -> std::io::Result<Command> {
         "--no-optional-locks",
         "status",
         "--porcelain",
+        "--untracked-files=normal",
         IGNORE_SUBMODULES,
     ]);
     Ok(cmd)
@@ -362,6 +369,18 @@ mod tests {
                 "protocol.ext.allow=never",
                 "-c",
                 "submodule.recurse=false",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                "diff.mnemonicPrefix=false",
+                "-c",
+                "color.ui=never",
+                "-c",
+                "color.diff=never",
+                "-c",
+                "color.status=never",
+                "-c",
+                "core.quotePath=true",
                 "status",
             ]
         );
@@ -449,6 +468,32 @@ mod tests {
         {
             repo.plain(&["config", key, value]);
         }
+    }
+
+    #[test]
+    fn repo_settings_do_not_change_what_status_and_diff_report() {
+        let Some(repo) = Repo::new() else { return };
+        for (key, value) in [
+            ("status.showUntrackedFiles", "no"),
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("color.ui", "always"),
+            ("color.diff", "always"),
+            ("color.status", "always"),
+        ] {
+            repo.plain(&["config", key, value]);
+        }
+        std::fs::write(repo.root.join("new.txt"), "n\n").unwrap();
+        repo.dirty_the_tracked_file();
+        let out = isolated(status(&repo.root).unwrap(), &repo.global)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("new.txt"), "{text}");
+        let out = repo.local(&["diff", "--no-ext-diff", "--no-textconv", "HEAD"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.starts_with("diff --git a/a.txt b/a.txt"), "{text:?}");
+        assert!(!text.contains('\u{1b}'), "{text:?}");
     }
 
     #[test]

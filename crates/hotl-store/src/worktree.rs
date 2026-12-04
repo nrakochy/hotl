@@ -2545,6 +2545,7 @@ pub fn bin_worktree(
             "--no-optional-locks",
             "status",
             "--porcelain",
+            "--untracked-files=normal",
             hotl_platform::git::IGNORE_SUBMODULES,
         ],
         APPLY,

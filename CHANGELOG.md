@@ -128,6 +128,10 @@ semver promise of their own.
 
 ### Fixed
 
+- `status.showUntrackedFiles = no` in a repo no longer hides a new file from
+  `hotl -p --plan`'s check or the start-up summary, and `diff.noprefix` or
+  `color.diff = always` no longer spoil the patch hotl copies into a
+  sub-agent's worktree: hotl's own git calls pin those settings.
 - hotl's own git calls on a repository never fetch. A repo marked as a
   partial clone with a missing object made hotl's `status` at start-up, the
   plan check, and a sub-agent's worktree `diff` and `reset` start a fetch,
