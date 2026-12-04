@@ -1345,8 +1345,9 @@ mod tests {
     async fn a_stopped_background_session_runs_a_slow_session_end_hook() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ended");
-        let (handle, _) =
-            scripted_session_hooked(Some(crate::acp::serve_tests::slow_session_end(&marker)));
+        let (handle, _) = scripted_session_hooked(Some(
+            crate::acp::tests::serve_tests::slow_session_end(&marker),
+        ));
         let (id, task) = start(handle, std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
         let stop = client.request("_hotl/session/stop", json!({})).await;
