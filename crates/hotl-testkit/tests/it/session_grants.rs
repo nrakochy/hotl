@@ -280,3 +280,129 @@ async fn a_session_grant_does_not_answer_a_file_change_in_plan_mode() {
     assert!(seen.auto.is_empty(), "{seen:?}");
     assert_eq!(s.ran.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_deny_rule_beats_a_session_grant_in_every_spelling_the_reader_catches() {
+    let rules = Rules::from_toml("[[deny]]\ntool = \"bash\"\nprefix = \"curl\"\n").unwrap();
+    let spellings = [
+        "curl https://x.invalid",
+        "sh -c \"curl https://x.invalid\"",
+        "bash -c 'sh -c \"curl https://x.invalid\"'",
+        "timeout 5 curl https://x.invalid",
+        "env A=1 curl https://x.invalid",
+        "eval curl https://x.invalid",
+        "find . -name a -exec curl https://x.invalid \\;",
+        "cat <<EOF\nhello\nEOF\ncurl https://x.invalid",
+        "true && curl https://x.invalid",
+        "echo hi | curl https://x.invalid",
+        "echo hi\ncurl https://x.invalid",
+        "sh -c 'echo \"#\" ; curl https://x.invalid'",
+    ];
+    for command in spellings {
+        let mut s = session("grant-deny-spellings.invalid", &[command], rules.clone());
+        s.handle
+            .session_grants()
+            .add("bash", &json!({"command": command}))
+            .unwrap();
+        let seen = run_turn(&mut s, AskReply::Allow).await;
+        assert!(seen.offers.is_empty(), "{command:?} {seen:?}");
+        assert!(seen.auto.is_empty(), "{command:?} {seen:?}");
+        assert_eq!(seen.denied, 1, "{command:?} {seen:?}");
+        assert!(s.ran.lock().unwrap().is_empty(), "{command:?}");
+    }
+}
+
+struct FakeSpawn {
+    runs: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Tool for FakeSpawn {
+    fn name(&self) -> &'static str {
+        "spawn"
+    }
+    fn description(&self) -> &str {
+        "test stand-in for spawn"
+    }
+    fn schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+    fn permission(&self, _input: &Value) -> Permission {
+        Permission::Ask {
+            summary: "spawn a sub-agent".into(),
+        }
+    }
+    fn awaits_child_session(&self) -> bool {
+        true
+    }
+    fn shell_command(&self, input: &Value) -> Option<String> {
+        input
+            .get("validate_cmd")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+    fn run<'a>(
+        &'a self,
+        _input: Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        self.runs.lock().unwrap().push(true);
+        Box::pin(std::future::ready(ToolOutcome::ok("child finished")))
+    }
+}
+
+fn spawn_check_session(rules: Rules) -> Session {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let runs = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::builtin();
+    registry.register(Box::new(FakeSpawn { runs: runs.clone() }));
+    let script = vec![
+        ScriptedProvider::tool_call(
+            "t0",
+            "spawn",
+            json!({"task": "check it", "validate_cmd": "cargo test"}),
+        ),
+        ScriptedProvider::text_reply("done"),
+    ];
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(script)), log);
+    deps.registry = Arc::new(registry);
+    deps.rules = Arc::new(rules);
+    deps.cwd = dir.path().to_path_buf();
+    deps.system = "sys".into();
+    deps.config = config;
+    let s = Session {
+        handle: spawn_session(deps),
+        ran: runs,
+        dir,
+    };
+    s.handle
+        .session_grants()
+        .add("bash", &json!({"command": "cargo test"}))
+        .unwrap();
+    s
+}
+
+#[tokio::test]
+async fn a_spawn_with_a_check_command_is_never_offered_a_session_grant() {
+    let mut s = spawn_check_session(Rules::default());
+    let seen = run_turn(&mut s, AskReply::AllowForSession).await;
+    assert_eq!(seen.offers, vec![None], "{seen:?}");
+    assert!(seen.auto.is_empty(), "{seen:?}");
+    assert_eq!(seen.denied, 1, "{seen:?}");
+    assert!(s.ran.lock().unwrap().is_empty());
+    assert_eq!(s.handle.session_grants().list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_bash_session_grant_does_not_let_a_spawn_check_command_through() {
+    if hotl_tools::rules::enforced_build() || hotl_tools::sandbox::container_sandbox() {
+        return;
+    }
+    let rules = Rules::from_toml("[[allow]]\ntool = \"spawn\"\nprefix = \"check\"\n").unwrap();
+    let mut s = spawn_check_session(rules);
+    let seen = run_turn(&mut s, AskReply::Allow).await;
+    assert!(seen.offers.is_empty(), "{seen:?}");
+    assert_eq!(seen.denied, 1, "{seen:?}");
+    assert!(s.ran.lock().unwrap().is_empty());
+}

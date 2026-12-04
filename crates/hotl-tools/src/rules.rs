@@ -2198,6 +2198,10 @@ mod session_grant_tests {
             ("web_fetch", json!({"urls": ["https://example.com"]})),
             ("read", json!({"path": "src/lib.rs"})),
             ("mcp__x__y", json!({"command": "cargo test"})),
+            (
+                "spawn",
+                json!({"task": "check it", "validate_cmd": "cargo test"}),
+            ),
         ] {
             assert_eq!(g.offer(tool, &input, plain(), false), None, "{tool}");
             assert_eq!(g.add(tool, &input), None, "{tool}");
