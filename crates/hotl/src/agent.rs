@@ -2178,14 +2178,22 @@ impl PlanCheck {
     }
 }
 
-#[allow(clippy::disallowed_methods)]
+const PLAN_GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn plan_git(workspace: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = hotl_platform::git::local_command(workspace)
-        .map_err(|e| e.to_string())?
-        .arg("--no-optional-locks")
+    plan_git_within(workspace, args, PLAN_GIT_LIMIT)
+}
+
+fn plan_git_within(
+    workspace: &std::path::Path,
+    args: &[&str],
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, String> {
+    let mut cmd = hotl_platform::git::local_command(workspace).map_err(|e| e.to_string())?;
+    cmd.arg("--no-optional-locks")
         .args(args)
-        .env_remove("GIT_INDEX_FILE")
-        .output()
+        .env_remove("GIT_INDEX_FILE");
+    let out = hotl_platform::git::run_within(cmd, limit)
         .map_err(|e| format!("could not run git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -10496,6 +10504,22 @@ mod tests {
             Ok(vec!["a.txt".to_string(), "made-by-the-run.txt".to_string()])
         );
         assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
+    fn plan_check_git_stops_at_its_time_limit() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let err = plan_git_within(
+            repo.path(),
+            &["status", "--porcelain"],
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

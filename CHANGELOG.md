@@ -137,6 +137,10 @@ semver promise of their own.
 
 ### Fixed
 
+- The `--plan` check's git calls stop after 60 seconds. A repo whose
+  `git status` never finishes used to hold the run open forever; now the
+  check counts as not run and the run exits 3.
+
 - A repo whose `.git/config` sets `core.worktree` to another folder no
   longer moves hotl's own git calls there: the plan-mode check and the
   start-up status read the folder that holds `.git`, so a headless plan-mode

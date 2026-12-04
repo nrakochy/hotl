@@ -198,7 +198,7 @@ fn config_keys(
     let mut cmd = command(Some(dir));
     cmd.env("LC_ALL", "C")
         .args(["config", scope, "--includes", "-z", "--list"]);
-    let out = bounded_output(cmd, limit).map_err(refused)?;
+    let out = run_within(cmd, limit).map_err(refused)?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         let why = why.lines().next().unwrap_or("").trim();
@@ -226,7 +226,7 @@ fn config_keys(
 }
 
 #[allow(clippy::disallowed_methods)]
-fn bounded_output(
+pub fn run_within(
     mut cmd: Command,
     limit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
@@ -270,7 +270,7 @@ fn bounded_output(
             let _ = child.wait();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("git config did not finish in {} ms", limit.as_millis()),
+                format!("git did not finish in {} ms", limit.as_millis()),
             ));
         }
         std::thread::sleep(pause.min(deadline - now));
@@ -1013,5 +1013,17 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("new-in-sub.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_call_that_runs_past_its_limit_is_stopped_and_reported() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let started = std::time::Instant::now();
+        let err = run_within(cmd, std::time::Duration::from_millis(200)).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("did not finish"), "{err}");
     }
 }

@@ -1143,7 +1143,9 @@ or put back an edited file and so threw away its edits. A file that was
 already edited or untracked before the run does not count unless the run
 changed it again, and the `hotl-plan.md` copy that `[plan] repo_dir` asks for never
 counts. Changed files print `hotl: plan mode changed files: a, b` on stderr
-and the run exits `3`. Outside a git repository there is nothing to compare,
+and the run exits `3`. Each `git` call of the check stops after 60 seconds;
+one that does not finish in time means the check could not run, which inside
+a git repository also exits `3`. Outside a git repository there is nothing to compare,
 so stderr says `hotl: not a git repository — cannot verify that plan mode
 changed no files` and the exit code is unchanged.
 
