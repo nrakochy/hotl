@@ -373,6 +373,7 @@ What a repository's own config could make hotl's git run, for the calls hotl mak
 | `protocol.*` | Only with a fetch | Forced to `never` as above |
 | `submodule.recurse`, `submodule.<name>.*` | `reset` and `worktree add` could step into a submodule | `-c submodule.recurse=false`; `status` and `diff` pass `--ignore-submodules=all`; hotl never runs `git submodule` |
 | `include.path`, `includeIf.*` | Yes, they can bring in any of the keys above | The listing reads with `--includes` in the folder the call runs in; a new worktree is added with `--no-checkout` and filled by a `reset` run inside it; a fill that fails removes the folder, its registration and a branch made for it, and no sub-agent is started in it |
+| `core.worktree` | Starts nothing, but moves the folder `status`, `diff`, `add` and `reset` look at, so the plan-mode check and the start-up status would read another folder | When the repo's config sets it, every call passes `--work-tree=` the folder that holds the `.git` that git finds from where the call runs. In a submodule or linked worktree that is the folder git would use anyway |
 | `merge.<driver>.driver` | No: hotl never merges, and `apply` is never `--3way` | Nothing needed |
 | `core.editor`, `sequence.editor` | No: hotl's calls never open an editor | Nothing needed |
 | `gpg.program`, `gpg.<format>.program` | No: hotl makes no commits and `log` passes `--no-show-signature` | Nothing needed |

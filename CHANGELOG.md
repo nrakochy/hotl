@@ -137,6 +137,12 @@ semver promise of their own.
 
 ### Fixed
 
+- A repo whose `.git/config` sets `core.worktree` to another folder no
+  longer moves hotl's own git calls there: the plan-mode check and the
+  start-up status read the folder that holds `.git`, so a headless plan-mode
+  run that changed files exits 3 again and the model is not shown another
+  folder's file names.
+
 - hotl's own git calls on a repository no longer take `GIT_ALLOW_PROTOCOL`
   from your environment, which on git older than 2.45 undid their rule
   never to fetch, nor the SSH, proxy, password, editor, diff-option, index

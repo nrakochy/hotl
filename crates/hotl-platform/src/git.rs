@@ -65,6 +65,17 @@ pub fn local_command(dir: &Path) -> std::io::Result<Command> {
     let keys = repo_config_keys(dir, LISTING_LIMIT)?;
     let names = filter_names(&keys);
     let mut cmd = command(Some(dir));
+    if keys
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(b"core.worktree"))
+    {
+        let top = folder_holding_git(dir).ok_or_else(|| {
+            refused("this repository's config sets core.worktree and hotl could not find the folder that holds .git")
+        })?;
+        let mut flag = std::ffi::OsString::from("--work-tree=");
+        flag.push(top);
+        cmd.arg(flag);
+    }
     for name in NOT_FOR_REPOSITORY_CALLS {
         cmd.env_remove(name);
     }
@@ -111,6 +122,13 @@ pub fn local_command(dir: &Path) -> std::io::Result<Command> {
     }
     cmd.env("GIT_CONFIG_COUNT", next.to_string());
     Ok(cmd)
+}
+
+fn folder_holding_git(dir: &Path) -> Option<std::path::PathBuf> {
+    let dir = std::path::absolute(dir).ok()?;
+    dir.ancestors()
+        .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+        .map(Path::to_path_buf)
 }
 
 fn refused(why: impl std::fmt::Display) -> std::io::Error {
@@ -935,5 +953,65 @@ mod tests {
             .output()
             .unwrap();
         assert!(!repo.marker("fetch").exists());
+    }
+
+    #[test]
+    fn a_repo_that_points_core_worktree_elsewhere_still_reports_the_folder_it_is_in() {
+        let Some(repo) = Repo::new() else { return };
+        let elsewhere = repo.markers.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("a.txt"), "a1\na2\na3\n").unwrap();
+        std::fs::write(elsewhere.join("planted.txt"), "x\n").unwrap();
+        repo.plain(&["config", "core.worktree", &slashed(&elsewhere)]);
+        std::fs::write(repo.root.join("made-by-the-run.txt"), "n\n").unwrap();
+        for dir in [repo.root.clone(), repo.root.join("sub")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            let out = isolated(status(&dir).unwrap(), &repo.global)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("made-by-the-run.txt"), "{text}");
+            assert!(!text.contains("planted.txt"), "{text}");
+            let out = isolated(local_command(&dir).unwrap(), &repo.global)
+                .args(["rev-parse", "--show-toplevel"])
+                .output()
+                .unwrap();
+            let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            assert_eq!(
+                dunce::canonicalize(&top).unwrap(),
+                dunce::canonicalize(&repo.root).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_submodule_checkout_keeps_its_own_folder_as_the_work_tree() {
+        let Some(repo) = Repo::new() else { return };
+        let Some(inner) = Repo::new() else { return };
+        repo.plain(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &slashed(&inner.root),
+            "sub",
+        ]);
+        let sub = repo.root.join("sub");
+        std::fs::write(sub.join("new-in-sub.txt"), "n\n").unwrap();
+        let out = isolated(status(&sub).unwrap(), &repo.global)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("new-in-sub.txt"));
     }
 }

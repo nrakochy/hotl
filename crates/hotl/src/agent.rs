@@ -10468,6 +10468,37 @@ mod tests {
     }
 
     #[test]
+    fn plan_check_sees_the_workspace_when_the_repo_points_core_worktree_elsewhere() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("a.txt"), "x").unwrap();
+        std::fs::write(elsewhere.path().join("b.txt"), "x").unwrap();
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.path().join(".git").join("config"))
+            .unwrap();
+        std::io::Write::write_all(
+            &mut config,
+            format!(
+                "[core]\n\tworktree = {}\n",
+                elsewhere.path().to_string_lossy().replace('\\', "/")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let check = PlanCheck::before(repo.path(), None);
+        std::fs::write(repo.path().join("made-by-the-run.txt"), "new").unwrap();
+        std::fs::write(repo.path().join("a.txt"), "changed by the run").unwrap();
+        assert_eq!(
+            plan_changed_paths(&check),
+            Ok(vec!["a.txt".to_string(), "made-by-the-run.txt".to_string()])
+        );
+        assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
     fn plan_check_reports_a_new_untracked_file() {
         let Some(repo) = plan_check_repo() else {
             return;
