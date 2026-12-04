@@ -1330,11 +1330,19 @@ impl SandboxCfg {
                 continue;
             }
             if let Some(root) = risky_root(&resolved) {
-                warnings.push(format!(
-                    "[sandbox].writable `{entry}` grants writes under the system root \
-                     {root} — honored, but binaries and configuration living there \
-                     become writable to every sandboxed command"
-                ));
+                warnings.push(if is_file {
+                    format!(
+                        "[sandbox].writable `{entry}` grants writes to this one file under \
+                         the system root {root} — honored, but every sandboxed command can \
+                         now change it"
+                    )
+                } else {
+                    format!(
+                        "[sandbox].writable `{entry}` grants writes under the system root \
+                         {root} — honored, but binaries and configuration living there \
+                         become writable to every sandboxed command"
+                    )
+                });
             }
             let list = if is_file {
                 if let Some(reason) =
@@ -2933,6 +2941,12 @@ path_prefix = "/Volumes/secrets"
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("/etc"), "{}", warnings[0]);
         assert!(!warnings[0].contains("refused"), "{}", warnings[0]);
+        assert!(
+            warnings[0].contains("this one file under the system root")
+                && !warnings[0].contains("living there become writable"),
+            "{}",
+            warnings[0]
+        );
     }
 
     #[test]
