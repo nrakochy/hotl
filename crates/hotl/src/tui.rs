@@ -789,12 +789,18 @@ fn clock_ms() -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn later_wake(
-    current: Option<tokio::time::Instant>,
-    after_ms: u64,
-) -> Option<tokio::time::Instant> {
-    let at = tokio::time::Instant::now() + Duration::from_millis(after_ms);
-    Some(current.map_or(at, |c| c.max(at)))
+fn add_wake(wakes: &mut Vec<tokio::time::Instant>, at: tokio::time::Instant) {
+    if !wakes.contains(&at) {
+        wakes.push(at);
+    }
+}
+
+fn next_wake(wakes: &[tokio::time::Instant]) -> Option<tokio::time::Instant> {
+    wakes.iter().min().copied()
+}
+
+fn drop_fired_wakes(wakes: &mut Vec<tokio::time::Instant>, now: tokio::time::Instant) {
+    wakes.retain(|at| *at > now);
 }
 
 fn ticker_armed(state: &State) -> bool {
@@ -856,7 +862,7 @@ async fn run_loop(
     // is armed exactly when deltas can arrive; everything else draws now.
     let mut needs_draw = true;
     let mut held_draw = false;
-    let mut wake_at: Option<tokio::time::Instant> = None;
+    let mut wakes: Vec<tokio::time::Instant> = Vec::new();
     let program_status_on = hotl_tui::program_status::enabled(
         std::env::var("HOTL_PROGRAM_STATUS").ok().as_deref(),
         std::env::var("TMUX").ok().as_deref(),
@@ -919,7 +925,10 @@ async fn run_loop(
                     }
                 }
                 Cmd::AppendHistory(text) => history.append(&text),
-                Cmd::Wake { after_ms } => wake_at = later_wake(wake_at, after_ms),
+                Cmd::Wake { after_ms } => add_wake(
+                    &mut wakes,
+                    tokio::time::Instant::now() + Duration::from_millis(after_ms),
+                ),
                 // The three arms that feed `update` back: whatever they
                 // changed has to reach the screen before the next `select!`.
                 Cmd::CopySelection(sel) => {
@@ -1132,10 +1141,10 @@ async fn run_loop(
                 )),
             },
             _ = ticker.tick(), if ticker_armed(&state) => Some(Msg::Tick),
-            _ = tokio::time::sleep_until(wake_at.unwrap_or_else(tokio::time::Instant::now)),
-                if wake_at.is_some() =>
+            _ = tokio::time::sleep_until(next_wake(&wakes).unwrap_or_else(tokio::time::Instant::now)),
+                if !wakes.is_empty() =>
             {
-                wake_at = None;
+                drop_fired_wakes(&mut wakes, tokio::time::Instant::now());
                 woke = true;
                 Some(Msg::Tick)
             }
@@ -2594,6 +2603,25 @@ pub(crate) fn age(t: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_earliest_wake_fires_first_and_the_later_one_still_fires() {
+        let now = tokio::time::Instant::now();
+        let mut wakes = Vec::new();
+        super::add_wake(&mut wakes, now + std::time::Duration::from_millis(2_000));
+        super::add_wake(&mut wakes, now + std::time::Duration::from_millis(500));
+        assert_eq!(
+            super::next_wake(&wakes),
+            Some(now + std::time::Duration::from_millis(500))
+        );
+        super::drop_fired_wakes(&mut wakes, now + std::time::Duration::from_millis(500));
+        assert_eq!(
+            super::next_wake(&wakes),
+            Some(now + std::time::Duration::from_millis(2_000))
+        );
+        super::drop_fired_wakes(&mut wakes, now + std::time::Duration::from_millis(2_000));
+        assert_eq!(super::next_wake(&wakes), None);
+    }
+
     #[test]
     fn a_lost_task_says_what_failed_and_what_to_do() {
         assert_eq!(
