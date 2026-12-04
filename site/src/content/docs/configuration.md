@@ -576,6 +576,7 @@ When a sandboxed command fails on one of these denied writes, and the refusal na
 - **Skipped** — each with its own warning, and a bad entry never takes the rest down:
   - a relative path (`is not an absolute path`);
   - a missing entry without a `/` at the end (``does not exist — create the file, or end the entry with `/` to have hotl create it as a directory``);
+  - a missing entry ending in `/` that contains `..` (``does not exist and contains `..` — write the path without `..` to have hotl create it``); nothing is created for it;
   - a file written with a `/` at the end (``ends in `/` but is a file``);
   - something that is neither a file nor a directory, such as a socket (`is not a file or a directory`);
   - an entry that cannot be created or resolved.

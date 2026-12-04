@@ -1266,6 +1266,16 @@ impl SandboxCfg {
                     ));
                     continue;
                 }
+                if bare
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    warnings.push(format!(
+                        "[sandbox].writable `{entry}` does not exist and contains `..` — write \
+                         the path without `..` to have hotl create it — entry ignored"
+                    ));
+                    continue;
+                }
                 let found = bare
                     .ancestors()
                     .find(|a| a.exists())
@@ -2851,6 +2861,35 @@ path_prefix = "/Volumes/secrets"
             vec![format!(
                 "[sandbox].writable `{entry}` would expose hotl's own config/state \
                  (allow-rules, hooks, session logs) to sandboxed commands — entry refused"
+            )]
+        );
+    }
+
+    #[test]
+    fn sandbox_writable_creates_nothing_for_a_missing_entry_that_climbs_with_dot_dot() {
+        let (scratch, config_dir, data_dir) = sandbox_dirs();
+        let base = scratch.path().join("a");
+        std::fs::create_dir_all(&base).unwrap();
+        let entry = format!(
+            "{}/missing/../../{}/new/",
+            base.display(),
+            config_dir.file_name().unwrap().to_string_lossy()
+        );
+        let (extras, warnings) = resolve_writable(vec![entry.clone()], &config_dir, &data_dir);
+        assert!(extras.writable.is_empty() && extras.writable_files.is_empty());
+        assert!(
+            !base.join("missing").exists(),
+            "a folder was made on the way"
+        );
+        assert!(
+            !config_dir.join("new").exists(),
+            "a folder was made in the config dir"
+        );
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "[sandbox].writable `{entry}` does not exist and contains `..` — write the \
+                 path without `..` to have hotl create it — entry ignored"
             )]
         );
     }

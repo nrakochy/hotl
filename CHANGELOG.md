@@ -174,7 +174,8 @@ semver promise of their own.
   `/` is now skipped with the warning ``does not exist — create the file,
   or end the entry with `/` to have hotl create it as a directory``, and
   gives no grant. If your config lists a cache folder that may be missing,
-  such as `"~/.cache"`, write it as `"~/.cache/"`.
+  such as `"~/.cache"`, write it as `"~/.cache/"`. A missing entry that
+  contains `..` is skipped with a warning and nothing is created for it.
 
 - Start-up runs the slow steps side by side. The `api_key_helper` command
   runs while hotl reads your rules, skills, plugins and MCP settings, and
