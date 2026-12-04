@@ -1110,6 +1110,7 @@ mod tests {
         project_instructions(cwd, max).0
     }
 
+    #[cfg(unix)]
     fn skipped(cwd: &Path) -> Vec<String> {
         project_instructions(cwd, INSTRUCTIONS_BUDGET_BYTES).1
     }
