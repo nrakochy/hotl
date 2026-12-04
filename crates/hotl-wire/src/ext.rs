@@ -19,7 +19,7 @@ pub fn ext(method: &str) -> String {
     format!("{EXT_PREFIX}{method}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChange {
     #[serde(default)]
@@ -71,7 +71,7 @@ pub struct AskDetail {
     pub session_grant: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DiffRow {
     #[schemars(description = "ctx, add, del, or trailer (the \"[+N more lines]\" row)")]
     #[serde(default)]
@@ -227,7 +227,7 @@ pub struct Queued {
     pub queued: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryEntryRow {
     #[serde(default)]
     #[schemars(!default)]
@@ -355,7 +355,7 @@ impl ChildRow {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "One allow or deny rule from config.toml or the admin file, in a permissions_report"
 )]
@@ -373,7 +373,7 @@ pub struct RuleRow {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "One allow-for-this-session pass; id is the number /permissions forget takes"
 )]
@@ -389,7 +389,7 @@ pub struct GrantRow {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(description = "One host a person allowed or denied at a network ask in this session")]
 pub struct HostRow {
     #[serde(default)]
@@ -401,7 +401,7 @@ pub struct HostRow {
 }
 
 /// `session/update` bodies only the ACP surface sends.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AcpOnlyUpdate {
     MemoryReport {
@@ -468,7 +468,7 @@ pub enum AcpOnlyUpdate {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReplayUpdate {
     #[schemars(

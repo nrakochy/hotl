@@ -112,6 +112,30 @@ mod tests {
     }
 
     #[test]
+    fn the_tag_words_are_the_words_written() {
+        use crate::stream::{GoalVerdictTag, RetryScopeTag};
+        for tag in [
+            GoalVerdictTag::NotYet,
+            GoalVerdictTag::Met,
+            GoalVerdictTag::Impossible,
+            GoalVerdictTag::EvalFailed,
+            GoalVerdictTag::Stalled,
+            GoalVerdictTag::Errored,
+        ] {
+            assert_eq!(serde_json::to_value(tag).unwrap(), json!(tag.as_str()));
+        }
+        for tag in [
+            RetryScopeTag::Sample,
+            RetryScopeTag::Summarize,
+            RetryScopeTag::GoalEval,
+            RetryScopeTag::Title,
+            RetryScopeTag::Aside,
+        ] {
+            assert_eq!(serde_json::to_value(tag).unwrap(), json!(tag.as_str()));
+        }
+    }
+
+    #[test]
     fn a_field_an_older_server_did_not_send_reads_as_absent() {
         let frame: Frame =
             serde_json::from_value(json!({"type": "tool_done", "id": "t1", "ok": true})).unwrap();

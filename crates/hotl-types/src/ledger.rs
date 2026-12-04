@@ -44,7 +44,7 @@ pub enum Phase {
 }
 
 /// One attributable stage's timing across every sample in a flush.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct PhaseDeltaSummary {
     pub from: Phase,
     pub to: Phase,

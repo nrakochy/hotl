@@ -19,7 +19,7 @@ pub const JSON_STREAM_SCHEMA_VERSION: u32 = 2;
 /// `preserve_order` (on in the default build) a struct serializes in
 /// declaration order, so each variant lists its keys as the old literals did
 /// (0076 D2). Omitted-not-null fields are `Option` + `skip_serializing_if`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
     /// Streamed answer text.
@@ -544,6 +544,18 @@ pub enum RetryScopeTag {
     Aside,
 }
 
+impl RetryScopeTag {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RetryScopeTag::Sample => "sample",
+            RetryScopeTag::Summarize => "summarize",
+            RetryScopeTag::GoalEval => "goal_eval",
+            RetryScopeTag::Title => "title",
+            RetryScopeTag::Aside => "aside",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalVerdictTag {
@@ -556,8 +568,21 @@ pub enum GoalVerdictTag {
     Errored,
 }
 
+impl GoalVerdictTag {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GoalVerdictTag::NotYet => "not_yet",
+            GoalVerdictTag::Met => "met",
+            GoalVerdictTag::Impossible => "impossible",
+            GoalVerdictTag::EvalFailed => "eval_failed",
+            GoalVerdictTag::Stalled => "stalled",
+            GoalVerdictTag::Errored => "error",
+        }
+    }
+}
+
 /// A turn outcome, tagged by `kind`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutcomeFrame {
     Done {
@@ -613,7 +638,7 @@ pub enum OutcomeFrame {
 
 /// `TokenUsage` plus the derived `hit_ratio` and `cost_usd`, each omitted
 /// when there is nothing to report.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UsageFrame {
     #[serde(flatten)]
     pub usage: TokenUsage,
