@@ -2631,4 +2631,16 @@ pub(crate) mod tests {
         assert_eq!(read.session_id, None);
         assert_eq!(read.mode_id.as_deref(), Some("ask"));
     }
+
+    #[test]
+    fn a_prompt_request_carries_the_session_and_the_text() {
+        let sent = PromptRequest {
+            session_id: "s1".into(),
+            prompt: vec![ContentBlock::text("go")],
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"sessionId":"s1","prompt":[{"type":"text","text":"go"}]}"#
+        );
+    }
 }
