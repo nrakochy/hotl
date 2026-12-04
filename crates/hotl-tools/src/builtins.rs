@@ -7719,7 +7719,13 @@ mod tests {
     fn the_sandbox_hint_is_added_for_a_denied_write_under_home() {
         let root = Path::new("/work/proj");
         let tilde = "error: could not write ~/.npm/_cacache/index: Operation not permitted";
-        assert!(sandbox_denial_hint(tilde, &ENFORCED, root, &[]).is_some());
+        let home_is_inside_the_temp_folder = hotl_platform::KNOWN_PATHS
+            .home()
+            .is_some_and(|home| home.starts_with(std::env::temp_dir()));
+        assert_eq!(
+            sandbox_denial_hint(tilde, &ENFORCED, root, &[]).is_some(),
+            !home_is_inside_the_temp_folder
+        );
         let quoted = "touch: cannot touch '/home/you/.cache/x': Permission denied";
         assert!(sandbox_denial_hint(quoted, &ENFORCED, root, &[]).is_some());
     }
