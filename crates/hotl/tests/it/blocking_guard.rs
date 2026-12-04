@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const ALLOWED: &[(&str, usize)] = &[
-    ("crates/hotl-engine/src/actor.rs", 1),
+    ("crates/hotl-engine/src/actor/mod.rs", 1),
     ("crates/hotl-engine/src/plan_state.rs", 5),
     ("crates/hotl-mcp/src/client.rs", 1),
     ("crates/hotl-mcp/src/config.rs", 1),
