@@ -271,6 +271,11 @@ semver promise of their own.
   connection, now warns that it stays unreadable when it is made, and to
   create it and restart hotl, instead of calling the entry a no-op.
 
+- Two hotl processes saving the status file of one run at the same moment
+  no longer fail; each now writes its own temporary file. The status file
+  is also flushed to disk before it replaces the old one, so a power cut
+  cannot leave it empty.
+
 - On Windows, a file or folder name longer than 32,767 characters is
   refused. The name used to be cut short without a word, so a write could
   land on a different file whose name was the start of the one asked for.

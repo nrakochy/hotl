@@ -37,18 +37,12 @@ pub fn status_path(run_id: &str) -> PathBuf {
 
 pub fn write(status: &RunStatus) -> std::io::Result<()> {
     use hotl_platform::PrivateFs as _;
-    use std::io::Write as _;
     let path = status_path(&status.run_id);
     if let Some(dir) = path.parent() {
         hotl_platform::PRIVATE_FS.create_dir_all(dir)?;
     }
-    let tmp = run_dir().join(format!("{}.status.json.tmp", status.run_id));
-    let _ = std::fs::remove_file(&tmp);
     let body = serde_json::to_vec(status).map_err(std::io::Error::other)?;
-    hotl_platform::PRIVATE_FS
-        .create_file_new(&tmp, hotl_platform::Writes::FromStart)?
-        .write_all(&body)?;
-    std::fs::rename(&tmp, &path)
+    hotl_platform::atomic_write(&path, &body, hotl_platform::AtomicOptions::default())
 }
 
 pub fn remove(run_id: &str) {
@@ -124,10 +118,47 @@ mod tests {
         write(&first).unwrap();
         write(&status(&id, RunState::Idle)).unwrap();
         let back = read_back(&id);
-        let tmp_left = run_dir().join(format!("{id}.status.json.tmp")).exists();
+        let tmp_left = temps_for(&id);
         remove(&id);
         assert_eq!(back, status(&id, RunState::Idle));
-        assert!(!tmp_left);
+        assert!(tmp_left.is_empty(), "{tmp_left:?}");
+    }
+
+    fn temps_for(id: &str) -> Vec<String> {
+        std::fs::read_dir(run_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(&format!("{id}.status.json")) && n.contains(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn two_writers_of_one_status_file_both_succeed() {
+        let id = run_id("race");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let id = id.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..30 {
+                        write(&status(&id, RunState::Running))?;
+                    }
+                    Ok::<(), std::io::Error>(())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let back = read_back(&id);
+        let tmp_left = temps_for(&id);
+        remove(&id);
+        for r in results {
+            assert!(r.is_ok(), "{r:?}");
+        }
+        assert_eq!(back, status(&id, RunState::Running));
+        assert!(tmp_left.is_empty(), "{tmp_left:?}");
     }
 
     #[cfg(unix)]
