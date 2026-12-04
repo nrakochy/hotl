@@ -2759,7 +2759,7 @@ fn render_strip(state: &State, p: &Palette, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
     let mut x = area.right();
     for chip in &chips {
-        let w = text::width(&chip.text) as u16;
+        let w = cells(text::width(&chip.text));
         x = x.saturating_sub(w);
         let rect = Rect {
             x,
@@ -3046,6 +3046,10 @@ fn input_rows(text: &str, cursor: (usize, usize), width: usize) -> (Vec<String>,
 
 /// The box grows with the wrapped buffer instead of clipping it — bounded so
 /// the transcript keeps its 3-row minimum. `area` is the whole frame.
+fn cells(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
 fn input_height(rows: usize, area: Rect) -> u16 {
     let body = rows.clamp(1, draft_cap(area)) as u16;
     (body + 2).min(area.height.saturating_sub(5)).max(3)
@@ -3355,11 +3359,13 @@ fn draw_modal(
     parts: Parts,
     scroll: usize,
 ) -> usize {
-    let content_w = [parts.head, parts.body, parts.foot]
-        .iter()
-        .flat_map(|part| part.iter().map(|(l, _)| l.width()))
-        .max()
-        .unwrap_or(0) as u16;
+    let content_w = cells(
+        [parts.head, parts.body, parts.foot]
+            .iter()
+            .flat_map(|part| part.iter().map(|(l, _)| l.width()))
+            .max()
+            .unwrap_or(0),
+    );
     let inner_w = modal_rect(over, content_w, 0, chrome.max_pct)
         .width
         .saturating_sub(4)
@@ -3394,7 +3400,12 @@ fn draw_modal(
     rows.extend(shown);
     let last_is_foot = !foot.is_empty();
     rows.extend(foot);
-    let area = modal_rect(over, content_w, rows.len() as u16 + 2, chrome.max_pct);
+    let area = modal_rect(
+        over,
+        content_w,
+        cells(rows.len()).saturating_add(2),
+        chrome.max_pct,
+    );
     frame.render_widget(Clear, area);
     let block = Block::bordered()
         .title(chrome.title)
@@ -3990,11 +4001,11 @@ fn render_completion(state: &State, p: &Palette, frame: &mut Frame, over: Rect) 
             Line::from(spans)
         })
         .collect();
-    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2;
+    let width = cells(lines.iter().map(Line::width).max().unwrap_or(0)).saturating_add(2);
     let area = above_input(
         over,
         width,
-        lines.len() as u16 + 2,
+        cells(lines.len()).saturating_add(2),
         state.density.gutter() as u16,
     );
     frame.render_widget(Clear, area);
@@ -8066,6 +8077,27 @@ mod tests {
             );
         }
         s
+    }
+
+    #[test]
+    fn a_command_description_wider_than_the_screen_math_does_not_crash_the_popup() {
+        let mut s = State::new(true, "m".into());
+        s.commands.push(crate::complete::Command {
+            name: "zzwide".into(),
+            description: "x".repeat(65_523),
+            builtin: false,
+        });
+        for c in "/zz".chars() {
+            crate::app::update(
+                &mut s,
+                crate::app::Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+            );
+        }
+        let rows = draw(&s);
+        assert!(
+            rows.iter().any(|r| r.contains("/zzwide")),
+            "the popup still renders: {rows:#?}"
+        );
     }
 
     #[test]

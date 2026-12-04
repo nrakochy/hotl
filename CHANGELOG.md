@@ -285,6 +285,11 @@ semver promise of their own.
   still has the programs it left behind stopped: hotl now stops them
   before it collects the exit, not after.
 
+- The `/` command list, the modal boxes and the status chips size
+  themselves correctly when a line in them is wider than 65,535 columns,
+  such as a skill with a very long description; the size used to wrap
+  around to a small number.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.
