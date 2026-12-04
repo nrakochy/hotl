@@ -331,6 +331,22 @@ mod tests {
         assert!(remove(dir.path(), "team").is_err());
     }
 
+    #[test]
+    fn a_config_folder_that_is_a_file_fails_with_the_config_message_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("not-a-dir");
+        std::fs::write(&cfg, "old bytes\n").unwrap();
+        let err = add(&cfg, "team", "/abs/x").unwrap_err();
+        assert!(err.contains("cannot write config.toml"), "{err}");
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "old bytes\n");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["not-a-dir".to_string()]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_old_config_intact() {
