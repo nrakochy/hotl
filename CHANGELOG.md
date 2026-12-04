@@ -275,6 +275,10 @@ semver promise of their own.
   key, later requests still get the key and can refresh it, instead of
   failing on every call.
 
+- A session worktree whose lock file names a process number too large to
+  exist no longer counts as open in another hotl: on Unix that number used
+  to be read as "every process", so the session could not be resumed.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.

@@ -29,8 +29,11 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
         // SAFETY: signal 0 delivers nothing; it only checks the pid.
-        let rc = unsafe { libc::kill(pid as i32, 0) };
+        let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(windows)]
@@ -131,6 +134,12 @@ mod tests {
                 .unwrap();
             assert!(!status.success(), "a killed child must not report success");
         });
+    }
+
+    #[test]
+    fn a_pid_too_large_for_the_system_is_not_alive() {
+        assert!(!pid_alive(u32::MAX));
+        assert!(!pid_alive(i32::MAX as u32 + 1));
     }
 
     /// A child that spawns a grandchild and then waits, so the grandchild
