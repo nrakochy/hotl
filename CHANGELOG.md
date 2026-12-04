@@ -45,7 +45,10 @@ semver promise of their own.
   directories (`and N more from [sandbox].writable`). A session pass (`a`)
   on a `write` or `edit` of a listed file covers later edits to that file;
   a listed file whose name runs later, such as `~/.ssh/authorized_keys`,
-  still gets the stronger question every time and is never offered a pass.
+  is never offered a pass or covered by one. Under `ask`, `dontask` and
+  plan mode a `write` or `edit` of it asks every time; under `bypass` it
+  runs with a ⚑ notice and no question, as any write to a runs-later path
+  does there.
 
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
