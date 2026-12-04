@@ -2052,6 +2052,16 @@ async fn grep_in(
     input: &Value,
     cancel: CancellationToken,
 ) -> ToolResult {
+    grep_in_with(root, rules, input, cancel, GREP_RAW_CEILING).await
+}
+
+async fn grep_in_with(
+    root: &std::path::Path,
+    rules: &Rules,
+    input: &Value,
+    cancel: CancellationToken,
+    raw_ceiling: usize,
+) -> ToolResult {
     let pattern = str_arg(input, "pattern")?;
     let given = input.get("path").and_then(Value::as_str).unwrap_or(".");
     let (_, target) = guarded_search_root("grep", root, given, false)?;
@@ -2072,9 +2082,18 @@ async fn grep_in(
         }
     };
     let note = filtering && deny_reaches(rules, &TOOLS, root, &rel, target.is_dir());
-    grep_search(pattern, root, &rel, input, cancel, &covered, note)
-        .await
-        .map(|outcome| with_deny_note(outcome, note))
+    grep_search_with(
+        pattern,
+        root,
+        &rel,
+        input,
+        cancel,
+        &covered,
+        note,
+        raw_ceiling,
+    )
+    .await
+    .map(|outcome| with_deny_note(outcome, note))
 }
 
 struct GrepView<'a> {
@@ -2163,6 +2182,57 @@ fn drop_covered(
     (out, dropped)
 }
 
+fn keep_shown_raw(
+    text: &str,
+    files_only: bool,
+    target: &Path,
+    covered: &(dyn Fn(&Path) -> bool + Sync),
+) -> (String, usize) {
+    let mut kept = String::new();
+    if files_only {
+        let consumed = text.rfind('\0').map_or(0, |end| end + 1);
+        for name in text[..consumed].split('\0').filter(|name| !name.is_empty()) {
+            if !any_name_covered(name, covered) {
+                kept.push_str(name);
+                kept.push('\0');
+            }
+        }
+        return (kept, consumed);
+    }
+    if !target.is_dir() {
+        let consumed = text.rfind('\n').map_or(0, |end| end + 1);
+        if !covered(target) {
+            kept.push_str(&text[..consumed]);
+        }
+        return (kept, consumed);
+    }
+    let mut consumed = 0usize;
+    let mut rest = text;
+    while let Some(nul) = rest.find('\0') {
+        let blob = &rest[..nul];
+        let after = &rest[nul + 1..];
+        let Some(end) = after.find('\n') else {
+            break;
+        };
+        let line = &after[..=end];
+        let used = nul + 1 + end + 1;
+        rest = &rest[used..];
+        consumed += used;
+        if any_name_covered(blob, covered) {
+            continue;
+        }
+        let (lead, name) = match blob.rfind('\n') {
+            Some(at) => (&blob[..=at], &blob[at + 1..]),
+            None => ("", blob),
+        };
+        push_uncovered_lines(&mut kept, lead, covered);
+        kept.push_str(name);
+        kept.push('\0');
+        kept.push_str(line);
+    }
+    (kept, consumed)
+}
+
 fn any_name_covered(blob: &str, covered: &(dyn Fn(&Path) -> bool + Sync)) -> bool {
     std::iter::once(0)
         .chain(blob.match_indices('\n').map(|(at, _)| at + 1))
@@ -2197,6 +2267,7 @@ fn push_uncovered_lines(out: &mut String, text: &str, covered: &(dyn Fn(&Path) -
     }
 }
 
+#[cfg(test)]
 async fn grep_search(
     pattern: &str,
     root: &std::path::Path,
@@ -2205,6 +2276,30 @@ async fn grep_search(
     cancel: CancellationToken,
     covered: &(dyn Fn(&Path) -> bool + Sync),
     shown_cap: bool,
+) -> ToolResult {
+    grep_search_with(
+        pattern,
+        root,
+        rel,
+        input,
+        cancel,
+        covered,
+        shown_cap,
+        GREP_RAW_CEILING,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn grep_search_with(
+    pattern: &str,
+    root: &std::path::Path,
+    rel: &std::path::Path,
+    input: &Value,
+    cancel: CancellationToken,
+    covered: &(dyn Fn(&Path) -> bool + Sync),
+    shown_cap: bool,
+    raw_ceiling: usize,
 ) -> ToolResult {
     // Fixed argv — the model's pattern is a value, never spliced into a shell.
     let mut args = vec![
@@ -2258,13 +2353,23 @@ async fn grep_search(
         covered,
         shown_cap,
     };
-    let enough = |raw: &[u8]| grep_lines(raw, true, &view).len() >= GREP_MAX_OUTPUT;
+    let enough = |raw: &mut Vec<u8>| {
+        if let Some(cut) = raw.iter().rposition(|b| *b == b'\n' || *b == 0) {
+            let head = String::from_utf8_lossy(&raw[..=cut]).into_owned();
+            let (kept, consumed) = keep_shown_raw(&head, files_only, &target, covered);
+            let mut next = kept.into_bytes();
+            next.extend_from_slice(&head.as_bytes()[consumed..]);
+            next.extend_from_slice(&raw[cut + 1..]);
+            *raw = next;
+        }
+        grep_lines(raw, true, &view).len() >= GREP_MAX_OUTPUT
+    };
     let captured = crate::capture::run_captured_until(
         child,
         &reaper,
         crate::capture::CaptureLimits {
             cap: if shown_cap {
-                GREP_RAW_CEILING
+                raw_ceiling
             } else {
                 GREP_MAX_OUTPUT
             },
@@ -6230,6 +6335,37 @@ mod tests {
 
     fn without(text: &str, pattern: &str) -> String {
         text.replace(pattern, "<pattern>")
+    }
+
+    #[tokio::test]
+    async fn covered_padding_cannot_make_a_denied_match_stop_the_search() {
+        let pad = "PAD".repeat(20) + "\n";
+        let (_dir, root) = deny_tree(&[
+            ("d/secret.txt", "API_KEY=abc\n"),
+            ("d/pad/secret.txt", &pad.repeat(40_000)),
+            ("d/plain.txt", "PAD shown\n"),
+        ]);
+        let rules =
+            Rules::from_toml("[[deny]]\ntool = \"read\"\npath_prefix = \"secret.txt\"\n").unwrap();
+        let mut seen = Vec::new();
+        for pattern in ["^PAD|^API_KEY=[a-m]", "^PAD|^API_KEY=[n-z]"] {
+            let out = done(
+                grep_in_with(
+                    &root,
+                    &rules,
+                    &json!({"pattern": pattern, "path": "d"}),
+                    CancellationToken::new(),
+                    1024 * 1024,
+                )
+                .await,
+            );
+            assert!(!out.content.contains("abc"), "{}", out.content);
+            assert!(!out.content.contains("timed out"), "{}", out.content);
+            assert!(!out.content.contains("[stopped"), "{}", out.content);
+            assert!(out.content.contains("PAD shown"), "{}", out.content);
+            seen.push((without(&out.content, pattern), out.is_error));
+        }
+        assert_eq!(seen[0], seen[1]);
     }
 
     #[tokio::test]

@@ -382,7 +382,7 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
         return false;
     };
     let mut chunk = [0u8; 8192];
-    let mut next_check = ENOUGH_FIRST_CHECK;
+    let mut since = 0usize;
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => return false,
@@ -392,12 +392,13 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
                 if stop_at_cap && buf.len() >= cap {
                     return true;
                 }
+                since += take;
                 if let Some(enough) = enough {
-                    if buf.len() >= next_check {
+                    if since >= ENOUGH_CHECK_EVERY {
+                        since = 0;
                         if enough(buf) {
                             return true;
                         }
-                        next_check = buf.len().saturating_mul(2);
                     }
                 }
             }
@@ -405,9 +406,9 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
-const ENOUGH_FIRST_CHECK: usize = 64 * 1024;
+const ENOUGH_CHECK_EVERY: usize = 64 * 1024;
 
-pub(crate) type Enough<'a> = dyn Fn(&[u8]) -> bool + Sync + 'a;
+pub(crate) type Enough<'a> = dyn Fn(&mut Vec<u8>) -> bool + Sync + 'a;
 
 fn take(buf: &Mutex<KeptOutput>) -> KeptOutput {
     std::mem::take(&mut *buf.lock().unwrap_or_else(PoisonError::into_inner))

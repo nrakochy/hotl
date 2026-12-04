@@ -226,10 +226,11 @@ whether or not anything there matched. The line depends only on your rules
 and the `path` searched, never on what the covered files hold. `grep` still
 reads a covered file when the kernel sandbox does not block it (a relative
 `path_prefix`, or no sandbox); only its results are dropped. Only the lines
-`grep` will show count toward its 50 KB output cap. Two limits remain, both
-about size and time rather than any one match: if covered files produce more
-than 64 MB of matching lines, or the search runs past 20 seconds, it stops and
-says it timed out.
+`grep` will show count toward its 50 KB output cap: lines from covered files
+are dropped as ripgrep prints them and are never counted or kept. One limit
+remains, about time rather than any one match: a search that runs past 20
+seconds stops and says so, and a large covered file makes a search slower in
+the same way any large file does.
 
 **A `bash` deny rule is a filter on spelling.** [[deny]] bash rules stop the plain spelling of a command. A script file, an interpreter one-liner (python -c, awk) or a copied binary gets past them. The kernel sandbox and [network] limits are the boundary.
 The rule does catch plain respellings (`c\url`, `/usr/bin/curl`, `env curl`,
