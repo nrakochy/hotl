@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 use std::sync::atomic::{AtomicU64, Ordering};

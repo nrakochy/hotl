@@ -3,6 +3,7 @@
 //! bounded concurrency by an `AgentRunner` the host supplies. Pure: no
 //! engine or tool deps, so the executor is tested with a fake runner.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 pub mod discover;

@@ -10,6 +10,7 @@
 //! block types survive a round-trip losslessly. Typed *views* are provided for
 //! the engine (`assistant_text`, `assistant_tool_uses`).
 
+#![forbid(unsafe_code)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 use serde::{Deserialize, Serialize};

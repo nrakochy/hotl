@@ -7,6 +7,7 @@
 //! `recall:<backend>` provenance) before entering the transcript — literally
 //! one: [`hotl_mcp::sanitize`], shared rather than copied.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 pub mod config;

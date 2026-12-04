@@ -4,6 +4,7 @@
 //! leave `update` only as [`app::Cmd`] data. The TUI talks ONLY the ACP wire —
 //! never the engine directly.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 pub mod anim;
