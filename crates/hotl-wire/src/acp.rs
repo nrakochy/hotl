@@ -439,11 +439,26 @@ pub struct Notice {
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContentChunk {
+    #[serde(deserialize_with = "whole")]
     pub content: ContentBlock,
-    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "_meta",
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub meta: Option<Meta>,
+}
+
+impl ContentChunk {
+    pub fn text(&self) -> Option<&str> {
+        match &self.content {
+            ContentBlock::Text(t) => Some(&t.text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -933,6 +948,17 @@ pub struct SelectedPermissionOutcome {
     pub meta: Option<Meta>,
 }
 
+fn whole<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    match client::Field::from_value(Value::deserialize(d)?) {
+        client::Field::Valid(t) => Ok(t),
+        _ => Err(serde::de::Error::custom("not a valid value of this type")),
+    }
+}
+
 fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1078,7 +1104,7 @@ pub mod client {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{ContentBlock, PermissionOptionKind, ToolCallStatus};
+    use super::{ContentChunk, PermissionOptionKind, ToolCallStatus};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub enum Field<T> {
@@ -1159,21 +1185,6 @@ pub mod client {
         UsageUpdate(UsageUpdate),
         #[serde(other)]
         Other,
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct ContentChunk {
-        #[serde(default)]
-        pub content: Field<ContentBlock>,
-    }
-
-    impl ContentChunk {
-        pub fn text(&self) -> Option<&str> {
-            match self.content.valid()? {
-                ContentBlock::Text(t) => Some(&t.text),
-                _ => None,
-            }
-        }
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
