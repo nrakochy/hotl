@@ -292,7 +292,7 @@ fn render_list(config_dir: &Path, data_dir: &Path, cwd: &Path) -> String {
                 "{:<width$}  {:<12}  {}{flags}\n",
                 r.name,
                 r.source,
-                clip(r.description)
+                hotl_types::text::ellipsize(r.description, 80)
             ));
             if !r.paths.is_empty() {
                 out.push_str(&format!("{:<width$}  paths: {}\n", "", r.paths.join(", ")));
@@ -328,15 +328,6 @@ fn render_list(config_dir: &Path, data_dir: &Path, cwd: &Path) -> String {
         }
     }
     out
-}
-
-/// One-line description clip for the list (char-boundary safe).
-fn clip(s: &str) -> String {
-    if s.chars().count() <= 80 {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(80).collect::<String>())
-    }
 }
 
 #[cfg(test)]

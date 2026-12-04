@@ -698,8 +698,11 @@ fn elide(url: &str) -> String {
     if total <= URL_SUMMARY_MAX {
         return url.to_string();
     }
-    let head: String = url.chars().take(URL_SUMMARY_MAX).collect();
-    format!("{head}…(+{} chars)", total - URL_SUMMARY_MAX)
+    format!(
+        "{}(+{} chars)",
+        hotl_types::text::ellipsize(url, URL_SUMMARY_MAX),
+        total - URL_SUMMARY_MAX
+    )
 }
 
 pub struct WebFetchTool {
@@ -1096,10 +1099,7 @@ async fn fetch_one(
     let mut notes = String::new();
     if text.len() > MAX_TEXT_BYTES {
         let total_kb = text.len().div_ceil(1024);
-        let mut cut = MAX_TEXT_BYTES;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
+        let cut = hotl_types::text::clip_bytes(&text, MAX_TEXT_BYTES).len();
         text.truncate(cut);
         notes.push_str(&format!(
             "\n[truncated: showing the first {}KB of {total_kb}KB of page text]",

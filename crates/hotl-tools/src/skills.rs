@@ -976,15 +976,6 @@ pub fn normalize_marketplace_name(raw: &str) -> Option<String> {
     .then(|| name.to_string())
 }
 
-/// Char-boundary-safe truncation for roster descriptions.
-fn truncate(s: &str, cap: usize) -> String {
-    if s.chars().count() <= cap {
-        return s.to_string();
-    }
-    let cut: String = s.chars().take(cap).collect();
-    format!("{cut}…")
-}
-
 impl Tool for SkillTool {
     fn name(&self) -> &'static str {
         "skill"
@@ -1059,7 +1050,7 @@ impl SkillTool {
                         "{} ({}) — {}",
                         e.name,
                         e.source,
-                        truncate(&e.description, DESC_CAP)
+                        hotl_types::text::ellipsize(&e.description, DESC_CAP)
                     )
                 })
                 .collect::<Vec<_>>()

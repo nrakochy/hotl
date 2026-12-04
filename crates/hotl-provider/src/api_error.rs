@@ -87,8 +87,10 @@ fn clip(s: &str) -> String {
     if s.chars().count() <= MAX_MESSAGE {
         return s.to_string();
     }
-    let kept: String = s.chars().take(MAX_MESSAGE).collect();
-    format!("{kept}… (truncated)")
+    format!(
+        "{} (truncated)",
+        hotl_types::text::ellipsize(s, MAX_MESSAGE)
+    )
 }
 
 #[cfg(test)]

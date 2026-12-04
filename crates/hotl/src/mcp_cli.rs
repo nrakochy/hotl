@@ -444,7 +444,12 @@ fn test_with(
         .unwrap_or(0);
     let listed: String = tools
         .iter()
-        .map(|(n, d)| format!("  {n:<width$}  {}\n", clip(d)))
+        .map(|(n, d)| {
+            format!(
+                "  {n:<width$}  {}\n",
+                hotl_types::text::ellipsize(d.lines().next().unwrap_or(""), 60)
+            )
+        })
         .collect();
     Ok(format!(
         "`{name}` {verb} and answered. {} tool(s):\n{listed}\
@@ -500,16 +505,6 @@ fn probe(cfg: &ServerConfig) -> Result<hotl_mcp::client::ToolListing, String> {
         let client = hotl_mcp::tool::connect(cfg, &hotl_platform::EnvSecrets).await?;
         client.tool_listing().await
     })
-}
-
-/// One-line clip (char-boundary safe).
-fn clip(s: &str) -> String {
-    let one = s.lines().next().unwrap_or("");
-    if one.chars().count() <= 60 {
-        one.to_string()
-    } else {
-        format!("{}…", one.chars().take(60).collect::<String>())
-    }
 }
 
 #[cfg(test)]
