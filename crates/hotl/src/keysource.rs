@@ -8,7 +8,7 @@
 //! tool sandbox. Stderr goes to the error string shown to the human, never
 //! into model context.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
@@ -122,7 +122,7 @@ impl HelperKey {
     }
 
     fn cached_fresh(&self) -> Option<String> {
-        let cache = self.cache.lock().expect("the key cache lock is poisoned");
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         let (key, at) = cache.as_ref()?;
         match self.ttl {
             Some(ttl) if at.elapsed() >= ttl => None,
@@ -142,7 +142,7 @@ impl KeySource for HelperKey {
                 return Ok(Some(key));
             }
             let key = self.run_helper().await?;
-            *self.cache.lock().expect("the key cache lock is poisoned") =
+            *self.cache.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((key.clone(), Instant::now()));
             Ok(Some(key))
         })
@@ -151,7 +151,7 @@ impl KeySource for HelperKey {
     fn refresh(&self) -> BoxFuture<'_, Result<(), KeyError>> {
         Box::pin(async move {
             let key = self.run_helper().await?;
-            *self.cache.lock().expect("the key cache lock is poisoned") =
+            *self.cache.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((key, Instant::now()));
             Ok(())
         })
@@ -266,5 +266,24 @@ mod tests {
             .with_timeout(std::time::Duration::from_millis(100));
         let e = h.get().await.unwrap_err();
         assert!(e.0.contains("timed out"), "{}", e.0);
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_key_cache_still_gives_and_refreshes_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = HelperKey::new(counting_cmd(dir.path()), None);
+        assert_eq!(h.get().await.unwrap(), Some("key-1".into()));
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _held = h.cache.lock();
+                    panic!("poison the key cache");
+                })
+                .join();
+        });
+        assert!(h.cache.is_poisoned());
+        assert_eq!(h.get().await.unwrap(), Some("key-1".into()));
+        h.refresh().await.unwrap();
+        assert_eq!(h.get().await.unwrap(), Some("key-2".into()));
     }
 }

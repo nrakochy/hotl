@@ -271,6 +271,10 @@ semver promise of their own.
   connection, now warns that it stays unreadable when it is made, and to
   create it and restart hotl, instead of calling the entry a no-op.
 
+- When a crash elsewhere in hotl happens while it holds the `api_key_helper`
+  key, later requests still get the key and can refresh it, instead of
+  failing on every call.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.
