@@ -271,6 +271,10 @@ semver promise of their own.
   connection, now warns that it stays unreadable when it is made, and to
   create it and restart hotl, instead of calling the entry a no-op.
 
+- On Windows, a file or folder name longer than 32,767 characters is
+  refused. The name used to be cut short without a word, so a write could
+  land on a different file whose name was the start of the one asked for.
+
 - When a crash elsewhere in hotl happens while it holds the `api_key_helper`
   key, later requests still get the key and can refresh it, instead of
   failing on every call.

@@ -94,7 +94,12 @@ fn nt_open(
     options: u32,
     extra_obj_flags: u32,
 ) -> Result<OwnedHandle, GuardIo> {
-    let byte_len = (name.len() * 2) as u16;
+    let Ok(byte_len) = u16::try_from(name.len() * 2) else {
+        return Err(GuardIo::io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the name is too long for Windows to open",
+        )));
+    };
     let mut unicode = UNICODE_STRING {
         Length: byte_len,
         MaximumLength: byte_len,
@@ -531,4 +536,21 @@ pub(super) fn normalized_name(file: &File) -> io::Result<Option<PathBuf>> {
     Ok(Some(PathBuf::from(OsString::from_wide(
         &buf[..written as usize],
     ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_too_long_for_the_kernel_length_field_is_refused_not_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"keep").unwrap();
+        let root = WindowsDirHandle::open_root(dir.path()).unwrap();
+        let long = format!("a{}", "b".repeat(32_768));
+        assert!(root
+            .create_child_file(OsStr::new(&long), Excl::Truncate)
+            .is_err());
+        assert_eq!(std::fs::read(dir.path().join("a")).unwrap(), b"keep");
+    }
 }
