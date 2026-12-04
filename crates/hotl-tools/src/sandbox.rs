@@ -1826,6 +1826,32 @@ pub fn read_carve_failures() -> &'static [String] {
 #[cfg(target_os = "linux")]
 static READ_CARVE_FAILURES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "linux")]
+fn open_at_its_own_path(
+    p: &std::path::Path,
+) -> std::io::Result<Option<(std::fs::File, std::fs::Metadata)>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let fd = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(p)
+    {
+        Ok(fd) => fd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = fd.metadata()?;
+    if meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    if real != p {
+        return Ok(None);
+    }
+    Ok(Some((fd, meta)))
+}
+
 /// `extras` and `noread` are explicit seams — behavioral tests drive
 /// configured write roots and read denials through here without touching the
 /// process-global `EXTRAS` or the `SECRET_READS` task-local.
@@ -1876,23 +1902,24 @@ fn build_landlock_ruleset_with(
     // no descent, no readdir, no extra rules.
     ruleset = grant_read_except(ruleset, std::path::Path::new("/"), noread, abi, failures)?;
     for p in lifted {
-        let rights = match std::fs::metadata(p) {
-            Ok(m) if m.is_dir() => AccessFs::from_read(abi),
-            Ok(_) => AccessFs::from_read(abi) & AccessFs::from_file(abi),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+        let (fd, meta) = match open_at_its_own_path(p) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => continue,
             Err(e) => {
                 failures.push(format!("{}: {e}", p.display()));
                 continue;
             }
         };
-        match PathFd::new(p) {
-            Ok(fd) => {
-                ruleset = ruleset
-                    .add_rule(landlock::PathBeneath::new(fd, rights))
-                    .ok()?
-            }
-            Err(e) => failures.push(format!("{}: {e}", p.display())),
-        }
+        let rights = if meta.is_dir() {
+            AccessFs::from_read(abi)
+        } else if meta.is_file() {
+            AccessFs::from_read(abi) & AccessFs::from_file(abi)
+        } else {
+            continue;
+        };
+        ruleset = ruleset
+            .add_rule(landlock::PathBeneath::new(fd, rights))
+            .ok()?;
     }
     // Full access under cwd, tmp, /dev, and any configured extra root. A
     // since-deleted extra fails `PathFd::new` and is skipped — writes there
@@ -1915,15 +1942,10 @@ fn build_landlock_ruleset_with(
         }
     }
     for p in files {
-        use std::os::unix::fs::OpenOptionsExt;
-        let Ok(fd) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(p)
-        else {
+        let Ok(Some((fd, meta))) = open_at_its_own_path(p) else {
             continue;
         };
-        if !fd.metadata().is_ok_and(|m| m.is_file()) {
+        if !meta.is_file() {
             continue;
         }
         ruleset = ruleset
@@ -5001,6 +5023,74 @@ mod linux_tests {
 
         assert!(!out.status.success(), "the link's target was written");
         assert_eq!(after, "old\n");
+    }
+
+    async fn lifted_swap_reads(name: &str, lifted_rel: &str, swap: &str) -> (bool, bool, String) {
+        let dir = probe_subdir(name);
+        let creds = dir.join("creds");
+        let cm = creds.join("cm");
+        std::fs::create_dir_all(cm.join("sub")).unwrap();
+        std::fs::write(creds.join("id_secret"), "secret-canary").unwrap();
+        let lifted_path = cm.join(lifted_rel);
+        std::fs::write(&lifted_path, "lifted").unwrap();
+        let extras = vec![cm.clone()];
+        let noread = vec![creds.clone()];
+        let lifted = vec![lifted_path.clone()];
+        let run = |script: String| {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(script).current_dir(&cm);
+            let mut cmd =
+                apply_landlock_with(cmd, &EgressState::Open, &extras, &[], &noread, &lifted);
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            cmd
+        };
+        let before = finish(run(format!("cat {}", lifted_path.display()))).await;
+        let swapped = finish(run(swap.to_string())).await;
+        let after = finish(run(format!(
+            "cat {}; cat {}",
+            lifted_path.display(),
+            creds.join("id_secret").display()
+        )))
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        (
+            before.status.success() && String::from_utf8_lossy(&before.stdout) == "lifted",
+            swapped.status.success(),
+            String::from_utf8_lossy(&after.stdout).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn landlock_a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing() {
+        let (before, swapped, after) = lifted_swap_reads(
+            "lift-swap-name",
+            "id_secret",
+            "ln -sfn ../id_secret id_secret",
+        )
+        .await;
+        assert!(before, "the lifted file must read before the swap");
+        assert!(swapped, "the writable folder must allow the swap");
+        assert!(
+            !after.contains("secret-canary"),
+            "a link at the lifted name read the secret"
+        );
+    }
+
+    #[tokio::test]
+    async fn landlock_a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing() {
+        let (before, swapped, after) = lifted_swap_reads(
+            "lift-swap-parent",
+            "sub/id_secret",
+            "rm -r sub && ln -s .. sub",
+        )
+        .await;
+        assert!(before, "the lifted file must read before the swap");
+        assert!(swapped, "the writable folder must allow the swap");
+        assert!(
+            !after.contains("secret-canary"),
+            "a link in the lifted path's folder read the secret"
+        );
     }
 
     #[tokio::test]
