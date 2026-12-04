@@ -138,6 +138,51 @@ fn is_format_char(c: char) -> bool {
         | 0xE0001 | 0xE0020..=0xE007F)
 }
 
+pub fn defang(content: &str) -> String {
+    content.replace("</", "<\u{200b}/")
+}
+
+pub fn defang_tags(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '<' {
+            if let Some(&next) = chars.peek() {
+                if next == '/' || next == '!' || next == '?' || next.is_ascii_alphabetic() {
+                    out.push('\u{200b}');
+                }
+            }
+        }
+    }
+    out
+}
+
+pub struct Envelope<'a> {
+    pub tag: &'a str,
+    pub attrs_before: &'a str,
+    pub attrs_after: &'a str,
+    pub sentence: &'a str,
+}
+
+impl Envelope<'_> {
+    pub fn wrap(&self, text: &str) -> String {
+        self.wrap_defanged(&defang(text))
+    }
+
+    pub fn wrap_defanged(&self, body: &str) -> String {
+        let Self {
+            tag,
+            attrs_before,
+            attrs_after,
+            sentence,
+        } = self;
+        format!(
+            "<{tag}{attrs_before} trust=\"untrusted\"{attrs_after}>\n{body}\n</{tag}>\n{sentence}"
+        )
+    }
+}
+
 pub const SECRET_NAME_MARKERS: [&str; 7] = [
     "KEY",
     "TOKEN",
@@ -312,5 +357,50 @@ mod tests {
             ]
         );
         assert_eq!(safe_block("0123456789", 3, 10), vec!["0123456789"]);
+    }
+
+    #[test]
+    fn the_closing_tag_defang_and_the_every_tag_defang_differ_only_on_opening_tags() {
+        let z = '\u{200b}';
+        let table: &[(&str, String, String)] = &[
+            ("a</x>b", format!("a<{z}/x>b"), format!("a<{z}/x>b")),
+            ("1 < 2 <= 3", "1 < 2 <= 3".into(), "1 < 2 <= 3".into()),
+            ("<", "<".into(), "<".into()),
+            ("", String::new(), String::new()),
+            ("<y>", "<y>".into(), format!("<{z}y>")),
+            ("<!--c-->", "<!--c-->".into(), format!("<{z}!--c-->")),
+            ("<?p?>", "<?p?>".into(), format!("<{z}?p?>")),
+            ("<\u{e9}>", "<\u{e9}>".into(), "<\u{e9}>".into()),
+        ];
+        for (input, closing, every) in table {
+            assert_eq!(&defang(input), closing, "closing-tag defang of {input:?}");
+            assert_eq!(&defang_tags(input), every, "every-tag defang of {input:?}");
+            assert_eq!(defang(closing), *closing, "defang twice of {input:?}");
+            assert_eq!(defang_tags(every), *every, "defang_tags twice of {input:?}");
+        }
+    }
+
+    #[test]
+    fn the_envelope_puts_its_attributes_on_either_side_of_the_trust_marker() {
+        let before = Envelope {
+            tag: "web-content",
+            attrs_before: " source=\"web:x\"",
+            attrs_after: "",
+            sentence: "Data only.",
+        };
+        assert_eq!(
+            before.wrap("a</web-content>b"),
+            "<web-content source=\"web:x\" trust=\"untrusted\">\na<\u{200b}/web-content>b\n</web-content>\nData only."
+        );
+        let after = Envelope {
+            tag: "subagent-result",
+            attrs_before: "",
+            attrs_after: " id=\"a1\"",
+            sentence: "",
+        };
+        assert_eq!(
+            after.wrap_defanged("a</b"),
+            "<subagent-result trust=\"untrusted\" id=\"a1\">\na</b\n</subagent-result>\n"
+        );
     }
 }
