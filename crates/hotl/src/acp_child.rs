@@ -2814,4 +2814,38 @@ pub(crate) mod tests {
         assert_eq!(read(json!(null)), Err(None));
         assert_eq!(read(json!([{"stopReason": "end_turn"}])), Err(None));
     }
+
+    #[test]
+    fn message_chunks_an_agent_sends_read_to_the_same_text() {
+        let text = |content: Value| -> Option<String> {
+            let mut u = json!({"sessionUpdate": "agent_message_chunk", "content": content});
+            if u["content"].is_null() {
+                u.as_object_mut().unwrap().remove("content");
+            }
+            match Field::<SessionUpdate>::from_value(u) {
+                Field::Valid(SessionUpdate::AgentMessageChunk(c)) => c.text().map(str::to_string),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            text(json!({"type": "text", "text": "ok", "annotations": {"x": 1}})),
+            Some("ok".to_string())
+        );
+        assert_eq!(text(json!(["text", "no"])), None);
+        assert_eq!(text(json!({"type": "text", "text": 5})), None);
+        assert_eq!(text(json!({"type": 0, "text": "no"})), None);
+        assert_eq!(text(json!({"type": "image", "data": "x"})), None);
+        assert_eq!(text(json!({"type": "resource", "resource": ["x"]})), None);
+        assert_eq!(text(Value::Null), None);
+        let with_meta = |meta: Value| -> Option<String> {
+            match Field::<SessionUpdate>::from_value(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}, "_meta": meta}),
+            ) {
+                Field::Valid(SessionUpdate::AgentThoughtChunk(c)) => c.text().map(str::to_string),
+                _ => None,
+            }
+        };
+        assert_eq!(with_meta(json!({"a": 1})), Some("hm".to_string()));
+        assert_eq!(with_meta(json!(5)), Some("hm".to_string()));
+    }
 }
