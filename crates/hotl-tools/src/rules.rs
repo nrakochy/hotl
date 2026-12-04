@@ -430,6 +430,49 @@ impl Rules {
         [("admin deny", &self.admin_deny), ("deny", &self.deny)]
     }
 
+    pub fn describe(&self) -> Vec<RuleLine> {
+        let locked = self.lock_user_allows;
+        let tiers: [(RuleKind, RuleSource, &[AllowRule], bool); 4] = [
+            (RuleKind::Allow, RuleSource::Admin, &self.admin_allow, false),
+            (RuleKind::Allow, RuleSource::User, &self.allow, locked),
+            (RuleKind::Deny, RuleSource::Admin, &self.admin_deny, false),
+            (RuleKind::Deny, RuleSource::User, &self.deny, false),
+        ];
+        tiers
+            .into_iter()
+            .flat_map(|(kind, source, rules, unused)| {
+                rules.iter().map(move |rule| {
+                    let mut text = rule.tool.clone();
+                    if let Some(prefix) = &rule.prefix {
+                        text.push_str(&format!(" prefix {prefix:?}"));
+                    }
+                    if let Some(pp) = &rule.path_prefix {
+                        text.push_str(&format!(" path {pp:?}"));
+                    }
+                    if let Some(field) = &rule.field {
+                        text.push_str(&format!(" in {field:?}"));
+                    }
+                    if !rule.args_must_not_contain.is_empty() {
+                        let words: Vec<String> = rule
+                            .args_must_not_contain
+                            .iter()
+                            .map(|w| format!("{w:?}"))
+                            .collect();
+                        text.push_str(&format!(" unless it contains {}", words.join(", ")));
+                    }
+                    if unused {
+                        text.push_str(" (not used: the admin file locks user allow rules)");
+                    }
+                    RuleLine {
+                        kind,
+                        source,
+                        text: hotl_types::sanitize::safe_summary(&text),
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// Install the admin tier (trust-checked by the caller).
     pub fn merge_admin(&mut self, admin: AdminRules) {
         self.admin_allow = admin.allow;
@@ -1827,6 +1870,43 @@ fn lexical_normalize(path: &str) -> String {
     format!("{root}{}", out.join("/"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleKind {
+    Allow,
+    Deny,
+}
+
+impl RuleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleKind::Allow => "allow",
+            RuleKind::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSource {
+    Admin,
+    User,
+}
+
+impl RuleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleSource::Admin => "admin",
+            RuleSource::User => "user",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleLine {
+    pub kind: RuleKind,
+    pub source: RuleSource,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionGrant {
     pub id: u32,
@@ -2453,6 +2533,46 @@ path_prefix = "src/"
             enforced_mode(PermissionMode::Bypass),
             PermissionMode::Bypass
         );
+    }
+
+    #[test]
+    fn describe_lists_allow_and_deny_rules_with_their_source() {
+        let admin = AdminRules::from_toml(
+            "[[allow]]\ntool = \"bash\"\nprefix = \"git \"\n\n[[deny]]\ntool = \"bash\"\nprefix = \"git push\"\n",
+        )
+        .unwrap();
+        let (mut r, _) = Rules::from_sections(
+            Some("[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\nargs_must_not_contain = [\"--config\"]\n\n[[allow]]\ntool = \"edit\"\npath_prefix = \"src/\"\n"),
+            Some("[[deny]]\ntool = \"write\"\npath_prefix = \".env\"\n"),
+        )
+        .unwrap();
+        r.merge_admin(admin);
+        let line = |kind, source, text: &str| RuleLine {
+            kind,
+            source,
+            text: text.into(),
+        };
+        assert_eq!(
+            r.describe(),
+            vec![
+                line(RuleKind::Allow, RuleSource::Admin, "bash prefix \"git \""),
+                line(
+                    RuleKind::Allow,
+                    RuleSource::User,
+                    "bash prefix \"cargo \" unless it contains \"--config\""
+                ),
+                line(RuleKind::Allow, RuleSource::User, "edit path \"src/\""),
+                line(
+                    RuleKind::Deny,
+                    RuleSource::Admin,
+                    "bash prefix \"git push\""
+                ),
+                line(RuleKind::Deny, RuleSource::User, "write path \".env\""),
+            ]
+        );
+        assert_eq!(RuleKind::Allow.as_str(), "allow");
+        assert_eq!(RuleSource::Admin.as_str(), "admin");
+        assert!(Rules::default().describe().is_empty());
     }
 
     #[test]

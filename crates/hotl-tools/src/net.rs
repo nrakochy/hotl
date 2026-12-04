@@ -664,6 +664,30 @@ fn record_decision(session: &str, generation: u64, host: &str, allow: bool) {
         .insert(host.to_string(), allow);
 }
 
+pub fn session_hosts(session: &str) -> Vec<(String, bool)> {
+    let mut hosts: Vec<(String, bool)> = SESSION_HOSTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(session)
+        .map(|hosts| {
+            hosts
+                .iter()
+                .map(|(host, allow)| (host.clone(), *allow))
+                .collect()
+        })
+        .unwrap_or_default();
+    hosts.sort();
+    hosts
+}
+
+pub fn forget_session_host(session: &str, host: &str) -> bool {
+    SESSION_HOSTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_mut(session)
+        .is_some_and(|hosts| hosts.remove(&normalize_host(host.trim())).is_some())
+}
+
 /// The `web_fetch`/`web_search` twin of the proxy's `decide_host`. Those tools
 /// check egress *before* opening a socket, with no proxy round-trip, so
 /// without this they would keep a second, private notion of what the human
@@ -2001,6 +2025,45 @@ mod tests {
                 assert_eq!(inside.as_deref(), Some("hotl-01SESSION"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_host_asks_again() {
+        let (sink, calls) = counting_sink("forgotten-again.example", EgressDecision::Deny);
+        let guard = SinkGuard::install(sink, Duration::from_secs(5));
+        let session: Arc<str> = guard.session.as_str().into();
+        assert_eq!(
+            NETWORK_SESSION
+                .scope(session.clone(), resolve_host("forgotten-again.example"))
+                .await,
+            EgressDecision::Deny
+        );
+        assert!(
+            session_hosts(&guard.session).contains(&("forgotten-again.example".to_string(), false))
+        );
+        assert!(session_hosts(&test_session_id()).is_empty());
+        assert!(!forget_session_host(
+            &test_session_id(),
+            "forgotten-again.example"
+        ));
+        assert!(forget_session_host(
+            &guard.session,
+            "Forgotten-Again.Example."
+        ));
+        assert!(!session_hosts(&guard.session)
+            .iter()
+            .any(|(h, _)| h == "forgotten-again.example"));
+        assert!(!forget_session_host(
+            &guard.session,
+            "forgotten-again.example"
+        ));
+        assert_eq!(
+            NETWORK_SESSION
+                .scope(session, resolve_host("forgotten-again.example"))
+                .await,
+            EgressDecision::Deny
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
