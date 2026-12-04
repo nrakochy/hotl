@@ -718,7 +718,7 @@ pub fn ancestor_ids(dir: &Path, session_id: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::*;
-    use hotl_types::{Item, Todo, TodoStatus};
+    use hotl_types::{Item, Todo, TodoStatus, ToolResultItem};
 
     #[test]
     fn replay_applies_items_compaction_and_branch_moves() {
@@ -2314,5 +2314,243 @@ mod tests {
         ];
         assert_eq!(replayed.items, golden);
         assert!(replayed.warnings.is_empty(), "{:?}", replayed.warnings);
+    }
+
+    /// The whole point of the cheap rung: the projection shrinks, the log
+    /// does not. `recall` reads the log, so the bytes have to still be there.
+    #[test]
+    fn cleared_entry_replaces_result_content_in_the_projection_and_keeps_the_log_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        log.append(
+            &EntryPayload::Item {
+                item: Item::User {
+                    text: "find it".into(),
+                    synthetic: None,
+                    images: Vec::new(),
+                },
+            },
+            2,
+        )
+        .unwrap();
+        log.append(
+            &EntryPayload::Item {
+                item: Item::ToolResults {
+                    results: vec![
+                        ToolResultItem {
+                            tool_use_id: "t1".into(),
+                            content: "SEVEN-THOUSAND-LINE-HAYSTACK".into(),
+                            is_error: false,
+                        },
+                        ToolResultItem {
+                            tool_use_id: "t2".into(),
+                            content: "kept verbatim".into(),
+                            is_error: false,
+                        },
+                    ],
+                },
+            },
+            3,
+        )
+        .unwrap();
+        log.append(
+            &EntryPayload::Cleared {
+                ids: vec!["t1".into()],
+            },
+            4,
+        )
+        .unwrap();
+
+        let replayed = replay(log.path()).expect("replay");
+        let Item::ToolResults { results } = &replayed.items[1] else {
+            panic!("expected the results item, got {:?}", replayed.items[1]);
+        };
+        assert!(
+            results[0]
+                .content
+                .starts_with("<cleared tool_use_id=\"t1\""),
+            "t1 is a stub: {}",
+            results[0].content
+        );
+        assert!(results[0].content.contains("bytes=28"), "size is named");
+        assert!(results[0].content.contains("turn=1"), "turn is named");
+        assert!(
+            !results[0].content.contains("HAYSTACK"),
+            "the projection no longer carries the body"
+        );
+        assert_eq!(results[1].content, "kept verbatim", "t2 is untouched");
+        assert!(replayed.warnings.is_empty());
+
+        let on_disk = std::fs::read_to_string(log.path()).unwrap();
+        assert!(
+            on_disk.contains("SEVEN-THOUSAND-LINE-HAYSTACK"),
+            "the log keeps everything — that is what recall reads"
+        );
+    }
+
+    #[test]
+    fn rename_replays_last_one_wins_and_names_the_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        let path = log.path().to_path_buf();
+        log.append(
+            &EntryPayload::Rename {
+                name: "first".into(),
+            },
+            2,
+        )
+        .unwrap();
+        log.append(
+            &EntryPayload::Rename {
+                name: "second".into(),
+            },
+            3,
+        )
+        .unwrap();
+
+        let replayed = replay(&path).unwrap();
+        assert_eq!(replayed.name.as_deref(), Some("second"));
+        assert!(replayed.items.is_empty(), "rename is not a projection item");
+        assert_eq!(session_name(&path).as_deref(), Some("second"));
+    }
+
+    /// 0065 T3: the worktree rides the log like a name — last one wins,
+    /// never a projection item, the two-null tombstone clears it, and the
+    /// cheap reader agrees with replay.
+    #[test]
+    fn worktree_set_replays_last_one_wins_and_never_enters_the_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        let path = log.path().to_path_buf();
+        assert_eq!(session_worktree(&path), None);
+        log.append(
+            &EntryPayload::WorktreeSet {
+                path: Some("/r/.git/hotl-worktrees/a".into()),
+                branch: Some("a".into()),
+            },
+            2,
+        )
+        .unwrap();
+        log.append(
+            &EntryPayload::WorktreeSet {
+                path: Some("/r/.git/hotl-worktrees/b".into()),
+                branch: Some("b".into()),
+            },
+            3,
+        )
+        .unwrap();
+        let replayed = replay(&path).unwrap();
+        assert_eq!(
+            replayed.worktree,
+            Some(("/r/.git/hotl-worktrees/b".into(), "b".into()))
+        );
+        assert!(
+            replayed.items.is_empty(),
+            "worktree_set is not a projection item"
+        );
+        assert_eq!(session_worktree(&path), replayed.worktree);
+        // A child inherits it, and a child's tombstone wins over the parent.
+        let mut child = SessionLog::create(
+            dir.path(),
+            "m",
+            Some(ParentRef {
+                session_id: log.session_id.clone(),
+                tip_entry_id: None,
+                inherited_items: None,
+            }),
+            Masker::empty(),
+            4,
+        )
+        .unwrap();
+        let child_path = child.path().to_path_buf();
+        assert_eq!(
+            replay_chain(dir.path(), &child.session_id)
+                .unwrap()
+                .worktree,
+            Some(("/r/.git/hotl-worktrees/b".into(), "b".into()))
+        );
+        child
+            .append(
+                &EntryPayload::WorktreeSet {
+                    path: None,
+                    branch: None,
+                },
+                5,
+            )
+            .unwrap();
+        assert_eq!(
+            replay_chain(dir.path(), &child.session_id)
+                .unwrap()
+                .worktree,
+            None
+        );
+        assert_eq!(
+            session_worktree(&child_path),
+            None,
+            "the tombstone folds to none"
+        );
+        // A big log: the scan still finds the last one.
+        let filler = "y".repeat(4096);
+        for _ in 0..64 {
+            log.append(
+                &EntryPayload::Item {
+                    item: Item::User {
+                        text: filler.clone(),
+                        synthetic: None,
+                        images: Vec::new(),
+                    },
+                },
+                6,
+            )
+            .unwrap();
+        }
+        assert_eq!(session_worktree(&path).map(|w| w.1), Some("b".into()));
+    }
+
+    #[test]
+    fn unset_session_has_no_todos() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        assert_eq!(replay(log.path()).unwrap().todos, Vec::<Todo>::new());
+    }
+
+    #[test]
+    fn unset_session_has_no_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        assert_eq!(replay(log.path()).unwrap().mode, None);
+    }
+
+    /// 0071 T4: a `Title` is log-only like `Rename`, the last one wins, and
+    /// it never touches the projection or the name.
+    #[test]
+    fn a_title_entry_is_log_only_and_the_last_one_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SessionLog::create(dir.path(), "m", None, Masker::empty(), 1).unwrap();
+        log.append(
+            &EntryPayload::Item {
+                item: Item::User {
+                    text: "hi".into(),
+                    synthetic: None,
+                    images: Vec::new(),
+                },
+            },
+            2,
+        )
+        .unwrap();
+        for t in ["First draft", "Second draft"] {
+            log.append(&EntryPayload::Title { title: t.into() }, 3)
+                .unwrap();
+        }
+        let r = replay(log.path()).unwrap();
+        assert_eq!(r.items.len(), 1, "a title is not a projection item");
+        assert_eq!(r.title.as_deref(), Some("Second draft"));
+        assert_eq!(r.name, None, "a title is not a name");
+        assert_eq!(session_title(log.path()).as_deref(), Some("Second draft"));
+        assert_eq!(session_name(log.path()), None);
+        assert_eq!(
+            EntryKind::from(&EntryPayload::Title { title: "x".into() }),
+            EntryKind::Title
+        );
     }
 }
