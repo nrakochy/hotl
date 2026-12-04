@@ -200,7 +200,7 @@ impl Diagnostics {
         // `command_output_cannot_forge_the_closing_tag`.
         Some(format!(
             "\n<diagnostics>\n{}\n</diagnostics>",
-            crate::web::defang(&report)
+            hotl_types::sanitize::defang(&report)
         ))
     }
 }

@@ -141,7 +141,7 @@ impl Formatters {
             // `formatter_output_cannot_forge_the_closing_tag`.
             Some(r) => Some(Formatted::Failed(format!(
                 "\n<formatter>\n{}\n</formatter>",
-                crate::web::defang(&r)
+                hotl_types::sanitize::defang(&r)
             ))),
             None => {
                 let after = std::fs::read(abs).ok();
