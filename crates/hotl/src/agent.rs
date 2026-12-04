@@ -2166,6 +2166,7 @@ struct PlanCheck {
     workspace: PathBuf,
     mirror: Option<PathBuf>,
     before: Option<PlanTree>,
+    started_in_a_repository: bool,
 }
 
 impl PlanCheck {
@@ -2173,6 +2174,7 @@ impl PlanCheck {
         Self {
             workspace: workspace.to_path_buf(),
             before: plan_tree(workspace),
+            started_in_a_repository: in_a_repository(workspace),
             mirror,
         }
     }
@@ -2280,6 +2282,10 @@ fn plan_changed_paths(check: &PlanCheck) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
+fn in_a_repository(workspace: &std::path::Path) -> bool {
+    workspace.ancestors().any(|d| d.join(".git").exists())
+}
+
 fn plan_exit_code(check: &PlanCheck) -> i32 {
     match plan_changed_paths(check) {
         Ok(changed) if changed.is_empty() => 0,
@@ -2289,7 +2295,8 @@ fn plan_exit_code(check: &PlanCheck) -> i32 {
         }
         Err(why)
             if check.before.is_some()
-                || check.workspace.ancestors().any(|d| d.join(".git").exists()) =>
+                || check.started_in_a_repository
+                || in_a_repository(&check.workspace) =>
         {
             eprintln!(
                 "hotl: could not check whether plan mode changed files ({why}); exiting 3 because the check did not pass"
@@ -10563,6 +10570,22 @@ mod tests {
         assert!(check.before.is_some());
         std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
         assert!(plan_changed_paths(&check).is_err());
+        assert_eq!(plan_exit_code(&check), 3);
+    }
+
+    #[test]
+    fn plan_check_whose_start_failed_in_a_repository_never_ends_clean() {
+        let Some(repo) = plan_check_repo() else {
+            return;
+        };
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.path().join(".git").join("config"))
+            .unwrap();
+        std::io::Write::write_all(&mut config, b"[include]\n\tpath = config\n").unwrap();
+        let check = PlanCheck::before(repo.path(), None);
+        assert!(check.before.is_none());
+        std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
         assert_eq!(plan_exit_code(&check), 3);
     }
 

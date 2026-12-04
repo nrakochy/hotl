@@ -134,7 +134,7 @@ semver promise of their own.
 
 - A `--plan` run that started in a git repository and ends with `.git`
   gone now exits 3 (the check could not run) instead of 0 with "not a git
-  repository".
+  repository", also when the check at the start had failed.
 
 - The `--plan` check's git calls stop after 60 seconds. A repo whose
   `git status` never finishes used to hold the run open forever; now the
