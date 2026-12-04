@@ -124,26 +124,16 @@ impl McpRetriever {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        match shown {
-            None => {
-                return Err(format!(
-                    "`{}` has not been through the approval screen in this session, so \
-                     hotl did not start it. Retry this search — you will be asked to \
-                     approve the backend first.",
-                    self.cfg.name
-                ))
-            }
-            Some(shown) if shown.key() != fresh.key() => {
-                *self.screened.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                return Err(format!(
-                    "the program for `{}` changed since you approved it, so hotl did \
-                     not start it. Retry this search — you will be asked to approve \
-                     the new program.",
-                    self.cfg.name
-                ));
-            }
-            Some(_) => {}
-        }
+        hotl_mcp::trust::approved_and_unchanged(
+            &self.cfg.name,
+            shown.as_ref(),
+            &fresh,
+            &hotl_mcp::trust::RetryWords {
+                action: "search",
+                kind: "backend",
+            },
+            || *self.screened.lock().unwrap_or_else(PoisonError::into_inner) = None,
+        )?;
 
         let client = self
             .slot

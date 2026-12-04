@@ -301,29 +301,21 @@ impl McpTool {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&cfg.name)
             .cloned();
-        match shown {
-            None => {
-                return Err(format!(
-                    "`{}` has not been through the approval screen in this session, so \
-                     hotl did not start it. Retry this call — you will be asked to \
-                     approve the server first.",
-                    cfg.name
-                ))
-            }
-            Some(shown) if shown.key() != fresh.key() => {
+        crate::trust::approved_and_unchanged(
+            &cfg.name,
+            shown.as_ref(),
+            &fresh,
+            &crate::trust::RetryWords {
+                action: "call",
+                kind: "server",
+            },
+            || {
                 self.screened
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&cfg.name);
-                return Err(format!(
-                    "the program for `{}` changed since you approved it, so hotl did \
-                     not start it. Retry this call — you will be asked to approve the \
-                     new program.",
-                    cfg.name
-                ));
-            }
-            Some(_) => {}
-        }
+            },
+        )?;
 
         let slot: ClientSlot = {
             // The outer lock is held only for the swap, never across a connect,
