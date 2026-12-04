@@ -279,6 +279,12 @@ semver promise of their own.
   exist no longer counts as open in another hotl: on Unix that number used
   to be read as "every process", so the session could not be resumed.
 
+- On Unix, hotl no longer sends a kill to a program's process group after
+  it has collected that program's exit, when the number could already
+  belong to someone else. An MCP server or ACP agent that exits on its own
+  still has the programs it left behind stopped: hotl now stops them
+  before it collects the exit, not after.
+
 - A sub-agent worktree whose `.git` file was deleted is no longer read
   back: hotl keeps the folder and says why, instead of letting git fall
   back to the main checkout and stage its files.

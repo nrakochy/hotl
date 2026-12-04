@@ -9,6 +9,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use crate::stderr::{drain_stderr, StderrTail};
 
 const REAP_LIMIT: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const EXIT_POLL: Duration = Duration::from_millis(10);
 
 pub struct ChildPipes {
     pub stdin: ChildStdin,
@@ -156,15 +158,34 @@ impl Drop for TreeGuard {
 
 async fn wind_down(mut child: Child, mut guard: TreeGuard, grace: Duration) {
     let reaper = guard.reaper.clone();
-    if tokio::time::timeout(grace, child.wait()).await.is_err() {
+    if !exits_within(&mut child, grace).await {
         if let Some(r) = reaper.as_deref() {
             let _ = r.terminate_tree();
         }
-        let _ = tokio::time::timeout(grace, child.wait()).await;
+        let _ = exits_within(&mut child, grace).await;
     }
     kill(reaper.as_deref(), Some(&mut child));
     let _ = tokio::time::timeout(REAP_LIMIT, child.wait()).await;
     guard.armed = false;
+}
+
+#[cfg(unix)]
+async fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if hotl_platform::process::has_exited(child) {
+            return true;
+        }
+        if child.id().is_none() || tokio::time::Instant::now() >= deadline {
+            return child.id().is_none();
+        }
+        tokio::time::sleep(EXIT_POLL).await;
+    }
+}
+
+#[cfg(windows)]
+async fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    tokio::time::timeout(limit, child.wait()).await.is_ok()
 }
 
 fn kill(reaper: Option<&ActiveReaper>, child: Option<&mut Child>) {
@@ -313,6 +334,31 @@ mod tests {
         assert!(
             gone_within(grandchild, Duration::from_secs(10)).await,
             "the grandchild outlived the child"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grandchild_left_by_a_child_that_exits_on_its_own_is_killed_unix() {
+        use tokio::io::AsyncBufReadExt;
+        let (child, pipes) = ChildStdio::spawn(
+            shell("sleep 600 & echo $!; read line"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut lines = tokio::io::BufReader::new(pipes.stdout).lines();
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("the child names its grandchild")
+            .unwrap()
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        assert!(running(grandchild));
+        drop(pipes.stdin);
+        drop(child);
+        assert!(
+            gone_within(grandchild, Duration::from_secs(10)).await,
+            "the grandchild outlived a child that exited on its own"
         );
     }
 

@@ -20,6 +20,11 @@ pub type ActiveProcessControl = WindowsProcessControl;
 #[cfg(windows)]
 pub type ActiveReaper = WindowsReaper;
 
+#[cfg(unix)]
+pub fn has_exited(child: &tokio::process::Child) -> bool {
+    child.id().is_some_and(unix::has_exited)
+}
+
 /// Whether a process with this pid exists right now (0065: `hotl gc` reads a
 /// worktree lock's pid). Unix: `kill(pid, 0)` — `EPERM` is alive too, just not
 /// ours. Windows: the process opens and has not exited.
