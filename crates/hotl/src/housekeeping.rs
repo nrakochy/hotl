@@ -287,22 +287,17 @@ fn read_state(data: &Path) -> State {
 
 fn write_state(data: &Path, state: &State) {
     use hotl_platform::PrivateFs as _;
-    use std::io::Write as _;
     if hotl_platform::PRIVATE_FS.create_dir_all(data).is_err() {
         return;
     }
     let Ok(body) = serde_json::to_vec(state) else {
         return;
     };
-    let tmp = data.join(format!("{STATE_FILE}.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let written = hotl_platform::PRIVATE_FS
-        .create_file_new(&tmp, hotl_platform::Writes::FromStart)
-        .and_then(|mut f| f.write_all(&body));
-    if written.is_ok() && std::fs::rename(&tmp, data.join(STATE_FILE)).is_ok() {
-        return;
-    }
-    let _ = std::fs::remove_file(&tmp);
+    let _ = hotl_platform::atomic_write(
+        &data.join(STATE_FILE),
+        &body,
+        hotl_platform::AtomicOptions::default(),
+    );
 }
 
 fn modified_ms(meta: &std::fs::Metadata) -> u64 {
@@ -358,6 +353,21 @@ mod tests {
     fn closed_session(sessions: &Path) -> PathBuf {
         let log = hotl_store::SessionLog::create(sessions, "m", None, Masker::empty(), 0).unwrap();
         log.path().to_path_buf()
+    }
+
+    #[test]
+    fn saving_the_state_removes_a_temp_file_a_dead_process_left_and_leaves_no_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = format!(".{STATE_FILE}.4000000000.0a.tmp");
+        std::fs::write(dir.path().join(&stale), "x").unwrap();
+        write_state(dir.path(), &State::default());
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec![STATE_FILE.to_string()]);
     }
 
     #[test]

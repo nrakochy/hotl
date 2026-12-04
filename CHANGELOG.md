@@ -297,6 +297,11 @@ semver promise of their own.
   next time hotl writes that file. Before, only the plan files cleaned up
   after a crash, and the other leftovers stayed for good.
 
+- The file where hotl notes when it last cleaned up old sessions
+  (`housekeeping.json`) is now written the same way as hotl's other files:
+  flushed to disk before it replaces the old one, and a temporary file a
+  killed hotl left beside it is removed on the next write.
+
 - On Windows, a file or folder name longer than 32,767 characters is
   refused. The name used to be cut short without a word, so a write could
   land on a different file whose name was the start of the one asked for.
