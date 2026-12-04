@@ -21,6 +21,7 @@ use crate::scroll::Viewport;
 use crate::select::RowInfo;
 use crate::vim::Mode;
 use crate::wrap::{self, Join};
+pub(crate) use hotl_types::text::elapsed as fmt_elapsed;
 
 /// A settled, successful card's glyph. Deliberately not a tick: success is
 /// the common case and should read as a quiet hand-off to the next thing.
@@ -867,16 +868,6 @@ fn rollup_text(run: &[TranscriptItem]) -> String {
         phrases.join(", "),
         fmt_elapsed(ticks / anim::TICK_HZ)
     )
-}
-
-/// `12s` · `2m 14s` · `1h 02m`. Shared with the turn summary so two readouts
-/// of the same number never disagree.
-pub(crate) fn fmt_elapsed(secs: u64) -> String {
-    match secs {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m {}s", s / 60, s % 60),
-        s => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
-    }
 }
 
 fn rollup_lines(
