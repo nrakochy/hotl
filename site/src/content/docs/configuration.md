@@ -1017,10 +1017,11 @@ The first line names the file and says `loaded`, `none` (there is no file, so ho
 - `env <NAME>`: an environment variable set it. An environment variable beats `config.toml`.
 - `build`: a security-enforced build overrode it (for example, `permissions.mode = bypass` becomes `ask`).
 
-The rows, in order: `provider.model`, `provider.base_url`, `provider.auth`, `provider key`, `provider.effort`, `provider.max_tokens`, `provider.fast_model`, `permissions.mode`, `permissions.plan`, `sandbox`, `network.egress`, `behavior.max_turns`, `behavior.max_tool_calls`, `behavior.max_cost_usd`, `context.evict_tokens`, `memory.mode`, `agents.max_depth`, `agents.max_children`, `retention.max_age_days`, `retention.max_sessions`, `debug.log`, then how many `allow rules`, `deny rules`, `MCP servers` and `hooks` are configured. An `admin rules` row names the [admin rules file](#admin-preapproved-rules) when one exists.
+The rows, in order: `provider.model`, `provider.base_url`, `provider.auth`, `provider key`, `provider.effort`, `provider.max_tokens`, `provider.fast_model`, `permissions.mode`, `permissions.plan`, `sandbox`, `network.egress`, `sandbox.pass_env`, `diagnostics.run_unsandboxed`, `formatters.run_unsandboxed`, `behavior.max_turns`, `behavior.max_tool_calls`, `behavior.max_cost_usd`, `context.evict_tokens`, `memory.mode`, `agents.max_depth`, `agents.max_children`, `retention.max_age_days`, `retention.max_sessions`, `debug.log`, then how many `allow rules`, `deny rules`, `MCP servers` and `hooks` are configured. An `admin rules` row names the [admin rules file](#admin-preapproved-rules) when one exists.
 
 - `provider key` says only `set`, `set (api_key_helper)`, `not set` or `not needed (subscription)`. It never prints the key.
 - `sandbox` combines the setting with what this machine can do: `on, enforced (<how>)`, `on, but not available here: <reason>`, `off`, or `container-sandbox`.
+- `sandbox.pass_env` lists the variable names `[sandbox] pass_env` lets through to shell commands, or `none`. `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed` say `on` when post-edit checks or formatters run even where the sandbox cannot hold them back.
 - A value hotl would refuse or ignore when a session starts shows as `not valid`, or as the value hotl falls back to, and a `problem:` line after the table says why.
 
 The last line lists what the table cannot know: flags given to one run, such as `--plan` and `--sandbox`, and the mode, model and effort a resumed session keeps from before.

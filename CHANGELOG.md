@@ -128,6 +128,8 @@ semver promise of their own.
 
 ### Fixed
 
+- `hotl config show` also lists `sandbox.pass_env`,
+  `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
 - The console scrolls by screen rows, not by transcript items. The first
   wheel notch up from the bottom moves three rows back instead of showing a
   mostly empty screen, a scrolled-back pane is always full, every row of an

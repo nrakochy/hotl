@@ -388,6 +388,27 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     );
 
     row(
+        "sandbox.pass_env",
+        if cfg.sandbox.pass_env.is_empty() {
+            "none".into()
+        } else {
+            cfg.sandbox.pass_env.join(", ")
+        },
+        file_or_default(!cfg.sandbox.pass_env.is_empty()),
+    );
+    for section in ["diagnostics", "formatters"] {
+        let set = run_unsandboxed(cfg.hooks_toml().as_deref(), section);
+        row(
+            if section == "diagnostics" {
+                "diagnostics.run_unsandboxed"
+            } else {
+                "formatters.run_unsandboxed"
+            },
+            if set == Some(true) { "on" } else { "off" }.into(),
+            file_or_default(set.is_some()),
+        );
+    }
+    row(
         "behavior.max_turns",
         from_engine(&|c| {
             if c.max_turns < 0 {
@@ -531,6 +552,14 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     }
 
     (out, problems)
+}
+
+fn run_unsandboxed(hooks_toml: Option<&str>, section: &str) -> Option<bool> {
+    let table: toml::Table = toml::from_str(hooks_toml?).ok()?;
+    table
+        .get(section)?
+        .get(hotl_tools::diagnostics::RUN_UNSANDBOXED)?
+        .as_bool()
 }
 
 fn file_or_default(in_file: bool) -> Source {
@@ -709,6 +738,9 @@ mod tests {
         "permissions.plan",
         "sandbox",
         "network.egress",
+        "sandbox.pass_env",
+        "diagnostics.run_unsandboxed",
+        "formatters.run_unsandboxed",
         "behavior.max_turns",
         "behavior.max_tool_calls",
         "behavior.max_cost_usd",
@@ -805,6 +837,24 @@ mod tests {
             "network.egress",
             "[network]\negress = \"off\"\n",
             "off",
+            None,
+        ),
+        (
+            "sandbox.pass_env",
+            "[sandbox]\npass_env = [\"GITHUB_TOKEN\"]\n",
+            "GITHUB_TOKEN",
+            None,
+        ),
+        (
+            "diagnostics.run_unsandboxed",
+            "[diagnostics]\nrun_unsandboxed = true\n",
+            "on",
+            None,
+        ),
+        (
+            "formatters.run_unsandboxed",
+            "[formatters]\nrun_unsandboxed = true\n",
+            "on",
             None,
         ),
         (
