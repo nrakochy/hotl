@@ -245,6 +245,7 @@
                 "probe_leaves_no_file_behind_when_the_write_escapes"
                 "the_carve_denies_hotls_own_run_dir_through_the_process_global_path"
                 "a_projected_deny_rule_denies_reads_to_a_sandboxed_command"
+                "a_lifted_file_reads_through_the_real_spawn_path_and_its_sibling_does_not"
               ]
             );
 
