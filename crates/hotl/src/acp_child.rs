@@ -17,13 +17,12 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    ClientCapabilities, Field, FileSystemCapability, InitializeRequest, InitializeResponse,
-    NewSessionResponse, PromptResponse, RequestPermissionRequest, SessionNotification,
-    SessionUpdate, ToolCallUpdate,
+    Field, InitializeRequest, InitializeResponse, NewSessionResponse, PromptResponse,
+    RequestPermissionRequest, SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
-    CancelNotification, ContentBlock, Implementation, NewSessionRequest, PromptRequest,
-    SetSessionModeRequest, StopReason, ToolCallStatus,
+    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapability, Implementation,
+    NewSessionRequest, PromptRequest, SetSessionModeRequest, StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -413,11 +412,12 @@ impl AcpChild {
                 InitializeRequest {
                     protocol_version: PROTOCOL_VERSION,
                     client_capabilities: ClientCapabilities {
-                        fs: FileSystemCapability {
+                        fs: Some(FileSystemCapability {
                             read_text_file: false,
                             write_text_file: false,
-                        },
+                        }),
                         terminal: false,
+                        ..Default::default()
                     },
                     client_info: Implementation {
                         name: "hotl".into(),
@@ -2663,15 +2663,24 @@ pub(crate) mod tests {
     #[test]
     fn the_client_capabilities_offer_no_files_and_no_terminal() {
         let sent = ClientCapabilities {
-            fs: FileSystemCapability {
+            fs: Some(FileSystemCapability {
                 read_text_file: false,
                 write_text_file: false,
-            },
+            }),
             terminal: false,
+            ..Default::default()
         };
         assert_eq!(
             serde_json::to_string(&sent).unwrap(),
             r#"{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}"#
         );
+    }
+
+    #[test]
+    fn a_wrong_typed_fs_offer_leaves_the_other_capabilities_readable() {
+        let read: ClientCapabilities =
+            serde_json::from_value(json!({"fs": 5, "terminal": true})).unwrap();
+        assert!(read.fs.is_none());
+        assert!(read.terminal);
     }
 }

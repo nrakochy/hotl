@@ -17,43 +17,64 @@ pub struct InitializeRequest {
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fs: Option<FileSystemCapability>,
     #[serde(default)]
     pub terminal: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<ClientSessionCapabilities>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ClientAuthCapabilities::is_unset")]
     pub auth: ClientAuthCapabilities,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation: Option<ElicitationCapabilities>,
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSystemCapability {
+    #[serde(default)]
+    pub read_text_file: bool,
+    #[serde(default)]
+    pub write_text_file: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientSessionCapabilities {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<Meta>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notices: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientAuthCapabilities {
     #[serde(default)]
     pub terminal: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+impl ClientAuthCapabilities {
+    fn is_unset(&self) -> bool {
+        !self.terminal
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElicitationCapabilities {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Meta>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Meta>,
 }
 
@@ -1019,7 +1040,8 @@ pub mod client {
     use serde_json::Value;
 
     use super::{
-        ContentBlock, Implementation, PermissionOptionKind, SessionMode, StopReason, ToolCallStatus,
+        ClientCapabilities, ContentBlock, Implementation, PermissionOptionKind, SessionMode,
+        StopReason, ToolCallStatus,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -1091,19 +1113,6 @@ pub mod client {
         pub protocol_version: u64,
         pub client_capabilities: ClientCapabilities,
         pub client_info: Implementation,
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    pub struct ClientCapabilities {
-        pub fs: FileSystemCapability,
-        pub terminal: bool,
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct FileSystemCapability {
-        pub read_text_file: bool,
-        pub write_text_file: bool,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
