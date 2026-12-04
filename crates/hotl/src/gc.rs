@@ -4,6 +4,7 @@
 //! configured and no flags, GC is a no-op that says so.
 
 use hotl_platform::Ipc as _;
+use hotl_types::text::human_bytes;
 use std::time::Duration;
 
 use hotl_store::retention::{
@@ -296,21 +297,6 @@ fn data_dir() -> std::path::PathBuf {
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-}
-
-pub(crate) fn human_bytes(n: u64) -> String {
-    const U: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", U[i])
-    }
 }
 
 #[cfg(test)]

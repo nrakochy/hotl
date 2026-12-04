@@ -319,13 +319,13 @@ pub(crate) fn rm(
         Ok(p) => p,
         Err(e) => return refused(err, &id, &e),
     };
-    let size = crate::gc::human_bytes(preview.bytes());
+    let size = hotl_types::text::human_bytes(preview.bytes());
     for (path, bytes) in &preview.paths {
         let _ = writeln!(
             out,
             "  {} ({})",
             display_path(path, data_dir).display(),
-            crate::gc::human_bytes(*bytes)
+            hotl_types::text::human_bytes(*bytes)
         );
     }
     let _ = writeln!(out, "{} file(s), {size}", preview.paths.len());
@@ -353,7 +353,7 @@ pub(crate) fn rm(
                 out,
                 "deleted {id} ({} files, {})",
                 done.paths.len(),
-                crate::gc::human_bytes(done.bytes())
+                hotl_types::text::human_bytes(done.bytes())
             );
             0
         }
