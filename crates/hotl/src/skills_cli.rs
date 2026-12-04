@@ -333,6 +333,7 @@ fn render_list(config_dir: &Path, data_dir: &Path, cwd: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotl_platform::testing::git as fixture;
 
     #[cfg(unix)]
     #[test]
@@ -391,19 +392,16 @@ mod tests {
             .unwrap_or(false)
     }
 
-    #[allow(clippy::disallowed_methods)]
-    fn git_in(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        assert!(ok, "git {args:?} in {}", dir.display());
+    fn init_origin(origin: &Path) {
+        fixture::git(origin, &["init", "-q"]);
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+        ] {
+            fixture::git(origin, &["config", key, value]);
+        }
+        fixture::commit_all(origin, "init");
     }
 
     /// A local origin repo at a path ending in `.git`, so `add` treats it
@@ -416,9 +414,7 @@ mod tests {
             "---\nname: fixture\ndescription: fixture skill\n---\nbody\n",
         )
         .unwrap();
-        git_in(&origin, &["init"]);
-        git_in(&origin, &["add", "."]);
-        git_in(&origin, &["commit", "-m", "init", "--no-gpg-sign"]);
+        init_origin(&origin);
         origin
     }
 
@@ -536,8 +532,7 @@ mod tests {
             "---\nname: second\ndescription: second skill\n---\nbody\n",
         )
         .unwrap();
-        git_in(&origin, &["add", "."]);
-        git_in(&origin, &["commit", "-m", "second", "--no-gpg-sign"]);
+        fixture::commit_all(&origin, "second");
         update(dir.path(), Some("acme")).unwrap();
         assert!(checkout.join("second/SKILL.md").is_file());
 
