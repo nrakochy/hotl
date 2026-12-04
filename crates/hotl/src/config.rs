@@ -3914,6 +3914,29 @@ path_prefix = "/Volumes/secrets"
         assert!(cfg_with("").plugins.plugin_roots(dir).0.is_empty());
     }
 
+    #[test]
+    fn a_bad_marketplace_name_and_a_bad_plugin_handle_warn_with_these_exact_lines() {
+        let dir = std::path::Path::new("/cfg");
+        let cfg = cfg_with("[skills.marketplaces]\n\"bad:name\" = \"/x\"\n");
+        assert_eq!(
+            cfg.skills.marketplace_roots(dir).1,
+            vec![
+                "[skills.marketplaces] `bad:name` is not a valid marketplace name \
+                 (letters, digits, `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars) \
+                 — entry skipped"
+                    .to_string()
+            ]
+        );
+        let cfg = cfg_with("[plugins.sources]\n\"bad:name\" = \"/x\"\n");
+        assert_eq!(
+            cfg.plugins.plugin_roots(dir).1,
+            vec!["[plugins.sources] `bad:name` is not a valid handle \
+                 (letters, digits, `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars) \
+                 — entry skipped"
+                .to_string()]
+        );
+    }
+
     fn write_plugin(root: &std::path::Path, name: &str, mcp: bool) {
         std::fs::create_dir_all(root).unwrap();
         std::fs::write(

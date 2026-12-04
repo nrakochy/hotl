@@ -498,6 +498,98 @@ mod tests {
     }
 
     #[test]
+    fn add_update_and_remove_print_these_exact_lines_for_a_local_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            remove(dir.path(), "team"),
+            Err("no config.toml — nothing is registered".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), "team", "/abs/team-skills"),
+            Ok("registered marketplace `team`".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), "team", "/elsewhere"),
+            Err("marketplace `team` is already registered".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), "bad:name", "/x"),
+            Err(
+                "`bad:name` is not a valid marketplace name (letters, digits, \
+                 `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars)"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("team: local path — skipped".to_string())
+        );
+        assert_eq!(
+            update(dir.path(), Some("nope")),
+            Err("no marketplace named `nope` is registered".to_string())
+        );
+        assert_eq!(
+            remove(dir.path(), "team"),
+            Ok("removed marketplace `team`".to_string())
+        );
+        assert_eq!(
+            remove(dir.path(), "team"),
+            Err("no marketplace named `team` is registered".to_string())
+        );
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("no marketplaces registered".to_string())
+        );
+    }
+
+    #[test]
+    fn add_update_and_remove_print_these_exact_lines_for_a_git_checkout() {
+        if !git_available() {
+            eprintln!("skipping: git not available");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let origin = make_origin(dir.path());
+        let source = origin.to_string_lossy().to_string();
+        let checkout = dir.path().join("marketplaces").join("acme");
+        assert_eq!(
+            add(dir.path(), "acme", &source),
+            Ok(format!(
+                "registered marketplace `acme` (cloned to {})",
+                checkout.display()
+            ))
+        );
+        assert_eq!(
+            add(dir.path(), "other", &source),
+            Ok(format!(
+                "registered marketplace `other` (cloned to {})",
+                dir.path().join("marketplaces").join("other").display()
+            ))
+        );
+        assert_eq!(
+            update(dir.path(), Some("acme")),
+            Ok("acme: updated".to_string())
+        );
+        std::fs::remove_dir_all(&checkout).unwrap();
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("acme: cloned\nother: updated".to_string())
+        );
+        assert_eq!(
+            remove(dir.path(), "acme"),
+            Ok(format!(
+                "removed marketplace `acme` (checkout {} deleted)",
+                checkout.display()
+            ))
+        );
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert_eq!(
+            add(dir.path(), "acme", &source),
+            Err(format!("{} already exists", checkout.display()))
+        );
+    }
+
+    #[test]
     fn add_update_remove_manage_a_git_checkout() {
         if !git_available() {
             eprintln!("skipping: git not available");

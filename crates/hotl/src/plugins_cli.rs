@@ -533,6 +533,114 @@ mod tests {
     }
 
     #[test]
+    fn add_update_and_remove_print_these_exact_lines_for_a_local_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let plug = dir.path().join("team-plugin");
+        write_plugin(&plug, "team", false);
+        let source = plug.to_string_lossy().to_string();
+        assert_eq!(
+            remove(dir.path(), dir.path(), "team"),
+            Err("no config.toml — nothing is registered".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), dir.path(), "team", &source),
+            Ok(
+                "registered plugin `team`\nloaded: team (1.2.0) — 1 skill(s), 0 MCP server(s)"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            add(dir.path(), dir.path(), "team", "/elsewhere"),
+            Err("plugin `team` is already registered".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), dir.path(), "bad:name", "/x"),
+            Err("`bad:name` is not a valid plugin handle (letters, digits, \
+                 `.`/`_`/`-`, alphanumeric first char, ≤ 64 chars)"
+                .to_string())
+        );
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("team: local path — skipped".to_string())
+        );
+        assert_eq!(
+            update(dir.path(), Some("nope")),
+            Err("no plugin named `nope` is registered".to_string())
+        );
+        let data = dir.path().join("plugin-data").join("team");
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(
+            remove(dir.path(), dir.path(), "team"),
+            Ok(format!(
+                "removed plugin `team`\nits data directory is preserved at {} — delete it \
+                 yourself if you want it gone",
+                data.display()
+            ))
+        );
+        assert_eq!(
+            remove(dir.path(), dir.path(), "team"),
+            Err("no plugin named `team` is registered".to_string())
+        );
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("no plugins registered".to_string())
+        );
+        assert_eq!(
+            add(dir.path(), dir.path(), "ghost", "/no/such/plugin"),
+            Ok("registered plugin `ghost`\nthe plugin did not load:\n  report: plugin `ghost`: /no/such/plugin is not a readable directory".to_string())
+        );
+    }
+
+    #[test]
+    fn add_update_and_remove_print_these_exact_lines_for_a_git_checkout() {
+        if !git_available() {
+            eprintln!("skipping: git not available");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        write_plugin(&origin, "acme", false);
+        init_origin(&origin);
+        let source = origin.to_string_lossy().to_string();
+        let checkout = dir.path().join("plugins").join("acme");
+        assert_eq!(
+            add(dir.path(), dir.path(), "acme", &source),
+            Ok(format!(
+                "registered plugin `acme` (cloned to {})\nloaded: acme (1.2.0) — 1 skill(s), 0 MCP server(s)",
+                checkout.display()
+            ))
+        );
+        assert_eq!(
+            add(dir.path(), dir.path(), "other", &source),
+            Ok(format!(
+                "registered plugin `other` (cloned to {})\nloaded: acme (1.2.0) — 1 skill(s), 0 MCP server(s)\n  report: plugin `other`: manifest name is `acme` — the manifest name is the plugin's identity; the config key is only the install handle",
+                dir.path().join("plugins").join("other").display()
+            ))
+        );
+        assert_eq!(
+            update(dir.path(), Some("acme")),
+            Ok("acme: updated".to_string())
+        );
+        std::fs::remove_dir_all(&checkout).unwrap();
+        assert_eq!(
+            update(dir.path(), None),
+            Ok("acme: cloned\nother: updated".to_string())
+        );
+        assert_eq!(
+            remove(dir.path(), dir.path(), "acme"),
+            Ok(format!(
+                "removed plugin `acme` (checkout {} deleted)",
+                checkout.display()
+            ))
+        );
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert_eq!(
+            add(dir.path(), dir.path(), "acme", &source),
+            Err(format!("{} already exists", checkout.display()))
+        );
+    }
+
+    #[test]
     fn add_update_remove_manage_a_git_checkout() {
         if !git_available() {
             eprintln!("skipping: git not available");
