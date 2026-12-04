@@ -1441,8 +1441,8 @@ async fn allow_for_this_session_stops_the_second_ask() {
     let run = |id: &str| -> fake::Reply {
         fake::tool_use(
             id,
-            "bash",
-            serde_json::json!({"command": "echo pass-$((1+1))"}),
+            "write",
+            serde_json::json!({"path": "notes.txt", "content": format!("written by {id}\n")}),
         )
         .into()
     };
@@ -1474,7 +1474,7 @@ async fn allow_for_this_session_stops_the_second_ask() {
     smoke.tmux.type_line("/permissions");
     let rows = smoke.tmux.wait_for(
         "the session pass listed",
-        |rows| rows.iter().any(|r| r.contains("1  bash")),
+        |rows| rows.iter().any(|r| r.contains("1  write")),
         s(5),
     );
     assert!(rows.iter().any(|r| r.contains("this session")), "{rows:#?}");
@@ -1485,6 +1485,41 @@ async fn allow_for_this_session_stops_the_second_ask() {
     assert_eq!(smoke.fake.request_count(), 4);
     smoke.tmux.send_keys(&["y"]);
     smoke.wait_any_row("the second round", "second round done", s(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods)]
+async fn a_shell_command_without_the_sandbox_offers_no_session_pass() {
+    let Some((smoke, _serial)) = launch(
+        ask_mode(),
+        Script::queue(vec![
+            fake::tool_use(
+                "t1",
+                "bash",
+                serde_json::json!({"command": "echo pass-$((1+1))"}),
+            )
+            .into(),
+            fake::text("ran it once").into(),
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("go");
+    let rows = smoke.wait_any_row("the armed shell ask", "y allow once", s(15));
+    assert!(rows.iter().any(|r| r.contains("NO SANDBOX")), "{rows:#?}");
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.contains("allow for this session") || r.contains("a allows")),
+        "{rows:#?}"
+    );
+    smoke.tmux.send_keys(&["a"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(smoke.fake.request_count(), 1, "a must not answer the ask");
+    smoke.tmux.send_keys(&["y"]);
+    smoke.wait_any_row("the answer", "ran it once", s(15));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
