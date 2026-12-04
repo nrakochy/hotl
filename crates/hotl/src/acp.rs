@@ -1907,7 +1907,10 @@ async fn handle_request(
             };
             let request: SetSessionModeRequest =
                 serde_json::from_value(msg.get("params").cloned().unwrap_or(Value::Null))
-                    .unwrap_or(SetSessionModeRequest { mode_id: None });
+                    .unwrap_or(SetSessionModeRequest {
+                        session_id: None,
+                        mode_id: None,
+                    });
             let Some(raw) = request.mode_id else {
                 return reply_err(
                     writer,

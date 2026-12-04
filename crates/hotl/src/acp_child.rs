@@ -19,10 +19,11 @@ use tokio_util::sync::CancellationToken;
 use hotl_wire::acp::client::{
     ClientCapabilities, Field, FileSystemCapability, InitializeRequest, InitializeResponse,
     NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, RequestPermissionRequest,
-    SessionNotification, SessionUpdate, SetSessionModeRequest, ToolCallUpdate,
+    SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use hotl_wire::acp::{
-    CancelNotification, ContentBlock, Implementation, StopReason, ToolCallStatus,
+    CancelNotification, ContentBlock, Implementation, SetSessionModeRequest, StopReason,
+    ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
@@ -473,8 +474,8 @@ impl AcpChild {
                 .request::<IgnoredAny>(
                     "session/set_mode",
                     SetSessionModeRequest {
-                        session_id: sid.clone(),
-                        mode_id: mode.clone(),
+                        session_id: Some(sid.clone()),
+                        mode_id: Some(mode.clone()),
                     },
                     HANDSHAKE_TIMEOUT,
                 )
@@ -2613,13 +2614,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_set_mode_request_carries_the_session_and_the_mode() {
-        let sent = hotl_wire::acp::client::SetSessionModeRequest {
-            session_id: "s1".into(),
-            mode_id: "ask".into(),
+        let sent = SetSessionModeRequest {
+            session_id: Some("s1".into()),
+            mode_id: Some("ask".into()),
         };
         assert_eq!(
             serde_json::to_string(&sent).unwrap(),
             r#"{"sessionId":"s1","modeId":"ask"}"#
         );
+    }
+
+    #[test]
+    fn a_wrong_typed_session_id_does_not_hide_the_mode_the_server_reads() {
+        let read: SetSessionModeRequest =
+            serde_json::from_value(json!({"sessionId": 5, "modeId": "ask"})).unwrap();
+        assert_eq!(read.session_id, None);
+        assert_eq!(read.mode_id.as_deref(), Some("ask"));
     }
 }

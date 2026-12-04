@@ -796,10 +796,16 @@ pub struct SessionConfigBoolean {
     pub current_value: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetSessionModeRequest {
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_id: Option<String>,
 }
 
@@ -1129,13 +1135,6 @@ pub mod client {
     pub struct SessionModeState {
         #[serde(default)]
         pub available_modes: Items<SessionMode>,
-    }
-
-    #[derive(Debug, Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct SetSessionModeRequest {
-        pub session_id: String,
-        pub mode_id: String,
     }
 
     #[derive(Debug, Clone, Serialize)]
