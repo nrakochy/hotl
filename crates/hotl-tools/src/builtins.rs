@@ -2660,14 +2660,17 @@ impl Tool for BashTool {
 }
 
 fn bash_summary_line(head: &str, cmd: &str) -> String {
-    let total = cmd.chars().count();
-    let first = cmd.split('\n').next().unwrap_or("");
+    let flat: String = cmd
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let total = flat.chars().count();
     let room = hotl_types::sanitize::MAX_SUMMARY_CHARS.saturating_sub(head.chars().count());
-    if first.chars().count() == total && total <= room {
-        return format!("{head}{cmd}");
+    if total <= room {
+        return format!("{head}{flat}");
     }
     let tail_room = format!(" … (+{total} more characters)").chars().count();
-    let shown: String = first.chars().take(room.saturating_sub(tail_room)).collect();
+    let shown: String = flat.chars().take(room.saturating_sub(tail_room)).collect();
     let left_out = total - shown.chars().count();
     format!("{head}{shown} … (+{left_out} more characters)")
 }
@@ -3691,10 +3694,25 @@ mod tests {
 
     #[test]
     fn a_multi_line_bash_summary_says_how_much_it_left_out() {
-        let summary = bash_summary("cd /tmp\nrm -rf build");
+        let cmd = format!("cd /tmp\nrm -rf build\necho {}", "b".repeat(200));
+        let summary = bash_summary(&cmd);
         assert!(summary.starts_with("bash ["), "{summary}");
         assert!(!summary.contains('\n'), "{summary}");
-        assert_eq!(shown_and_left_out(&summary), ("cd /tmp".to_string(), 13));
+        assert!(summary.chars().count() <= 120, "{summary}");
+        let (shown, n) = shown_and_left_out(&summary);
+        assert!(
+            shown.starts_with("cd /tmp rm -rf build echo b"),
+            "{summary}"
+        );
+        assert_eq!(shown.chars().count() + n, cmd.chars().count());
+    }
+
+    #[test]
+    fn a_short_multi_line_bash_summary_is_shown_whole() {
+        let summary = bash_summary("cd /tmp\nrm -rf build");
+        assert!(summary.starts_with("bash ["), "{summary}");
+        assert!(summary.ends_with("]: cd /tmp rm -rf build"), "{summary}");
+        assert!(!summary.contains("more characters"), "{summary}");
     }
 
     #[test]
