@@ -3147,6 +3147,9 @@ fn hint_text(state: &State) -> String {
         // The modal's own key line names y/n/s (0049 T6); the row keeps
         // the keys that leave it.
         Focus::Modal => match front {
+            Some(Modal::Question(_)) if esc_denies(state) => {
+                "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/dismiss"
+            }
             Some(Modal::Question(_)) => {
                 "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
             }
@@ -5885,6 +5888,34 @@ mod tests {
             shown_ms: 0,
         }));
         assert_eq!(hint_text(&s), "esc deny · ctrl-c stop, again to quit");
+    }
+
+    #[test]
+    fn the_question_hint_row_says_esc_dismisses_when_nothing_is_running() {
+        let mut s = State::test_default();
+        let question = |turn_bound| {
+            Modal::Question(QuestionModal {
+                req_id: 1,
+                header: "h".into(),
+                prompt: "p".into(),
+                input: String::new(),
+                selected: 0,
+                options: Vec::new(),
+                turn_bound,
+                shown_ms: 0,
+            })
+        };
+        s.modals.push_back(question(true));
+        assert_eq!(
+            hint_text(&s),
+            "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
+        );
+        s.modals.clear();
+        s.modals.push_back(question(false));
+        assert_eq!(
+            hint_text(&s),
+            "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/dismiss"
+        );
     }
 
     #[test]

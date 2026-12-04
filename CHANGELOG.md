@@ -338,6 +338,8 @@ semver promise of their own.
   makes the console say it is working, and the next line you send starts a
   turn instead of going in as a steer. `Esc` on such a network ask denies
   the host, as `n` does, instead of trying to stop a turn.
+  On such a question `Esc` dismisses it with no answer, and the hint row
+  reads `esc clear/dismiss` instead of `esc clear/interrupt`.
 - The console scrolls by screen rows, not by transcript items. The first
   wheel notch up from the bottom moves three rows back instead of showing a
   mostly empty screen, a scrolled-back pane is always full, every row of an
