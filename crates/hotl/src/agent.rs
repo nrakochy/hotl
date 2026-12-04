@@ -6372,7 +6372,7 @@ fn trust_company_root(
     else {
         return Ok(());
     };
-    hotl_provider_http::trust_ca_file(&crate::config::expand_home(raw.trim())).map_err(|e| {
+    hotl_provider_http::trust_ca_file(&hotl_platform::paths::expand_home(raw.trim())).map_err(|e| {
         format!("HOTL_CA_FILE or [network] ca_file: {e}. Point it at a PEM file holding your company's root certificate, or unset it.")
     })
 }

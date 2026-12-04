@@ -11,7 +11,6 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use hotl_platform::KnownPaths as _;
 use hotl_theme::Palette;
 use hotl_tui::app::{Cmd, Msg, State};
 use hotl_tui::client::{
@@ -1322,13 +1321,7 @@ async fn outbound_with(
 /// sharing its one worker — chiefly the in-process `acp::serve` task, which
 /// `spawn_blocking` genuinely frees to keep running.
 fn load_image(path: &str, cap: u64) -> Result<(String, usize), String> {
-    let expanded = match path.strip_prefix("~/") {
-        Some(rest) => match hotl_platform::KNOWN_PATHS.home() {
-            Some(home) => home.join(rest),
-            None => std::path::PathBuf::from(path),
-        },
-        None => std::path::PathBuf::from(path),
-    };
+    let expanded = hotl_platform::paths::expand_home(path);
     let meta = std::fs::metadata(&expanded).map_err(|e| e.to_string())?;
     if meta.len() > cap {
         return Err(if cap < crate::images::MAX_IMAGE_DECODED_BYTES as u64 {

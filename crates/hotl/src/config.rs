@@ -291,7 +291,7 @@ impl SkillsCfg {
             let dir = if is_git_url(source) {
                 config_dir.join("marketplaces").join(&name)
             } else {
-                expand_home(source)
+                hotl_platform::paths::expand_home(source)
             };
             roots.push((name, dir));
         }
@@ -332,7 +332,7 @@ impl PluginsCfg {
             let dir = if is_git_url(source) {
                 config_dir.join("plugins").join(&handle)
             } else {
-                expand_home(source)
+                hotl_platform::paths::expand_home(source)
             };
             roots.push((handle, dir));
         }
@@ -579,16 +579,6 @@ pub fn is_git_url(source: &str) -> bool {
 pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
     use hotl_platform::KnownPaths as _;
     hotl_platform::KNOWN_PATHS.home()
-}
-
-/// Expand a leading `~/` against `$HOME`.
-pub(crate) fn expand_home(path: &str) -> std::path::PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = home_dir() {
-            return home.join(rest);
-        }
-    }
-    std::path::PathBuf::from(path)
 }
 
 /// A path as a TOML **literal** string.
@@ -1056,7 +1046,7 @@ impl HistoryCfg {
     /// `<data_dir>/history.jsonl` (history is state/data, not config).
     pub fn resolved_path(&self, data_dir: &Path) -> std::path::PathBuf {
         match &self.path {
-            Some(p) => expand_home(p),
+            Some(p) => hotl_platform::paths::expand_home(p),
             None => data_dir.join("history.jsonl"),
         }
     }
@@ -1237,7 +1227,7 @@ impl SandboxCfg {
             )
         };
         for entry in &self.writable {
-            let expanded = expand_home(entry);
+            let expanded = hotl_platform::paths::expand_home(entry);
             if !expanded.is_absolute() {
                 warnings.push(format!(
                     "[sandbox].writable `{entry}` is not an absolute path — entry ignored"
@@ -1440,7 +1430,7 @@ impl SandboxCfg {
     ) -> hotl_tools::sandbox::ReadDeny {
         let mut readable: Vec<std::path::PathBuf> = Vec::new();
         for entry in &self.readable {
-            let expanded = expand_home(entry);
+            let expanded = hotl_platform::paths::expand_home(entry);
             if !expanded.is_absolute() {
                 warnings.push(format!(
                     "[sandbox].readable `{entry}` is not an absolute path — entry ignored"

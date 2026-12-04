@@ -43,6 +43,17 @@ pub(crate) fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn expand_home(path: &str) -> PathBuf {
+    expand_against(path, KnownPaths::home(&crate::KNOWN_PATHS).as_deref())
+}
+
+fn expand_against(path: &str, home: Option<&std::path::Path>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn assert_known_paths_contract<P: KnownPaths>(paths: &P) {
     // The bug this trait exists to prevent, stated as an assertion: a
@@ -74,6 +85,32 @@ pub(crate) fn assert_known_paths_contract<P: KnownPaths>(paths: &P) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_leading_tilde_slash_expands_and_only_when_there_is_a_home() {
+        let home = std::path::Path::new("/home/u");
+        for (raw, with_home, without_home) in [
+            ("~/x", "/home/u/x", "~/x"),
+            ("~/", "/home/u/", "~/"),
+            ("~", "~", "~"),
+            ("~x", "~x", "~x"),
+            ("/abs", "/abs", "/abs"),
+            ("rel", "rel", "rel"),
+            ("a/~/b", "a/~/b", "a/~/b"),
+            ("", "", ""),
+        ] {
+            assert_eq!(
+                expand_against(raw, Some(home)),
+                PathBuf::from(with_home),
+                "{raw}"
+            );
+            assert_eq!(
+                expand_against(raw, None),
+                PathBuf::from(without_home),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn active_adapter_upholds_the_contract() {

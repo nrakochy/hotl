@@ -159,7 +159,7 @@ fn add(config_dir: &Path, data_dir: &Path, handle: &str, source: &str) -> Result
         note = format!(" (cloned to {})", dest.display());
         dest
     } else {
-        crate::config::expand_home(source)
+        hotl_platform::paths::expand_home(source)
     };
     let plugins = doc.entry("plugins").or_insert(toml_edit::table());
     let plugins = plugins
@@ -256,7 +256,7 @@ fn remove(config_dir: &Path, data_dir: &Path, handle: &str) -> Result<String, St
     let root = if crate::config::is_git_url(&source) {
         config_dir.join("plugins").join(handle)
     } else {
-        crate::config::expand_home(&source)
+        hotl_platform::paths::expand_home(&source)
     };
     let data = hotl_tools::plugins::load_plugin(handle, &root, &data_dir.join("plugin-data"))
         .entry
