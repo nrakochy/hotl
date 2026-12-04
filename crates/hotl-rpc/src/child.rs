@@ -188,10 +188,18 @@ mod tests {
 
     #[cfg(unix)]
     fn running(pid: u32) -> bool {
-        let out = std::process::Command::new("ps")
+        if Path::new("/proc/self/stat").exists() {
+            return std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| s.rsplit(')').next().map(|r| r.trim().to_string()))
+                .is_some_and(|r| !r.starts_with('Z'));
+        }
+        let Ok(out) = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
-            .unwrap();
+        else {
+            return hotl_platform::process::pid_alive(pid);
+        };
         let stat = String::from_utf8_lossy(&out.stdout);
         let stat = stat.trim();
         !stat.is_empty() && !stat.starts_with('Z')
