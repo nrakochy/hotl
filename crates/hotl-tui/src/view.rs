@@ -8065,6 +8065,21 @@ mod tests {
     }
 
     #[test]
+    fn cells_keeps_a_count_that_fits_and_caps_one_that_does_not() {
+        let table = [
+            (0, 0),
+            (1, 1),
+            (65_535, u16::MAX),
+            (65_536, u16::MAX),
+            (70_000, u16::MAX),
+            (usize::MAX, u16::MAX),
+        ];
+        for (n, want) in table {
+            assert_eq!(cells(n), want, "cells({n})");
+        }
+    }
+
+    #[test]
     fn a_command_description_wider_than_the_screen_math_does_not_crash_the_popup() {
         let mut s = State::new(true, "m".into());
         s.commands.push(crate::complete::Command {
