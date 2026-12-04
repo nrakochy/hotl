@@ -8453,7 +8453,7 @@ mod tests {
     }
 
     #[test]
-    fn paging_past_the_end_of_a_modal_takes_one_page_up_to_come_back() {
+    fn paging_past_the_end_then_one_page_up_moves_the_view() {
         let mut s = State::test_default();
         ask(&mut s);
         s.modal_rows = 7;

@@ -201,6 +201,15 @@ semver promise of their own.
   could use to start a program and what hotl does about each.
 - `hotl config show` also lists `sandbox.pass_env`,
   `diagnostics.run_unsandboxed` and `formatters.run_unsandboxed`.
+- A permission ask with a diff taller than the screen always shows its keys.
+  The summary and the `⚠` warning stay at the top and the key line stays at
+  the bottom while the diff between them scrolls; the diff's last row reads
+  `… N more rows · pgdn` and, once paged down, its first row reads
+  `… N rows above · pgup`. On a very short terminal the summary is cut
+  before the keys. The hint row reads `pgup/pgdn scroll · esc stop the turn
+  · ctrl-c stop, again to quit` on a tool ask and `esc stop the turn ·
+  ctrl-c stop, again to quit` on a network ask, with `esc deny` in place of
+  `esc stop the turn` when the ask came while nothing was running.
 - A reply to a plan that starts with `a` or `r` no longer approves or
   dismisses the plan on its first letter. Press `Tab` on an empty draft to
   move to the plan card, then `a` to approve and start or `r` to revise;

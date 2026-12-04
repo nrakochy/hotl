@@ -3055,10 +3055,10 @@ fn hint_text(state: &State) -> String {
             Some(Modal::Question(_)) => {
                 "↑↓ or 1-9 pick · enter choose · type for free text · esc clear/interrupt"
             }
-            Some(Modal::Egress(_)) => {
-                "y allow this host for the session · n deny · esc interrupt · ctrl-c"
-            }
-            _ => "esc interrupt · ctrl-c",
+            Some(Modal::Egress(_)) if esc_denies(state) => "esc deny · ctrl-c stop, again to quit",
+            Some(Modal::Egress(_)) => "esc stop the turn · ctrl-c stop, again to quit",
+            _ if esc_denies(state) => "pgup/pgdn scroll · esc deny · ctrl-c stop, again to quit",
+            _ => "pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit",
         },
         Focus::Search => "type to search · ctrl-r older · enter accept · esc cancel",
         Focus::Completion => "↑↓ pick · tab complete · enter run · esc dismiss",
@@ -3074,6 +3074,10 @@ fn hint_text(state: &State) -> String {
         Focus::Editor => editor_hint(state),
     };
     hint.to_string()
+}
+
+fn esc_denies(state: &State) -> bool {
+    state.phase == Phase::Idle && !state.modals.front().is_some_and(Modal::turn_bound)
 }
 
 const PLAN_FOCUS_KEYS: &str = "a approve and start · r revise · esc back";
@@ -3185,51 +3189,71 @@ fn clip_line<'a>(line: &Line<'a>, w: usize) -> Line<'a> {
     )
 }
 
-/// Draw a bordered modal (0049 T6): one cell of padding each side, prose
-/// rows wrapped to the inner width, clip rows cut with `…`, and a window of
-/// `scroll` rows when the body is taller than the frame — the last row then
-/// reads `… +N more · pgdn`.
+struct Parts<'a, 'b> {
+    head: &'b [(Line<'a>, Fold)],
+    body: &'b [(Line<'a>, Fold)],
+    foot: &'b [(Line<'a>, Fold)],
+}
+
+const MODAL_MIN_BODY: usize = 3;
+
+fn modal_part<'a>(part: &[(Line<'a>, Fold)], w: usize) -> Vec<Line<'a>> {
+    let mut rows = Vec::new();
+    for (line, fold) in part {
+        match fold {
+            Fold::Prose => rows.extend(wrap_hanging(line, w)),
+            Fold::Clip => rows.push(clip_line(line, w)),
+        }
+    }
+    rows
+}
+
 fn draw_modal(
     frame: &mut Frame,
     p: &Palette,
     over: Rect,
     chrome: Chrome,
-    body: &[(Line, Fold)],
+    parts: Parts,
     scroll: usize,
 ) -> usize {
-    let content_w = body.iter().map(|(l, _)| l.width()).max().unwrap_or(0) as u16;
-    // Width first, so the rows can be laid out; the height follows them.
+    let content_w = [parts.head, parts.body, parts.foot]
+        .iter()
+        .flat_map(|part| part.iter().map(|(l, _)| l.width()))
+        .max()
+        .unwrap_or(0) as u16;
     let inner_w = modal_rect(over, content_w, 0, chrome.max_pct)
         .width
         .saturating_sub(4)
         .max(1) as usize;
-    let mut rows: Vec<Line> = Vec::new();
-    for (line, fold) in body {
-        match fold {
-            Fold::Prose => rows.extend(wrap_hanging(line, inner_w)),
-            Fold::Clip => rows.push(clip_line(line, inner_w)),
-        }
-    }
+    let mut head = modal_part(parts.head, inner_w);
+    let body = modal_part(parts.body, inner_w);
+    let mut foot = modal_part(parts.foot, inner_w);
     let avail = over.height.saturating_sub(2) as usize;
-    let max_top = if avail > 0 {
-        rows.len().saturating_sub(avail)
-    } else {
-        0
-    };
-    let mut cut_below = false;
-    if rows.len() > avail && avail > 0 {
-        let top = scroll.min(rows.len() - avail);
-        let below = rows.len() - top - avail;
-        cut_below = below > 0;
-        rows = rows.into_iter().skip(top).take(avail).collect();
-        if below > 0 {
-            rows.pop();
-            rows.push(Line::styled(
-                format!("… +{} more · pgdn", below + 1),
-                Style::new().fg(p.faint),
-            ));
-        }
+    if foot.len() > avail {
+        foot.drain(..foot.len() - avail);
     }
+    let room = avail - foot.len();
+    let keep_body = body.len().min(MODAL_MIN_BODY);
+    head.truncate(room.saturating_sub(keep_body));
+    let window = room - head.len();
+    let max_top = body.len().saturating_sub(window);
+    let max_top = if window == 0 { 0 } else { max_top };
+    let top = scroll.min(max_top);
+    let mut shown: Vec<Line> = body.iter().skip(top).take(window).cloned().collect();
+    let below = body.len().saturating_sub(top + shown.len());
+    let marker = |text: String| Line::styled(text, Style::new().fg(p.faint));
+    if below > 0 && !shown.is_empty() {
+        shown.pop();
+        shown.push(marker(format!("… {} more rows · pgdn", below + 1)));
+    }
+    if top > 0 && shown.len() > 1 {
+        shown[0] = marker(format!("… {} rows above · pgup", top + 1));
+    }
+    let cut_below = below > 0;
+    let mut rows = head;
+    rows.extend(shown);
+    let last_is_foot = !foot.is_empty();
+    rows.extend(foot);
     let area = modal_rect(over, content_w, rows.len() as u16 + 2, chrome.max_pct);
     frame.render_widget(Clear, area);
     let block = Block::bordered()
@@ -3245,7 +3269,8 @@ fn draw_modal(
     let end = rows.last().map(Line::width).unwrap_or(0) as u16;
     let last = rows.len().saturating_sub(1) as u16;
     frame.render_widget(Paragraph::new(rows), inner);
-    if chrome.cursor_at_end && !cut_below && inner.width > 0 && last < inner.height {
+    let cursor_row_shown = last_is_foot || !cut_below;
+    if chrome.cursor_at_end && cursor_row_shown && inner.width > 0 && last < inner.height {
         frame.set_cursor_position((inner.x + end.min(inner.width - 1), inner.y + last));
     }
     max_top
@@ -3273,12 +3298,12 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
     else {
         return 0;
     };
-    let mut body: Body = vec![(
+    let mut head: Body = vec![(
         Line::styled(summary.clone(), Style::new().fg(p.ink).bold()),
         Fold::Prose,
     )];
     if let Some(why) = protected_why {
-        body.push((
+        head.push((
             Line::styled(format!("⚠ {why}"), Style::new().fg(p.blocked).bold()),
             Fold::Prose,
         ));
@@ -3288,8 +3313,9 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
     // ask carries the tool input (RQ-2), and an empty diff must render exactly
     // as the card did before. Diff rows clip, never wrap: a wrapped diff
     // line reads as two lines that were never in the file.
+    let mut body: Body = Vec::new();
     if !diff.is_empty() {
-        body.push((Line::raw(""), Fold::Prose));
+        head.push((Line::raw(""), Fold::Prose));
         for l in diff {
             let (prefix, style) = match l.op {
                 DiffOp::Add => ("+ ", Style::new().fg(p.idle)),
@@ -3303,9 +3329,9 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
             ));
         }
     }
-    body.push((Line::raw(""), Fold::Prose));
+    let mut foot: Body = vec![(Line::raw(""), Fold::Prose)];
     if *denying {
-        body.push((
+        foot.push((
             Line::styled(format!("deny reason: {input}"), Style::new().fg(p.ink)),
             Fold::Prose,
         ));
@@ -3313,7 +3339,7 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
         // Plan 0022: `s` is offered only where it does something — a bash ask
         // whose label does not already say the credential reads are open.
         // An option that is a no-op is worse than no option.
-        body.push((
+        foot.push((
             Line::styled(
                 key_line(
                     state,
@@ -3338,7 +3364,11 @@ fn render_ask(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usiz
             max_pct: MODAL_MAX_PCT,
             cursor_at_end: *denying,
         },
-        &body,
+        Parts {
+            head: &head,
+            body: &body,
+            foot: &foot,
+        },
         state.modal_scroll,
     )
 }
@@ -3367,14 +3397,16 @@ fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect
         }
         body.push((Line::from(spans), Fold::Clip));
     }
-    body.push((Line::raw(""), Fold::Clip));
-    body.push((
-        Line::styled(
-            "↑↓ move · enter choose · esc keep",
-            Style::new().fg(p.faint),
+    let foot: Body = vec![
+        (Line::raw(""), Fold::Clip),
+        (
+            Line::styled(
+                "↑↓ move · enter choose · esc keep",
+                Style::new().fg(p.faint),
+            ),
+            Fold::Clip,
         ),
-        Fold::Clip,
-    ));
+    ];
     draw_modal(
         frame,
         p,
@@ -3385,7 +3417,11 @@ fn render_theme_picker(state: &State, p: &Palette, frame: &mut Frame, over: Rect
             max_pct: 100,
             cursor_at_end: false,
         },
-        &body,
+        Parts {
+            head: &[],
+            body: &body,
+            foot: &foot,
+        },
         0,
     );
 }
@@ -3408,7 +3444,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
     else {
         return 0;
     };
-    let mut body: Body = vec![
+    let head: Body = vec![
         (
             Line::styled(header.clone(), Style::new().fg(p.ink).bold()),
             Fold::Prose,
@@ -3419,6 +3455,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
         ),
         (Line::raw(""), Fold::Prose),
     ];
+    let mut body: Body = Vec::new();
     // Options as a list with a cursor (0049 T6, LD5): `› n  label`, the
     // description muted on its own row, aligned under the label.
     for (i, opt) in options.iter().enumerate() {
@@ -3446,9 +3483,9 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
             ));
         }
     }
-    body.push((Line::raw(""), Fold::Prose));
+    let mut foot: Body = vec![(Line::raw(""), Fold::Prose)];
     if input.is_empty() {
-        body.push((
+        foot.push((
             Line::styled(
                 key_line(
                     state,
@@ -3462,7 +3499,7 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
             Fold::Prose,
         ));
     } else {
-        body.push((
+        foot.push((
             Line::styled(format!("free text: {input}"), Style::new().fg(p.ink)),
             Fold::Prose,
         ));
@@ -3477,7 +3514,11 @@ fn render_question(state: &State, p: &Palette, frame: &mut Frame, over: Rect) ->
             max_pct: MODAL_MAX_PCT,
             cursor_at_end: !input.is_empty(),
         },
-        &body,
+        Parts {
+            head: &head,
+            body: &body,
+            foot: &foot,
+        },
         state.modal_scroll,
     )
 }
@@ -3590,6 +3631,7 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usi
             )
         })
         .collect();
+    let split = body.len().saturating_sub(2);
     draw_modal(
         frame,
         p,
@@ -3601,7 +3643,11 @@ fn render_help(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> usi
             max_pct: 100,
             cursor_at_end: false,
         },
-        &body,
+        Parts {
+            head: &[],
+            body: &body[..split],
+            foot: &body[split..],
+        },
         state.modal_scroll,
     )
 }
@@ -3615,7 +3661,7 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
     let Some(Modal::Egress(EgressModal { host, .. })) = state.modals.front() else {
         return 0;
     };
-    let body: Body = vec![
+    let head: Body = vec![
         (
             Line::styled(
                 format!("reaching \"{host}\" was not in the approved command"),
@@ -3630,6 +3676,8 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
             ),
             Fold::Prose,
         ),
+    ];
+    let foot: Body = vec![
         (Line::raw(""), Fold::Prose),
         (
             Line::styled(
@@ -3649,7 +3697,11 @@ fn render_egress(state: &State, p: &Palette, frame: &mut Frame, over: Rect) -> u
             max_pct: MODAL_MAX_PCT,
             cursor_at_end: false,
         },
-        &body,
+        Parts {
+            head: &head,
+            body: &[],
+            foot: &foot,
+        },
         state.modal_scroll,
     )
 }
@@ -4167,7 +4219,7 @@ mod tests {
             shown_ms: 0,
         }));
         let hint = draw(&s)[HINT].clone();
-        assert!(hint.starts_with("esc interrupt"), "{hint:?}");
+        assert!(hint.starts_with("pgup/pgdn scroll"), "{hint:?}");
         assert!(!hint.contains("copied"), "{hint:?}");
     }
 
@@ -4190,6 +4242,7 @@ mod tests {
         let ask_out = draw(&ask).join("\n");
 
         let mut egress = State::test_default();
+        egress.now_ms = 1_000;
         egress.modals.push_back(Modal::Egress(EgressModal {
             req_id: 2,
             host: "registry.npmjs.org".into(),
@@ -4216,10 +4269,10 @@ mod tests {
             !out.contains("┌ waiting on you"),
             "the tool ask's card title must not appear on the egress card: {out}"
         );
-        assert!(
-            draw(&egress)[HINT].contains("allow this host for the session"),
-            "{:?}",
-            draw(&egress)[HINT]
+        assert!(out.contains("allow this host for the session"), "{out}");
+        assert_eq!(
+            draw(&egress)[HINT].trim_end(),
+            "esc stop the turn · ctrl-c stop, again to quit"
         );
     }
 
@@ -4340,7 +4393,7 @@ mod tests {
             shown_ms: 0,
         }));
         let hint = draw(&s)[HINT].clone();
-        assert!(hint.starts_with("esc interrupt"), "got: {hint}");
+        assert!(hint.starts_with("pgup/pgdn scroll"), "got: {hint}");
         assert!(
             !hint.contains("ctrl-r older"),
             "dead keys advertised: {hint}"
@@ -5214,7 +5267,7 @@ mod tests {
         let mut s = ask_with_diff(40);
         let first = draw(&s);
         assert!(
-            first.iter().any(|r| r.contains("more · pgdn")),
+            first.iter().any(|r| r.contains("more rows · pgdn")),
             "{first:#?}"
         );
         assert!(first.iter().any(|r| r.contains("number_0 ")));
@@ -5227,7 +5280,7 @@ mod tests {
         let end = draw(&s);
         assert!(end.iter().any(|r| r.contains("number_39")), "{end:#?}");
         assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
-        assert!(!end.iter().any(|r| r.contains("more · pgdn")));
+        assert!(!end.iter().any(|r| r.contains("more rows · pgdn")));
     }
 
     #[test]
@@ -5240,13 +5293,117 @@ mod tests {
         s.modal_scroll = last;
         let end = draw_cached_at(&s, &mut cache, 80, 24);
         assert!(end.iter().any(|r| r.contains("y allow")), "{end:#?}");
-        assert!(!end.iter().any(|r| r.contains("more · pgdn")));
+        assert!(!end.iter().any(|r| r.contains("more rows · pgdn")));
         s.modal_scroll = last - 1;
         let before = draw_cached_at(&s, &mut cache, 80, 24);
-        assert!(before.iter().any(|r| r.contains("more · pgdn")));
+        assert!(before.iter().any(|r| r.contains("more rows · pgdn")));
         s.modals.clear();
         draw_cached_at(&s, &mut cache, 80, 24);
         assert_eq!(cache.modal_rows(), 0);
+    }
+
+    fn protect(s: &mut State) {
+        if let Some(Modal::Ask(m)) = s.modals.front_mut() {
+            m.protected_why = Some("writes inside .git".into());
+        }
+    }
+
+    fn row_of(rows: &[String], needle: &str) -> Option<usize> {
+        rows.iter().position(|r| r.contains(needle))
+    }
+
+    #[test]
+    fn a_diff_taller_than_the_pane_still_shows_the_key_line() {
+        let s = ask_with_diff(200);
+        let rows = draw_at(&s, 80, 24);
+        assert!(row_of(&rows, "y allow once").is_some(), "{rows:#?}");
+        assert!(
+            row_of(&rows, "edit crates/gw/src/send.rs").is_some(),
+            "{rows:#?}"
+        );
+    }
+
+    #[test]
+    fn the_protected_warning_stays_while_the_diff_scrolls() {
+        let mut s = ask_with_diff(200);
+        protect(&mut s);
+        let mut cache = TranscriptCache::default();
+        draw_cached_at(&s, &mut cache, 80, 24);
+        s.modal_scroll = cache.modal_rows();
+        let rows = draw_cached_at(&s, &mut cache, 80, 24);
+        assert!(row_of(&rows, "⚠ writes inside .git").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "number_199").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "y allow once").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "rows above · pgup").is_some(), "{rows:#?}");
+        assert!(row_of(&rows, "more rows · pgdn").is_none(), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_more_rows_marker_never_replaces_the_key_line() {
+        let mut s = ask_with_diff(200);
+        for scroll in [0, 50] {
+            s.modal_scroll = scroll;
+            let rows = draw_at(&s, 80, 24);
+            let marker = row_of(&rows, "more rows · pgdn").expect("marker");
+            let keys = row_of(&rows, "y allow once").expect("key line");
+            assert!(marker < keys, "{rows:#?}");
+            assert!(rows[marker].contains("… "), "{rows:#?}");
+        }
+        let rows = draw_at(&s, 80, 24);
+        assert!(row_of(&rows, "rows above · pgup").is_some(), "{rows:#?}");
+        s.modal_scroll = 0;
+        let rows = draw_at(&s, 80, 24);
+        assert!(row_of(&rows, "rows above").is_none(), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_very_short_pane_keeps_the_key_line() {
+        let mut s = ask_with_diff(200);
+        protect(&mut s);
+        let rows = draw_at(&s, 80, 8);
+        assert!(row_of(&rows, "y allow once").is_some(), "{rows:#?}");
+        s.modal_scroll = 10_000;
+        let rows = draw_at(&s, 80, 8);
+        assert!(row_of(&rows, "y allow once").is_some(), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_ask_hint_row_names_scroll_and_what_ctrl_c_does() {
+        let mut s = State::test_default();
+        s.modals.push_back(ask_modal(false, ""));
+        assert_eq!(
+            hint_text(&s),
+            "pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit"
+        );
+        assert!(draw(&s)
+            .join("\n")
+            .contains("pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit"));
+        if let Some(Modal::Ask(m)) = s.modals.front_mut() {
+            m.turn_bound = false;
+        }
+        assert_eq!(
+            hint_text(&s),
+            "pgup/pgdn scroll · esc deny · ctrl-c stop, again to quit"
+        );
+        s.modals.clear();
+        s.modals.push_back(Modal::Egress(EgressModal {
+            req_id: 2,
+            host: "example.com".into(),
+            turn_bound: true,
+            shown_ms: 0,
+        }));
+        assert_eq!(
+            hint_text(&s),
+            "esc stop the turn · ctrl-c stop, again to quit"
+        );
+        s.modals.clear();
+        s.modals.push_back(Modal::Egress(EgressModal {
+            req_id: 3,
+            host: "example.com".into(),
+            turn_bound: false,
+            shown_ms: 0,
+        }));
+        assert_eq!(hint_text(&s), "esc deny · ctrl-c stop, again to quit");
     }
 
     #[test]
@@ -6200,7 +6357,10 @@ mod tests {
         let mut s = State::new(true, "m".into());
         s.help_open = true;
         let rows = draw_at(&s, 80, 14);
-        assert!(rows.iter().any(|r| r.contains("more · pgdn")), "{rows:#?}");
+        assert!(
+            rows.iter().any(|r| r.contains("more rows · pgdn")),
+            "{rows:#?}"
+        );
         s.modal_scroll = 8;
         assert!(draw_at(&s, 80, 14)
             .iter()
@@ -7334,7 +7494,7 @@ mod tests {
         }));
         let rows = draw(&s);
         assert!(
-            rows[HINT].starts_with("esc interrupt") && !rows[HINT].contains("tab complete"),
+            rows[HINT].starts_with("pgup/pgdn scroll") && !rows[HINT].contains("tab complete"),
             "the ask's hint must win over the popup's: {}",
             rows[HINT]
         );
@@ -9053,7 +9213,7 @@ mod tests {
             (
                 Focus::Modal,
                 |s| s.modals.push_back(ask_modal(false, "")),
-                "esc interrupt · ctrl-c",
+                "pgup/pgdn scroll · esc stop the turn · ctrl-c stop, again to quit",
             ),
             (
                 Focus::Modal,
@@ -9065,7 +9225,7 @@ mod tests {
                         shown_ms: 0,
                     }))
                 },
-                "y allow this host for the session · n deny · esc interrupt · ctrl-c",
+                "esc stop the turn · ctrl-c stop, again to quit",
             ),
             (
                 Focus::Search,
