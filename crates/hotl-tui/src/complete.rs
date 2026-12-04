@@ -27,7 +27,7 @@ pub struct Completion {
 
 /// The TUI's own commands, in `slash_command`'s dispatch order. Descriptions
 /// are hand-written here because built-ins have no roster to read them from.
-const BUILTINS: [(&str, &str); 24] = [
+const BUILTINS: [(&str, &str); 25] = [
     ("rename", "name this session"),
     ("color", "set this session's accent color"),
     ("theme", "pick the color palette, or /theme <name>"),
@@ -49,6 +49,10 @@ const BUILTINS: [(&str, &str); 24] = [
     ("jobs", "background jobs; `/jobs stop <id>` kills one"),
     ("agents", "sub-agents; `/agents stop <id>` interrupts one"),
     ("cost", "token and cost breakdown"),
+    (
+        "permissions",
+        "what is allowed, and session passes to remove",
+    ),
     (
         "copy",
         "copy the last answer; /copy code copies its last code block",
@@ -282,6 +286,7 @@ mod tests {
                 "context",
                 "remember",
                 "workflows",
+                "permissions",
                 "run",
                 "refactor",
                 "rag-recall",

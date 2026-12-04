@@ -82,6 +82,8 @@ The `_hotl/` methods:
 | `_hotl/session/reload_config` | Re-reads `config.toml` and re-opens the session |
 | `_hotl/session/context`, `workflows`, `jobs`, `children` | Reports: what fills the context, workflow runs, background jobs, sub-agents |
 | `_hotl/session/jobs/stop`, `children/stop` | Stops one job or sub-agent |
+| `_hotl/session/permissions` | Report: the permission mode, the allow and deny rules, the session passes and the hosts answered this session (`/permissions`) |
+| `_hotl/session/permissions/forget` | Removes one session pass (`target` is its number), one host's answer (`target` is the host), or all of them (`target` is `all`) |
 | `_hotl/session/stop` | Ends the session (on `hotl serve`, ends the background process) |
 | `_hotl/session/update` | Agent to client: an event with no standard update, such as a goal verdict or a finished job |
 | `_hotl/session/request_question` | Agent to client: the model asks you a question, when the client has no form support (`elicitation/create`) |

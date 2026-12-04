@@ -255,6 +255,15 @@ struct JobStopParams {
 #[derive(JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
+struct PermissionsForgetParams {
+    session_id: Option<String>,
+    #[schemars(description = "A session pass number from the report, a host, or all")]
+    target: String,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 struct ChildStopParams {
     session_id: Option<String>,
     child: String,
@@ -341,6 +350,8 @@ pub fn schema() -> Value {
         "_hotl/session/jobs/stop": request("client", sub::<JobStopParams>(g), stopped.clone()),
         "_hotl/session/children": request("client", session.clone(), def("ChildrenReport")),
         "_hotl/session/children/stop": request("client", sub::<ChildStopParams>(g), stopped),
+        "_hotl/session/permissions": request("client", session.clone(), def("PermissionsReport")),
+        "_hotl/session/permissions/forget": request("client", sub::<PermissionsForgetParams>(g), def("PermissionsForgot")),
         "_hotl/session/stop": request("client", session, ack),
         "_hotl/session/update": {"from": "agent", "notification": true, "params": sub::<ExtSessionUpdateParams>(g)},
         "_hotl/session/request_question": request("agent", sub::<RequestQuestionParams>(g), sub::<crate::acp::QuestionReply>(g)),

@@ -578,12 +578,14 @@ pub fn translate(msg: ServerMsg, sent: &mut HashMap<u64, Sent>) -> Option<Msg> {
     }
 }
 
-const REPORT_KINDS: [&str; 6] = [
+const REPORT_KINDS: [&str; 8] = [
     "memory_report",
     "context_report",
     "workflows_report",
     "jobs_report",
     "children_report",
+    "permissions_report",
+    "permissions_forgot",
     "config_reload_failed",
 ];
 
@@ -764,6 +766,15 @@ pub async fn exec_wire_cmd(cmd: Cmd, client: &mut AcpClient) -> io::Result<Optio
         }
         Cmd::StopChild(child) => {
             client.request_other("_hotl/session/children/stop", json!({"child": child}))?;
+        }
+        Cmd::RequestPermissions => {
+            client.request_other("_hotl/session/permissions", json!({}))?;
+        }
+        Cmd::ForgetPermission(target) => {
+            client.request_other(
+                "_hotl/session/permissions/forget",
+                json!({"target": target}),
+            )?;
         }
         Cmd::ReplyPermission {
             req_id,
@@ -1653,6 +1664,23 @@ mod tests {
         assert_eq!(lines[0]["params"]["sessionId"], "s1");
         let (lines, _) = written(Cmd::ReloadConfig).await;
         assert_eq!(lines[0]["params"], json!({"sessionId": "s1"}));
+    }
+
+    #[tokio::test]
+    async fn the_permissions_requests_carry_the_session_and_the_target() {
+        let (lines, _) = written(Cmd::RequestPermissions).await;
+        assert_eq!(lines[0]["method"], "_hotl/session/permissions");
+        assert_eq!(lines[0]["params"], json!({"sessionId": "s1"}));
+        let (lines, _) = written(Cmd::ForgetPermission("all".into())).await;
+        assert_eq!(lines[0]["method"], "_hotl/session/permissions/forget");
+        assert_eq!(
+            lines[0]["params"],
+            json!({"sessionId": "s1", "target": "all"})
+        );
+        assert_eq!(
+            report_update(&json!({"type": "permissions_forgot", "target": "1"})),
+            Some(json!({"type": "permissions_forgot", "target": "1"}))
+        );
     }
 
     #[tokio::test]

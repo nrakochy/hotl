@@ -8,6 +8,15 @@ semver promise of their own.
 
 ### Added
 
+- `/permissions` lists what is allowed in this session: the mode and plan
+  state, the allow and deny rules (admin rules marked `(admin)`), the
+  session passes given with `a`, numbered, and the hosts allowed or denied
+  at a network ask. `/permissions forget <n>`, `/permissions forget <host>`
+  and `/permissions forget all` take a pass or a host answer back, so the
+  next call or connection asks again. It works while a turn runs, and
+  `/status` now ends with `· /permissions /cost /context for more`. ACP
+  clients get the same through `_hotl/session/permissions` and
+  `_hotl/session/permissions/forget`.
 - An ACP client that opted in to hotl's extras can send
   `"hotl.dev/frames": "only"` in `clientCapabilities._meta` to get each event
   as one `_hotl/session/update` holding hotl's frame alone, without the

@@ -387,6 +387,7 @@ fn item_fingerprint(item: &TranscriptItem, thinking_expanded: bool, band_keys: b
         TranscriptItem::WorkflowsReport(runs) => (8u8, runs).hash(&mut h),
         TranscriptItem::JobsReport(rows) => (10u8, rows).hash(&mut h),
         TranscriptItem::ChildrenReport(rows) => (12u8, rows).hash(&mut h),
+        TranscriptItem::PermissionsReport(r) => (15u8, r).hash(&mut h),
         TranscriptItem::Plan(plan) => (9u8, plan).hash(&mut h),
         TranscriptItem::TurnSummary {
             secs,
@@ -928,6 +929,7 @@ fn speaker(item: &TranscriptItem) -> Speaker {
         | TranscriptItem::WorkflowsReport(_)
         | TranscriptItem::JobsReport(_)
         | TranscriptItem::ChildrenReport(_)
+        | TranscriptItem::PermissionsReport(_)
         | TranscriptItem::TurnSummary { .. }
         | TranscriptItem::Plan(_) => Speaker::Harness,
     }
@@ -1636,6 +1638,16 @@ fn item_block<'a>(
             },
             full(child_lines(rows, p)),
         ),
+        TranscriptItem::PermissionsReport(r) => (
+            Spine {
+                indent: 0,
+                marker: "·",
+                cont: "·",
+                marker_style: Style::new().fg(p.muted),
+                cont_style: Style::new().fg(p.muted),
+            },
+            full(permission_lines(r, p)),
+        ),
         // A `/jobs` report (0064): one row per job.
         TranscriptItem::JobsReport(rows) => (
             Spine {
@@ -1868,6 +1880,89 @@ fn child_lines<'a>(rows: &[crate::app::ChildRow], p: &Palette) -> Vec<Line<'a>> 
             ),
         ]));
     }
+    out
+}
+
+fn permission_lines<'a>(r: &crate::app::PermissionsReport, p: &Palette) -> Vec<Line<'a>> {
+    let head = Style::new().fg(p.ink).bold();
+    let body = Style::new().fg(p.muted);
+    let faint = Style::new().fg(p.faint);
+    let group = |out: &mut Vec<Line<'a>>, title: String, rows: Vec<Line<'a>>| {
+        out.push(Line::styled(format!("  {title}"), head));
+        if rows.is_empty() {
+            out.push(Line::styled("    none".to_string(), faint));
+        }
+        out.extend(rows);
+    };
+    let mut out = vec![
+        Line::styled("permissions".to_string(), head),
+        Line::styled(
+            format!(
+                "  mode {} · plan {}",
+                r.mode,
+                if r.plan { "on" } else { "off" }
+            ),
+            body,
+        ),
+    ];
+    let rules_of = |kind: &str| -> Vec<Line<'a>> {
+        r.rules
+            .iter()
+            .filter(|rule| rule.kind == kind)
+            .map(|rule| {
+                let admin = if rule.source == "admin" {
+                    " (admin)"
+                } else {
+                    ""
+                };
+                Line::styled(format!("    {}{admin}", rule.text), body)
+            })
+            .collect()
+    };
+    let allow = rules_of("allow");
+    let deny = rules_of("deny");
+    group(
+        &mut out,
+        format!("{:<28}{}", "allow rules (config.toml)", allow.len()),
+        allow,
+    );
+    group(
+        &mut out,
+        format!("{:<28}{}", "deny rules", deny.len()),
+        deny,
+    );
+    let tool_width = r.grants.iter().map(|g| g.tool.len()).max().unwrap_or(0) + 3;
+    let grants = r
+        .grants
+        .iter()
+        .map(|g| {
+            Line::styled(
+                format!("    {}  {:<tool_width$}{}", g.id, g.tool, g.text),
+                body,
+            )
+        })
+        .collect();
+    group(&mut out, "this session".into(), grants);
+    let host_width = r.hosts.iter().map(|(h, _)| h.len()).max().unwrap_or(0) + 3;
+    let hosts = r
+        .hosts
+        .iter()
+        .map(|(host, allowed)| {
+            Line::from(vec![
+                Span::styled(format!("    {host:<host_width$}"), body),
+                Span::styled(
+                    if *allowed { "allowed" } else { "denied" }.to_string(),
+                    Style::new().fg(if *allowed { p.idle } else { p.blocked }),
+                ),
+            ])
+        })
+        .collect();
+    group(&mut out, "hosts this session".into(), hosts);
+    out.push(Line::styled(
+        "  /permissions forget <n> · /permissions forget <host> · /permissions forget all"
+            .to_string(),
+        faint,
+    ));
     out
 }
 
@@ -6057,6 +6152,13 @@ mod tests {
             TranscriptItem::WorkflowsReport(Vec::new()),
             TranscriptItem::JobsReport(Vec::new()),
             TranscriptItem::ChildrenReport(Vec::new()),
+            TranscriptItem::PermissionsReport(crate::app::PermissionsReport {
+                mode: String::new(),
+                plan: false,
+                rules: Vec::new(),
+                grants: Vec::new(),
+                hosts: Vec::new(),
+            }),
             TranscriptItem::Plan(crate::app::PresentedPlan {
                 summary: String::new(),
                 steps: Vec::new(),
@@ -8101,6 +8203,101 @@ mod tests {
             other => panic!("expected a notice, got {other:?}"),
         }
         assert_eq!(fmt_elapsed(65), "1m 5s");
+    }
+
+    #[test]
+    fn the_permissions_report_shows_empty_groups_as_none() {
+        let p = Palette::default();
+        let text = |lines: Vec<Line>| -> String {
+            lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let empty = text(permission_lines(
+            &crate::app::PermissionsReport {
+                mode: "ask".into(),
+                plan: false,
+                rules: Vec::new(),
+                grants: Vec::new(),
+                hosts: Vec::new(),
+            },
+            &p,
+        ));
+        assert_eq!(
+            empty,
+            [
+                "permissions",
+                "  mode ask · plan off",
+                "  allow rules (config.toml)   0",
+                "    none",
+                "  deny rules                  0",
+                "    none",
+                "  this session",
+                "    none",
+                "  hosts this session",
+                "    none",
+                "  /permissions forget <n> · /permissions forget <host> · /permissions forget all",
+            ]
+            .join("\n")
+        );
+        let full = text(permission_lines(
+            &crate::app::PermissionsReport {
+                mode: "bypass".into(),
+                plan: true,
+                rules: vec![
+                    crate::app::PermissionRule {
+                        kind: "allow".into(),
+                        source: "user".into(),
+                        text: "bash prefix \"cargo \"".into(),
+                    },
+                    crate::app::PermissionRule {
+                        kind: "allow".into(),
+                        source: "admin".into(),
+                        text: "bash prefix \"make \"".into(),
+                    },
+                ],
+                grants: vec![
+                    crate::app::PermissionGrant {
+                        id: 1,
+                        tool: "bash".into(),
+                        text: "cargo test -p hotl-tui".into(),
+                    },
+                    crate::app::PermissionGrant {
+                        id: 2,
+                        tool: "edit".into(),
+                        text: "src/lib.rs".into(),
+                    },
+                ],
+                hosts: vec![
+                    ("registry.npmjs.org".into(), true),
+                    ("example.com".into(), false),
+                ],
+            },
+            &p,
+        ));
+        for want in [
+            "  mode bypass · plan on",
+            "  allow rules (config.toml)   2",
+            "    bash prefix \"cargo \"",
+            "    bash prefix \"make \" (admin)",
+            "  deny rules                  0",
+            "    1  bash   cargo test -p hotl-tui",
+            "    2  edit   src/lib.rs",
+            "    registry.npmjs.org   allowed",
+            "    example.com          denied",
+        ] {
+            assert!(
+                full.lines().any(|l| l == want),
+                "missing {want:?} in\n{full}"
+            );
+        }
     }
 
     #[test]

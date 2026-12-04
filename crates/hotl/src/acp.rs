@@ -53,6 +53,8 @@ pub const EXTENSION_METHODS: &[&str] = &[
     "_hotl/session/jobs/stop",
     "_hotl/session/children",
     "_hotl/session/children/stop",
+    "_hotl/session/permissions",
+    "_hotl/session/permissions/forget",
     "_hotl/session/stop",
     "_hotl/session/update",
     "_hotl/session/request_question",
@@ -2713,6 +2715,59 @@ async fn handle_request(
             let stopped = state.handle.stop_job(job).await;
             reply_ok(writer, id, &StoppedAck { ok: true, stopped }).await;
         }
+        "_hotl/session/permissions" => {
+            let Some(state) = session.as_ref() else {
+                return reply_err(
+                    writer,
+                    id,
+                    codes::NOT_FOUND,
+                    "_hotl/session/permissions requires an open session",
+                )
+                .await;
+            };
+            let plan = lock_config(&state.config).plan;
+            let report = permissions_report(
+                &state.mode,
+                plan,
+                &state.handle.rules(),
+                &state.handle.session_grants(),
+                hotl_tools::net::session_hosts(&state.handle.network_session()),
+            );
+            reply_ok(writer, id, &report).await;
+        }
+        "_hotl/session/permissions/forget" => {
+            let Some(state) = session.as_ref() else {
+                return reply_err(
+                    writer,
+                    id,
+                    codes::NOT_FOUND,
+                    "_hotl/session/permissions/forget requires an open session",
+                )
+                .await;
+            };
+            let Some(target) = msg
+                .pointer("/params/target")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return reply_err(
+                    writer,
+                    id,
+                    codes::INVALID_PARAMS,
+                    "_hotl/session/permissions/forget requires params.target (a pass number, a host, or all)",
+                )
+                .await;
+            };
+            let network_session = state.handle.network_session();
+            let reply = forget_permissions(
+                target,
+                &state.handle.session_grants(),
+                &hotl_tools::net::session_hosts(&network_session),
+                &mut |host: &str| hotl_tools::net::forget_session_host(&network_session, host),
+            );
+            reply_ok(writer, id, &reply).await;
+        }
         other => {
             reply_err(
                 writer,
@@ -2722,6 +2777,85 @@ async fn handle_request(
             )
             .await
         }
+    }
+}
+
+fn grant_row(grant: hotl_tools::rules::SessionGrant) -> GrantRow {
+    GrantRow {
+        id: grant.id,
+        tool: grant.tool,
+        text: grant.text,
+    }
+}
+
+fn permissions_report(
+    mode: &str,
+    plan: bool,
+    rules: &hotl_tools::rules::Rules,
+    grants: &hotl_tools::rules::SessionGrants,
+    hosts: Vec<(String, bool)>,
+) -> AcpOnlyUpdate {
+    AcpOnlyUpdate::PermissionsReport {
+        mode: mode.to_string(),
+        plan,
+        rules: rules
+            .describe()
+            .into_iter()
+            .map(|line| RuleRow {
+                kind: line.kind.as_str().into(),
+                source: line.source.as_str().into(),
+                text: line.text,
+            })
+            .collect(),
+        grants: grants.list().into_iter().map(grant_row).collect(),
+        hosts: hosts
+            .into_iter()
+            .map(|(host, allowed)| HostRow { host, allowed })
+            .collect(),
+    }
+}
+
+fn forget_permissions(
+    target: &str,
+    grants: &hotl_tools::rules::SessionGrants,
+    hosts: &[(String, bool)],
+    forget_host: &mut dyn FnMut(&str) -> bool,
+) -> AcpOnlyUpdate {
+    let target = target.trim();
+    let mut forgot_grants = Vec::new();
+    let mut forgot_hosts = Vec::new();
+    if target == "all" {
+        forgot_grants = grants.list().into_iter().map(grant_row).collect();
+        grants.clear();
+        for (host, allowed) in hosts {
+            if forget_host(host) {
+                forgot_hosts.push(HostRow {
+                    host: host.clone(),
+                    allowed: *allowed,
+                });
+            }
+        }
+    } else if let Ok(n) = target.parse::<u32>() {
+        if let Some(grant) = grants.list().into_iter().find(|g| g.id == n) {
+            if grants.forget(n) {
+                forgot_grants.push(grant_row(grant));
+            }
+        }
+    } else {
+        let host = hotl_tools::net::normalize_host(target);
+        if let Some((_, allowed)) = hosts.iter().find(|(h, _)| *h == host) {
+            if forget_host(&host) {
+                forgot_hosts.push(HostRow {
+                    host,
+                    allowed: *allowed,
+                });
+            }
+        }
+    }
+    AcpOnlyUpdate::PermissionsForgot {
+        target: target.to_string(),
+        grants: forgot_grants,
+        hosts: forgot_hosts,
     }
 }
 
@@ -5402,6 +5536,35 @@ pub struct ChildRow {
     pub secs: u64,
 }
 
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(
+    description = "One allow or deny rule from config.toml or the admin file, in a permissions_report"
+)]
+pub struct RuleRow {
+    #[schemars(description = "allow or deny")]
+    pub kind: String,
+    #[schemars(description = "admin (the admin file) or user (config.toml)")]
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(
+    description = "One allow-for-this-session pass; id is the number /permissions forget takes"
+)]
+pub struct GrantRow {
+    pub id: u32,
+    pub tool: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(description = "One host a person allowed or denied at a network ask in this process")]
+pub struct HostRow {
+    pub host: String,
+    pub allowed: bool,
+}
+
 /// `session/update` bodies only the ACP surface sends.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -5425,6 +5588,24 @@ pub enum AcpOnlyUpdate {
     },
     ChildrenReport {
         children: Vec<ChildRow>,
+    },
+    #[schemars(
+        description = "The reply to _hotl/session/permissions: the mode, the rules, the session passes and the hosts answered at a network ask"
+    )]
+    PermissionsReport {
+        mode: String,
+        plan: bool,
+        rules: Vec<RuleRow>,
+        grants: Vec<GrantRow>,
+        hosts: Vec<HostRow>,
+    },
+    #[schemars(
+        description = "The reply to _hotl/session/permissions/forget: what was removed; both lists are empty when nothing matched the target"
+    )]
+    PermissionsForgot {
+        target: String,
+        grants: Vec<GrantRow>,
+        hosts: Vec<HostRow>,
     },
 }
 
@@ -6137,5 +6318,274 @@ pub(crate) mod serve_tests {
             marker.exists(),
             "the session end hook finished before the server returned"
         );
+    }
+}
+
+#[cfg(test)]
+mod permissions_tests {
+    use super::*;
+    use hotl_provider::ScriptedProvider;
+    use hotl_tools::rules::{AdminRules, Rules, SessionGrants};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    fn rules() -> Rules {
+        let (mut rules, _) = Rules::from_sections(
+            Some("[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n"),
+            Some("[[deny]]\ntool = \"bash\"\nprefix = \"git push\"\n"),
+        )
+        .unwrap();
+        rules.merge_admin(
+            AdminRules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"make \"\n").unwrap(),
+        );
+        rules
+    }
+
+    fn grants() -> SessionGrants {
+        let grants = SessionGrants::new(std::env::temp_dir());
+        grants
+            .add("bash", &json!({"command": "cargo test -p hotl-tui"}))
+            .unwrap();
+        grants
+            .add("bash", &json!({"command": "cargo clippy"}))
+            .unwrap();
+        grants
+    }
+
+    fn hosts() -> Vec<(String, bool)> {
+        vec![
+            ("example.com".into(), false),
+            ("registry.npmjs.org".into(), true),
+        ]
+    }
+
+    #[test]
+    fn the_permissions_report_lists_rules_grants_and_hosts() {
+        let report = serde_json::to_value(permissions_report(
+            "ask",
+            true,
+            &rules(),
+            &grants(),
+            hosts(),
+        ))
+        .unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "type": "permissions_report",
+                "mode": "ask",
+                "plan": true,
+                "rules": [
+                    {"kind": "allow", "source": "admin", "text": "bash prefix \"make \""},
+                    {"kind": "allow", "source": "user", "text": "bash prefix \"cargo \""},
+                    {"kind": "deny", "source": "user", "text": "bash prefix \"git push\""},
+                ],
+                "grants": [
+                    {"id": 1, "tool": "bash", "text": "cargo test -p hotl-tui"},
+                    {"id": 2, "tool": "bash", "text": "cargo clippy"},
+                ],
+                "hosts": [
+                    {"host": "example.com", "allowed": false},
+                    {"host": "registry.npmjs.org", "allowed": true},
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn forget_removes_one_grant() {
+        let grants = grants();
+        let mut asked = Vec::new();
+        let mut forget_host = |h: &str| {
+            asked.push(h.to_string());
+            false
+        };
+        let reply =
+            serde_json::to_value(forget_permissions("1", &grants, &hosts(), &mut forget_host))
+                .unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "type": "permissions_forgot",
+                "target": "1",
+                "grants": [{"id": 1, "tool": "bash", "text": "cargo test -p hotl-tui"}],
+                "hosts": [],
+            })
+        );
+        assert_eq!(grants.list().len(), 1);
+        assert_eq!(grants.list()[0].id, 2);
+        assert!(asked.is_empty());
+
+        let mut table = hosts();
+        let mut forget_host = |h: &str| {
+            let before = table.len();
+            table.retain(|(host, _)| host != h);
+            table.len() != before
+        };
+        let reply = serde_json::to_value(forget_permissions(
+            "Example.COM",
+            &grants,
+            &hosts(),
+            &mut forget_host,
+        ))
+        .unwrap();
+        assert_eq!(
+            reply["hosts"],
+            json!([{"host": "example.com", "allowed": false}])
+        );
+        assert_eq!(reply["grants"], json!([]));
+        assert_eq!(table.len(), 1);
+
+        let mut never = |_: &str| false;
+        let reply =
+            serde_json::to_value(forget_permissions("9", &grants, &hosts(), &mut never)).unwrap();
+        assert_eq!(reply["grants"], json!([]));
+        assert_eq!(reply["hosts"], json!([]));
+        assert_eq!(grants.list().len(), 1);
+    }
+
+    #[test]
+    fn forget_all_clears_grants_and_hosts() {
+        let grants = grants();
+        let mut table = hosts();
+        let mut forget_host = |h: &str| {
+            let before = table.len();
+            table.retain(|(host, _)| host != h);
+            table.len() != before
+        };
+        let reply = serde_json::to_value(forget_permissions(
+            "all",
+            &grants,
+            &hosts(),
+            &mut forget_host,
+        ))
+        .unwrap();
+        assert_eq!(reply["grants"].as_array().map(Vec::len), Some(2), "{reply}");
+        assert_eq!(
+            reply["hosts"],
+            json!([
+                {"host": "example.com", "allowed": false},
+                {"host": "registry.npmjs.org", "allowed": true},
+            ])
+        );
+        assert!(grants.list().is_empty());
+        assert!(table.is_empty());
+    }
+
+    fn info() -> ServerInfo {
+        ServerInfo {
+            skills: Vec::new(),
+            workflows: Vec::new(),
+            workflows_report: || json!({"runs": []}),
+            default_mode: "ask".into(),
+            default_plan: false,
+            context_window: 200_000,
+            stream_idle_secs: 90,
+            model_resolver: None,
+            key_available: true,
+            sessions_dir: None,
+            fallback_models: Vec::new(),
+            model: "m".into(),
+        }
+    }
+
+    fn factory() -> SessionFactory {
+        Box::new(move |spec| {
+            let name = match spec {
+                SessionSpec::New { name, .. }
+                | SessionSpec::Load { name, .. }
+                | SessionSpec::Fork { name, .. } => name,
+            };
+            let log =
+                hotl_store::SessionLog::create_ephemeral("m", None, hotl_store::Masker::empty(), 0)
+                    .expect("log");
+            let session_id = log.session_id.clone();
+            let mut deps =
+                hotl_testkit::session_deps(Arc::new(ScriptedProvider::new(Vec::new())), log);
+            deps.cwd = std::env::temp_dir();
+            deps.rules = Arc::new(rules());
+            let handle = hotl_engine::spawn_session(deps);
+            handle
+                .session_grants()
+                .add("bash", &json!({"command": "cargo test -p hotl-tui"}));
+            Ok(SessionOpen {
+                history: Vec::new(),
+                memory_mode: None,
+                worktree: None,
+                lease: None,
+                color: None,
+                handle,
+                name,
+                mode: "ask".to_string(),
+                plan: false,
+                default_effort: None,
+                effort_schedule: None,
+                goal: None,
+                todos: Vec::new(),
+                effort: None,
+                previous_model: None,
+                session_id,
+                warnings: Vec::new(),
+                mcp_warnings: Vec::new(),
+                title: None,
+                model: None,
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn the_permissions_methods_answer_over_the_wire() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sread, swrite) = tokio::io::split(server);
+        tokio::spawn(serve(sread, swrite, factory(), info(), None, None));
+        let (cread, mut cwrite) = tokio::io::split(client);
+        let mut lines = BufReader::new(cread).lines();
+        let call = |id: u64, method: &str, params: Value| {
+            let mut line =
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+            line.push('\n');
+            line
+        };
+        let new = call(
+            1,
+            "session/new",
+            json!({"cwd": std::env::temp_dir(), "mcpServers": []}),
+        );
+        let report = call(2, "_hotl/session/permissions", json!({}));
+        let forget = call(
+            3,
+            "_hotl/session/permissions/forget",
+            json!({"target": "1"}),
+        );
+        let bare = call(4, "_hotl/session/permissions/forget", json!({}));
+        let mut answers = std::collections::HashMap::new();
+        for line in [new, report, forget, bare] {
+            cwrite.write_all(line.as_bytes()).await.unwrap();
+            cwrite.flush().await.unwrap();
+            let want = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+            let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let line = lines.next_line().await.unwrap().unwrap();
+                    let msg: Value = serde_json::from_str(&line).unwrap();
+                    if msg["id"] == want && msg.get("method").is_none() {
+                        break msg;
+                    }
+                }
+            })
+            .await
+            .expect("an answer");
+            answers.insert(want.as_u64().unwrap(), got);
+        }
+        let report = &answers[&2]["result"];
+        assert_eq!(report["type"], "permissions_report");
+        assert_eq!(report["mode"], "ask");
+        assert_eq!(report["rules"].as_array().map(Vec::len), Some(3));
+        assert_eq!(
+            report["grants"],
+            json!([{"id": 1, "tool": "bash", "text": "cargo test -p hotl-tui"}])
+        );
+        let forgot = &answers[&3]["result"];
+        assert_eq!(forgot["type"], "permissions_forgot");
+        assert_eq!(forgot["grants"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answers[&4]["error"]["code"], codes::INVALID_PARAMS);
     }
 }

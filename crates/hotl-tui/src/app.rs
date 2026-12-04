@@ -228,6 +228,7 @@ pub enum TranscriptItem {
     JobsReport(Vec<JobRow>),
     /// `/agents` (0072): this session's sub-agents, one row each.
     ChildrenReport(Vec<ChildRow>),
+    PermissionsReport(PermissionsReport),
     /// A plan the model handed over (`present_plan`, 0056 T3). Its own item
     /// rather than a `Notice`: it carries the two answers, and a plan the
     /// human is meant to act on must not read as muted chatter.
@@ -283,6 +284,29 @@ pub struct ChildRow {
     pub secs: u64,
     pub summary: String,
     pub background: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PermissionsReport {
+    pub mode: String,
+    pub plan: bool,
+    pub rules: Vec<PermissionRule>,
+    pub grants: Vec<PermissionGrant>,
+    pub hosts: Vec<(String, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PermissionRule {
+    pub kind: String,
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PermissionGrant {
+    pub id: u64,
+    pub tool: String,
+    pub text: String,
 }
 
 /// One `/jobs` row (0064), parsed from the `jobs_report` payload.
@@ -1206,6 +1230,8 @@ pub enum Cmd {
     /// Send `_hotl/session/children/stop` for one sub-agent id (0072); its `agent`
     /// done frame is the outcome.
     StopChild(String),
+    RequestPermissions,
+    ForgetPermission(String),
     /// Re-read the client-side half of `config.toml` — theme, density, vim
     /// mode, mouse. The runtime owns this one: `hotl-tui` never touches the
     /// filesystem.
@@ -1349,6 +1375,8 @@ fn apply_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         | "jobs_report"
                         // A background sub-agent too (0072 D6).
                         | "children_report"
+                        | "permissions_report"
+                        | "permissions_forgot"
                         // A plan presented while detached must be on screen
                         // when you come back: it is waiting on you.
                         | "plan_presented"
@@ -2399,6 +2427,8 @@ fn on_update(state: &mut State, v: &Value) -> Vec<Cmd> {
             );
         }
         "jobs_report" => push_jobs_report(state, v),
+        "permissions_report" => push_permissions_report(state, v),
+        "permissions_forgot" => permissions_forgot_notice(state, v),
         // A cache keep-alive ping (0073 D6): its tokens join the totals (so
         // `cache_read` and the cost stay honest) and the warm count moves.
         "cache_warm" => {
@@ -2633,6 +2663,93 @@ fn push_children_report(state: &mut State, v: &Value) {
         })
         .collect();
     state.transcript.push(TranscriptItem::ChildrenReport(rows));
+}
+
+fn push_permissions_report(state: &mut State, v: &Value) {
+    let (Some(rules), Some(grants), Some(hosts)) = (
+        v.get("rules").and_then(Value::as_array),
+        v.get("grants").and_then(Value::as_array),
+        v.get("hosts").and_then(Value::as_array),
+    ) else {
+        notice(
+            state,
+            "could not read the permissions report the engine sent".into(),
+        );
+        return;
+    };
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+    let report = PermissionsReport {
+        mode: v
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or(&state.mode)
+            .to_string(),
+        plan: v.get("plan").and_then(Value::as_bool).unwrap_or(state.plan),
+        rules: rules
+            .iter()
+            .map(|r| PermissionRule {
+                kind: str_of(r, "kind"),
+                source: str_of(r, "source"),
+                text: str_of(r, "text"),
+            })
+            .collect(),
+        grants: permission_grants(grants),
+        hosts: permission_hosts(hosts),
+    };
+    state
+        .transcript
+        .push(TranscriptItem::PermissionsReport(report));
+}
+
+fn permission_grants(grants: &[Value]) -> Vec<PermissionGrant> {
+    grants
+        .iter()
+        .map(|g| PermissionGrant {
+            id: g.get("id").and_then(Value::as_u64).unwrap_or(0),
+            tool: g.get("tool").and_then(Value::as_str).unwrap_or("?").into(),
+            text: g.get("text").and_then(Value::as_str).unwrap_or("?").into(),
+        })
+        .collect()
+}
+
+fn permission_hosts(hosts: &[Value]) -> Vec<(String, bool)> {
+    hosts
+        .iter()
+        .map(|h| {
+            (
+                h.get("host").and_then(Value::as_str).unwrap_or("?").into(),
+                h.get("allowed").and_then(Value::as_bool).unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
+fn permissions_forgot_notice(state: &mut State, v: &Value) {
+    let empty = Vec::new();
+    let target = v.get("target").and_then(Value::as_str).unwrap_or("");
+    let grants = permission_grants(v.get("grants").and_then(Value::as_array).unwrap_or(&empty));
+    let hosts = permission_hosts(v.get("hosts").and_then(Value::as_array).unwrap_or(&empty));
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let text = if target == "all" {
+        format!(
+            "forgot {} and {}",
+            plural(grants.len(), "session pass", "session passes"),
+            plural(hosts.len(), "host", "hosts")
+        )
+    } else if let [g] = grants.as_slice() {
+        format!("forgot session pass {} ({} {})", g.id, g.tool, g.text)
+    } else if let [(host, _)] = hosts.as_slice() {
+        format!("forgot \"{host}\" — it will ask again")
+    } else {
+        format!("nothing matches \"{target}\"")
+    };
+    notice(state, text);
 }
 
 /// Turn a `jobs_report` payload into a `TranscriptItem::JobsReport` (0064).
@@ -3979,7 +4096,7 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
                 state,
                 format!(
                     "{name} · model {} · mode {}{plan} · effort {} · context {} tok · \
-                     {todos} todo(s){goal}{memory}",
+                     {todos} todo(s){goal}{memory} · /permissions /cost /context for more",
                     state.model,
                     state.mode,
                     effort_report(state),
@@ -4025,6 +4142,19 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
             }
             _ => {
                 notice(state, "usage: /agents | /agents stop <id>".into());
+                Vec::new()
+            }
+        },
+        "permissions" => match arg.split_once(char::is_whitespace) {
+            None if arg.is_empty() => vec![Cmd::RequestPermissions],
+            Some(("forget", what)) if !what.trim().is_empty() => {
+                vec![Cmd::ForgetPermission(what.trim().into())]
+            }
+            _ => {
+                notice(
+                    state,
+                    "usage: /permissions | /permissions forget <n> | /permissions forget <host> | /permissions forget all".into(),
+                );
                 Vec::new()
             }
         },
@@ -8896,7 +9026,7 @@ mod tests {
     fn typing_a_slash_opens_the_popup_and_narrows_as_you_type() {
         let mut s = with_skills(&[("refactor", "refactor a module")]);
         type_str(&mut s, "/");
-        assert_eq!(s.completion.as_ref().map(|c| c.matches.len()), Some(25));
+        assert_eq!(s.completion.as_ref().map(|c| c.matches.len()), Some(26));
         type_str(&mut s, "re");
         assert_eq!(selected(&s), "reload");
         // `reload`, `rename`, `resume`, `review` and `remember` prefix-match,
@@ -10529,6 +10659,123 @@ mod tests {
             last_notice(&s)
         );
         assert!(type_and_submit(&mut s, "/jobs stop").is_empty());
+    }
+
+    #[test]
+    fn slash_permissions_requests_the_report() {
+        let mut s = State::test_default();
+        assert_eq!(
+            type_and_submit(&mut s, "/permissions"),
+            vec![Cmd::RequestPermissions]
+        );
+        s.phase = Phase::Sampling { ticks: 0 };
+        assert_eq!(
+            type_and_submit(&mut s, "/permissions"),
+            vec![Cmd::RequestPermissions],
+            "works while a turn runs"
+        );
+        upd(
+            &mut s,
+            json!({"type": "permissions_report", "mode": "ask", "plan": false,
+                "rules": [
+                    {"kind": "allow", "source": "user", "text": "bash prefix \"cargo \""},
+                    {"kind": "deny", "source": "admin", "text": "bash prefix \"git push\""},
+                ],
+                "grants": [{"id": 1, "tool": "bash", "text": "cargo test -p hotl-tui"}],
+                "hosts": [{"host": "example.com", "allowed": false}]}),
+        );
+        let Some(TranscriptItem::PermissionsReport(r)) = s.transcript.last() else {
+            panic!("{:?}", s.transcript.last());
+        };
+        assert_eq!(r.mode, "ask");
+        assert!(!r.plan);
+        assert_eq!(r.rules.len(), 2);
+        assert_eq!(r.rules[1].kind, "deny");
+        assert_eq!(r.rules[1].source, "admin");
+        assert_eq!(r.grants[0].id, 1);
+        assert_eq!(r.grants[0].text, "cargo test -p hotl-tui");
+        assert_eq!(r.hosts, vec![("example.com".to_string(), false)]);
+        upd(&mut s, json!({"type": "permissions_report"}));
+        assert_eq!(
+            last_notice(&s),
+            "could not read the permissions report the engine sent"
+        );
+    }
+
+    #[test]
+    fn slash_permissions_forget_sends_the_argument() {
+        let mut s = State::test_default();
+        for arg in ["1", "example.com", "all"] {
+            assert_eq!(
+                type_and_submit(&mut s, &format!("/permissions forget {arg}")),
+                vec![Cmd::ForgetPermission(arg.into())]
+            );
+        }
+        for bad in ["/permissions forget", "/permissions frob"] {
+            assert!(type_and_submit(&mut s, bad).is_empty());
+            assert!(
+                last_notice(&s).starts_with("usage: /permissions"),
+                "{}",
+                last_notice(&s)
+            );
+        }
+        let grant = json!({"id": 1, "tool": "bash", "text": "cargo test -p hotl-tui"});
+        let host = |h: &str, a: bool| json!({"host": h, "allowed": a});
+        let forgot = |target: &str, grants: Value, hosts: Value| json!({"type": "permissions_forgot", "target": target, "grants": grants, "hosts": hosts});
+        upd(&mut s, forgot("1", json!([grant]), json!([])));
+        assert_eq!(
+            last_notice(&s),
+            "forgot session pass 1 (bash cargo test -p hotl-tui)"
+        );
+        upd(
+            &mut s,
+            forgot(
+                "example.com",
+                json!([]),
+                json!([host("example.com", false)]),
+            ),
+        );
+        assert_eq!(
+            last_notice(&s),
+            "forgot \"example.com\" — it will ask again"
+        );
+        let two = json!([grant, {"id": 2, "tool": "edit", "text": "src/lib.rs"}]);
+        upd(
+            &mut s,
+            forgot(
+                "all",
+                two,
+                json!([host("a.example", true), host("b.example", false)]),
+            ),
+        );
+        assert_eq!(last_notice(&s), "forgot 2 session passes and 2 hosts");
+        upd(
+            &mut s,
+            forgot("all", json!([grant]), json!([host("a.example", true)])),
+        );
+        assert_eq!(last_notice(&s), "forgot 1 session pass and 1 host");
+        upd(&mut s, forgot("7", json!([]), json!([])));
+        assert_eq!(last_notice(&s), "nothing matches \"7\"");
+    }
+
+    #[test]
+    fn the_command_table_has_permissions() {
+        let cmds = complete::builtins();
+        let permissions = cmds
+            .iter()
+            .find(|c| c.name == "permissions")
+            .expect("permissions is a built-in");
+        assert_eq!(
+            permissions.description,
+            "what is allowed, and session passes to remove"
+        );
+        let mut s = State::test_default();
+        slash(&mut s, "status");
+        assert!(
+            last_notice(&s).ends_with(" · /permissions /cost /context for more"),
+            "{}",
+            last_notice(&s)
+        );
     }
 
     #[test]

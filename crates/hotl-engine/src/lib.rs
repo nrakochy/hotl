@@ -1702,6 +1702,8 @@ pub struct SessionHandle {
     prices: Arc<hotl_provider::catalog::PriceBook>,
     kept: Vec<Box<dyn std::any::Any + Send + Sync>>,
     grants: Arc<hotl_tools::rules::SessionGrants>,
+    rules: Arc<Rules>,
+    network_session: Arc<str>,
 }
 
 impl SessionHandle {
@@ -1715,6 +1717,14 @@ impl SessionHandle {
 
     pub fn session_grants(&self) -> Arc<hotl_tools::rules::SessionGrants> {
         Arc::clone(&self.grants)
+    }
+
+    pub fn rules(&self) -> Arc<Rules> {
+        Arc::clone(&self.rules)
+    }
+
+    pub fn network_session(&self) -> Arc<str> {
+        Arc::clone(&self.network_session)
     }
 
     /// A read-only view of the actor's published projection head
@@ -2240,6 +2250,13 @@ pub fn spawn_session_with_channels(
     let cancels = Arc::new(CancelEpochs::default());
     let grants = Arc::new(hotl_tools::rules::SessionGrants::new(deps.cwd.clone()));
     let prices = Arc::clone(&deps.config.prices);
+    let rules = Arc::clone(&deps.rules);
+    let network_session: Arc<str> = deps
+        .config
+        .network_session
+        .as_deref()
+        .unwrap_or(deps.log.session_id.as_str())
+        .into();
     // The actor gets only a weak sender: strong senders are the handle and
     // any in-flight turn task, so dropping the handle lets the command
     // channel close and the actor task exit instead of leaking.
@@ -2268,6 +2285,8 @@ pub fn spawn_session_with_channels(
         prices,
         kept: Vec::new(),
         grants,
+        rules,
+        network_session,
     }
 }
 
