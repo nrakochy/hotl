@@ -14,6 +14,7 @@
 //! `hotl_tools::agents::filter_registry`. `teammate` (a peer topology) stays
 //! reserved.
 
+use hotl_platform::now_ms;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1307,12 +1308,6 @@ async fn child_task(mut run: ChildRun, start: Start) {
 /// own session-end hook, briefly.
 async fn end_child(handle: Box<dyn ChildSession>) {
     handle.finish(std::time::Duration::from_millis(500)).await;
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// What one turn of a child produced, before it is priced and rendered.

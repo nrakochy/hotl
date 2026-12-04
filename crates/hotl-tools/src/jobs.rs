@@ -9,6 +9,7 @@
 //! `log` (stdout + stderr, write order), `rc` (exit code or `killed:SIG…`,
 //! absent while running). Directory 0700, files 0600.
 
+use hotl_platform::now_ms;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -243,13 +244,6 @@ tokio::task_local! {
 /// session (then `background` is a tool error).
 pub fn job_context() -> Option<Arc<JobContext>> {
     JOBS.try_with(Clone::clone).ok()
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// Six lowercase chars off a fresh ULID; re-drawn on a collision.

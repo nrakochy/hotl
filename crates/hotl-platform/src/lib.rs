@@ -143,11 +143,14 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+        now_ms()
     }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Resolution order: env var → SecretStore → prompt.
@@ -172,5 +175,19 @@ impl SecretStore for EnvSecrets {
 
     fn get_even_empty(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn now_ms_and_the_system_clock_read_the_same_time() {
+        let before = SystemClock.now_ms();
+        let read = now_ms();
+        let after = SystemClock.now_ms();
+        assert!(before <= read && read <= after, "{before} {read} {after}");
+        assert!(read > 1_700_000_000_000, "{read}");
     }
 }

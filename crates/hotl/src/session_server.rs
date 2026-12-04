@@ -12,6 +12,7 @@
 //! durability (surviving a reboot) is planned durable-asks work
 //! and is deliberately out of scope; this parks in memory, in the live server.
 
+use hotl_platform::now_ms;
 use std::future::Future as _;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -288,12 +289,6 @@ impl StatusFile {
             self.written = Some(state);
         }
     }
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn write_token(id: &str, token: &str) -> std::io::Result<()> {
