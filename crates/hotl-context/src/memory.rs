@@ -180,8 +180,19 @@ fn take_lock_with(
     wait: Duration,
     try_lock: impl Fn(&std::fs::File) -> std::io::Result<bool>,
 ) -> Result<std::fs::File, AppendError> {
-    let file = open_lock_file(path)?;
     let deadline = Instant::now() + wait;
+    let file = loop {
+        match open_lock_file(path) {
+            Ok(file) => break file,
+            Err(e) if opened_by_another_writer(&e) => {
+                if Instant::now() >= deadline {
+                    return Err(AppendError::Busy);
+                }
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     loop {
         match try_lock(&file) {
             Ok(false) => {}
@@ -192,6 +203,11 @@ fn take_lock_with(
         }
         std::thread::sleep(LOCK_RETRY);
     }
+}
+
+fn opened_by_another_writer(e: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }
 
 fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -276,6 +292,14 @@ mod tests {
             |_| Ok(false),
         );
         assert!(matches!(held, Err(AppendError::Busy)), "{:?}", held.err());
+    }
+
+    #[test]
+    fn only_a_windows_sharing_violation_counts_as_another_writer_opening_the_lock() {
+        let sharing = std::io::Error::from_raw_os_error(32);
+        assert_eq!(opened_by_another_writer(&sharing), cfg!(windows));
+        let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!opened_by_another_writer(&other));
     }
 
     #[test]
