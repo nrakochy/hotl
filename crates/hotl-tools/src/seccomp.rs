@@ -229,6 +229,7 @@ fn probe_child(filter: &NetFilter, addr: &libc::sockaddr_in) -> i32 {
     0
 }
 
+#[allow(clippy::disallowed_methods)]
 fn wait_for(pid: libc::pid_t) -> Option<i32> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
