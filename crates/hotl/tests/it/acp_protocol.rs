@@ -4219,7 +4219,8 @@ fn client_caps_read_what_the_client_announced() {
 #[tokio::test]
 async fn every_handled_method_is_advertised_as_an_extension() {
     let src = std::fs::read_to_string(
-        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/acp.rs"),
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("src/acp/mod.rs"),
     )
     .unwrap();
     let mut handled: Vec<String> = Vec::new();

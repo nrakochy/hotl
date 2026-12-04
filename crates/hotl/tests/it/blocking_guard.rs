@@ -35,7 +35,7 @@ const FILES: &[&str] = &[
     "crates/hotl/src/tui.rs",
     "crates/hotl/src/spawn.rs",
     "crates/hotl/src/workflow.rs",
-    "crates/hotl/src/acp.rs",
+    "crates/hotl/src/acp/mod.rs",
     "crates/hotl/src/agent.rs",
 ];
 
