@@ -3402,8 +3402,8 @@ fn draw_modal(
         width: inner.width.saturating_sub(2),
         ..inner
     };
-    let end = rows.last().map(Line::width).unwrap_or(0) as u16;
-    let last = rows.len().saturating_sub(1) as u16;
+    let end = cells(rows.last().map(Line::width).unwrap_or(0));
+    let last = cells(rows.len().saturating_sub(1));
     frame.render_widget(Paragraph::new(rows), inner);
     let cursor_row_shown = last_is_foot || !cut_below;
     if chrome.cursor_at_end && cursor_row_shown && inner.width > 0 && last < inner.height {
