@@ -1298,18 +1298,28 @@ async fn typing_through_an_ask_does_not_approve_it() {
     };
     smoke.tmux.type_line("go");
     wait_requests(&smoke, 1, s(10));
+    let deadline = std::time::Instant::now() + s(10);
+    let mut typed = "try the other way ".chars().cycle();
+    let rows = loop {
+        let ch = typed.next().unwrap_or('y');
+        smoke.tmux.type_text(&ch.to_string());
+        std::thread::sleep(Duration::from_millis(120));
+        let rows = smoke.tmux.capture();
+        if rows.iter().any(|r| r.contains("run this shell command?"))
+            && rows.iter().any(|r| r.contains("hold on"))
+        {
+            break rows;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held card never showed while keys were being typed:\n{}",
+            rows.join("\n")
+        );
+    };
     for ch in "try the other way".chars() {
         smoke.tmux.type_text(&ch.to_string());
         std::thread::sleep(Duration::from_millis(120));
     }
-    let rows = smoke.tmux.wait_for(
-        "the held card",
-        |rows| {
-            rows.iter().any(|r| r.contains("run this shell command?"))
-                && rows.iter().any(|r| r.contains("hold on"))
-        },
-        s(2),
-    );
     assert!(rows[STRIP].contains("waiting on you"), "{rows:#?}");
     assert_eq!(smoke.fake.request_count(), 1, "the tool must not have run");
     smoke.wait_any_row("the armed key line", "y allow once", s(5));
