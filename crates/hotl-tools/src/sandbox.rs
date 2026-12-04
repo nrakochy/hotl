@@ -2096,6 +2096,12 @@ fn landlock_argv(program: &str, args: &[String], egress: &EgressState) -> tokio:
 mod env_tests {
     use super::*;
 
+    fn shell_label() -> String {
+        crate::shell::resolve_shell()
+            .map(|s| s.label())
+            .unwrap_or_default()
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_secret_looking_variable_whose_value_is_not_text_is_still_hidden() {
@@ -2397,7 +2403,7 @@ mod env_tests {
                 Automation::Deny,
                 Reads::Carved
             ),
-            "sandboxed:landlock unix:daemon-reachable"
+            format!("sandboxed:landlock unix:daemon-reachable{}", shell_label())
         );
         assert_eq!(
             label_with(
@@ -2407,7 +2413,7 @@ mod env_tests {
                 Automation::Deny,
                 Reads::Carved
             ),
-            "sandboxed:landlock"
+            format!("sandboxed:landlock{}", shell_label())
         );
         if !cfg!(target_os = "linux") {
             assert_eq!(daemon_socket_exposed(|_| true), None);
@@ -2426,7 +2432,7 @@ mod env_tests {
                 Automation::Deny,
                 Reads::Carved
             ),
-            "sandboxed:landlock unix:open"
+            format!("sandboxed:landlock unix:open{}", shell_label())
         );
     }
 
