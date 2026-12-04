@@ -1622,7 +1622,7 @@
       "type": "object"
     },
     "HostRow": {
-      "description": "One host a person allowed or denied at a network ask in this process",
+      "description": "One host a person allowed or denied at a network ask in this session",
       "properties": {
         "allowed": {
           "type": "boolean"

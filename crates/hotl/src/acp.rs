@@ -5559,7 +5559,7 @@ pub struct GrantRow {
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-#[schemars(description = "One host a person allowed or denied at a network ask in this process")]
+#[schemars(description = "One host a person allowed or denied at a network ask in this session")]
 pub struct HostRow {
     pub host: String,
     pub allowed: bool,
