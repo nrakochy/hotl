@@ -628,6 +628,12 @@ impl Worktree {
     }
 
     fn patch(&self) -> Result<Option<String>, String> {
+        if !self.path.join(".git").is_file() {
+            return Err(format!(
+                "the sub-agent's worktree {} has lost its .git file, so hotl did not read its changes; the folder is kept",
+                self.path.display()
+            ));
+        }
         let limit = self.git.limits.apply;
         self.git.checked(&self.path, &["add", "-A"], limit)?;
         let out = self.git.checked(
@@ -1540,6 +1546,34 @@ mod tests {
         )
         .unwrap();
         wt.remove();
+    }
+
+    #[test]
+    fn a_child_that_lost_its_git_file_is_not_read_and_the_parent_index_is_left_alone() {
+        let tmp = repo_or_skip!();
+        let root = tmp.path();
+        let wt = Worktree::create(root, "01JTESTLOSTGIT", "01JPARENT")
+            .unwrap()
+            .unwrap();
+        std::fs::write(wt.path().join("made.txt"), "child work\n").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        hotl_platform::testing::git::git(
+            root,
+            &[
+                "config",
+                "core.worktree",
+                &elsewhere.path().to_string_lossy().replace('\\', "/"),
+            ],
+        );
+        std::fs::write(root.join("parent-edit.txt"), "parent\n").unwrap();
+        std::fs::remove_file(wt.path().join(".git")).unwrap();
+        let err = wt.apply_to_workspace().unwrap_err();
+        assert!(err.contains(".git"), "{err}");
+        hotl_platform::testing::git::git(root, &["config", "--unset", "core.worktree"]);
+        let staged = hotl_platform::testing::git::git(root, &["diff", "--cached", "--name-only"]);
+        assert_eq!(String::from_utf8_lossy(&staged.stdout), "");
+        assert!(!root.join("made.txt").exists());
+        let _ = std::fs::remove_dir_all(wt.path());
     }
 
     #[test]

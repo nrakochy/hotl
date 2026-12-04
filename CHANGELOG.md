@@ -128,6 +128,10 @@ semver promise of their own.
 
 ### Fixed
 
+- A sub-agent worktree whose `.git` file was deleted is no longer read
+  back: hotl keeps the folder and says why, instead of letting git fall
+  back to the main checkout and stage its files.
+
 - A repo's `apply.whitespace = fix` no longer strips trailing spaces from
   the changes hotl copies into a sub-agent's worktree and back: hotl's own
   git calls set `apply.whitespace=nowarn` and `apply.ignoreWhitespace=no`.
