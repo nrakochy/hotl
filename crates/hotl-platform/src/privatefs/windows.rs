@@ -171,11 +171,7 @@ impl PrivateFs for WindowsPrivateFs {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: a fresh handle from `CreateFileW`, owned by nothing else.
-        let file = unsafe { File::from_raw_handle(handle as _) };
-        // `CREATE_ALWAYS` ignores `sa` when the file already existed, so narrow
-        // it now — the window the trait doc names.
-        self.harden_existing(path)?;
-        Ok(file)
+        unsafe { owned_then_hardened(handle, path, |p| self.harden_existing(p)) }
     }
 
     fn harden_existing(&self, path: &Path) -> io::Result<()> {
@@ -234,6 +230,16 @@ impl PrivateFs for WindowsPrivateFs {
             other_readers,
         })
     }
+}
+
+unsafe fn owned_then_hardened(
+    handle: HANDLE,
+    path: &Path,
+    harden: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<File> {
+    let file = unsafe { File::from_raw_handle(handle as _) };
+    harden(path)?;
+    Ok(file)
 }
 
 /// Every principal but `me` that the DACL grants any read bit to.
@@ -613,60 +619,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    fn set_dacl_from_sddl(path: &Path, sddl: &str) {
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-        };
-        use windows_sys::Win32::Security::SetFileSecurityW;
-        let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
-        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                ptr::null_mut(),
-            )
-        };
-        assert_ne!(converted, 0, "{}", io::Error::last_os_error());
-        let owned = LocalOwned(sd);
-        let wide = wide(path).unwrap();
-        let set = unsafe {
-            SetFileSecurityW(
-                wide.as_ptr(),
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                owned.0,
-            )
-        };
-        assert_ne!(set, 0, "{}", io::Error::last_os_error());
-    }
-
     #[test]
     fn a_truncate_whose_hardening_fails_does_not_keep_the_file_open() {
         use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::IntoRawHandle;
         let scratch = std::env::temp_dir().join(format!("hotl-dacl-leak-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         crate::PRIVATE_FS.create_dir(&scratch).unwrap();
         let file = scratch.join("log");
-        drop(
-            crate::PRIVATE_FS
-                .create_file_new(&file, crate::privatefs::Writes::FromStart)
-                .unwrap(),
-        );
-        set_dacl_from_sddl(&file, "D:P(A;;FRFW;;;OW)");
-        drop(
+        let exclusive = |path: &Path| {
             std::fs::OpenOptions::new()
                 .read(true)
-                .write(true)
-                .open(&file)
-                .unwrap(),
-        );
+                .share_mode(0)
+                .open(path)
+        };
+        let handle = crate::PRIVATE_FS
+            .create_file_new(&file, crate::privatefs::Writes::FromStart)
+            .unwrap()
+            .into_raw_handle();
 
-        assert!(crate::PRIVATE_FS.create_file_truncate(&file).is_err());
-        let alone = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&file);
+        let mut held_while_hardening = None;
+        let result = unsafe {
+            owned_then_hardened(handle as HANDLE, &file, |p| {
+                held_while_hardening = Some(exclusive(p).is_err());
+                Err(io::Error::other("hardening refused"))
+            })
+        };
+
+        assert!(result.is_err());
+        assert_eq!(held_while_hardening, Some(true));
+        let alone = exclusive(&file);
         assert!(
             alone.is_ok(),
             "the failed truncate left a handle open: {alone:?}"
