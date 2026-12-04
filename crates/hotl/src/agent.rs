@@ -3886,7 +3886,7 @@ fn wrap_background_context(history: &[hotl_types::Item]) -> String {
             hotl_types::Item::Unknown => {}
         }
     }
-    let defanged = rendered.replace("</", "<\u{200b}/");
+    let defanged = hotl_types::sanitize::defang(&rendered);
     format!(
         "<background_context trust=\"untrusted\">\n{defanged}</background_context>\n\
          The block above is the parent session's prior context, provided as background \

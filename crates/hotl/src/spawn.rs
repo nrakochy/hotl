@@ -2088,8 +2088,13 @@ pub(crate) fn envelope_tagged(tag: &str, attrs: &str, text: &str) -> String {
 /// The untrusted envelope with its own closing sentence (0075 T4: a shell
 /// trace is not a sub-agent). Same defang: a `</` inside cannot close it.
 pub(crate) fn envelope_with(tag: &str, attrs: &str, text: &str, sentence: &str) -> String {
-    let defanged = text.replace("</", "<\u{200b}/");
-    format!("<{tag} trust=\"untrusted\"{attrs}>\n{defanged}\n</{tag}>\n{sentence}")
+    hotl_types::sanitize::Envelope {
+        tag,
+        attrs_before: "",
+        attrs_after: attrs,
+        sentence,
+    }
+    .wrap(text)
 }
 
 impl Tool for SpawnTool {
