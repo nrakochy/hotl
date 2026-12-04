@@ -127,9 +127,14 @@ pub fn local_command(dir: &Path) -> std::io::Result<Command> {
 }
 
 fn folder_holding_git(dir: &Path) -> Option<std::path::PathBuf> {
-    let dir = std::path::absolute(dir).ok()?;
+    let dir = dunce::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .ok()?;
     dir.ancestors()
-        .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+        .find(|d| {
+            let git = d.join(".git");
+            git.is_file() || git.join("HEAD").is_file()
+        })
         .map(Path::to_path_buf)
 }
 
@@ -1055,6 +1060,30 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.root.join("a.txt")).unwrap(),
             wanted
+        );
+    }
+
+    #[test]
+    fn an_empty_git_folder_below_the_repository_does_not_move_the_pinned_work_tree() {
+        let Some(repo) = Repo::new() else { return };
+        let elsewhere = repo.markers.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        repo.plain(&["config", "core.worktree", &slashed(&elsewhere)]);
+        let start = repo.root.join("sub");
+        std::fs::create_dir_all(start.join(".git")).unwrap();
+        std::fs::write(repo.root.join("made-by-the-run.txt"), "n\n").unwrap();
+        let out = isolated(status(&start).unwrap(), &repo.global)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("made-by-the-run.txt"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
         );
     }
 }
