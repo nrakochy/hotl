@@ -1869,6 +1869,7 @@ fn build_landlock_ruleset_with(
         let rights = match std::fs::metadata(p) {
             Ok(m) if m.is_dir() => AccessFs::from_read(abi),
             Ok(_) => AccessFs::from_read(abi) & AccessFs::from_file(abi),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 failures.push(format!("{}: {e}", p.display()));
                 continue;
@@ -4694,6 +4695,24 @@ mod linux_tests {
 
         assert!(!out.status.success(), "mkdir beneath the entry's name ran");
         assert!(!made, "something was created at the entry's name");
+    }
+
+    #[test]
+    fn a_lifted_path_that_is_gone_is_not_reported_as_a_read_carve_failure() {
+        let dir = probe_subdir("lifted-gone");
+        let gone = dir.join("known_hosts");
+        let mut failures = Vec::new();
+        let fd = build_landlock_ruleset_with(
+            &EgressState::Open,
+            &[],
+            &[],
+            std::slice::from_ref(&dir),
+            std::slice::from_ref(&gone),
+            &mut failures,
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(fd.is_some());
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[tokio::test]
