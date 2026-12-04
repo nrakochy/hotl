@@ -282,18 +282,20 @@ impl DirHandle for WindowsDirHandle {
         // redirected between the open and the move.
         let target = wide(to);
         let bytes = size_of::<FILE_RENAME_INFO>() + (target.len() + 1) * 2;
-        let mut buf = vec![0u8; bytes];
-        // SAFETY: `buf` is at least `size_of::<FILE_RENAME_INFO>()` bytes and
-        // correctly aligned (Vec<u8> from the global allocator is 8-aligned,
-        // and the struct's alignment is 8).
-        let info = unsafe { &mut *(buf.as_mut_ptr() as *mut FILE_RENAME_INFO) };
-        info.Anonymous.ReplaceIfExists = true;
-        info.RootDirectory = self.0.as_raw_handle() as HANDLE;
-        info.FileNameLength = (target.len() * 2) as u32;
-        // SAFETY: the trailing name buffer is the tail of the allocation sized
-        // for it above.
+        let mut buf = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+        let mut header = FILE_RENAME_INFO::default();
+        header.Anonymous.ReplaceIfExists = true;
+        header.RootDirectory = self.0.as_raw_handle() as HANDLE;
+        header.FileNameLength = (target.len() * 2) as u32;
+        let base = buf.as_mut_ptr().cast::<u8>();
         unsafe {
-            ptr::copy_nonoverlapping(target.as_ptr(), info.FileName.as_mut_ptr(), target.len());
+            base.cast::<FILE_RENAME_INFO>().write(header);
+            ptr::copy_nonoverlapping(
+                target.as_ptr(),
+                base.add(std::mem::offset_of!(FILE_RENAME_INFO, FileName))
+                    .cast::<u16>(),
+                target.len(),
+            );
         }
         // The Win32 `SetFileInformationByHandle(FileRenameInfo, …)` rejects a
         // non-NULL `RootDirectory` with ERROR_INVALID_PARAMETER (87); only the
