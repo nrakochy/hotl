@@ -78,7 +78,7 @@ pub struct ElicitationCapabilities {
     pub url: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Implementation {
     pub name: String,
@@ -89,14 +89,22 @@ pub struct Implementation {
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResponse {
     pub protocol_version: u16,
+    #[serde(skip_deserializing)]
     pub agent_capabilities: AgentCapabilities,
+    #[serde(skip_deserializing)]
     pub auth_methods: Vec<AuthMethod>,
+    #[serde(default, deserialize_with = "or_default")]
     pub agent_info: Implementation,
-    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "_meta",
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub meta: Option<Meta>,
 }
 
@@ -131,7 +139,7 @@ pub struct AuthenticateRequest {
     pub method_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCapabilities {
     pub load_session: bool,
@@ -142,7 +150,7 @@ pub struct AgentCapabilities {
     pub meta: Option<Meta>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptCapabilities {
     pub image: bool,
@@ -150,7 +158,7 @@ pub struct PromptCapabilities {
     pub embedded_context: bool,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCapabilities {
     pub http: bool,
@@ -160,7 +168,7 @@ pub struct McpCapabilities {
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct EmptyCapability {}
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1128,13 +1136,6 @@ pub mod client {
 
     fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
         Value::deserialize(d).map(Some)
-    }
-
-    #[derive(Debug, Clone, Default, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct InitializeResponse {
-        #[serde(default)]
-        pub protocol_version: Field<u64>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

@@ -17,19 +17,19 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use hotl_wire::acp::client::{
-    Field, InitializeResponse, PromptResponse, RequestPermissionRequest, SessionNotification,
-    SessionUpdate, ToolCallUpdate,
+    Field, PromptResponse, RequestPermissionRequest, SessionNotification, SessionUpdate,
+    ToolCallUpdate,
 };
 use hotl_wire::acp::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapability, Implementation,
-    InitializeRequest, NewSessionRequest, NewSessionResponse, PromptRequest, SetSessionModeRequest,
-    StopReason, ToolCallStatus,
+    InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest,
+    SetSessionModeRequest, StopReason, ToolCallStatus,
 };
 
 const NO_TREE_CONTROL: &str = "hotl could not set up process-tree control for this agent; \
                                stopping it may leave its own child processes running";
 /// The ACP major version this client speaks.
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u16 = 1;
 /// Each handshake step's leash.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// After `session/cancel`, how long the agent gets to answer the prompt
@@ -406,7 +406,7 @@ impl AcpChild {
             waits,
         ));
 
-        let init: Field<InitializeResponse> = self
+        let init: Field<Value> = self
             .shared
             .request(
                 "initialize",
@@ -414,10 +414,20 @@ impl AcpChild {
                 HANDSHAKE_TIMEOUT,
             )
             .await?;
-        match init.valid().and_then(|i| i.protocol_version.valid()) {
-            Some(&PROTOCOL_VERSION) => {}
-            other => {
-                let n = other.map_or_else(|| "?".to_string(), |n| n.to_string());
+        let init = init.valid();
+        let version = init
+            .map(|i| Field::<InitializeResponse>::from_value(i.clone()))
+            .and_then(|i| i.valid().map(|i| i.protocol_version));
+        match version {
+            Some(PROTOCOL_VERSION) => {}
+            _ => {
+                let said = init
+                    .and_then(|i| i.get("protocolVersion"))
+                    .map(|v| Field::<u64>::from_value(v.clone()));
+                let n = said
+                    .as_ref()
+                    .and_then(Field::valid)
+                    .map_or_else(|| "?".to_string(), u64::to_string);
                 return Err(self.shared.with_tail(format!(
                     "the agent speaks ACP v{n}, hotl speaks v{PROTOCOL_VERSION}"
                 )));
