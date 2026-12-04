@@ -138,20 +138,11 @@ fn atomic_rewrite(path: &Path, entries: &[String]) -> std::io::Result<()> {
         body.push_str(&serde_json::to_string(e).unwrap_or_else(|_| "\"\"".into()));
         body.push('\n');
     }
-    let tmp = path.with_file_name(format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("history"),
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&tmp);
-    let mut f =
-        hotl_platform::PRIVATE_FS.create_file_new(&tmp, hotl_platform::Writes::FromStart)?;
-    f.write_all(body.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    hotl_platform::atomic_write(
+        path,
+        body.as_bytes(),
+        hotl_platform::AtomicOptions::default(),
+    )
 }
 
 #[cfg(test)]
