@@ -523,21 +523,24 @@ pub(super) fn normalized_name(file: &File) -> io::Result<Option<PathBuf>> {
         return Err(io::Error::last_os_error());
     }
     let mut buf = vec![0u16; needed as usize];
-    // SAFETY: `buf` is exactly the size the OS just asked for.
-    let written = unsafe {
-        GetFinalPathNameByHandleW(
-            h,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-        )
-    };
-    if written == 0 {
-        return Err(io::Error::last_os_error());
+    loop {
+        // SAFETY: `buf` is exactly the size the OS just asked for.
+        let written = unsafe {
+            GetFinalPathNameByHandleW(
+                h,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written < buf.len() {
+            return Ok(Some(PathBuf::from(OsString::from_wide(&buf[..written]))));
+        }
+        buf.resize(written + 1, 0);
     }
-    Ok(Some(PathBuf::from(OsString::from_wide(
-        &buf[..written as usize],
-    ))))
 }
 
 #[cfg(test)]

@@ -275,6 +275,9 @@ semver promise of their own.
   refused. The name used to be cut short without a word, so a write could
   land on a different file whose name was the start of the one asked for.
 
+- On Windows, a file moved to a longer path at the moment hotl reads its
+  full path no longer stops hotl; it reads the path again.
+
 - When a crash elsewhere in hotl happens while it holds the `api_key_helper`
   key, later requests still get the key and can refresh it, instead of
   failing on every call.
