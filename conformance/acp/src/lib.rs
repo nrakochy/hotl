@@ -102,6 +102,7 @@ impl Fake {
 }
 
 impl Drop for Fake {
+    #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
