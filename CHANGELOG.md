@@ -2114,6 +2114,36 @@ hotl does.
 - `hotl_provider::SSE_MAX_BUFFER` now equals `SSE_MAX_EVENT` (4 MiB), and
   `drive_sse` shows a byte-stream error as it is, without a
   `stream interrupted:` opening.
+- `hotl_engine::SessionHandle::drain_notifications` is gone; call
+  `SessionHandle::finish`, which already waits for the same notification
+  tasks.
+- `hotl_store::SessionLog::write_blob` and `SessionLog::is_sealed` now exist
+  only in the crate's own tests. Use `write_blob_acked`, which waits for the
+  write without blocking a thread, and `seal_reason`, which is `Some` when
+  the log is sealed.
+- `hotl_provider::catalog::is_cacheable_prefix` now exists only in the
+  crate's own tests. Use `min_cacheable_prefix(model)`: a prefix is cached
+  when it is at least that many tokens, or when it returns `None`.
+- `hotl_mcp::client::Client::call_tool` now exists only in the crate's own
+  tests. Use `call_tool_cancellable`, which takes a `CancellationToken`.
+- `hotl_context::tokens::estimate_item` is no longer public. Use
+  `estimate_item_with(item, &TokenProfile::CONSERVATIVE)`, which gives the
+  same number.
+- New in `hotl-platform`: `atomic_write(path, bytes, AtomicOptions)` writes
+  a file owner-only through a temporary file beside it, flushes it, renames
+  it into place and flushes the folder; `AtomicOptions` has no choices yet.
+  `atomic::temp_owner` reads the process number out of one of its temporary
+  file names, and `atomic::remove_stale_temps` removes the ones a dead
+  process left, which `atomic_write` does before each write. Also new:
+  `now_ms`, `paths::expand_home` and, on Unix,
+  `process::has_exited(&child)`.
+- New in `hotl-types`: the `text` module with `clip_bytes`, `ellipsize`,
+  `human_bytes` and `elapsed`, and in `sanitize`: `defang`, `defang_tags`
+  and `Envelope`, the one wrapper for text hotl did not write.
+  `hotl_context::defang` is now the same function, so it still works.
+- New in `hotl-mcp`: `trust::approved_and_unchanged` and
+  `trust::RetryWords`, the one check that an MCP server's command is still
+  the one you approved before hotl starts it.
 - The Windows download is now `hotl-x86_64-pc-windows-msvc.tar.gz`, not
   `hotl-x86_64-pc-windows-msvc.zip`, the same kind of file as the macOS and
   Linux downloads. The PowerShell install line works as before. If you
