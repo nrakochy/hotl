@@ -3035,10 +3035,6 @@ fn format_usage(state: &State, usage: &Value) -> String {
     parts.join(" · ")
 }
 
-/// Recompute the popup from the editor buffer. Called after every key that
-/// reaches the editor and after a splice, so the popup is always a function
-/// of what is actually typed. A buffer that is no longer a `/` command
-/// re-arms `dismissed` — that is the only thing that clears it.
 fn refresh(state: &mut State) {
     // 0043: typing disengages the band cursor.
     if !state.editor.is_empty() {
