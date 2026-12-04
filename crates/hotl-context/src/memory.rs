@@ -204,8 +204,12 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     match open() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             match hotl_platform::PRIVATE_FS.create_file_new(path, Writes::FromStart) {
+                Ok(created) => {
+                    drop(created);
+                    open()
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open(),
-                other => other,
+                Err(e) => Err(e),
             }
         }
         other => other,

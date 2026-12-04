@@ -210,6 +210,11 @@ semver promise of their own.
 
 ### Fixed
 
+- On Windows, `/remember` no longer fails with "the process cannot access
+  the file because it is being used by another process" when two sessions
+  save a note to a project for the first time at the same moment; the
+  second one waits its turn as it does on macOS and Linux.
+
 - ACP clients that do not read hotl's extras see the session option as
   "Allow this exact call for this session" instead of "Allow for this
   session", so the name says what it covers.
