@@ -10752,8 +10752,8 @@ mod tests {
         let started = std::time::Instant::now();
         let err = plan_git_within(
             repo.path(),
-            &["status", "--porcelain"],
-            std::time::Duration::ZERO,
+            &["-c", "alias.hang=!sleep 5", "hang"],
+            std::time::Duration::from_millis(300),
         )
         .unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
