@@ -208,6 +208,10 @@ semver promise of their own.
   The `[diagnostics]` and `[formatters]` tables are also read once at
   start, not again for each session and sub-agent.
 
+- The console's "preparing" line counts a tool call past a gigabyte in GB,
+  the way `hotl gc` and `hotl sessions` already did, instead of in thousands
+  of MB.
+
 ### Fixed
 
 - On Windows, `/remember` no longer fails with "the process cannot access

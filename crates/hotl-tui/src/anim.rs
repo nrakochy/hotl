@@ -546,7 +546,7 @@ pub fn strip_segments(state: &State) -> Vec<Segment> {
                 };
                 segs.push(Segment::keep(format!(
                     "preparing {calls} · {} · {}s",
-                    human_bytes(ti.bytes),
+                    hotl_types::text::human_bytes(ti.bytes),
                     secs(*ticks)
                 )));
             } else {
@@ -718,17 +718,6 @@ fn todos_label(todos: &[hotl_tools::todo::Todo]) -> String {
         .find(|t| t.status == hotl_tools::todo::TodoStatus::InProgress)
         .map(|t| t.active_form.as_deref().unwrap_or(&t.content).to_string())
         .unwrap_or_else(|| "todos".to_string())
-}
-
-/// `512 B`, `4.2 KB`, `1.3 MB` — one decimal above a kilobyte.
-fn human_bytes(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
-    }
 }
 
 #[cfg(test)]
@@ -1197,6 +1186,17 @@ mod tests {
         let a = snake(&s.phase, 0);
         let b = snake(&s.phase, TICK_HZ / 2);
         assert_ne!(a, b, "the wave froze under an interrupt");
+    }
+
+    #[test]
+    fn a_tool_call_past_a_gigabyte_is_counted_in_gigabytes() {
+        let mut s = State::test_default();
+        s.phase = Phase::Sampling { ticks: 3 * TICK_HZ };
+        s.tool_input = Some(crate::app::ToolInputProgress {
+            calls: 1,
+            bytes: 3 * 1024 * 1024 * 1024,
+        });
+        assert_eq!(strip_text(&s), "preparing 1 call · 3.0 GB · 3s");
     }
 
     /// 0061 T19: the only honest thing a surface can say when nothing has
