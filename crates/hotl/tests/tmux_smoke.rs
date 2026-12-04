@@ -1231,7 +1231,12 @@ async fn no_color_draws_no_colour_sequences() {
         pane.contains("\x1b["),
         "the capture carries escapes: {pane:?}"
     );
-    assert!(pane.contains("bypass"), "{pane:?}");
+    let mode = if cfg!(feature = "security-enforced") {
+        " ask "
+    } else {
+        " bypass "
+    };
+    assert!(pane.contains(mode), "{pane:?}");
     assert!(
         !pane.contains("38;"),
         "a foreground colour was drawn: {pane:?}"
