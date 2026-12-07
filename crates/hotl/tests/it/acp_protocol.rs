@@ -4218,11 +4218,18 @@ fn client_caps_read_what_the_client_announced() {
 /// "unknown method".
 #[tokio::test]
 async fn every_handled_method_is_advertised_as_an_extension() {
-    let src = std::fs::read_to_string(
-        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
-            .join("src/acp/mod.rs"),
-    )
-    .unwrap();
+    let dir =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/acp");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .collect();
+    files.sort();
+    let src: String = files
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
     let mut handled: Vec<String> = Vec::new();
     for line in src.lines() {
         let t = line.trim_start();
