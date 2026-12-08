@@ -290,14 +290,6 @@ pub(crate) async fn run_session(
     crate::timing::mark("prompt_sent");
     crate::timing::add(crate::timing::Count::Fsyncs, opened.startup_fsyncs);
     let code = surface.run_until_idle().await;
-    // Finding 1 fix: this is a one-shot CLI exit path — `main.rs::block_on`
-    // drops its `current_thread` runtime the instant this function returns,
-    // which used to silently kill any in-flight detached `Notification` hook
-    // task and race `SessionEnd`. `Surface` has no `Drop` impl, so moving
-    // `handle` out (rather than just letting `surface` fall out of scope) is
-    // safe and lets `finish` consume it: drain in-flight notifications, then
-    // await the actor's shutdown (which now runs `SessionEnd` synchronously)
-    // before returning.
     surface.finish().await;
     code
 }

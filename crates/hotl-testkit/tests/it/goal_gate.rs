@@ -253,9 +253,6 @@ async fn a_queued_prompt_outranks_the_continuation() {
     let (mut handle, log_path) = session(provider.clone(), dir.path());
 
     handle.set_goal(Some("answer everything".into())).await;
-    // Both prompts enter the mailbox before the actor runs (current-thread
-    // runtime): the second is queued while the first turn is live, so the
-    // gate must NOT fire after turn one — the queue outranks it.
     handle.prompt("one".into()).await;
     handle.prompt("two".into()).await;
 

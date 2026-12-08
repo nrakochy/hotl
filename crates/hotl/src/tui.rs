@@ -1408,12 +1408,7 @@ async fn outbound_with(
 
 /// Read + base64-encode one dropped image. Metadata first, so an over-cap
 /// file is refused without reading it. `~` expands to `$HOME` — terminals
-/// hand us the path exactly as dropped. Stays synchronous and runs on
-/// `spawn_blocking`: `history.append` writes a few hundred bytes and can
-/// stay on the loop thread, but eight 5MB reads plus base64, run inline on
-/// `block_on`'s `current_thread` runtime, would stall every other task
-/// sharing its one worker — chiefly the in-process `acp::serve` task, which
-/// `spawn_blocking` genuinely frees to keep running.
+/// hand us the path exactly as dropped.
 fn load_image(path: &str, cap: u64) -> Result<(String, usize), String> {
     let expanded = hotl_platform::paths::expand_home(path);
     let meta = std::fs::metadata(&expanded).map_err(|e| e.to_string())?;

@@ -29,7 +29,6 @@ use serde_json::{json, Value};
 /// registry has the host in it.
 struct ProbeTool {
     saw: Arc<AtomicBool>,
-    /// The host this probe asks about.
     host: String,
 }
 
