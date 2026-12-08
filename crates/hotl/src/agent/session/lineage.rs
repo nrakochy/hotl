@@ -1219,7 +1219,9 @@ mod fork_tests {
                 }
             }
         }
-        let agent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent");
+        let agent =
+            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+                .join("src/agent");
         let mut files = Vec::new();
         rust_files(&agent, &mut files);
         for must in ["session/lineage.rs", "serve.rs", "session/worktree.rs"] {
