@@ -4796,6 +4796,10 @@ mod background_tests {
         assert!(tokio::time::timeout(Duration::from_millis(300), rx.recv())
             .await
             .is_err());
+        until("the slot to be marked done after the notification", || {
+            matches!(reg.record(&id).unwrap().state, ChildState::Done { .. })
+        })
+        .await;
         assert!(matches!(
             reg.record(&id).unwrap().state,
             ChildState::Done {
@@ -5068,6 +5072,10 @@ mod background_tests {
         assert_eq!(key.as_deref(), Some(id.as_str()));
         assert!(text.contains("outcome=\"error\""), "{text}");
         assert!(text.contains("The sub-agent did not finish"), "{text}");
+        until("the slot to be marked done after the notification", || {
+            matches!(reg.record(&id).unwrap().state, ChildState::Done { .. })
+        })
+        .await;
         assert!(matches!(
             reg.record(&id).unwrap().state,
             ChildState::Done { ok: false, .. }
