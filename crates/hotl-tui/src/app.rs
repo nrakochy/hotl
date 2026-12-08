@@ -3677,9 +3677,6 @@ fn slash_command(state: &mut State, rest: &str, payload: paste::PromptPayload) -
         .unwrap_or((rest.trim(), ""));
     match cmd {
         "rename" => {
-            // The one source of truth for what a session name may be — the
-            // same function `acp.rs` validates against, so the TUI and the
-            // wire can never disagree.
             let Some(name) = hotl_types::normalize_session_name(arg) else {
                 notice(state, "usage: /rename <name> (1–64 chars)".into());
                 return Vec::new();
