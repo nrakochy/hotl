@@ -149,24 +149,29 @@ pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+const OWNER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+const OWNER_LOCK_GAP: std::time::Duration = std::time::Duration::from_millis(5);
+
 pub(crate) fn create_owner_lock(file: &File) -> Option<File> {
-    take_owner_lock(file, 20, std::time::Duration::from_millis(5))
+    take_owner_lock(file, OWNER_LOCK_WAIT, hotl_platform::try_lock_exclusive)
 }
 
 #[allow(clippy::disallowed_methods)]
-fn take_owner_lock(file: &File, tries: u32, gap: std::time::Duration) -> Option<File> {
+fn take_owner_lock(
+    file: &File,
+    wait: std::time::Duration,
+    mut try_lock: impl FnMut(&File) -> std::io::Result<bool>,
+) -> Option<File> {
     let handle = file.try_clone().ok()?;
-    for attempt in 0..tries {
-        if attempt > 0 {
-            std::thread::sleep(gap);
-        }
-        match hotl_platform::try_lock_exclusive(&handle) {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match try_lock(&handle) {
             Ok(true) => return Some(handle),
-            Ok(false) => {}
-            Err(_) => return None,
+            Ok(false) if std::time::Instant::now() < deadline => std::thread::sleep(OWNER_LOCK_GAP),
+            Ok(false) | Err(_) => return None,
         }
     }
-    None
 }
 
 #[cfg(unix)]
@@ -422,28 +427,47 @@ mod tests {
     use hotl_types::{Entry, EntryPayload};
 
     #[test]
-    #[allow(clippy::disallowed_methods)]
     fn a_new_log_takes_its_lock_once_a_brief_look_lets_go() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         let file = File::create(&path).unwrap();
-        let looker = File::open(&path).unwrap();
+        let mut looker = Some(File::open(&path).unwrap());
         assert!(matches!(
-            hotl_platform::try_lock_exclusive(&looker),
+            hotl_platform::try_lock_exclusive(looker.as_ref().unwrap()),
             Ok(true)
         ));
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            drop(looker);
+        let look = std::time::Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let mut refused = 0;
+        let lock = take_owner_lock(&file, OWNER_LOCK_WAIT, |handle| {
+            if started.elapsed() >= look {
+                if let Some(looker) = looker.take() {
+                    hotl_platform::unlock(&looker).unwrap();
+                }
+            }
+            let taken = hotl_platform::try_lock_exclusive(handle);
+            if matches!(taken, Ok(false)) {
+                refused += 1;
+            }
+            taken
         });
-        let lock = create_owner_lock(&file);
-        release.join().unwrap();
         assert!(lock.is_some());
+        assert!(refused > 0, "the look never held the lock");
         let other = File::open(&path).unwrap();
         assert!(matches!(
             hotl_platform::try_lock_exclusive(&other),
             Ok(false)
         ));
+    }
+
+    #[test]
+    fn a_new_log_stops_waiting_for_its_lock_after_its_time_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::create(dir.path().join("log.jsonl")).unwrap();
+        let wait = std::time::Duration::from_millis(50);
+        let started = std::time::Instant::now();
+        assert!(take_owner_lock(&file, wait, |_| Ok(false)).is_none());
+        assert!(started.elapsed() >= wait);
     }
 
     #[cfg(unix)]
