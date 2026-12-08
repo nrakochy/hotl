@@ -17,6 +17,12 @@ use tokio::sync::mpsc;
 
 #[hotl_test_macros::test]
 async fn notification_hook_sees_blocked_then_done_then_idle_in_order() {
+    for _ in 0..200 {
+        blocked_then_done_then_idle().await;
+    }
+}
+
+async fn blocked_then_done_then_idle() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
     let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
@@ -91,8 +97,7 @@ async fn notification_hook_sees_blocked_then_done_then_idle_in_order() {
 
 // Multi-thread runtime, deliberately: the hook below blocks its worker until
 // released, which on the default current-thread flavor would wedge the whole
-// event loop even with a correct (detached) engine. Four workers leave room
-// for the actor and the test while both notify tasks (Done, Idle) sit blocked.
+// event loop even with a correct (detached) engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_notification_hook_never_stalls_turn_done() {
     // Causal, not wall-clock: the hook blocks until the test releases it

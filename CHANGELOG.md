@@ -171,6 +171,12 @@ semver promise of their own.
   shows a garbled screen, start it with `HOTL_CONCURRENCY_WORKER_THREADS=0`
   to go back to one thread, and please report it with the debug log.
   `HOTL_CONCURRENCY_WORKER_THREADS` is now a stable switch.
+- `notification` hooks now see a session's notifications one at a time, in
+  the order they happened, so a hook that writes the session's state for a
+  status bar or `hotl watch` ends on `idle`, not `done`. Before, each
+  notification ran on its own and with worker threads `idle` could arrive
+  before `done`. A slow notifier now holds back the ones behind it, each by
+  at most its 10 second limit; the turn still never waits for it.
 - When the console or `hotl attach` gets an update it cannot read, such as
   one with a field of the wrong type or of a kind this version does not
   know, it shows one line, `could not read the <kind> update the engine

@@ -193,7 +193,7 @@ jobs:
           HOTL_TEST_WORKERS: "3"
           HOTL_CONCURRENCY_WORKER_THREADS: "3"
           HOTL_TMUX_SMOKE: required
-        run: cargo test -p hotl-testkit -p hotl-engine -p hotl -p hotl-tools -p hotl-mcp --locked --no-fail-fast -- --skip notification_hook_sees_blocked_then_done_then_idle_in_order
+        run: cargo test -p hotl-testkit -p hotl-engine -p hotl -p hotl-tools -p hotl-mcp --locked --no-fail-fast
 
   # The Windows twin of `harness`. Real execution, not a cross-check: the
   # `msrv` job already catches Windows-breaking *compilation* on every PR, and

@@ -92,37 +92,46 @@ pub async fn call_user_prompt(
 /// can't leak a task forever.
 pub const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A session-scoped registry of in-flight detached `notify` task handles
-/// (Finding 1 fix, the Critical review caught in the real CLI): `notify`
-/// pushes the `JoinHandle` it spawns here instead of discarding it, so a
-/// caller that's about to tear down its runtime — the one-shot CLI's
-/// `current_thread` `block_on`, which drops the instant its driving future
-/// resolves — can `drain` them first, under a short bounded grace period.
-/// Without this, a detached `tokio::spawn` awaiting a real subprocess (a
-/// `notification` shell hook) is silently killed mid-flight the moment
-/// `block_on` returns: nothing else is left polling it, unlike the
-/// long-lived TUI/interactive path (or a `#[tokio::test]` that keeps polling
-/// `events.recv()` in a loop) where the runtime stays alive on its own.
-/// Cloning shares the same underlying registry (an `Arc`), so `notify`'s
-/// caller (the actor/turn) and the CLI's exit-time drain call see the same
-/// set of handles.
+type QueuedNotification = (Arc<dyn Hooks>, NotificationKind, String);
+
+struct Notifier {
+    queue: tokio::sync::mpsc::UnboundedSender<QueuedNotification>,
+    task: JoinHandle<()>,
+}
+
 #[derive(Clone, Default)]
-pub struct NotificationDrain(Arc<Mutex<Vec<JoinHandle<()>>>>);
+pub struct NotificationDrain(Arc<Mutex<Option<Notifier>>>);
 
 impl NotificationDrain {
     pub fn new() -> Self {
         Self::default()
     }
 
-    fn track(&self, handle: JoinHandle<()>) {
+    fn send(&self, notification: QueuedNotification) {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Bound the registry's steady-state size across a long session:
-        // drop handles that already finished rather than let it grow
-        // unbounded (a poisoned lock has no invariants worth protecting —
-        // recover and keep going, same stance `SharedDeps`/`current_turn`
-        // take elsewhere).
-        guard.retain(|h| !h.is_finished());
-        guard.push(handle);
+        let notification = match guard.as_ref() {
+            Some(notifier) => match notifier.queue.send(notification) {
+                Ok(()) => return,
+                Err(tokio::sync::mpsc::error::SendError(back)) => back,
+            },
+            None => notification,
+        };
+        let (queue, mut inbox) = tokio::sync::mpsc::unbounded_channel::<QueuedNotification>();
+        let task = tokio::spawn(async move {
+            while let Some((hooks, kind, detail)) = inbox.recv().await {
+                if tokio::time::timeout(
+                    NOTIFICATION_TIMEOUT,
+                    hooks.on_notification(ACTOR_MAIN, kind, &detail),
+                )
+                .await
+                .is_err()
+                {
+                    gave_up_waiting("notification", NOTIFICATION_TIMEOUT);
+                }
+            }
+        });
+        let _ = queue.send(notification);
+        *guard = Some(Notifier { queue, task });
     }
 
     /// Await every still-pending handle, bounded by `grace` — never longer.
@@ -131,14 +140,15 @@ impl NotificationDrain {
     /// blocks the caller past `grace`, so a hung notifier can't wedge the
     /// process's exit either.
     pub async fn drain(&self, grace: Duration) {
-        let handles: Vec<_> = {
+        let notifier = {
             let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+            guard.take()
         };
-        if handles.is_empty() {
+        let Some(Notifier { queue, task }) = notifier else {
             return;
-        }
-        let _ = tokio::time::timeout(grace, futures_util::future::join_all(handles)).await;
+        };
+        drop(queue);
+        let _ = tokio::time::timeout(grace, task).await;
     }
 }
 
@@ -146,29 +156,14 @@ impl NotificationDrain {
 /// `on_notification` **detached**, under its own timeout, and return
 /// immediately — the caller MUST NOT `.await` this. A 2s (or hung) notifier
 /// must never stall the turn or the actor loop that calls it (Concurrency &
-/// parallelism §"Background (fire-and-forget) hooks"). The spawned handle is
-/// tracked in `drain` (Finding 1) so a caller about to tear down its runtime
-/// can wait for it first instead of silently killing it mid-flight.
+/// parallelism §"Background (fire-and-forget) hooks").
 pub fn notify(
     hooks: &Arc<dyn Hooks>,
     drain: &NotificationDrain,
     kind: NotificationKind,
     detail: impl Into<String>,
 ) {
-    let hooks = Arc::clone(hooks);
-    let detail = detail.into();
-    let handle = tokio::spawn(async move {
-        if tokio::time::timeout(
-            NOTIFICATION_TIMEOUT,
-            hooks.on_notification(ACTOR_MAIN, kind, &detail),
-        )
-        .await
-        .is_err()
-        {
-            gave_up_waiting("notification", NOTIFICATION_TIMEOUT);
-        }
-    });
-    drain.track(handle);
+    drain.send((Arc::clone(hooks), kind, detail.into()));
 }
 
 /// Await [`Hooks::on_stop`] under [`HOOK_CALL_TIMEOUT`]; a timeout behaves
@@ -998,6 +993,72 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
+
+    type Seen = Arc<Mutex<Vec<(NotificationKind, String)>>>;
+
+    fn recording_hooks(slow_on: Option<NotificationKind>) -> (Arc<dyn Hooks>, Seen) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let hooks = InProcessHooks::new().on_notification(move |kind, detail| {
+            if slow_on == Some(kind) {
+                let until = std::time::Instant::now() + Duration::from_millis(50);
+                while std::time::Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+            }
+            into.lock().unwrap().push((kind, detail.to_string()));
+        });
+        (Arc::new(hooks), seen)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn notifications_reach_the_hook_in_the_order_they_were_raised() {
+        let (hooks, seen) = recording_hooks(None);
+        let drain = NotificationDrain::new();
+        for i in 0..200 {
+            notify(&hooks, &drain, NotificationKind::Done, i.to_string());
+        }
+        drain.drain(Duration::from_secs(10)).await;
+        let details: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, d)| d.clone())
+            .collect();
+        let expected: Vec<String> = (0..200).map(|i| i.to_string()).collect();
+        assert_eq!(details, expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn notifications_keep_their_order_when_a_hook_is_slow() {
+        for _ in 0..20 {
+            let (hooks, seen) = recording_hooks(Some(NotificationKind::Done));
+            let drain = NotificationDrain::new();
+            notify(&hooks, &drain, NotificationKind::Done, "done");
+            notify(&hooks, &drain, NotificationKind::Idle, "awaiting a prompt");
+            drain.drain(Duration::from_secs(10)).await;
+            let kinds: Vec<NotificationKind> =
+                seen.lock().unwrap().iter().map(|(k, _)| *k).collect();
+            assert_eq!(kinds, vec![NotificationKind::Done, NotificationKind::Idle]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_notification_raised_after_a_drain_still_reaches_the_hook() {
+        let (hooks, seen) = recording_hooks(None);
+        let drain = NotificationDrain::new();
+        notify(&hooks, &drain, NotificationKind::Done, "first");
+        drain.drain(Duration::from_secs(10)).await;
+        notify(&hooks, &drain, NotificationKind::Idle, "second");
+        drain.drain(Duration::from_secs(10)).await;
+        let details: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, d)| d.clone())
+            .collect();
+        assert_eq!(details, vec!["first".to_string(), "second".to_string()]);
+    }
 
     #[test]
     fn event_mask_bit_math() {
