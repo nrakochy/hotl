@@ -57,7 +57,7 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Counts {
+pub(crate) struct Counts {
     pub allocations: u64,
     pub bytes: u64,
     pub large: u64,
@@ -73,11 +73,11 @@ fn read() -> Counts {
     }
 }
 
-pub fn arm_this_thread() {
+pub(crate) fn arm_this_thread() {
     ARMED.with(|a| a.set(true));
 }
 
-pub fn measure<T>(large_floor: usize, work: impl FnOnce() -> T) -> (T, Counts) {
+pub(crate) fn measure<T>(large_floor: usize, work: impl FnOnce() -> T) -> (T, Counts) {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     LARGE_FLOOR.store(large_floor as u64, Ordering::Relaxed);
     let before = read();
@@ -97,7 +97,7 @@ pub fn measure<T>(large_floor: usize, work: impl FnOnce() -> T) -> (T, Counts) {
     )
 }
 
-pub fn armed_runtime() -> tokio::runtime::Runtime {
+pub(crate) fn armed_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(arm_this_thread)
