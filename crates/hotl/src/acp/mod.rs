@@ -762,8 +762,7 @@ impl Connection {
     }
 
     pub(crate) async fn notice_closing(&mut self, text: String, closed: Vec<u64>) {
-        let mut meta = hotl_wire::acp::Meta::new();
-        meta.insert(hotl_wire::ext::META_CLOSED.to_string(), json!(closed));
+        let meta = crate::acp_map::meta_of(hotl_wire::ext::META_CLOSED, json!(closed));
         let Some(session_id) = self.session_id() else {
             return;
         };
@@ -1241,11 +1240,7 @@ pub fn list_sessions(
                         .map(|status| status.run_id.clone()),
                 })
                 .filter(|row| *row != SessionRowMeta::default())
-                .map(|row| {
-                    let mut m = serde_json::Map::new();
-                    m.insert(META_SESSION.into(), to_json(&row));
-                    m
-                });
+                .map(|row| crate::acp_map::meta_of(META_SESSION, to_json(&row)));
             Some(SessionInfo {
                 session_id: session_id.clone(),
                 cwd: cwd.into(),

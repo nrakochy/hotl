@@ -638,7 +638,7 @@ fn text_content(text: &str) -> ToolCallContent {
     })
 }
 
-fn meta_of(key: &str, value: Value) -> Meta {
+pub(crate) fn meta_of(key: &str, value: Value) -> Meta {
     let mut m = Meta::new();
     m.insert(key.to_string(), value);
     m

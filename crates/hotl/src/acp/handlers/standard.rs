@@ -116,11 +116,9 @@ impl Connection {
                 notify_ext(writer, &sid, frame).await;
             }
         }
-        let meta = client_caps.ext.then(|| {
-            let mut m = serde_json::Map::new();
-            m.insert(META_OPEN.into(), to_json(&extras));
-            m
-        });
+        let meta = client_caps
+            .ext
+            .then(|| crate::acp_map::meta_of(META_OPEN, to_json(&extras)));
         let modes = Some(crate::acp_map::session_modes(&mode));
         let config_options = session
             .as_ref()
@@ -451,11 +449,9 @@ impl Connection {
         let session_id = state.id.clone();
         let config_options = crate::acp_map::config_options(&lock_config(&state.config));
         let model_change = model_meta.is_some();
-        let meta = model_meta.filter(|_| self.client_caps.ext).map(|ack| {
-            let mut m = serde_json::Map::new();
-            m.insert(META_MODEL.into(), to_json(&ack));
-            m
-        });
+        let meta = model_meta
+            .filter(|_| self.client_caps.ext)
+            .map(|ack| crate::acp_map::meta_of(META_MODEL, to_json(&ack)));
         reply_ok(
             &self.writer,
             id,

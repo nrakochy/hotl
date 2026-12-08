@@ -173,17 +173,15 @@ impl Drain {
                     (crate::acp_map::config_options(&state), state.ext)
                 };
                 let meta = ext.then(|| {
-                    let mut m = serde_json::Map::new();
-                    m.insert(
-                        META_MODEL.into(),
+                    crate::acp_map::meta_of(
+                        META_MODEL,
                         to_json(&hotl_wire::ext::ModelChange {
                             model: model.clone(),
                             previous: previous.clone(),
                             context_tokens: *context_tokens,
                             context_window: *context_window,
                         }),
-                    );
-                    m
+                    )
                 });
                 send_update(
                     &out,
@@ -500,11 +498,7 @@ async fn reply_turn_end(
     turn: TurnMeta,
     output: Option<Value>,
 ) {
-    let mut meta = ext.then(|| {
-        let mut m = serde_json::Map::new();
-        m.insert(META_TURN.into(), to_json(&turn));
-        m
-    });
+    let mut meta = ext.then(|| crate::acp_map::meta_of(META_TURN, to_json(&turn)));
     if let Some(output) = output {
         meta.get_or_insert_with(serde_json::Map::new)
             .insert(META_OUTPUT.into(), output);
@@ -540,9 +534,9 @@ async fn reply_turn_end(
 
 async fn reply_output_invalid(writer: &Writer, id: Value, reason: &str, ext: bool, turn: TurnMeta) {
     let data = ext.then(|| {
-        let mut meta = serde_json::Map::new();
-        meta.insert(META_TURN.into(), to_json(&turn));
-        to_json(&TurnErrorData { meta })
+        to_json(&TurnErrorData {
+            meta: crate::acp_map::meta_of(META_TURN, to_json(&turn)),
+        })
     });
     reply_error(
         writer,
