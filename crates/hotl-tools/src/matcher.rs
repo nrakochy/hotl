@@ -8,7 +8,7 @@
 //! the full ladder is deferred to the MCP milestone (ledger).
 
 /// Byte range of the text to replace, or why none was chosen.
-pub enum Match {
+pub(crate) enum Match {
     Unique {
         start: usize,
         end: usize,
@@ -40,7 +40,7 @@ const AMBIGUOUS_LINES_SHOWN: usize = 5;
 /// INVARIANT: a whitespace-tolerant edit changes content, never the file's
 /// indentation style. Enforced by
 /// `edit_keeps_the_files_indentation_on_a_tolerant_match`.
-pub struct Reindent {
+pub(crate) struct Reindent {
     /// (the model's leading whitespace, the file's), longest first so prefix
     /// lookup is greedy.
     map: Vec<(String, String)>,
@@ -64,7 +64,7 @@ impl Reindent {
 /// Rewrite every line of `new` so its indentation is spelled the way the file
 /// spells it. Blank lines stay blank — indentation is never added to a line
 /// that has no content.
-pub fn rebase_indent(new: &str, r: &Reindent) -> String {
+pub(crate) fn rebase_indent(new: &str, r: &Reindent) -> String {
     let mut out = String::with_capacity(new.len());
     for chunk in new.split_inclusive('\n') {
         let body = chunk.trim_end_matches(['\n', '\r']);
@@ -85,7 +85,7 @@ fn leading_ws(s: &str) -> &str {
     &s[..s.len() - s.trim_start().len()]
 }
 
-pub fn find(content: &str, old: &str) -> Match {
+pub(crate) fn find(content: &str, old: &str) -> Match {
     let mut hits = content.match_indices(old);
     if let Some((start, _)) = hits.next() {
         let Some((second, _)) = hits.next() else {
@@ -192,7 +192,7 @@ fn indent_map(old_raw: &[&str], window: &[(&str, usize, usize, usize)]) -> Reind
     Reindent { map }
 }
 
-pub fn nearest_line(content: &str, old: &str) -> Option<usize> {
+pub(crate) fn nearest_line(content: &str, old: &str) -> Option<usize> {
     let file: Vec<String> = content.lines().map(collapse_ws).collect();
     let hits = |wanted: &str| -> Vec<usize> {
         file.iter()
