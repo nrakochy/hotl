@@ -266,6 +266,10 @@ semver promise of their own.
   already matches. Every session that agrees with the choice made at start
   now gets the same messages the first one got: the `container-sandbox`
   warnings, the note that it was ignored, or the refusal.
+- When one hotl runs more than one session (after `/reload`, or a second ACP
+  session), a host on screen in a call you approved in one session no longer
+  lets another session's commands reach it without asking. Each session now
+  skips the network ask only for hosts shown in its own approved calls.
 - On Windows, `hotl attach` to a background session no longer fails at
   random with the session hanging up on it at once. When the session woke
   for something else (a change of state, a waiting ask, its timed check) at

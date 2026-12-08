@@ -28,13 +28,8 @@ use serde_json::{json, Value};
 /// `web_fetch`'s) and which, while running, records whether the shown-hosts
 /// registry has the host in it.
 struct ProbeTool {
-    /// Set during `run` to `host_was_shown(&self.host)`.
     saw: Arc<AtomicBool>,
-    /// The host this probe asks about. Per-test, never shared: `SHOWN_HOSTS`
-    /// is a process-wide registry keyed by host (`hotl-tools/src/net.rs`) and
-    /// these tests run in parallel in one process, so a single shared hostname
-    /// let the one test that legitimately registers it flip every *other*
-    /// test's `saw` for the width of its call — a real, load-dependent flake.
+    /// The host this probe asks about.
     host: String,
 }
 
@@ -62,11 +57,14 @@ impl Tool for ProbeTool {
         _input: Value,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> BoxFuture<'a, ToolOutcome> {
-        self.saw.store(
-            hotl_tools::net::host_was_shown(&self.host),
-            Ordering::SeqCst,
-        );
-        Box::pin(std::future::ready(ToolOutcome::ok("ran")))
+        Box::pin(async move {
+            self.saw.store(
+                hotl_tools::net::current_session()
+                    .is_some_and(|session| hotl_tools::net::host_was_shown(&session, &self.host)),
+                Ordering::SeqCst,
+            );
+            ToolOutcome::ok("ran")
+        })
     }
 }
 
@@ -151,7 +149,7 @@ async fn human_approved_host_is_shown_while_the_call_runs() {
         "a host the human read in the approval summary must not prompt again"
     );
     assert!(
-        !hotl_tools::net::host_was_shown("approved.example.com"),
+        !hotl_tools::net::host_was_shown(&s.handle.network_session(), "approved.example.com"),
         "the registration is scoped to the call, never a durable grant"
     );
 }
@@ -312,6 +310,7 @@ async fn an_idle_session_after_an_interrupt_still_asks() {
     );
 
     let decision = tokio::spawn(sink(hotl_tools::net::EgressAsk {
+        session: handle.network_session().to_string(),
         host: "idle-after-interrupt.example.com".into(),
     }));
     tokio::time::timeout(Duration::from_secs(10), async {

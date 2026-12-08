@@ -274,7 +274,7 @@ A host the allowlist does not cover reaches an interactive human as a two-answer
 3. Extraction is **URL-parse-based**, never substring or regex matching.
 4. **Any URL carrying a userinfo component contributes nothing.** `https://good.com@evil.com/` parses to host `evil.com` while a reader's eye lands on `good.com`; that mismatch must still prompt.
 
-An edited approval (`AllowEdited`) contributes nothing either — the summary is stale. The shown-host set is scoped to the in-flight calls and is **never** written into the session table: a host is durably granted only by an explicit `y`.
+An edited approval (`AllowEdited`) contributes nothing either — the summary is stale. The shown-host set is scoped to the in-flight calls of one session (a host shown in one session's call still asks in another session of the same hotl) and is **never** written into the session table: a host is durably granted only by an explicit `y`.
 
 **Dedup is per host, not per connection.** One `npm install` opens many connections at once; the first drives the ask and the rest await the same answer. This is a liveness requirement, not an optimization — a blocked connection holds one of the 64 proxy permits while it waits. The consequence to state plainly: **one `y` releases every connection to that host for the session**, and a `CONNECT` tunnel then carries unbounded bytes in both directions for its lifetime.
 

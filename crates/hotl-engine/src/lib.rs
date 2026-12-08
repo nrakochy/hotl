@@ -2621,7 +2621,7 @@ pub fn egress_ask_sink(
         let cancel = cancel.token();
         Box::pin(async move {
             let host = ask.host;
-            if hotl_tools::net::host_was_shown(&host) {
+            if hotl_tools::net::host_was_shown(&ask.session, &host) {
                 hotl_types::debug_log::note("egress", || {
                     format!("allowed \"{host}\" — shown in an approved call")
                 });
@@ -2725,6 +2725,7 @@ mod tests {
             tokio::time::timeout(
                 std::time::Duration::from_secs(10),
                 sink(hotl_tools::net::EgressAsk {
+                    session: "no-stderr".into(),
                     host: "no-stderr.example.com".into(),
                 }),
             )

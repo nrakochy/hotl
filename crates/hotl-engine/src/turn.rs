@@ -2107,6 +2107,7 @@ impl Turn {
             // is about to run.
             if by_human && matches!(reply, AskReply::Allow | AskReply::AllowWithSecretReads) {
                 shown = Some(hotl_tools::net::show_hosts(
+                    &self.shared.network_session,
                     hotl_tools::net::hosts_shown_in(&display),
                 ));
             }

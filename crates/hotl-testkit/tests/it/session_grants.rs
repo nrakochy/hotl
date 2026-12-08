@@ -37,11 +37,13 @@ impl Tool for FakeBash {
         _input: Value,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> BoxFuture<'a, ToolOutcome> {
-        self.ran
-            .lock()
-            .unwrap()
-            .push(hotl_tools::net::host_was_shown(&self.host));
-        Box::pin(std::future::ready(ToolOutcome::ok("ran")))
+        Box::pin(async move {
+            self.ran.lock().unwrap().push(
+                hotl_tools::net::current_session()
+                    .is_some_and(|session| hotl_tools::net::host_was_shown(&session, &self.host)),
+            );
+            ToolOutcome::ok("ran")
+        })
     }
 }
 

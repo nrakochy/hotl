@@ -1627,6 +1627,53 @@ async fn a_network_ask_reaches_the_session_after_a_reload() {
     assert_eq!(decision, hotl_tools::net::EgressDecision::Allow);
 }
 
+#[hotl_test_macros::test]
+async fn a_host_shown_in_one_session_is_asked_about_in_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut first, first_id) = interactive_test_session(dir.path());
+    let (mut second, second_id) = interactive_test_session(dir.path());
+    let _shown = hotl_tools::net::show_hosts(&first_id, vec!["shown-in-first.example".into()]);
+    let in_first = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        hotl_tools::net::NETWORK_SESSION.scope(
+            first_id.as_str().into(),
+            hotl_tools::net::resolve_host("shown-in-first.example"),
+        ),
+    )
+    .await
+    .expect("the first session's ask did not finish");
+    assert_eq!(in_first, hotl_tools::net::EgressDecision::Allow);
+    while let Ok(event) = first.events.try_recv() {
+        assert!(
+            !matches!(event, EngineEvent::EgressAsk { .. }),
+            "a host shown in the session's own approved call is not asked about"
+        );
+    }
+    let ask = tokio::spawn(hotl_tools::net::NETWORK_SESSION.scope(
+        second_id.as_str().into(),
+        hotl_tools::net::resolve_host("shown-in-first.example"),
+    ));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match second.events.recv().await {
+                Some(EngineEvent::EgressAsk { host, reply }) => break Some((host, reply)),
+                Some(_) => continue,
+                None => break None,
+            }
+        }
+    })
+    .await
+    .expect("a host shown in the first session let the second through without asking");
+    let (host, reply) = event.expect("the second session's events closed");
+    assert_eq!(host, "shown-in-first.example");
+    let _ = reply.send(hotl_tools::net::EgressDecision::Deny);
+    let decision = tokio::time::timeout(std::time::Duration::from_secs(10), ask)
+        .await
+        .expect("the ask did not finish")
+        .unwrap();
+    assert_eq!(decision, hotl_tools::net::EgressDecision::Deny);
+}
+
 struct EgressProbe;
 
 impl hotl_tools::Tool for EgressProbe {

@@ -462,7 +462,7 @@ pub fn hosts_shown_in(summary: &str) -> Vec<String> {
 /// so a task-local would read its default there and the rule would silently
 /// never fire — a plumbing bug whose symptom (prompts for hosts you just
 /// approved) reads as a logic bug.
-static SHOWN_HOSTS: LazyLock<Mutex<HashMap<String, usize>>> =
+static SHOWN_HOSTS: LazyLock<Mutex<HashMap<(String, String), usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Register `hosts` as on-screen for as long as the returned guard lives.
@@ -470,33 +470,37 @@ static SHOWN_HOSTS: LazyLock<Mutex<HashMap<String, usize>>> =
 /// RAII rather than a manual remove, for the same reason `SECRET_READS` is a
 /// scope rather than a set/unset pair: the registration must end on every exit
 /// path from the call, including denials, early returns, and panics.
-pub fn show_hosts(hosts: Vec<String>) -> ShownHostsGuard {
+pub fn show_hosts(session: &str, hosts: Vec<String>) -> ShownHostsGuard {
+    let keys: Vec<(String, String)> = hosts
+        .into_iter()
+        .map(|host| (session.to_string(), host))
+        .collect();
     let mut shown = SHOWN_HOSTS.lock().unwrap_or_else(PoisonError::into_inner);
-    for host in &hosts {
-        *shown.entry(host.clone()).or_insert(0) += 1;
+    for key in &keys {
+        *shown.entry(key.clone()).or_insert(0) += 1;
     }
-    ShownHostsGuard(hosts)
+    ShownHostsGuard(keys)
 }
 
 /// Was `host` on screen in a human-approved call that is still running?
-pub fn host_was_shown(host: &str) -> bool {
+pub fn host_was_shown(session: &str, host: &str) -> bool {
     SHOWN_HOSTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&normalize_host(host))
+        .contains_key(&(session.to_string(), normalize_host(host)))
 }
 
 /// Drops the registration on scope exit. See [`show_hosts`].
-pub struct ShownHostsGuard(Vec<String>);
+pub struct ShownHostsGuard(Vec<(String, String)>);
 
 impl Drop for ShownHostsGuard {
     fn drop(&mut self) {
         let mut shown = SHOWN_HOSTS.lock().unwrap_or_else(PoisonError::into_inner);
-        for host in &self.0 {
-            match shown.get_mut(host) {
+        for key in &self.0 {
+            match shown.get_mut(key) {
                 Some(count) if *count > 1 => *count -= 1,
                 _ => {
-                    shown.remove(host);
+                    shown.remove(key);
                 }
             }
         }
@@ -515,6 +519,7 @@ pub type EgressAskSink = Arc<dyn Fn(EgressAsk) -> BoxFuture<'static, EgressDecis
 
 #[derive(Debug, Clone)]
 pub struct EgressAsk {
+    pub session: String,
     /// The host the subprocess tried to reach, already normalized. Never a
     /// URL — the proxy sees only `CONNECT host:port` or a `Host:` header.
     pub host: String,
@@ -784,7 +789,10 @@ async fn resolve_host_for(claimed: Option<&str>, host: &str) -> EgressDecision {
         // deliberately never installs one) — deny by construction.
         None => (EgressDecision::NoAnswer, 0),
         Some((sink, generation)) => {
-            let ask = EgressAsk { host: host.clone() };
+            let ask = EgressAsk {
+                session: session.clone(),
+                host: host.clone(),
+            };
             // The sink is binary-supplied; a panic in it must deny, not leave
             // every joiner waiting on a channel that will never be written.
             let call = std::panic::AssertUnwindSafe(sink(ask)).catch_unwind();
@@ -1518,27 +1526,27 @@ mod tests {
 
     #[test]
     fn show_is_refcounted_across_overlapping_guards() {
-        let outer = show_hosts(vec!["refcount.example".into()]);
-        let inner = show_hosts(vec!["refcount.example".into()]);
-        assert!(host_was_shown("refcount.example"));
+        let outer = show_hosts("refcount", vec!["refcount.example".into()]);
+        let inner = show_hosts("refcount", vec!["refcount.example".into()]);
+        assert!(host_was_shown("refcount", "refcount.example"));
         drop(inner);
         assert!(
-            host_was_shown("refcount.example"),
+            host_was_shown("refcount", "refcount.example"),
             "one of two parallel calls finishing must not un-show the host"
         );
         drop(outer);
-        assert!(!host_was_shown("refcount.example"));
+        assert!(!host_was_shown("refcount", "refcount.example"));
     }
 
     #[test]
     fn guard_drop_unshows_even_on_panic() {
         let caught = std::panic::catch_unwind(|| {
-            let _guard = show_hosts(vec!["panicky.example".into()]);
+            let _guard = show_hosts("panicky", vec!["panicky.example".into()]);
             panic!("deliberate");
         });
         assert!(caught.is_err());
         assert!(
-            !host_was_shown("panicky.example"),
+            !host_was_shown("panicky", "panicky.example"),
             "a panicking call must not leave a standing egress suppression"
         );
     }
@@ -1547,9 +1555,13 @@ mod tests {
     /// written to the session table.
     #[test]
     fn shown_hosts_are_matched_normalized() {
-        let _guard = show_hosts(hosts_shown_in("curl https://Normalized.Example./x"));
-        assert!(host_was_shown("normalized.example"));
-        assert!(host_was_shown("NORMALIZED.EXAMPLE."));
+        let _guard = show_hosts(
+            "normalized",
+            hosts_shown_in("curl https://Normalized.Example./x"),
+        );
+        assert!(host_was_shown("normalized", "normalized.example"));
+        assert!(host_was_shown("normalized", "NORMALIZED.EXAMPLE."));
+        assert!(!host_was_shown("another", "normalized.example"));
         assert!(!recorded("normalized.example"));
     }
 
@@ -1920,6 +1932,117 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 403"), "got: {reply}");
         assert_eq!(calls_a.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(calls_b.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    fn shown_or_counted(
+        host: &'static str,
+    ) -> (EgressAskSink, Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let sink: EgressAskSink = Arc::new(move |ask: EgressAsk| {
+            let answer = if host_was_shown(&ask.session, &ask.host) {
+                EgressDecision::Allow
+            } else if ask.host == host {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                EgressDecision::Deny
+            } else {
+                EgressDecision::NoAnswer
+            };
+            Box::pin(async move { answer })
+        });
+        (sink, calls)
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_host_shown_in_one_session_does_not_let_another_through() {
+        let _held = SinkGuard::none();
+        let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_port = origin.local_addr().unwrap().port();
+        let (sink_a, calls_a) = shown_or_counted("127.0.0.1");
+        let (sink_b, calls_b) = shown_or_counted("127.0.0.1");
+        let session_a = test_session_id();
+        let session_b = test_session_id();
+        let _guard_a = set_ask_sink(&session_a, sink_a);
+        let _guard_b = set_ask_sink(&session_b, sink_b);
+        let _shown = show_hosts(&session_a, vec!["127.0.0.1".into()]);
+        let proxy = test_proxy_authed(&[], "shown-token").await;
+        let cred = basic_auth_value(&format!("hotl-{session_b}"), "shown-token");
+        let mut client = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\nproxy-authorization: {cred}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(10), read_until_head_end(&mut client))
+            .await
+            .expect("the proxy never answered");
+        assert!(
+            reply.starts_with("HTTP/1.1 403"),
+            "a host shown in session A let session B's connection through: {reply}"
+        );
+        assert_eq!(calls_b.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            NETWORK_SESSION
+                .scope(session_a.as_str().into(), resolve_host("127.0.0.1"))
+                .await,
+            EgressDecision::Allow
+        );
+        assert_eq!(calls_a.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[hotl_test_macros::test]
+    async fn an_ask_in_one_session_is_not_answered_by_another() {
+        let _held = SinkGuard::none();
+        let (asked_tx, mut asked_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        let waiting: EgressAskSink = Arc::new(move |ask: EgressAsk| {
+            let asked = asked_tx.clone();
+            let mut release = release_rx.clone();
+            Box::pin(async move {
+                if ask.host != "one-ask.example" {
+                    return EgressDecision::NoAnswer;
+                }
+                let _ = asked.send(());
+                while !*release.borrow_and_update() {
+                    if release.changed().await.is_err() {
+                        return EgressDecision::NoAnswer;
+                    }
+                }
+                EgressDecision::Allow
+            })
+        });
+        let (sink_b, calls_b) = counting_sink("one-ask.example", EgressDecision::Deny);
+        let session_a = test_session_id();
+        let session_b = test_session_id();
+        let _guard_a = set_ask_sink(&session_a, waiting);
+        let _guard_b = set_ask_sink(&session_b, sink_b);
+        let ask_a = tokio::spawn(
+            NETWORK_SESSION.scope(session_a.as_str().into(), resolve_host("one-ask.example")),
+        );
+        tokio::time::timeout(Duration::from_secs(10), asked_rx.recv())
+            .await
+            .expect("session A was never asked")
+            .unwrap();
+        let in_b = tokio::time::timeout(
+            Duration::from_secs(10),
+            NETWORK_SESSION.scope(session_b.as_str().into(), resolve_host("one-ask.example")),
+        )
+        .await
+        .expect("session B waited on session A's ask");
+        assert_eq!(in_b, EgressDecision::Deny);
+        assert_eq!(calls_b.load(std::sync::atomic::Ordering::SeqCst), 1);
+        release_tx.send(true).unwrap();
+        let in_a = tokio::time::timeout(Duration::from_secs(10), ask_a)
+            .await
+            .expect("session A's ask did not finish")
+            .unwrap();
+        assert_eq!(in_a, EgressDecision::Allow);
+        assert_eq!(session_decision(&session_a, "one-ask.example"), Some(true));
+        assert_eq!(session_decision(&session_b, "one-ask.example"), Some(false));
     }
 
     #[hotl_test_macros::test]
