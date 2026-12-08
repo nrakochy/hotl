@@ -11,7 +11,7 @@ use hotl_platform::Ipc as _;
 use hotl_tui::client::{AcpClient, ServerMsg};
 use serde_json::Value;
 
-pub const USAGE: &str = "usage:\n  \
+pub(crate) const USAGE: &str = "usage:\n  \
      hotl approve <session>                          list what it is waiting on\n  \
      hotl approve <session> --ask <id> allow|deny     answer a permission ask\n  \
      hotl approve <session> --egress <id> allow|deny  answer a network ask\n  \
@@ -20,7 +20,7 @@ pub const USAGE: &str = "usage:\n  \
 
 const READY_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-pub async fn approve_main(args: &[String]) -> i32 {
+pub(crate) async fn approve_main(args: &[String]) -> i32 {
     let Some(id) = args.first() else {
         eprintln!("{USAGE}");
         return 2;

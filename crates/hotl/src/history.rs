@@ -17,7 +17,7 @@ use crate::config::HistoryCfg;
 /// A handle to the history file plus the caps it enforces. `path == None`
 /// means history is disabled: load yields nothing and append is a no-op, but
 /// in-session recall still works off the editor's in-memory ring.
-pub struct History {
+pub(crate) struct History {
     path: Option<PathBuf>,
     /// The last entry written, for consecutive-dedup without re-reading disk.
     last: Option<String>,
@@ -28,7 +28,7 @@ impl History {
     /// subsequent appends. When disabled, returns an empty ring and a handle
     /// that never touches disk. Compaction happens here: if the caps drop any
     /// entries (or malformed lines are found), the file is rewritten in place.
-    pub fn load(cfg: &HistoryCfg, data_dir: &Path) -> (Self, Vec<String>) {
+    pub(crate) fn load(cfg: &HistoryCfg, data_dir: &Path) -> (Self, Vec<String>) {
         if !cfg.is_enabled() {
             return (
                 History {
@@ -54,7 +54,7 @@ impl History {
     /// blank, or when it equals the immediately previous entry (shell-style
     /// consecutive dedup). Best-effort: an I/O error is swallowed — losing a
     /// history line must never interrupt the session.
-    pub fn append(&mut self, text: &str) {
+    pub(crate) fn append(&mut self, text: &str) {
         let Some(path) = self.path.clone() else {
             return;
         };

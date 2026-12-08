@@ -46,11 +46,11 @@ fn fail(line: String) -> Check {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct DoctorArgs {
+pub(crate) struct DoctorArgs {
     pub audit_days: Option<u64>,
 }
 
-pub fn parse_args(args: &[String]) -> Result<DoctorArgs, String> {
+pub(crate) fn parse_args(args: &[String]) -> Result<DoctorArgs, String> {
     let mut audit = false;
     let mut days = None;
     let mut it = args.iter();
@@ -75,7 +75,7 @@ pub fn parse_args(args: &[String]) -> Result<DoctorArgs, String> {
     })
 }
 
-pub fn doctor_main(args: DoctorArgs) -> i32 {
+pub(crate) fn doctor_main(args: DoctorArgs) -> i32 {
     let config_dir = crate::agent::paths::config_dir();
     let sessions_dir = crate::agent::paths::sessions_dir();
     if let Some(days) = args.audit_days {

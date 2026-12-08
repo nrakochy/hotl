@@ -5,7 +5,7 @@
 use crate::cli_common::{report_text, usage};
 use std::path::Path;
 
-pub fn workflows_main(args: &[String]) -> i32 {
+pub(crate) fn workflows_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::paths::config_dir();
     if let Some(code) = extra_words(args) {
         return code;
@@ -45,7 +45,8 @@ pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     }
 }
 
-pub const USAGE: &str = "usage: hotl workflows [list] | show <name> [--mermaid] | check <file>";
+pub(crate) const USAGE: &str =
+    "usage: hotl workflows [list] | show <name> [--mermaid] | check <file>";
 
 /// Name, description and summary per recipe; unloadable files listed after.
 fn render_list(config_dir: &Path) -> (String, String) {

@@ -13,7 +13,7 @@ use std::path::Path;
 /// The shipped default allow-rules. Read-only
 /// conveniences only; everything that runs code or writes files is commented
 /// out for the owner to enable deliberately.
-pub const DEFAULT_CONFIG: &str = "\
+pub(crate) const DEFAULT_CONFIG: &str = "\
 # ~/.config/hotl/config.toml — the single hotl config file.
 # Docs: https://nrakochy.github.io/hotl/
 # Every hand-editable setting lives here. Env vars override these (HOTL_MODEL,
@@ -179,7 +179,7 @@ prefix = \"git log\"
 ";
 
 /// `hotl setup [--force]`: write the default config.toml, never silently.
-pub fn setup_main(config_dir: &Path, force: bool) -> i32 {
+pub(crate) fn setup_main(config_dir: &Path, force: bool) -> i32 {
     if let Err(e) = hotl_platform::PRIVATE_FS.create_dir_all(config_dir) {
         eprintln!("hotl: could not create {}: {e}", config_dir.display());
         return 1;
@@ -302,7 +302,7 @@ fn defaults_around_settings(defaults: &str, old: &str) -> Option<String> {
 
 /// One-line first-run hint printed by bare `hotl` when no config exists.
 /// Never writes anything — pointing, not doing.
-pub fn first_run_hint(config_dir: &Path) -> Option<String> {
+pub(crate) fn first_run_hint(config_dir: &Path) -> Option<String> {
     if config_dir.exists() {
         let settings_only = std::fs::read_to_string(config_dir.join("config.toml"))
             .ok()
@@ -317,7 +317,7 @@ pub fn first_run_hint(config_dir: &Path) -> Option<String> {
     ))
 }
 
-pub struct FileRefPolicy {
+pub(crate) struct FileRefPolicy {
     pub rules: std::sync::Arc<hotl_tools::rules::Rules>,
     pub read_deny: hotl_tools::sandbox::ReadDeny,
     pub typed: bool,
@@ -325,7 +325,7 @@ pub struct FileRefPolicy {
 }
 
 impl FileRefPolicy {
-    pub fn not_typed() -> Self {
+    pub(crate) fn not_typed() -> Self {
         Self {
             rules: Default::default(),
             read_deny: Default::default(),
@@ -334,7 +334,7 @@ impl FileRefPolicy {
         }
     }
 
-    pub fn typed(
+    pub(crate) fn typed(
         rules: std::sync::Arc<hotl_tools::rules::Rules>,
         config_dir: &Path,
         data_dir: &Path,
@@ -357,7 +357,7 @@ impl FileRefPolicy {
         }
     }
 
-    pub fn typed_for(text: &str) -> Self {
+    pub(crate) fn typed_for(text: &str) -> Self {
         if text.contains("@[") {
             Self::typed_from_config()
         } else {
@@ -365,7 +365,7 @@ impl FileRefPolicy {
         }
     }
 
-    pub fn typed_from_config() -> Self {
+    pub(crate) fn typed_from_config() -> Self {
         let config_dir = crate::agent::paths::config_dir();
         let rules = crate::config::Config::load(&config_dir)
             .map_err(|e| e.to_string())
@@ -379,7 +379,7 @@ impl FileRefPolicy {
         )
     }
 
-    pub fn typed_from_loaded(
+    pub(crate) fn typed_from_loaded(
         rules: Result<std::sync::Arc<hotl_tools::rules::Rules>, String>,
         config_dir: &Path,
         data_dir: &Path,
@@ -421,11 +421,11 @@ impl FileRefPolicy {
 /// capture, M1 residual). A missing/unreadable file leaves the token in place
 /// with an inline note — never silently dropped, never a hard error. Each
 /// captured file is wrapped so the model knows where the text came from.
-pub fn expand_typed_file_refs(text: &str) -> String {
+pub(crate) fn expand_typed_file_refs(text: &str) -> String {
     expand_file_refs(text, &FileRefPolicy::typed_for(text))
 }
 
-pub fn expand_file_refs(text: &str, policy: &FileRefPolicy) -> String {
+pub(crate) fn expand_file_refs(text: &str, policy: &FileRefPolicy) -> String {
     if !policy.typed {
         return text.to_string();
     }
@@ -436,11 +436,11 @@ pub fn expand_file_refs(text: &str, policy: &FileRefPolicy) -> String {
     })
 }
 
-pub const FILE_REF_MAX_BYTES: u64 = 256 * 1024;
-pub const FILE_REF_PROMPT_MAX_BYTES: u64 = 1024 * 1024;
-pub const FILE_REF_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const FILE_REF_MAX_BYTES: u64 = 256 * 1024;
+pub(crate) const FILE_REF_PROMPT_MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const FILE_REF_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub async fn expand_file_refs_off_thread(text: &str) -> String {
+pub(crate) async fn expand_file_refs_off_thread(text: &str) -> String {
     expand_file_refs_within(text, FILE_REF_WAIT, expand_typed_file_refs).await
 }
 

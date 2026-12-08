@@ -16,7 +16,7 @@ use hotl_provider::{Effort, EffortSchedule};
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
-pub struct Config {
+pub(crate) struct Config {
     #[serde(default)]
     pub provider: ProviderCfg,
     #[serde(default)]
@@ -67,7 +67,7 @@ const WEB: &str = "web";
 const MINIFY: &str = "minify";
 const SETTINGS: &str = "settings";
 
-pub const RAW_SECTIONS: [&str; 10] = [
+pub(crate) const RAW_SECTIONS: [&str; 10] = [
     ALLOW,
     DENY,
     MCP,
@@ -197,7 +197,7 @@ fn judge_unknown(path: &str) -> Option<Unknown> {
 /// `[plan]` (0056 T2). Absent by default: the plan artifact lives in the data
 /// dir, and mirroring it into someone's repo is opt-in.
 #[derive(Debug, Default, Deserialize)]
-pub struct PlanCfg {
+pub(crate) struct PlanCfg {
     /// Directory to mirror `current.md` into as `hotl-plan.md`, relative to
     /// the workspace unless absolute.
     pub repo_dir: Option<String>,
@@ -208,13 +208,13 @@ pub struct PlanCfg {
 /// `remember` tool and `/remember <note>` work, every write confirmed), or
 /// `off` (no memory file loads). Read at session start, never mid-session.
 #[derive(Debug, Default, Deserialize)]
-pub struct MemoryCfg {
+pub(crate) struct MemoryCfg {
     pub mode: Option<String>,
 }
 
 impl MemoryCfg {
     /// The dial, or the error naming the three words.
-    pub fn mode(&self) -> Result<hotl_engine::MemoryMode, String> {
+    pub(crate) fn mode(&self) -> Result<hotl_engine::MemoryMode, String> {
         match self.mode.as_deref().map(str::trim) {
             None | Some("read-only") => Ok(hotl_engine::MemoryMode::ReadOnly),
             Some("read-write") => Ok(hotl_engine::MemoryMode::ReadWrite),
@@ -228,12 +228,16 @@ impl MemoryCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct DebugCfg {
+pub(crate) struct DebugCfg {
     pub log: Option<bool>,
 }
 
 impl DebugCfg {
-    pub fn log_setting(&self, env: Option<&str>, data_dir: &Path) -> crate::debug_log::Setting {
+    pub(crate) fn log_setting(
+        &self,
+        env: Option<&str>,
+        data_dir: &Path,
+    ) -> crate::debug_log::Setting {
         use crate::debug_log::Setting;
         let logs = || Setting::InDir(data_dir.join("logs"));
         let env = env.map(str::trim).filter(|v| !v.is_empty());
@@ -250,7 +254,7 @@ impl DebugCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct SkillsCfg {
+pub(crate) struct SkillsCfg {
     /// `false` stops reading Claude Code skill roots (`~/.claude/skills`,
     /// the plugin cache). Default: read them when present.
     pub claude: Option<bool>,
@@ -273,7 +277,7 @@ impl SkillsCfg {
     /// read in place (`~` expanded), a git URL maps to its managed checkout
     /// under `<config_dir>/marketplaces/<name>`. An invalid name is skipped
     /// with a warning — fail-closed, a bad entry never loads skills.
-    pub fn marketplace_roots(
+    pub(crate) fn marketplace_roots(
         &self,
         config_dir: &Path,
     ) -> (Vec<(String, std::path::PathBuf)>, Vec<String>) {
@@ -286,7 +290,7 @@ impl SkillsCfg {
 /// checkout under `<config_dir>/plugins/<handle>`, fetched only by
 /// `hotl plugins add`/`update`) or local path (read in place).
 #[derive(Debug, Default, Deserialize)]
-pub struct PluginsCfg {
+pub(crate) struct PluginsCfg {
     #[serde(default)]
     pub sources: std::collections::BTreeMap<String, String>,
 }
@@ -296,7 +300,7 @@ impl PluginsCfg {
     /// [`SkillsCfg::marketplace_roots`]: local paths in place (`~`
     /// expanded), git URLs at their managed checkout, invalid handles
     /// skipped with a warning.
-    pub fn plugin_roots(
+    pub(crate) fn plugin_roots(
         &self,
         config_dir: &Path,
     ) -> (Vec<(String, std::path::PathBuf)>, Vec<String>) {
@@ -311,7 +315,7 @@ impl PluginsCfg {
     /// connects lazily with no pre-spawn hook). A registered git source
     /// whose checkout is missing skips silently, like a marketplace —
     /// `hotl plugins list` names it.
-    pub fn load(
+    pub(crate) fn load(
         &self,
         config_dir: &Path,
         data_dir: &Path,
@@ -362,7 +366,7 @@ impl PluginsCfg {
 /// this one composition (the `mcp_servers` roster doctrine above), and
 /// `hotl mcp add`'s name validation rejects `:`, so a hand-added server
 /// can never collide with a plugin's.
-pub fn all_mcp_servers(
+pub(crate) fn all_mcp_servers(
     cfg: &Config,
     plugins: &[hotl_tools::plugins::PluginEntry],
 ) -> Vec<hotl_mcp::config::ServerConfig> {
@@ -371,7 +375,7 @@ pub fn all_mcp_servers(
 
 /// `all_mcp_servers` plus the warnings `[[mcp]]` validation raised (0063 T1):
 /// one invalid server loads none, and the warning names it and the fix.
-pub fn all_mcp_servers_reporting(
+pub(crate) fn all_mcp_servers_reporting(
     cfg: &Config,
     plugins: &[hotl_tools::plugins::PluginEntry],
 ) -> (Vec<hotl_mcp::config::ServerConfig>, Vec<String>) {
@@ -409,7 +413,7 @@ pub fn all_mcp_servers_reporting(
 /// `[skills] claude` exactly: hotl always reads its own `agents/*.md`;
 /// `~/.claude/agents/*.md` loads too unless opted out.
 #[derive(Debug, Default, Deserialize)]
-pub struct AgentsCfg {
+pub(crate) struct AgentsCfg {
     /// `false` stops reading `~/.claude/agents`. Default: read it when
     /// present.
     pub claude: Option<bool>,
@@ -440,12 +444,12 @@ pub struct AgentsCfg {
 }
 
 /// The most `[agents] max_depth` may say.
-pub const MAX_DEPTH_CAP: u32 = 3;
+pub(crate) const MAX_DEPTH_CAP: u32 = 3;
 
 impl AgentsCfg {
     /// `[agents] max_depth`, validated `1..=3`. `0` is refused with the
     /// right way to turn sub-agents off; past the cap is refused naming it.
-    pub fn max_depth(&self) -> Result<u32, String> {
+    pub(crate) fn max_depth(&self) -> Result<u32, String> {
         match self.max_depth {
             None => Ok(1),
             Some(0) => Err(
@@ -462,14 +466,14 @@ impl AgentsCfg {
 
     /// `[agents] max_children`, at least one (a cap of zero would make every
     /// `spawn` a tool error, which is a config mistake, not a policy).
-    pub fn max_children(&self) -> usize {
+    pub(crate) fn max_children(&self) -> usize {
         self.max_children
             .filter(|n| *n >= 1)
             .unwrap_or(hotl_tools::children::DEFAULT_MAX_CHILDREN)
     }
 
     /// `[agents] prefix_stagger_ms`, or the built-in default.
-    pub fn prefix_stagger(&self) -> std::time::Duration {
+    pub(crate) fn prefix_stagger(&self) -> std::time::Duration {
         std::time::Duration::from_millis(
             self.prefix_stagger_ms
                 .unwrap_or(crate::spawn::DEFAULT_PREFIX_STAGGER_MS),
@@ -477,7 +481,7 @@ impl AgentsCfg {
     }
 
     /// `(child_idle_secs, completion_grace_secs)` with their defaults.
-    pub fn child_deadlines(&self) -> (u64, u64) {
+    pub(crate) fn child_deadlines(&self) -> (u64, u64) {
         (
             self.child_idle_secs
                 .unwrap_or(crate::spawn::DEFAULT_CHILD_IDLE_SECS),
@@ -489,7 +493,7 @@ impl AgentsCfg {
     /// The configured default, resolved through the one fail-closed parse
     /// `agents.rs` also uses for frontmatter — deliberately not a second match
     /// arm, so the two spellings can never drift apart.
-    pub fn isolation(&self) -> (hotl_tools::agents::Isolation, Vec<String>) {
+    pub(crate) fn isolation(&self) -> (hotl_tools::agents::Isolation, Vec<String>) {
         let mut warnings = Vec::new();
         let isolation = self
             .isolation
@@ -504,7 +508,7 @@ impl AgentsCfg {
 /// `[workflows]` — the declarative runner's (0044) fan-out caps. Both are
 /// floors of one: a `0` would make every plan deadlock on admission.
 #[derive(Debug, Default, Deserialize)]
-pub struct WorkflowsCfg {
+pub(crate) struct WorkflowsCfg {
     /// Steps one plan may run at once. Default: 8.
     pub concurrency: Option<usize>,
     /// Agents one plan may spawn in total. Default: 1000.
@@ -514,7 +518,7 @@ pub struct WorkflowsCfg {
 impl WorkflowsCfg {
     /// `(concurrency, max_agents)`, each clamped to at least 1 — silently,
     /// since config has no warnings pass for sections like this one.
-    pub fn limits(&self) -> (usize, usize) {
+    pub(crate) fn limits(&self) -> (usize, usize) {
         (
             self.concurrency.unwrap_or(8).max(1),
             self.max_agents.unwrap_or(1000).max(1),
@@ -524,7 +528,7 @@ impl WorkflowsCfg {
 
 /// A git URL as opposed to a local path: a fetch scheme, an scp-style
 /// `git@` prefix, or a trailing `.git`.
-pub fn is_git_url(source: &str) -> bool {
+pub(crate) fn is_git_url(source: &str) -> bool {
     source.starts_with("http://")
         || source.starts_with("https://")
         || source.starts_with("git@")
@@ -559,7 +563,7 @@ pub(crate) fn toml_path(p: &std::path::Path) -> String {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct PermissionsCfg {
+pub(crate) struct PermissionsCfg {
     /// `"bypass"` (default — no ordinary prompts) | `"ask"` | `"dontask"`.
     /// `"auto"` is the old name for `"bypass"` and still parses.
     pub mode: Option<String>,
@@ -568,7 +572,7 @@ pub struct PermissionsCfg {
 }
 
 /// The resolved `[permissions]` state: both axes plus one warning to print.
-pub struct ResolvedPermissions {
+pub(crate) struct ResolvedPermissions {
     pub mode: hotl_tools::rules::PermissionMode,
     pub plan: bool,
     pub warning: Option<String>,
@@ -582,7 +586,7 @@ impl PermissionsCfg {
     /// A `mode` of `"plan"` predates the overlay split: it turns plan on and
     /// leaves the mode at the default, rather than failing closed as a typo
     /// would (see [`hotl_tools::rules::is_legacy_plan_word`]).
-    pub fn resolve(&self, env: Option<&str>, plan_env: Option<&str>) -> ResolvedPermissions {
+    pub(crate) fn resolve(&self, env: Option<&str>, plan_env: Option<&str>) -> ResolvedPermissions {
         use hotl_tools::rules::{is_legacy_plan_word, PermissionMode};
         let source = env.or(self.mode.as_deref());
         let (mode, plan_from_mode, warning) = match source {
@@ -614,7 +618,7 @@ impl PermissionsCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct ProviderCfg {
+pub(crate) struct ProviderCfg {
     /// `provider/model`, e.g. `openai/gpt-5` or `anthropic/claude-opus-4-8`.
     pub model: Option<String>,
     /// Endpoint for the active provider. `openai/…` has always used this;
@@ -676,7 +680,7 @@ pub struct ProviderCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct PriceCfg {
+pub(crate) struct PriceCfg {
     pub model: String,
     pub input: f64,
     pub output: f64,
@@ -715,7 +719,7 @@ impl ProviderCfg {
     }
 
     /// `stream_idle_secs` resolved (0071 T2).
-    pub fn stream_idle(&self) -> (std::time::Duration, Option<String>) {
+    pub(crate) fn stream_idle(&self) -> (std::time::Duration, Option<String>) {
         Self::watchdog(
             self.stream_idle_secs,
             "stream_idle_secs",
@@ -723,7 +727,7 @@ impl ProviderCfg {
         )
     }
 
-    pub fn headers(&self) -> (std::time::Duration, Option<String>) {
+    pub(crate) fn headers(&self) -> (std::time::Duration, Option<String>) {
         Self::watchdog(
             self.headers_secs,
             "headers_secs",
@@ -732,7 +736,7 @@ impl ProviderCfg {
     }
 
     /// `thinking_stall_secs` resolved (0071 T2).
-    pub fn thinking_stall(&self) -> (std::time::Duration, Option<String>) {
+    pub(crate) fn thinking_stall(&self) -> (std::time::Duration, Option<String>) {
         Self::watchdog(
             self.thinking_stall_secs,
             "thinking_stall_secs",
@@ -746,7 +750,7 @@ impl ProviderCfg {
 /// T1). Both stay text so a typo warns instead of failing the whole file.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-pub enum EffortSetting {
+pub(crate) enum EffortSetting {
     Scalar(String),
     Table {
         plan: Option<String>,
@@ -760,7 +764,7 @@ impl EffortSetting {
     /// scalar; a rung that names no level warns and is dropped, so that phase
     /// inherits the session's effort — the same posture the scalar has always
     /// had, applied one cell at a time.
-    pub fn split(&self) -> (Option<String>, EffortSchedule, Vec<String>) {
+    pub(crate) fn split(&self) -> (Option<String>, EffortSchedule, Vec<String>) {
         match self {
             EffortSetting::Scalar(s) => (Some(s.clone()), EffortSchedule::default(), Vec::new()),
             EffortSetting::Table {
@@ -801,7 +805,7 @@ impl EffortSetting {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct ContextCfg {
+pub(crate) struct ContextCfg {
     pub window: Option<u64>,
     pub compaction_reset: Option<bool>,
     pub show_used_pct: Option<bool>,
@@ -822,7 +826,7 @@ pub struct ContextCfg {
 impl ContextCfg {
     /// The resolved instruction-file cap: the config key, `0` meaning "no
     /// cap", else the built-in 32 KB.
-    pub fn instructions_cap(&self) -> usize {
+    pub(crate) fn instructions_cap(&self) -> usize {
         match self.instructions_max_bytes {
             Some(0) => usize::MAX,
             Some(n) => n,
@@ -848,7 +852,7 @@ impl ContextCfg {
     /// INVARIANT: an explicit `[context] window` or `HOTL_CONTEXT_WINDOW` is
     /// always honored verbatim. Enforced by
     /// `explicit_config_and_env_still_beat_the_catalog`.
-    pub fn resolve_window(&self, model: &str, env: Option<&str>) -> (u64, Option<String>) {
+    pub(crate) fn resolve_window(&self, model: &str, env: Option<&str>) -> (u64, Option<String>) {
         if let Some(window) = env.and_then(|v| v.parse::<u64>().ok()).or(self.window) {
             return (window, None);
         }
@@ -870,7 +874,7 @@ impl ContextCfg {
     /// The token-estimation profile for `model`. An uncatalogued model gets
     /// the conservative default rather than a guessed ratio — overcounting is
     /// the only safe direction (see `hotl_context::tokens`).
-    pub fn token_profile(&self, model: &str) -> hotl_context::TokenProfile {
+    pub(crate) fn token_profile(&self, model: &str) -> hotl_context::TokenProfile {
         match hotl_provider::catalog::lookup(model) {
             Some(info) => {
                 hotl_context::TokenProfile::from_chars_per_token(info.ascii_chars_per_token)
@@ -881,7 +885,7 @@ impl ContextCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct BehaviorCfg {
+pub(crate) struct BehaviorCfg {
     /// `false` disables the bash sandbox floor.
     pub sandbox: Option<bool>,
     /// Vim-style keys in the console's input editor. Resolve via
@@ -931,14 +935,14 @@ impl BehaviorCfg {
     /// vim_mode`, which stays on: there the letter keys are *additive* over a
     /// read-only list (arrows, `enter`, `q`, and `r` work either way), so
     /// leaving them on strands nobody.
-    pub fn vim_mode(&self) -> bool {
+    pub(crate) fn vim_mode(&self) -> bool {
         self.vim_mode.unwrap_or(false)
     }
 
     /// Default **on** (0071 T4): one ~50-token call on the utility model per
     /// unnamed console session, so the `-r` picker reads as a list of
     /// conversations instead of ULIDs.
-    pub fn auto_title(&self) -> bool {
+    pub(crate) fn auto_title(&self) -> bool {
         self.auto_title.unwrap_or(true)
     }
 
@@ -946,18 +950,18 @@ impl BehaviorCfg {
     /// reach for first. The cost is the terminal's own drag-select, which
     /// `copy_on_select` gives back from inside the app — and `Shift` still
     /// bypasses capture on most emulators for anyone who wants the real thing.
-    pub fn mouse(&self) -> bool {
+    pub(crate) fn mouse(&self) -> bool {
         self.mouse.unwrap_or(true)
     }
 
     /// Default **on**: dragging out a region and finding it on the clipboard
     /// is what capture took away, so restoring it is the unsurprising posture.
     /// Turning it off returns the console to wheel-scroll only.
-    pub fn copy_on_select(&self) -> bool {
+    pub(crate) fn copy_on_select(&self) -> bool {
         self.copy_on_select.unwrap_or(true)
     }
 
-    pub fn bell_on_ask(&self) -> bool {
+    pub(crate) fn bell_on_ask(&self) -> bool {
         self.bell_on_ask.unwrap_or(false)
     }
 
@@ -965,18 +969,18 @@ impl BehaviorCfg {
     /// session that nobody ever returns to should fail closed rather than
     /// wait forever. `0` disables expiry — the pre-0059 behavior, for anyone
     /// who really does come back the next day.
-    pub fn ask_expiry(&self) -> std::time::Duration {
+    pub(crate) fn ask_expiry(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.ask_expiry_secs.unwrap_or(3600))
     }
     /// At least one: a cap of zero would make `background` a tool error on
     /// every call, which is a config mistake, not a policy.
-    pub fn max_jobs(&self) -> usize {
+    pub(crate) fn max_jobs(&self) -> usize {
         self.max_jobs.filter(|n| *n >= 1).unwrap_or(8)
     }
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct RetentionCfg {
+pub(crate) struct RetentionCfg {
     pub max_age_days: Option<u64>,
     pub max_sessions: Option<usize>,
 }
@@ -985,7 +989,7 @@ pub struct RetentionCfg {
 /// on-disk recall file. Every field is optional; the getters below carry the
 /// product defaults (on, 1000 entries, 2 MiB).
 #[derive(Debug, Default, Deserialize)]
-pub struct HistoryCfg {
+pub(crate) struct HistoryCfg {
     pub enabled: Option<bool>,
     pub path: Option<String>,
     pub max_entries: Option<usize>,
@@ -994,21 +998,21 @@ pub struct HistoryCfg {
 
 impl HistoryCfg {
     /// Default on — recall is the expected console behavior.
-    pub fn is_enabled(&self) -> bool {
+    pub(crate) fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }
 
-    pub fn max_entries(&self) -> usize {
+    pub(crate) fn max_entries(&self) -> usize {
         self.max_entries.unwrap_or(1000)
     }
 
-    pub fn max_bytes(&self) -> u64 {
+    pub(crate) fn max_bytes(&self) -> u64 {
         self.max_bytes.unwrap_or(2 * 1024 * 1024)
     }
 
     /// The resolved history file: a user `path` (with `~/` expanded), else
     /// `<data_dir>/history.jsonl` (history is state/data, not config).
-    pub fn resolved_path(&self, data_dir: &Path) -> std::path::PathBuf {
+    pub(crate) fn resolved_path(&self, data_dir: &Path) -> std::path::PathBuf {
         match &self.path {
             Some(p) => hotl_platform::paths::expand_home(p),
             None => data_dir.join("history.jsonl"),
@@ -1017,7 +1021,7 @@ impl HistoryCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct ConcurrencyCfg {
+pub(crate) struct ConcurrencyCfg {
     /// Concurrent sub-agent LLM sessions — governs `spawn`'s fan-out.
     pub agents: Option<usize>,
     /// Concurrent `web_fetch`/`web_search` HTTP requests — governs
@@ -1036,7 +1040,7 @@ pub struct ConcurrencyCfg {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct NetworkCfg {
+pub(crate) struct NetworkCfg {
     /// `"open"` (default) | `"off"` | `"allowlist"`.
     pub egress: Option<String>,
     /// Hosts reachable in allowlist mode (`"github.com"`, `"*.crates.io"`).
@@ -1054,7 +1058,7 @@ impl NetworkCfg {
     /// `defaults = false`) plus the owner's `allow`, deduped, order-stable
     /// with the starter entries first. Deduping is on the normalized host so
     /// `"GitHub.com"` in config does not double an entry.
-    pub fn effective_allow(&self) -> Vec<String> {
+    pub(crate) fn effective_allow(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let entries = self
@@ -1075,7 +1079,7 @@ impl NetworkCfg {
     /// How many of `effective_allow` came from hotl's starter list — the split
     /// `hotl doctor` prints, so a human can tell what they chose from what
     /// hotl chose for them.
-    pub fn starter_count(&self) -> usize {
+    pub(crate) fn starter_count(&self) -> usize {
         if self.defaults.unwrap_or(true) {
             hotl_tools::net::STARTER_ALLOW.len()
         } else {
@@ -1086,7 +1090,7 @@ impl NetworkCfg {
     /// Resolve `[network]` to the process egress policy. An unknown mode
     /// fails **closed** to `Off` with a loud warning — a typo must never
     /// mean "open".
-    pub fn egress_policy(&self) -> (hotl_tools::net::EgressPolicy, Option<String>) {
+    pub(crate) fn egress_policy(&self) -> (hotl_tools::net::EgressPolicy, Option<String>) {
         use hotl_tools::net::EgressPolicy;
         match self.egress.as_deref() {
             None | Some("open") => (EgressPolicy::Open, None),
@@ -1107,7 +1111,7 @@ impl NetworkCfg {
 
 /// `[sandbox]` — owner-configured widening of the kernel write floor.
 #[derive(Debug, Default, Deserialize)]
-pub struct SandboxCfg {
+pub(crate) struct SandboxCfg {
     #[serde(default)]
     pub writable: Vec<String>,
     /// Paths lifted out of the default credential **read**-deny for sandboxed
@@ -1142,7 +1146,7 @@ impl SandboxCfg {
     /// `rules` is what the read-carve's third tier is projected from (plan
     /// 0025). It must be the *fully assembled* set — admin tier merged — or the
     /// kernel floor is narrower than the rules the gate enforces.
-    pub fn resolve(
+    pub(crate) fn resolve(
         &self,
         config_dir: &Path,
         data_dir: &Path,
@@ -1613,7 +1617,7 @@ fn risky_root(p: &Path) -> Option<&'static str> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigError {
+pub(crate) struct ConfigError {
     pub path: PathBuf,
     pub message: String,
 }
@@ -1632,7 +1636,7 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
-    pub fn load(config_dir: &Path) -> Result<Self, ConfigError> {
+    pub(crate) fn load(config_dir: &Path) -> Result<Self, ConfigError> {
         crate::timing::add(crate::timing::Count::ConfigLoads, 1);
         let path = config_dir.join("config.toml");
         let text = match std::fs::read_to_string(&path) {
@@ -1673,15 +1677,15 @@ impl Config {
         Ok(cfg)
     }
 
-    pub fn warnings(&self) -> &[String] {
+    pub(crate) fn warnings(&self) -> &[String] {
         &self.warnings
     }
 
-    pub fn load_or_refuse(config_dir: &Path) -> Self {
+    pub(crate) fn load_or_refuse(config_dir: &Path) -> Self {
         Self::or_refuse(Self::load(config_dir))
     }
 
-    pub fn or_refuse(loaded: Result<Self, ConfigError>) -> Self {
+    pub(crate) fn or_refuse(loaded: Result<Self, ConfigError>) -> Self {
         match loaded {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -1691,11 +1695,11 @@ impl Config {
         }
     }
 
-    pub fn allow_toml(&self) -> Option<String> {
+    pub(crate) fn allow_toml(&self) -> Option<String> {
         self.rule_section_toml(ALLOW)
     }
 
-    pub fn deny_toml(&self) -> Option<String> {
+    pub(crate) fn deny_toml(&self) -> Option<String> {
         self.rule_section_toml(DENY)
     }
 
@@ -1708,7 +1712,7 @@ impl Config {
 
     /// The `[[mcp]]` servers as a `[[server]]`-shaped TOML string (matching the
     /// legacy `mcp.toml` schema), or `None`.
-    pub fn mcp_toml(&self) -> Option<String> {
+    pub(crate) fn mcp_toml(&self) -> Option<String> {
         let servers = self.raw.as_ref()?.get(MCP)?;
         toml::to_string(&toml::toml! { server = (servers.clone()) }).ok()
     }
@@ -1717,7 +1721,7 @@ impl Config {
     /// come through here so a roster can never disagree with what a turn loads.
     /// A `[[mcp]]` section that fails to parse yields none, matching the
     /// registry's prior behaviour of skipping the tool entirely.
-    pub fn mcp_servers(&self) -> Vec<hotl_mcp::config::ServerConfig> {
+    pub(crate) fn mcp_servers(&self) -> Vec<hotl_mcp::config::ServerConfig> {
         self.mcp_servers_reporting().0
     }
 
@@ -1725,7 +1729,9 @@ impl Config {
     /// `command` xor `url`, the URL rule, no literal `Authorization`); one
     /// failure loads **no** servers and warns once, naming the server and the
     /// fix — the "malformed file is ignored whole" posture.
-    pub fn mcp_servers_reporting(&self) -> (Vec<hotl_mcp::config::ServerConfig>, Vec<String>) {
+    pub(crate) fn mcp_servers_reporting(
+        &self,
+    ) -> (Vec<hotl_mcp::config::ServerConfig>, Vec<String>) {
         let servers = self
             .mcp_toml()
             .and_then(|t| toml::from_str::<hotl_mcp::config::McpConfig>(&t).ok())
@@ -1743,7 +1749,7 @@ impl Config {
 
     /// The `[[retrieval]]` backends as a `[[backend]]`-shaped TOML string
     /// (for `hotl_retrieval::config::RetrievalConfig`), or `None`.
-    pub fn retrieval_toml(&self) -> Option<String> {
+    pub(crate) fn retrieval_toml(&self) -> Option<String> {
         let backends = self.raw.as_ref()?.get(RETRIEVAL)?;
         toml::to_string(&toml::toml! { backend = (backends.clone()) }).ok()
     }
@@ -1757,18 +1763,18 @@ impl Config {
     /// The `[minify]` section's *contents* (for `hotl_tools::MinifyConfig`),
     /// or `None` when absent — both keys default on, so absence and an empty
     /// section mean the same thing.
-    pub fn minify_toml(&self) -> Option<String> {
+    pub(crate) fn minify_toml(&self) -> Option<String> {
         let minify = self.raw.as_ref()?.get(MINIFY)?;
         toml::to_string(minify).ok()
     }
 
-    pub fn web_toml(&self) -> Option<String> {
+    pub(crate) fn web_toml(&self) -> Option<String> {
         let web = self.raw.as_ref()?.get(WEB)?;
         toml::to_string(web).ok()
     }
 
     /// The `[[hook]]` + `[diagnostics]` as a `hooks.toml`-shaped string, or None.
-    pub fn hooks_toml(&self) -> Option<String> {
+    pub(crate) fn hooks_toml(&self) -> Option<String> {
         let raw = self.raw.as_ref()?;
         let hooks = raw.get(HOOK);
         let diags = raw.get(DIAGNOSTICS);

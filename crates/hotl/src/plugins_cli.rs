@@ -15,7 +15,7 @@ use std::path::Path;
 
 use hotl_mcp::trust::{Fingerprint, TrustStore};
 
-pub fn plugins_main(args: &[String]) -> i32 {
+pub(crate) fn plugins_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::paths::config_dir();
     let data_dir = crate::agent::paths::data_dir();
     if let Some(code) = extra_words(args) {
@@ -54,7 +54,7 @@ fn extra_words(args: &[String]) -> Option<i32> {
     crate::checked_words(args, takes, true, "plugins", USAGE)
 }
 
-pub const USAGE: &str =
+pub(crate) const USAGE: &str =
     "usage: hotl plugins [list] | add <handle> <git-url|path> | update [handle] \
      | remove <handle>";
 

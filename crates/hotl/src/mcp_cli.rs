@@ -22,7 +22,7 @@ use std::path::Path;
 use hotl_mcp::config::ServerConfig;
 use hotl_mcp::trust::{Fingerprint, TrustState, TrustStore};
 
-pub fn mcp_main(args: &[String]) -> i32 {
+pub(crate) fn mcp_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::paths::config_dir();
     let config_file = config_dir.join("config.toml");
     let data_dir = crate::agent::paths::data_dir();
@@ -78,7 +78,8 @@ pub(crate) fn extra_words(args: &[String]) -> Option<i32> {
     crate::checked_words(args, takes, named, "mcp", USAGE)
 }
 
-pub const USAGE: &str = "usage: hotl mcp [list] | show <name> | add <name> <command> [args...] \
+pub(crate) const USAGE: &str =
+    "usage: hotl mcp [list] | show <name> | add <name> <command> [args...] \
      | add <name> --url <url> [--bearer-env VAR] [--header NAME=VALUE]... \
      | untrust <name>|--all | test <name>";
 

@@ -19,7 +19,9 @@ use std::sync::Arc;
 /// `hotl acp`: serve the ACP JSON-RPC protocol over stdio (M4). Wires the
 /// real engine deps into a session factory and hands the streams to the
 /// protocol loop. One connection, one process (process-per-session).
-pub async fn acp_main(loaded: Result<crate::config::Config, crate::config::ConfigError>) -> i32 {
+pub(crate) async fn acp_main(
+    loaded: Result<crate::config::Config, crate::config::ConfigError>,
+) -> i32 {
     let cfg = crate::config::Config::or_refuse(loaded);
     warm_sandbox_probe(&cfg);
     let (factory, _model, info) = match acp_factory(cfg).await {

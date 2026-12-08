@@ -13,14 +13,14 @@ use hotl_tools::Registry;
 use hotl_types::{assistant_tool_uses, Item};
 
 /// Sessions whose header model names a test double, not a provider.
-pub const SKIP_MODELS: [&str; 4] = ["m", "test-model", "claude-smoke", "fake"];
+pub(crate) const SKIP_MODELS: [&str; 4] = ["m", "test-model", "claude-smoke", "fake"];
 
 /// The text the Anthropic parser puts in a `Cancelled` reason when a tool
 /// body did not parse (`sse.rs::on_block_stop`).
 const PARSE_FATAL: &str = "tool input didn't parse";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Report {
+pub(crate) struct Report {
     pub sessions: usize,
     pub skipped_sessions: usize,
     pub builtin_calls: u64,
@@ -35,7 +35,7 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn touched_pct(&self) -> f64 {
+    pub(crate) fn touched_pct(&self) -> f64 {
         if self.builtin_calls == 0 {
             0.0
         } else {
@@ -44,7 +44,7 @@ impl Report {
     }
 
     /// The plain table `hotl doctor --args` prints.
-    pub fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
             "sessions: {} replayed, {} skipped (test models / too old)\n",
@@ -81,7 +81,7 @@ impl Report {
 }
 
 /// Replay every session under `sessions_dir` newer than `days` and count.
-pub fn run(sessions_dir: &Path, days: u64, now_ms: u64) -> Report {
+pub(crate) fn run(sessions_dir: &Path, days: u64, now_ms: u64) -> Report {
     let defs: BTreeMap<String, serde_json::Value> = Registry::builtin()
         .defs()
         .into_iter()

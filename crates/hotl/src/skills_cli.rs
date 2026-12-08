@@ -9,7 +9,7 @@
 use crate::cli_common::{report, usage};
 use std::path::Path;
 
-pub fn skills_main(args: &[String]) -> i32 {
+pub(crate) fn skills_main(args: &[String]) -> i32 {
     let config_dir = crate::agent::paths::config_dir();
     if let Some(code) = extra_words(args) {
         return code;
@@ -81,7 +81,7 @@ fn remove(config_dir: &Path, name: &str) -> Result<String, String> {
         .map(|(m, ())| m)
 }
 
-pub const USAGE: &str =
+pub(crate) const USAGE: &str =
     "usage: hotl skills [list] | add <name> <git-url|path> | update [name] | remove <name>";
 
 /// The skill tool loaded the way `build_registry` loads it — same roots,

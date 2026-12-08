@@ -16,7 +16,7 @@ use watch_types::{AgentObservation, HotlConfig, Status};
 const ANIM_INTERVAL: Duration = Duration::from_millis(125);
 
 /// Entry point for `hotl watch` — the dashboard, exactly as it shipped pre-merge.
-pub fn watch_main() -> io::Result<()> {
+pub(crate) fn watch_main() -> io::Result<()> {
     if !watch_tmux::tmux_available() {
         eprintln!("hotl watch: tmux not found on PATH");
         std::process::exit(1);

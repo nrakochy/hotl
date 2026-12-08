@@ -17,7 +17,7 @@ use hotl_provider::key::{KeyError, KeySource};
 const HELPER_TIMEOUT: Duration = Duration::from_secs(5);
 const HELPER_STDOUT_CAP: usize = 64 * 1024;
 
-pub struct HelperKey {
+pub(crate) struct HelperKey {
     command: String,
     ttl: Option<Duration>,
     timeout: Duration,
@@ -26,7 +26,7 @@ pub struct HelperKey {
 }
 
 impl HelperKey {
-    pub fn new(command: String, ttl: Option<Duration>) -> Self {
+    pub(crate) fn new(command: String, ttl: Option<Duration>) -> Self {
         Self {
             command,
             ttl,

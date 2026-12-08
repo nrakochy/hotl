@@ -40,7 +40,7 @@ type Lines = hotl_rpc::LineReader<ReadHalf>;
 const FIRST_LINE_MAX: usize = 64 * 1024;
 const HANDSHAKES_MAX: usize = 8;
 
-pub const META_SOCKET_TOKEN: &str = hotl_wire::ext::META_SOCKET_TOKEN;
+pub(crate) const META_SOCKET_TOKEN: &str = hotl_wire::ext::META_SOCKET_TOKEN;
 
 /// What a surface prints after a human allows a host: the grant is
 /// session-scoped, and hotl does not write `config.toml` for you.
@@ -49,7 +49,7 @@ pub const META_SOCKET_TOKEN: &str = hotl_wire::ext::META_SOCKET_TOKEN;
 /// would invert the threat model — the durable decision would get *less*
 /// friction than the temporary one. So the prompt prints the line to paste
 /// instead (plan 0026 decision 9).
-pub fn paste_hint(host: &str) -> String {
+pub(crate) fn paste_hint(host: &str) -> String {
     format!(
         "  allowed \"{host}\" for this session\n  \
          to make it permanent, add to your config.toml:\n      \
@@ -57,7 +57,7 @@ pub fn paste_hint(host: &str) -> String {
     )
 }
 
-pub struct Served {
+pub(crate) struct Served {
     pub session_id: String,
     pub stored_session_id: String,
     pub name: Option<String>,
@@ -71,9 +71,9 @@ pub struct Served {
     pub open: Option<HostedOpen>,
 }
 
-pub const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub fn detached_caps() -> ClientCaps {
+pub(crate) fn detached_caps() -> ClientCaps {
     ClientCaps {
         ext: true,
         notices: true,
@@ -102,13 +102,13 @@ fn sweep_period(ask_expiry: std::time::Duration) -> std::time::Duration {
 }
 
 /// Directory holding one `<id>.sock` per live backgrounded session.
-pub fn run_dir() -> PathBuf {
+pub(crate) fn run_dir() -> PathBuf {
     crate::run_status::run_dir()
 }
 
 /// The per-session auth-token file, next to the socket. Written 0600 by the
 /// server; read by `hotl attach` to authenticate.
-pub fn token_path(id: &str) -> PathBuf {
+pub(crate) fn token_path(id: &str) -> PathBuf {
     run_dir().join(format!("{id}.token"))
 }
 
@@ -160,7 +160,7 @@ fn initialize_carries(msg: &Value, token: &str) -> bool {
 }
 
 /// Live backgrounded sessions, by id.
-pub fn list_live() -> Vec<String> {
+pub(crate) fn list_live() -> Vec<String> {
     let mut ids = hotl_platform::IPC.list_live();
     ids.sort();
     ids
@@ -215,7 +215,7 @@ fn pick_live(asked: &str, exact: bool, live: Vec<String>) -> Result<String, NotL
 }
 
 /// Run a detached session bound to `run_dir/<session_id>.sock`.
-pub async fn serve(served: Served) -> i32 {
+pub(crate) async fn serve(served: Served) -> i32 {
     let session_id = served.session_id.clone();
     // A *live* endpoint means this id collides with a running session (pid
     // reuse, a repeated --id) — refuse rather than silently steal it. A dead
@@ -402,7 +402,7 @@ impl AsyncWrite for ClientSlot {
 /// filesystem run-dir): host the session on one ACP connection whose writer
 /// follows the attached client, submit the opening prompt, then serve
 /// clients one at a time — the session lives across attach/detach.
-pub async fn serve_on(listener: Listener, served: Served, token: String) {
+pub(crate) async fn serve_on(listener: Listener, served: Served, token: String) {
     let slot = ClientSlot::new(served.client_write_timeout);
     let writer = crate::acp::Writer::new(slot.clone());
     let signal = RunSignal::default();

@@ -12,14 +12,14 @@ use hotl_store::retention::{
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct GcArgs {
+pub(crate) struct GcArgs {
     pub dry_run: bool,
     pub days: Option<u64>,
     pub keep: Option<usize>,
     pub yes: bool,
 }
 
-pub fn parse_args(args: &[String]) -> Result<GcArgs, String> {
+pub(crate) fn parse_args(args: &[String]) -> Result<GcArgs, String> {
     let mut parsed = GcArgs::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -51,7 +51,7 @@ fn max_age(days: u64) -> Duration {
     Duration::from_secs(days.saturating_mul(86_400))
 }
 
-pub fn gc_main(args: GcArgs) -> i32 {
+pub(crate) fn gc_main(args: GcArgs) -> i32 {
     let cfg = crate::config::Config::load_or_refuse(&crate::agent::paths::config_dir());
     let data_dir = data_dir();
     // The session-worktree sweep (0065 T8) runs first and regardless of the

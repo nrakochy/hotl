@@ -26,7 +26,7 @@ use hotl_tools::sandbox;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub async fn agent_main(
+pub(crate) async fn agent_main(
     args: Vec<String>,
     loaded: Result<crate::config::Config, crate::config::ConfigError>,
 ) -> i32 {

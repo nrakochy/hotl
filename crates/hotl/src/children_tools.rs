@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 /// How long `wait` blocks without a `timeout_ms`.
-pub const DEFAULT_WAIT_MS: u64 = 120_000;
+pub(crate) const DEFAULT_WAIT_MS: u64 = 120_000;
 
 fn no_session(verb: &str) -> ToolOutcome {
     ToolOutcome::err(format!(
@@ -44,12 +44,12 @@ fn result_outcome(result: hotl_tools::children::ChildResult) -> ToolOutcome {
 }
 
 /// `wait {child?, timeout_ms?}`: the typed result of a background child.
-pub struct WaitTool {
+pub(crate) struct WaitTool {
     notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>,
 }
 
 impl WaitTool {
-    pub fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
+    pub(crate) fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
         Self { notify }
     }
 
@@ -174,7 +174,7 @@ impl Tool for WaitTool {
 }
 
 /// `send {child, text}`: steer a running background child.
-pub struct SendTool;
+pub(crate) struct SendTool;
 
 impl Tool for SendTool {
     fn name(&self) -> &'static str {
@@ -237,20 +237,20 @@ impl Tool for SendTool {
 
 /// `resume {child, text, background?}`: continue a finished child with its
 /// context intact (D7).
-pub struct ResumeTool {
+pub(crate) struct ResumeTool {
     notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>,
     under_parent_permit: bool,
 }
 
 impl ResumeTool {
-    pub fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
+    pub(crate) fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
         Self {
             notify,
             under_parent_permit: false,
         }
     }
 
-    pub fn under_parent_permit(mut self, nested: bool) -> Self {
+    pub(crate) fn under_parent_permit(mut self, nested: bool) -> Self {
         self.under_parent_permit = nested;
         self
     }

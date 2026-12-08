@@ -21,12 +21,12 @@ type Client = AcpClient;
 pub(crate) type Lines = hotl_rpc::LineReader<ReadHalf>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct AttachArgs {
+pub(crate) struct AttachArgs {
     pub json: bool,
     pub id: Option<String>,
 }
 
-pub fn parse_args(args: &[String]) -> Result<AttachArgs, String> {
+pub(crate) fn parse_args(args: &[String]) -> Result<AttachArgs, String> {
     let mut parsed = AttachArgs::default();
     for a in args {
         match a.as_str() {
@@ -40,7 +40,7 @@ pub fn parse_args(args: &[String]) -> Result<AttachArgs, String> {
     Ok(parsed)
 }
 
-pub async fn attach_main(args: AttachArgs) -> i32 {
+pub(crate) async fn attach_main(args: AttachArgs) -> i32 {
     if args.json {
         for line in live_json() {
             println!("{line}");

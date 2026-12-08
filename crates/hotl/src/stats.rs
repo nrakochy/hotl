@@ -7,11 +7,11 @@ use std::io::BufRead;
 
 use hotl_types::{Entry, EntryPayload, Item, TokenUsage};
 
-pub const USAGE: &str = "usage: hotl stats [--days N] [--json]";
+pub(crate) const USAGE: &str = "usage: hotl stats [--days N] [--json]";
 
 /// Five counters, shared by the totals and by both tables.
 #[derive(Debug, Default, Clone, serde::Serialize)]
-pub struct Row {
+pub(crate) struct Row {
     pub sessions: u64,
     pub turns: u64,
     pub tool_calls: u64,
@@ -38,7 +38,7 @@ impl Row {
 }
 
 #[derive(Debug, Default, serde::Serialize)]
-pub struct Stats {
+pub(crate) struct Stats {
     #[serde(flatten)]
     pub totals: Row,
     pub by_model: BTreeMap<String, Row>,
@@ -98,7 +98,7 @@ fn fold_log(path: &std::path::Path, skipped: &mut u64) -> Option<(String, String
 }
 
 /// Fold every log under `sessions_dir` whose header is at or after `since_ms`.
-pub fn fold(sessions_dir: &std::path::Path, since_ms: Option<u64>) -> Stats {
+pub(crate) fn fold(sessions_dir: &std::path::Path, since_ms: Option<u64>) -> Stats {
     let mut stats = Stats::default();
     for (_, path, _) in hotl_store::list_sessions(sessions_dir) {
         // A cheap header peek first: the day filter should not read whole logs.
@@ -209,7 +209,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<(Option<u64>, bool), String>
     Ok((days, json))
 }
 
-pub fn stats_main(args: &[String]) -> i32 {
+pub(crate) fn stats_main(args: &[String]) -> i32 {
     let (days, json) = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(e) => {

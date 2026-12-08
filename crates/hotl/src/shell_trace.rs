@@ -11,10 +11,10 @@ use std::path::Path;
 use hotl_store::{mask_token_shapes, Masker};
 
 /// Bytes of trace body kept; over the cap the body is cut from the top.
-pub const SHELL_TRACE_CAP: usize = 64 * 1024;
+pub(crate) const SHELL_TRACE_CAP: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShellTrace {
+pub(crate) struct ShellTrace {
     pub cmd: String,
     pub exit: Option<i32>,
     pub ms: Option<u64>,
@@ -27,7 +27,7 @@ pub struct ShellTrace {
 
 /// Read the plugin's file and remove it. Header lines (`key=value`) run to a
 /// `---` line; everything after is the captured output.
-pub fn read_and_remove(path: &Path, cap: usize) -> Result<ShellTrace, String> {
+pub(crate) fn read_and_remove(path: &Path, cap: usize) -> Result<ShellTrace, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("{} not readable: {e}", path.display()))?;
     let trace = parse(&text, cap)
@@ -85,7 +85,7 @@ fn attr(s: &str) -> String {
 impl ShellTrace {
     /// The prompt attachment: the command line and its output, masked twice
     /// (env-named secrets, then token shapes), inside the untrusted envelope.
-    pub fn attachment(&self, masker: &Masker) -> String {
+    pub(crate) fn attachment(&self, masker: &Masker) -> String {
         let text = format!("$ {}\n{}", self.cmd, self.body);
         let applied = masker.apply(&text);
         let masked = mask_token_shapes(&applied);
@@ -111,7 +111,7 @@ impl ShellTrace {
 }
 
 /// `prompt`, plus the trace when the flag named one. Unreadable → one line.
-pub fn append_trace(prompt: String, path: Option<&Path>, masker: &Masker) -> String {
+pub(crate) fn append_trace(prompt: String, path: Option<&Path>, masker: &Masker) -> String {
     let Some(path) = path else {
         return prompt;
     };

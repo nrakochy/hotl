@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 type ServerReader = FrameReader<ReadHalf<DuplexStream>>;
 type Client = AcpClient;
 
-pub async fn tui_main(
+pub(crate) async fn tui_main(
     args: Vec<String>,
     loaded: Result<crate::config::Config, crate::config::ConfigError>,
 ) -> i32 {

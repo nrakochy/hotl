@@ -12,10 +12,10 @@ use serde_json::Value;
 /// Fence stripping, validation and the contract text live in `hotl-workflow`
 /// (0044) so the workflow runner's per-agent schemas and `--json-schema` share
 /// one validator; re-exported here for the existing call sites.
-pub use hotl_workflow::structured::{validate, MAX_RETRIES};
+pub(crate) use hotl_workflow::structured::{validate, MAX_RETRIES};
 
 /// The schema as a tagged instruction item pushed into the session's context.
-pub fn contract_item(schema: &Value) -> Item {
+pub(crate) fn contract_item(schema: &Value) -> Item {
     Item::User {
         text: hotl_workflow::structured::contract_text(schema),
         synthetic: Some(SyntheticReason::SystemReminder),
@@ -25,7 +25,7 @@ pub fn contract_item(schema: &Value) -> Item {
 
 /// Drive the session: prompt, validate the answer, and on a validation error
 /// feed it back (tagged `RetryFeedback`) up to `max_retries` times.
-pub async fn run_structured(
+pub(crate) async fn run_structured(
     handle: &mut SessionHandle,
     schema: &Value,
     prompt: &str,
@@ -41,7 +41,7 @@ pub async fn run_structured(
 /// has already issued the first prompt and drains the session its own way
 /// (`wait` answers asks, forwards events, whatever the surface needs). Usage
 /// is summed across every attempt.
-pub async fn structured_loop<H, F>(
+pub(crate) async fn structured_loop<H, F>(
     handle: &mut H,
     schema: &Value,
     max_retries: u32,

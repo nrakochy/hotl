@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 /// newlines and control bytes in the copied text from ending the sequence
 /// early. This is the one sink that crosses SSH to a bare terminal, so it is
 /// always attempted even when a local program will also be run.
-pub fn osc52(text: &str) -> String {
+pub(crate) fn osc52(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", hotl_tools::b64::encode(text.as_bytes()))
 }
 
@@ -67,7 +67,7 @@ fn native_candidates() -> &'static [&'static [&'static str]] {
 /// goes to `out` — the terminal hotl already draws to — then the tmux and
 /// native-program sinks run as detached children. Best-effort throughout:
 /// nothing here fails in a way the caller should act on.
-pub fn copy(out: &mut impl Write, text: &str) {
+pub(crate) fn copy(out: &mut impl Write, text: &str) {
     emit_osc52(out, text);
     spill_to_programs(text);
 }

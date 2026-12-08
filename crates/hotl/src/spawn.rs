@@ -54,7 +54,7 @@ use tokio_util::sync::CancellationToken;
 /// any). The worktree travels with the handle because the *spawn tool* owns a
 /// child's lifetime, and the merge-back has to happen exactly once, when that
 /// lifetime ends.
-pub struct Child {
+pub(crate) struct Child {
     pub handle: Box<dyn ChildSession>,
     /// What the child samples with — its bill is priced at this (0072 D11).
     pub model: String,
@@ -69,7 +69,7 @@ pub struct Child {
 /// What drives a child, whatever runs it (0077 D2): hotl's own session, or an
 /// external agent translated into the same events. `drain_child`, the report
 /// nudges and the band forwarding see only this.
-pub trait ChildSession: Send + Sync {
+pub(crate) trait ChildSession: Send + Sync {
     fn events(&mut self) -> &mut tokio::sync::mpsc::Receiver<EngineEvent>;
     fn prompt(&self, text: String) -> BoxFuture<'_, ()>;
     /// A prompt carrying a provenance tag (the structured loop's retry).
@@ -191,7 +191,7 @@ impl ChildSession for crate::acp_child::AcpChild {
 /// A boxed child as a plain type, for a caller generic over the session
 /// (the structured loop): the `dyn`'s object lifetime, once erased, trips the
 /// async closure's higher-ranked bound; a struct has no lifetime to erase.
-pub struct Erased(pub Box<dyn ChildSession>);
+pub(crate) struct Erased(pub Box<dyn ChildSession>);
 
 impl ChildSession for Erased {
     fn events(&mut self) -> &mut tokio::sync::mpsc::Receiver<EngineEvent> {
@@ -244,7 +244,7 @@ impl ChildSession for Erased {
 /// workflow runner — leaves `report_result` out of the registry: those agents
 /// answer against a per-phase JSON schema instead, and two competing return
 /// contracts in one roster would just be a way to lose the reply.
-pub trait ChildBuilder: Send + Sync {
+pub(crate) trait ChildBuilder: Send + Sync {
     fn build(
         &self,
         def: &AgentDef,
@@ -277,14 +277,14 @@ pub trait ChildBuilder: Send + Sync {
     }
 }
 
-pub enum Isolation {
+pub(crate) enum Isolation {
     Shared,
     Unavailable(String),
     Worktree(Box<hotl_store::worktree::Worktree>),
 }
 
 impl Isolation {
-    pub fn asked(
+    pub(crate) fn asked(
         created: Result<Result<hotl_store::worktree::Worktree, String>, String>,
     ) -> Result<Self, String> {
         match created? {
@@ -293,7 +293,7 @@ impl Isolation {
         }
     }
 
-    pub fn split(self) -> (Option<hotl_store::worktree::Worktree>, Option<String>) {
+    pub(crate) fn split(self) -> (Option<hotl_store::worktree::Worktree>, Option<String>) {
         match self {
             Self::Shared => (None, None),
             Self::Unavailable(why) => (None, Some(why)),
@@ -378,7 +378,7 @@ pub(crate) fn remove_worktree_later(wt: hotl_store::worktree::Worktree) {
 /// an id without a matching horizon would make the child replay the parent's
 /// whole future.
 #[derive(Debug)]
-pub struct ForkSeed {
+pub(crate) struct ForkSeed {
     pub history: Vec<Item>,
     pub parent_session_id: String,
     /// The parent's durable leaf at the moment `history` was read.
@@ -398,31 +398,31 @@ pub struct ForkSeed {
 /// Yields the **durable** projection only — never the ephemeral per-sample
 /// tail (see `agent.rs::snapshot_provider`). A fork seed is committed into the
 /// child's own log, so an ephemeral item in it would stop being ephemeral.
-pub type SnapshotFn = Arc<dyn Fn() -> BoxFuture<'static, Option<ForkSeed>> + Send + Sync>;
+pub(crate) type SnapshotFn = Arc<dyn Fn() -> BoxFuture<'static, Option<ForkSeed>> + Send + Sync>;
 
 /// Reads the parent's plan for a child's brief (0058 T1). The same
 /// published-head read [`SnapshotFn`] does, and a read for the same reason:
 /// nothing is asked of the actor, so writing a brief cannot queue behind a
 /// turn. `None` where no session is bound (a standalone test).
-pub type PlanFn = Arc<dyn Fn() -> Option<hotl_engine::plan_state::PlanState> + Send + Sync>;
+pub(crate) type PlanFn = Arc<dyn Fn() -> Option<hotl_engine::plan_state::PlanState> + Send + Sync>;
 
 /// How long a later identical sibling waits for the first one's first
 /// response byte before starting anyway (`[agents] prefix_stagger_ms`, env
 /// `SPAWN_PREFIX_STAGGER_MS`). `0` disables the gate entirely.
-pub const DEFAULT_PREFIX_STAGGER_MS: u64 = 5000;
+pub(crate) const DEFAULT_PREFIX_STAGGER_MS: u64 = 5000;
 
 /// No event of any kind from a child for this long and it is stopped
 /// (`[agents] child_idle_secs`). Generous: a long `bash` inside a child emits
 /// nothing while it runs, and a false stop costs the whole subtask.
-pub const DEFAULT_CHILD_IDLE_SECS: u64 = 300;
+pub(crate) const DEFAULT_CHILD_IDLE_SECS: u64 = 300;
 
 /// After a child reports, this long to actually exit
 /// (`[agents] completion_grace_secs`). Short, because the answer is already
 /// on disk — what is being waited on is only the process.
-pub const DEFAULT_COMPLETION_GRACE_SECS: u64 = 20;
+pub(crate) const DEFAULT_COMPLETION_GRACE_SECS: u64 = 20;
 
 /// The one prompt a child that ran out of turns gets.
-pub const WRAPUP_PROMPT: &str =
+pub(crate) const WRAPUP_PROMPT: &str =
     "Turn budget exhausted. Call report_result now with what you have; do not start new work.";
 
 /// Fan out three identical `explore` children and all three send the same
@@ -556,7 +556,7 @@ pub(crate) fn parent_tree_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-pub struct SpawnTool {
+pub(crate) struct SpawnTool {
     builder: Arc<dyn ChildBuilder>,
     config_dir: PathBuf,
     /// `<data_dir>/spawn`: one scratch dir per child, holding its `TASK.md`
@@ -594,7 +594,7 @@ pub struct SpawnTool {
 }
 
 impl SpawnTool {
-    pub fn new(
+    pub(crate) fn new(
         builder: Arc<dyn ChildBuilder>,
         config_dir: PathBuf,
         spawn_dir: PathBuf,
@@ -624,14 +624,14 @@ impl SpawnTool {
 
     /// Mark this tool as a child session's own (0072 D10): a foreground spawn
     /// from it draws no `agents` permit and takes no shared-tree lock.
-    pub fn under_parent_permit(mut self, nested: bool) -> Self {
+    pub(crate) fn under_parent_permit(mut self, nested: bool) -> Self {
         self.under_parent_permit = nested;
         self
     }
 
     /// Attach the parent actor's command sender (0072). Same registration-time
     /// story as [`Self::with_snapshot`].
-    pub fn with_notify(
+    pub(crate) fn with_notify(
         mut self,
         notify: tokio::sync::mpsc::WeakSender<hotl_engine::SessionCmd>,
     ) -> Self {
@@ -641,7 +641,7 @@ impl SpawnTool {
 
     /// Override the child clocks (`[agents] child_idle_secs`,
     /// `completion_grace_secs`). Zero on either disables that clock.
-    pub fn with_deadlines(mut self, idle: u64, grace: u64) -> Self {
+    pub(crate) fn with_deadlines(mut self, idle: u64, grace: u64) -> Self {
         self.deadlines = ChildDeadlines {
             idle: (idle > 0).then(|| std::time::Duration::from_secs(idle)),
             grace: (grace > 0).then(|| std::time::Duration::from_secs(grace)),
@@ -650,7 +650,7 @@ impl SpawnTool {
     }
 
     /// Override the prefix-stagger wait (`[agents] prefix_stagger_ms`).
-    pub fn with_prefix_stagger(mut self, wait: std::time::Duration) -> Self {
+    pub(crate) fn with_prefix_stagger(mut self, wait: std::time::Duration) -> Self {
         self.stagger = wait;
         self
     }
@@ -658,21 +658,24 @@ impl SpawnTool {
     /// Attach the per-session snapshot query `fork` needs. Set once, at
     /// registration time, by `agent.rs::spawn_session_with_todos` — the only
     /// place that has this session's own (weak) command sender in scope.
-    pub fn with_snapshot(mut self, snapshot: SnapshotFn) -> Self {
+    pub(crate) fn with_snapshot(mut self, snapshot: SnapshotFn) -> Self {
         self.snapshot = Some(snapshot);
         self
     }
 
     /// Attach the parent's plan reader (0058 T1). Same registration-time
     /// story as [`Self::with_snapshot`], and the same head cell behind it.
-    pub fn with_plan(mut self, plan: PlanFn) -> Self {
+    pub(crate) fn with_plan(mut self, plan: PlanFn) -> Self {
         self.plan = Some(plan);
         self
     }
 
     /// Attach the parent event stream child tool events are forwarded on
     /// (0039). Same registration-time story as `with_snapshot`.
-    pub fn with_events(mut self, events: tokio::sync::mpsc::WeakSender<EngineEvent>) -> Self {
+    pub(crate) fn with_events(
+        mut self,
+        events: tokio::sync::mpsc::WeakSender<EngineEvent>,
+    ) -> Self {
         self.events = Some(events);
         self
     }
@@ -1620,7 +1623,7 @@ async fn finish_child(
 /// How much of a result the inbox carries (D4): a user item is never evicted
 /// or cleared by the context ladder, so it must be cheap on its own. `wait`
 /// returns the uncut text (a tool result can be evicted).
-pub const CHILD_NOTIFY_BYTES: usize = 8 * 1024;
+pub(crate) const CHILD_NOTIFY_BYTES: usize = 8 * 1024;
 
 /// The notification body: the result, cut at [`CHILD_NOTIFY_BYTES`] with the
 /// `RESPONSE.json` path named for the rest.

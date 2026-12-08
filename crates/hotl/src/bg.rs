@@ -38,7 +38,7 @@ const START_LIMIT: Duration = Duration::from_secs(10);
 const STATUS_GRACE: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 20;
 
-pub fn session_id() -> std::io::Result<String> {
+pub(crate) fn session_id() -> std::io::Result<String> {
     use hotl_platform::Entropy as _;
     let mut id = String::from("bg-");
     while id.len() < 9 {
@@ -209,7 +209,7 @@ fn status_session(id: &str) -> Option<String> {
         .map(|s| s.session_id)
 }
 
-pub fn serve_command(
+pub(crate) fn serve_command(
     exe: &std::path::Path,
     id: &str,
     prompt: Option<&str>,
@@ -236,7 +236,7 @@ pub fn serve_command(
 
 /// `hotl bg [prompt]`: spawn a detached `hotl serve` and report how to attach.
 /// `-w [name]` (0065) rides along as `--worktree <name|@derived>`.
-pub fn bg_main(
+pub(crate) fn bg_main(
     prompt: Option<&str>,
     name: Option<&str>,
     worktree: Option<&crate::tui::WorktreeArg>,

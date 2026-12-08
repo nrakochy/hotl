@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// `hotl serve --id <id> [--prompt <p>]`: build a session and host it on a
 /// unix socket for `hotl attach` (the detached-session server behind `hotl bg`).
-pub async fn serve_main(
+pub(crate) async fn serve_main(
     id: String,
     prompt: Option<String>,
     name: Option<String>,

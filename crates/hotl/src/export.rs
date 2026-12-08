@@ -17,7 +17,7 @@ pub(crate) enum Format {
     Html,
 }
 
-pub const USAGE: &str = "usage: hotl export <id|name|@last> [--md|--html]";
+pub(crate) const USAGE: &str = "usage: hotl export <id|name|@last> [--md|--html]";
 
 pub(crate) fn parse_args(args: &[String]) -> Result<(Option<&str>, Format), String> {
     let mut session: Option<&str> = None;
@@ -35,7 +35,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<(Option<&str>, Format), Stri
     Ok((session, format))
 }
 
-pub fn export_main(args: &[String]) -> i32 {
+pub(crate) fn export_main(args: &[String]) -> i32 {
     let (session, format) = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(e) => {

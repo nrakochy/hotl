@@ -145,7 +145,7 @@ struct ShellHook {
     timeout: std::time::Duration,
 }
 
-pub struct ShellHooks {
+pub(crate) struct ShellHooks {
     pre: Vec<(Matcher, ShellHook)>,
     post: Vec<(Matcher, ShellHook)>,
     prompt: Vec<ShellHook>,
@@ -197,7 +197,10 @@ fn spec_on_failure(spec: &HookSpec) -> Result<OnFailure, String> {
     }
 }
 
-pub fn load_str(raw: &str, concurrency: SessionConcurrency) -> Result<Option<ShellHooks>, String> {
+pub(crate) fn load_str(
+    raw: &str,
+    concurrency: SessionConcurrency,
+) -> Result<Option<ShellHooks>, String> {
     let parsed: HooksFile = toml::from_str(raw).map_err(|e| {
         format!(
             "config.toml [[hook]] could not be read, so hotl did not start: {}. \

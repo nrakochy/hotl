@@ -36,13 +36,13 @@ pub(crate) const RESULT_BYTES: usize = 64 * 1024;
 /// Every run this process has started, oldest first — process-wide because
 /// tools have no context struct and the ACP server reads it for
 /// `_hotl/session/workflows` (the `hotl_tools::net` precedent).
-pub fn runs() -> &'static Mutex<Vec<Arc<Mutex<RunSummary>>>> {
+pub(crate) fn runs() -> &'static Mutex<Vec<Arc<Mutex<RunSummary>>>> {
     static RUNS: OnceLock<Mutex<Vec<Arc<Mutex<RunSummary>>>>> = OnceLock::new();
     RUNS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// The `workflows_report` payload.
-pub fn report() -> Value {
+pub(crate) fn report() -> Value {
     let runs: Vec<Value> = lock(runs()).iter().map(|r| lock(r).to_json()).collect();
     json!({ "runs": runs })
 }
@@ -51,7 +51,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub struct WorkflowTool {
+pub(crate) struct WorkflowTool {
     builder: Arc<dyn ChildBuilder>,
     config_dir: PathBuf,
     include_claude: bool,
@@ -68,7 +68,7 @@ pub struct WorkflowTool {
 }
 
 impl WorkflowTool {
-    pub fn new(
+    pub(crate) fn new(
         builder: Arc<dyn ChildBuilder>,
         config_dir: PathBuf,
         include_claude: bool,
@@ -93,20 +93,23 @@ impl WorkflowTool {
 
     /// Attach the question sink `human_input` phases ask through. Same
     /// registration-time story as `with_events`.
-    pub fn with_ask(mut self, ask: hotl_tools::ask::QuestionSink) -> Self {
+    pub(crate) fn with_ask(mut self, ask: hotl_tools::ask::QuestionSink) -> Self {
         self.ask = Some(ask);
         self
     }
 
     /// Override the prefix-stagger wait (`[agents] prefix_stagger_ms`).
-    pub fn with_prefix_stagger(mut self, wait: std::time::Duration) -> Self {
+    pub(crate) fn with_prefix_stagger(mut self, wait: std::time::Duration) -> Self {
         self.prefix_stagger = wait;
         self
     }
 
     /// The parent stream per-agent progress is forwarded on (`ChildTool`
     /// frames named `agent`). Same registration-time story as `SpawnTool`.
-    pub fn with_events(mut self, events: tokio::sync::mpsc::WeakSender<EngineEvent>) -> Self {
+    pub(crate) fn with_events(
+        mut self,
+        events: tokio::sync::mpsc::WeakSender<EngineEvent>,
+    ) -> Self {
         self.events = Some(events);
         self
     }
