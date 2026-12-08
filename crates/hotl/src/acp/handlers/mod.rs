@@ -1,5 +1,6 @@
 use super::*;
 
+mod ext;
 mod standard;
 
 pub(super) type RpcError = ErrorObject;
@@ -24,9 +25,23 @@ pub(super) fn params<T: serde::de::DeserializeOwned>(msg: &Value) -> Result<T, s
     serde_json::from_value(msg.get("params").cloned().unwrap_or(Value::Null))
 }
 
+pub(super) fn text_param<'a>(msg: &'a Value, name: &str) -> Option<&'a str> {
+    msg.get("params")
+        .and_then(|p| p.get(name))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 impl Connection {
     pub(super) fn session(&self) -> Result<&SessionState, RpcError> {
         self.session.as_ref().ok_or_else(no_session)
+    }
+
+    pub(super) fn session_for(&self, method: &str) -> Result<&SessionState, RpcError> {
+        self.session
+            .as_ref()
+            .ok_or_else(|| not_found(format!("{method} requires an open session")))
     }
 
     pub(super) async fn handle_request(&mut self, msg: &Value) {
@@ -51,24 +66,24 @@ impl Connection {
             "session/cancel" => self.cancel(msg, id).await,
             "session/set_mode" => self.set_mode(msg, id).await,
             "session/set_config_option" => self.set_config_option(msg, id).await,
-            "_hotl/session/stop" => self.unmoved(msg).await,
-            "_hotl/session/rename" => self.unmoved(msg).await,
-            "_hotl/session/set_color" => self.unmoved(msg).await,
-            "_hotl/session/set_goal" => self.unmoved(msg).await,
-            "_hotl/session/remember" => self.unmoved(msg).await,
-            "_hotl/session/steer" => self.unmoved(msg).await,
-            "_hotl/session/shell_note" => self.unmoved(msg).await,
-            "_hotl/session/fold" => self.unmoved(msg).await,
-            "_hotl/session/reload_config" => self.unmoved(msg).await,
-            "_hotl/session/aside" => self.unmoved(msg).await,
-            "_hotl/session/context" => self.unmoved(msg).await,
-            "_hotl/session/workflows" => self.unmoved(msg).await,
-            "_hotl/session/jobs" => self.unmoved(msg).await,
-            "_hotl/session/children" => self.unmoved(msg).await,
-            "_hotl/session/children/stop" => self.unmoved(msg).await,
-            "_hotl/session/jobs/stop" => self.unmoved(msg).await,
-            "_hotl/session/permissions" => self.unmoved(msg).await,
-            "_hotl/session/permissions/forget" => self.unmoved(msg).await,
+            "_hotl/session/stop" => self.stop(id).await,
+            "_hotl/session/rename" => self.rename(msg, id).await,
+            "_hotl/session/set_color" => self.set_color(msg, id).await,
+            "_hotl/session/set_goal" => self.set_goal(msg, id).await,
+            "_hotl/session/remember" => self.remember(msg, id).await,
+            "_hotl/session/steer" => self.steer(msg, id).await,
+            "_hotl/session/shell_note" => self.shell_note(msg, id).await,
+            "_hotl/session/fold" => self.fold(msg, id).await,
+            "_hotl/session/reload_config" => self.reload_config(id).await,
+            "_hotl/session/aside" => self.aside(msg, id).await,
+            "_hotl/session/context" => self.context(id).await,
+            "_hotl/session/workflows" => self.workflows(id).await,
+            "_hotl/session/jobs" => self.jobs(id).await,
+            "_hotl/session/children" => self.children(id).await,
+            "_hotl/session/children/stop" => self.stop_child(msg, id).await,
+            "_hotl/session/jobs/stop" => self.stop_job(msg, id).await,
+            "_hotl/session/permissions" => self.permissions(id).await,
+            "_hotl/session/permissions/forget" => self.forget(msg, id).await,
             other => Err(ErrorObject::new(
                 codes::METHOD_NOT_FOUND,
                 format!("unknown method `{other}`"),
