@@ -1365,7 +1365,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sigterm_removes_the_socket_token_and_status_files() {
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "sigterm_removes_the_socket_token_and_status_files",
         ) {

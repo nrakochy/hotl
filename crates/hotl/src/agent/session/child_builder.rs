@@ -665,7 +665,6 @@ pub(crate) fn child_builder(
 /// whose scope, and the nested permits that must not deadlock.
 #[cfg(test)]
 mod depth_tests {
-    use super::tests::test_child_builder;
     use super::*;
     use hotl_tools::agents::{builtin, parse_def, AgentSource, ToolScope};
     use hotl_tools::Tool as _;

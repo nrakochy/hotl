@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn the_dead_socket_sweep_takes_the_status_and_token_files_too() {
         use hotl_platform::PrivateFs as _;
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "the_dead_socket_sweep_takes_the_status_and_token_files_too",
         ) {

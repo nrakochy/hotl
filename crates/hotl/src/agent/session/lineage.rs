@@ -1046,7 +1046,7 @@ mod fork_tests {
     /// entire future".
     #[tokio::test]
     async fn a_forked_subagent_carries_pinned_lineage_a_plain_one_carries_none() {
-        let (cb, store) = super::tests::test_child_builder();
+        let (cb, store) = test_child_builder();
         let dir = store.path().to_path_buf();
         let mut parent = SessionLog::create(&dir, "m", None, Masker::empty(), 1).unwrap();
         let parent_id = parent.session_id.clone();

@@ -1495,7 +1495,7 @@ mod tests {
 
     #[test]
     fn every_flag_in_the_table_is_accepted_by_its_parser() {
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "every_flag_in_the_table_is_accepted_by_its_parser",
         ) {
@@ -1550,8 +1550,10 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)]
     fn attach_starts_no_sandbox_probe() {
-        if !crate::agent::runs_in_its_own_process(module_path!(), "attach_starts_no_sandbox_probe")
-        {
+        if !crate::testsupport::runs_in_its_own_process(
+            module_path!(),
+            "attach_starts_no_sandbox_probe",
+        ) {
             return;
         }
         std::env::remove_var("HOTL_SANDBOX");

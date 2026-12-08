@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn hotl_log_env_creates_a_private_file_under_the_data_dir() {
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "hotl_log_env_creates_a_private_file_under_the_data_dir",
         ) {
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn a_log_that_cannot_open_leaves_a_start_up_warning() {
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "a_log_that_cannot_open_leaves_a_start_up_warning",
         ) {

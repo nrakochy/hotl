@@ -40,6 +40,8 @@ mod serve;
 pub(crate) use serve::*;
 
 use crate::acp::KeepSpec;
+#[cfg(test)]
+use crate::testsupport::{own_process_output, runs_in_its_own_process, test_child_builder};
 
 #[cfg(test)]
 mod tests {
@@ -472,38 +474,6 @@ mod tests {
         hotl_tools::concurrency::SessionConcurrency::new(
             hotl_tools::concurrency::ConcurrencyLimits::default(),
         )
-    }
-
-    /// The guard is the child store: keep it alive for the whole test, or the
-    /// session log outlives its directory (absolute-path tempdir, 0030 lesson).
-    pub(super) fn test_child_builder() -> (HotlChildBuilder, tempfile::TempDir) {
-        let store = tempfile::tempdir().unwrap();
-        let cb = HotlChildBuilder {
-            hooks: None,
-            parent_scope: hotl_tools::agents::ToolScope::All,
-            minify: hotl_tools::MinifyConfig::default(),
-            provider: Arc::new(hotl_provider::ScriptedProvider::new(vec![])),
-            rules: Arc::new(hotl_tools::rules::Rules::default()),
-            clock: Arc::new(SystemClock),
-            config: EngineConfig::default(),
-            cwd: store.path().to_path_buf(),
-            hook_settings: HookSettings::default(),
-            system: "parent system prompt".into(),
-            model: "parent-model".into(),
-            sandbox_enforced: false,
-            initial_helper_key: None,
-            default_isolation: hotl_tools::agents::Isolation::None,
-            sessions_dir: store.path().to_path_buf(),
-            concurrency: Default::default(),
-            review_model: None,
-            depth: 1,
-            max_depth: 1,
-            actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
-            parent_session: String::new(),
-            nested: None,
-            network_session: None,
-        };
-        (cb, store)
     }
 
     /// 0077: an `acp` def is built as an external child — the child's rules
@@ -5635,25 +5605,4 @@ mod tests {
              — Finding 1's detached `spawn_session_end` task was silently killed mid-flight"
         );
     }
-}
-
-#[cfg(test)]
-pub(crate) fn runs_in_its_own_process(module: &str, test: &str) -> bool {
-    own_process_output(module, test).is_none()
-}
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods)]
-pub(crate) fn own_process_output(module: &str, test: &str) -> Option<std::process::Output> {
-    hotl_testkit::own_process_output_with(module, test, |command| {
-        command
-            .env("HOTL_MODEL", DEFAULT_MODEL)
-            .env("ANTHROPIC_API_KEY", "test-key")
-            .env("HOTL_PROVIDER_BASE_URL", "http://127.0.0.1:9")
-            .env("HOTL_SANDBOX", "off")
-            .env_remove("HOTL_ANTHROPIC_BASE_URL")
-            .env_remove("HOTL_PROVIDER_AUTH")
-            .env_remove("HOTL_PERMISSIONS")
-            .env_remove("HOTL_PLAN");
-    })
 }

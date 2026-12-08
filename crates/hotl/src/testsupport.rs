@@ -47,3 +47,54 @@ macro_rules! symlink_or_skip {
 }
 
 pub(crate) use symlink_or_skip;
+
+pub(crate) fn runs_in_its_own_process(module: &str, test: &str) -> bool {
+    own_process_output(module, test).is_none()
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn own_process_output(module: &str, test: &str) -> Option<std::process::Output> {
+    hotl_testkit::own_process_output_with(module, test, |command| {
+        command
+            .env("HOTL_MODEL", hotl_provider_anthropic::DEFAULT_MODEL)
+            .env("ANTHROPIC_API_KEY", "test-key")
+            .env("HOTL_PROVIDER_BASE_URL", "http://127.0.0.1:9")
+            .env("HOTL_SANDBOX", "off")
+            .env_remove("HOTL_ANTHROPIC_BASE_URL")
+            .env_remove("HOTL_PROVIDER_AUTH")
+            .env_remove("HOTL_PERMISSIONS")
+            .env_remove("HOTL_PLAN");
+    })
+}
+
+/// The guard is the child store: keep it alive for the whole test, or the
+/// session log outlives its directory (absolute-path tempdir, 0030 lesson).
+pub(crate) fn test_child_builder() -> (crate::agent::HotlChildBuilder, tempfile::TempDir) {
+    let store = tempfile::tempdir().unwrap();
+    let cb = crate::agent::HotlChildBuilder {
+        hooks: None,
+        parent_scope: hotl_tools::agents::ToolScope::All,
+        minify: hotl_tools::MinifyConfig::default(),
+        provider: std::sync::Arc::new(hotl_provider::ScriptedProvider::new(vec![])),
+        rules: std::sync::Arc::new(hotl_tools::rules::Rules::default()),
+        clock: std::sync::Arc::new(hotl_platform::SystemClock),
+        config: hotl_engine::EngineConfig::default(),
+        cwd: store.path().to_path_buf(),
+        hook_settings: crate::agent::HookSettings::default(),
+        system: "parent system prompt".into(),
+        model: "parent-model".into(),
+        sandbox_enforced: false,
+        initial_helper_key: None,
+        default_isolation: hotl_tools::agents::Isolation::None,
+        sessions_dir: store.path().to_path_buf(),
+        concurrency: Default::default(),
+        review_model: None,
+        depth: 1,
+        max_depth: 1,
+        actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
+        parent_session: String::new(),
+        nested: None,
+        network_session: None,
+    };
+    (cb, store)
+}

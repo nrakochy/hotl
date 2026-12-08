@@ -102,8 +102,10 @@ mod tests {
 
     #[test]
     fn an_ignored_hangup_stays_ignored() {
-        if !crate::agent::runs_in_its_own_process(module_path!(), "an_ignored_hangup_stays_ignored")
-        {
+        if !crate::testsupport::runs_in_its_own_process(
+            module_path!(),
+            "an_ignored_hangup_stays_ignored",
+        ) {
             return;
         }
         unsafe {
@@ -131,7 +133,7 @@ mod tests {
 
     #[test]
     fn a_hangup_stops_the_run_when_nobody_ignored_it() {
-        if !crate::agent::runs_in_its_own_process(
+        if !crate::testsupport::runs_in_its_own_process(
             module_path!(),
             "a_hangup_stops_the_run_when_nobody_ignored_it",
         ) {
