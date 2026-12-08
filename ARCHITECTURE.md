@@ -99,6 +99,8 @@ ACP is already the console's transport — the TUI is a pure ACP client of an in
 
 The wire types live in their own crate, `crates/hotl-wire`: data types only, with no engine and no I/O, so `hotl`, `hotl-tui` and an outside ACP client can all name the same frames.
 
+The ACP server is `crates/hotl/src/acp/`. `handlers/mod.rs` holds the one `match` that sends each method to its handler: the standard ACP methods are in `handlers/standard.rs`, the `_hotl/session/` methods in `handlers/ext.rs`. Each handler returns its error, and that one `match` sends the error reply, so every failure is answered the same way. Every line goes out through a `Writer`, and a `Writer` can be tied to the client or the connection it was made for. A writer tied to a client (`stamped`) drops its line once anything has moved on since it was made: the session was replaced or closed, or the attached client changed, with or without a new socket. A writer tied to a connection (`linked`, used by replies that arrive after the request returned) drops its line only when a new socket has replaced the old one. A plain writer never drops. The table test in `acp/tests.rs` (`writer_tests`) pins each case.
+
 _\* The native-Windows write floor is written but fail-closed; until it is certified, every exec on Windows is individually human-gated._
 
 ## The other two capability stacks

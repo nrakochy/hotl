@@ -2132,3 +2132,83 @@ mod permissions_tests {
         assert_eq!(answers[&4]["error"]["code"], codes::INVALID_PARAMS);
     }
 }
+
+mod writer_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        Plain,
+        Stamped,
+        Linked,
+        LinkedThenStamped,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Nothing,
+        Reinitialized,
+        NextClient,
+        NextConnection,
+    }
+
+    async fn kept(kind: Kind, change: Change) -> bool {
+        let (write, mut read) = tokio::io::duplex(1 << 16);
+        let base = Writer::new(write);
+        let derived = match kind {
+            Kind::Plain => base.clone(),
+            Kind::Stamped => base.stamped(),
+            Kind::Linked => base.linked(),
+            Kind::LinkedThenStamped => base.linked().stamped(),
+        };
+        match change {
+            Change::Nothing => {}
+            Change::Reinitialized => base.reinitialized(),
+            Change::NextClient => base.next_client(false, || {}).await,
+            Change::NextConnection => base.next_client(true, || {}).await,
+        }
+        send_line(&derived, b"probe\n".to_vec()).await;
+        send_line(&base, b"end\n".to_vec()).await;
+        base.drained(std::time::Duration::from_secs(10)).await;
+        drop(derived);
+        drop(base);
+        let mut out = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            read.read_to_string(&mut out),
+        )
+        .await
+        .expect("the writer closes")
+        .unwrap();
+        assert!(out.ends_with("end\n"), "{kind:?} {change:?}: {out:?}");
+        out.contains("probe\n")
+    }
+
+    #[tokio::test]
+    async fn a_line_is_dropped_only_when_the_client_or_connection_it_was_written_for_has_changed() {
+        use Change::*;
+        use Kind::*;
+        let table = [
+            (Plain, Nothing, true),
+            (Plain, Reinitialized, true),
+            (Plain, NextClient, true),
+            (Plain, NextConnection, true),
+            (Stamped, Nothing, true),
+            (Stamped, Reinitialized, false),
+            (Stamped, NextClient, false),
+            (Stamped, NextConnection, false),
+            (Linked, Nothing, true),
+            (Linked, Reinitialized, true),
+            (Linked, NextClient, true),
+            (Linked, NextConnection, false),
+            (LinkedThenStamped, Nothing, true),
+            (LinkedThenStamped, Reinitialized, false),
+            (LinkedThenStamped, NextClient, false),
+            (LinkedThenStamped, NextConnection, false),
+        ];
+        for (kind, change, want) in table {
+            assert_eq!(kept(kind, change).await, want, "{kind:?} {change:?}");
+        }
+    }
+}
