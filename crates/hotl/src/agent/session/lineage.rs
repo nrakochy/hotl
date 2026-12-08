@@ -1,4 +1,8 @@
-use super::*;
+use crate::acp::KeepSpec;
+use hotl_provider::CacheTtl;
+use hotl_provider::Effort;
+use hotl_store::Masker;
+use hotl_store::SessionLog;
 
 // The `-p --json` stream's schema version and every frame's shape live
 // together in `crate::wire` — `JSON_STREAM_SCHEMA_VERSION` moved there so the
@@ -527,6 +531,9 @@ pub(crate) fn create_session_log_in(
 #[cfg(test)]
 mod fork_tests {
     use super::*;
+    use crate::acp::KeepSpec;
+    use crate::agent::headless::args::parse_args;
+    use crate::testsupport::test_child_builder;
     use hotl_types::{EntryPayload, Item};
 
     /// Three complete turns, plus the synthetic memory item every real session

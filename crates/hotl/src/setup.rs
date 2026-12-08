@@ -366,15 +366,15 @@ impl FileRefPolicy {
     }
 
     pub fn typed_from_config() -> Self {
-        let config_dir = crate::agent::config_dir();
+        let config_dir = crate::agent::paths::config_dir();
         let rules = crate::config::Config::load(&config_dir)
             .map_err(|e| e.to_string())
-            .and_then(|cfg| crate::agent::load_rules_reporting(&cfg))
+            .and_then(|cfg| crate::agent::rules_load::load_rules_reporting(&cfg))
             .map(|(rules, _)| rules);
         Self::typed_from_loaded(
             rules,
             &config_dir,
-            &crate::agent::data_dir(),
+            &crate::agent::paths::data_dir(),
             crate::config::home_dir().as_deref(),
         )
     }

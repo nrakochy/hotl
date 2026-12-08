@@ -269,7 +269,7 @@ mod tests {
         ) {
             return;
         }
-        let data = crate::agent::data_dir();
+        let data = crate::agent::paths::data_dir();
         let cfg = crate::config::Config::default();
         assert!(!hotl_types::debug_log::enabled());
         let path = start(Some("1"), &cfg, &data).expect("a log file");
@@ -298,7 +298,7 @@ mod tests {
         ) {
             return;
         }
-        let data = crate::agent::data_dir();
+        let data = crate::agent::paths::data_dir();
         let path = data.join("missing").join("x.jsonl");
         let cfg = crate::config::Config::default();
         assert!(start(Some(path.to_str().unwrap()), &cfg, &data).is_none());

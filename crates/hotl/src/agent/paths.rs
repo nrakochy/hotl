@@ -1,4 +1,5 @@
-use super::*;
+use hotl_platform::KnownPaths as _;
+use std::path::PathBuf;
 
 /// `<xdg-config>/hotl`, or `%LOCALAPPDATA%\hotl\config` where there is no XDG.
 ///

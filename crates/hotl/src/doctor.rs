@@ -11,7 +11,7 @@ use hotl_platform::{EnvSecrets, SecretStore};
 use hotl_store::Masker;
 use hotl_tools::sandbox;
 
-use crate::agent::AuthMode;
+use crate::agent::provider_select::AuthMode;
 use crate::doctor_rows::{label_of, ROW_LABELS};
 
 #[derive(Debug, PartialEq)]
@@ -76,8 +76,8 @@ pub fn parse_args(args: &[String]) -> Result<DoctorArgs, String> {
 }
 
 pub fn doctor_main(args: DoctorArgs) -> i32 {
-    let config_dir = crate::agent::config_dir();
-    let sessions_dir = crate::agent::sessions_dir();
+    let config_dir = crate::agent::paths::config_dir();
+    let sessions_dir = crate::agent::paths::sessions_dir();
     if let Some(days) = args.audit_days {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -97,7 +97,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     let fallback = crate::config::Config::default();
     let cfg = loaded.as_ref().unwrap_or(&fallback);
     let (key_helper, gateway) = key_checks(&rt, cfg, &EnvSecrets);
-    let (rules, rule_report) = match crate::agent::load_rules_reporting(cfg) {
+    let (rules, rule_report) = match crate::agent::rules_load::load_rules_reporting(cfg) {
         Ok((rules, warnings)) => (rules, Ok(warnings)),
         Err(why) => (Default::default(), Err(why)),
     };
@@ -136,7 +136,7 @@ pub fn doctor_main(args: DoctorArgs) -> i32 {
     checks.push(debug_log_check(
         std::env::var("HOTL_LOG").ok().as_deref(),
         cfg,
-        &crate::agent::data_dir(),
+        &crate::agent::paths::data_dir(),
     ));
     let (report, failed) = render(&checks);
     print!(
@@ -231,8 +231,9 @@ fn probe_line(base: &str, result: Result<u16, String>, auth: AuthMode) -> String
 }
 
 fn provider_check(cfg: &crate::config::Config) -> Check {
-    let auth = crate::agent::auth_mode(cfg, &EnvSecrets).unwrap_or(AuthMode::ApiKey);
-    match crate::agent::select_provider(cfg, &EnvSecrets) {
+    let auth =
+        crate::agent::provider_select::auth_mode(cfg, &EnvSecrets).unwrap_or(AuthMode::ApiKey);
+    match crate::agent::provider_select::select_provider(cfg, &EnvSecrets) {
         Ok((_, model, source, warnings)) => {
             let line = format!(
                 "provider: {model} selected (auth: {})",
@@ -260,11 +261,11 @@ fn key_checks(
     let helper = secrets
         .get("HOTL_API_KEY_HELPER")
         .or_else(|| cfg.provider.api_key_helper.clone());
-    let base = crate::agent::active_endpoint(cfg, secrets);
-    let auth = crate::agent::auth_mode(cfg, secrets);
+    let base = crate::agent::provider_select::active_endpoint(cfg, secrets);
+    let auth = crate::agent::provider_select::auth_mode(cfg, secrets);
     let subscription = auth == Ok(AuthMode::Subscription);
     let fetched = (!subscription && (helper.is_some() || base.is_some()))
-        .then(|| crate::agent::select_provider(cfg, secrets).ok())
+        .then(|| crate::agent::provider_select::select_provider(cfg, secrets).ok())
         .flatten()
         .map(|(_, _, source, _)| {
             let start = std::time::Instant::now();
@@ -443,9 +444,9 @@ fn sandbox_check(
     rules: &hotl_tools::rules::Rules,
     cfg: &crate::config::Config,
 ) -> Vec<Check> {
-    let (extras, warnings) = cfg
-        .sandbox
-        .resolve(config_dir, &crate::agent::data_dir(), rules);
+    let (extras, warnings) =
+        cfg.sandbox
+            .resolve(config_dir, &crate::agent::paths::data_dir(), rules);
     let mut checks: Vec<Check> = warnings
         .into_iter()
         .map(|w| warn(format!("sandbox: {w}")))
@@ -486,7 +487,7 @@ fn sandbox_check(
                 .into(),
         ));
     }
-    if crate::agent::sandbox_off_by_config(cfg.behavior.sandbox, request) {
+    if crate::agent::scaffold::container::sandbox_off_by_config(cfg.behavior.sandbox, request) {
         sandbox::init_disabled_by_config();
     }
     checks.push(sandbox_row(
@@ -749,8 +750,8 @@ fn permissions_check(cfg: &crate::config::Config) -> Check {
         std::env::var("HOTL_PERMISSIONS").ok().as_deref(),
         std::env::var("HOTL_PLAN").ok().as_deref(),
     );
-    let (admin, _) = crate::agent::admin_rules_path_from_env();
-    let admin_note = match crate::agent::load_admin(&admin) {
+    let (admin, _) = crate::agent::rules_load::admin_rules_path_from_env();
+    let admin_note = match crate::agent::rules_load::load_admin(&admin) {
         Ok(Some(_)) => format!(" · admin rules: {}", admin.display()),
         Ok(None) => String::new(),
         Err(refused) => return fail(format!("permissions: {}", refused.message(&admin))),
@@ -830,7 +831,7 @@ fn rules_check(
 
 fn hooks_check(cfg: &crate::config::Config) -> Option<Check> {
     let concurrency = hotl_tools::concurrency::SessionConcurrency::new(Default::default());
-    crate::agent::load_hooks(cfg, concurrency)
+    crate::agent::rules_load::load_hooks(cfg, concurrency)
         .err()
         .map(|why| fail(format!("hooks: {why}")))
 }
@@ -909,7 +910,7 @@ fn mcp_check(config_dir: &Path, cfg: &crate::config::Config) -> Vec<Check> {
 /// `build_registry` does.
 fn skills_check(config_dir: &Path, cwd: &Path) -> Vec<Check> {
     let (tool, warnings, roots) =
-        crate::skills_cli::discover_for_cli(config_dir, &crate::agent::data_dir(), cwd);
+        crate::skills_cli::discover_for_cli(config_dir, &crate::agent::paths::data_dir(), cwd);
     let mut checks: Vec<Check> = warnings
         .into_iter()
         .map(|w| warn(format!("skills: {w}")))
@@ -990,8 +991,10 @@ fn memory_check(config_dir: &Path, cwd: &Path, cfg: &crate::config::Config) -> C
         Some((_, None)) => "user file loads".into(),
         None => format!("no user file ({}/memory/MEMORY.md)", config_dir.display()),
     };
-    let project = crate::agent::project_id_for(cwd);
-    let dir = crate::agent::data_dir().join("memory").join(&project);
+    let project = crate::agent::scaffold::project_id_for(cwd);
+    let dir = crate::agent::paths::data_dir()
+        .join("memory")
+        .join(&project);
     let path = dir.join(hotl_context::memory::MEMORY_FILE);
     let project_line = match std::fs::metadata(&path) {
         Ok(m) => format!(
@@ -1492,7 +1495,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), text).unwrap();
         let cfg = crate::config::Config::load(dir.path()).unwrap();
-        let loaded = crate::agent::load_rules_with(&cfg, None, None, None);
+        let loaded = crate::agent::rules_load::load_rules_with(&cfg, None, None, None);
         lines(&rules_check(
             loaded.map(|(_, w)| w),
             &cfg,

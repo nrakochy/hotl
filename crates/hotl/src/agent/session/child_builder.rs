@@ -1,4 +1,18 @@
-use super::*;
+use crate::agent::provider_select::masker_with_helper;
+use crate::agent::scaffold::ProcessDeps;
+use crate::agent::session::lineage::record_fork_point;
+use crate::agent::session::wiring::spawn_session_with_todos;
+use crate::agent::session::wiring::SpawnRegistration;
+use hotl_engine::EngineConfig;
+use hotl_engine::SessionDeps;
+use hotl_platform::Clock;
+use hotl_provider::CacheTtl;
+use hotl_store::Masker;
+use hotl_store::SessionLog;
+use hotl_tools::rules::Rules;
+use hotl_tools::Registry;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// A `ChildBuilder` that spawns an isolated sub-agent sharing the parent's
 /// provider/rules/config but with a builtins-only registry (no spawn, no MCP —
@@ -632,6 +646,7 @@ pub(crate) fn child_builder(deps: Arc<ProcessDeps>, parts: ChildParts) -> Arc<Ho
 #[cfg(test)]
 mod depth_tests {
     use super::*;
+    use crate::testsupport::test_child_builder;
     use hotl_tools::agents::{builtin, parse_def, AgentSource, ToolScope};
     use hotl_tools::Tool as _;
     use std::sync::Arc;

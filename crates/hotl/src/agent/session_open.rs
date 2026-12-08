@@ -1,4 +1,30 @@
-use super::*;
+use crate::agent::engine_config::resolve_switch;
+use crate::agent::headless::args::Args;
+use crate::agent::provider_select::selected_model;
+use crate::agent::scaffold::clamp_headless_memory;
+use crate::agent::scaffold::files_for_root;
+use crate::agent::scaffold::Scaffold;
+use crate::agent::session::context::session_context_with;
+use crate::agent::session::context::session_git;
+use crate::agent::session::lineage::copy_forward_mode;
+use crate::agent::session::lineage::create_session_log_in;
+use crate::agent::session::lineage::log_or_stop;
+use crate::agent::session::lineage::record_fresh_seed;
+use crate::agent::session::lineage::Inherited;
+use crate::agent::session::lineage::LogHome;
+use crate::agent::session::lineage::Resumed;
+use crate::agent::session::lineage::ResumedModel;
+use crate::agent::session::wiring::spawn_interactive_session;
+use crate::agent::session::wiring::spawn_session_with_todos;
+use crate::agent::session::worktree::open_worktree;
+use crate::agent::session::worktree::reopen_worktree;
+use hotl_platform::EnvSecrets;
+use hotl_platform::SecretStore;
+use hotl_provider::CacheTtl;
+use hotl_provider::Effort;
+use hotl_store::SessionLog;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
@@ -559,6 +585,23 @@ fn open_on_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::KeepSpec;
+    use crate::agent::headless::args::Args;
+    use crate::agent::provider_select::select_provider_typed;
+    use crate::agent::scaffold::project_id_for;
+    use crate::agent::scaffold::scaffold;
+    use crate::agent::scaffold::Scaffold;
+    use crate::agent::session::context::initial_items_capped;
+    use crate::agent::session::context::session_context;
+    use crate::agent::session::context::session_git;
+    use crate::agent::session::lineage::create_session_log_in;
+    use crate::agent::session::lineage::load_lineage;
+    use crate::agent::session::lineage::LogHome;
+    use crate::agent::session::lineage::Resumed;
+    use hotl_provider_anthropic::DEFAULT_MODEL;
+    use hotl_store::Masker;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     struct Keys;
 

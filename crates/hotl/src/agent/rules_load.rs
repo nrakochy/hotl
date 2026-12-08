@@ -1,4 +1,10 @@
-use super::*;
+use crate::agent::engine_config::engine_config;
+use crate::agent::headless::args::launch_flags;
+use crate::agent::headless::args::plan_request;
+use crate::agent::provider_select::selected_model;
+use hotl_platform::SecretStore;
+use hotl_tools::rules::Rules;
+use std::sync::Arc;
 
 /// Lane-2 shell hooks from config.toml `[[hook]]`, or None (M5). Threads in
 /// the process-wide `SessionConcurrency` (the same shared budget `bash`/

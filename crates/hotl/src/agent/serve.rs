@@ -1,4 +1,16 @@
-use super::*;
+use crate::acp::KeepSpec;
+use crate::agent::paths::sessions_dir;
+use crate::agent::provider_select::select_provider;
+use crate::agent::scaffold::container::warm_sandbox_probe;
+use crate::agent::scaffold::print_warnings;
+use crate::agent::scaffold::scaffold;
+use crate::agent::session::factory::acp_server_info;
+use crate::agent::session::lineage::load_lineage;
+use crate::agent::session::lineage::Resumed;
+use crate::agent::session_open;
+use hotl_platform::EnvSecrets;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// `hotl serve --id <id> [--prompt <p>]`: build a session and host it on a
 /// unix socket for `hotl attach` (the detached-session server behind `hotl bg`).
@@ -174,7 +186,13 @@ fn serve_lineage(
 #[cfg(test)]
 mod serve_open_tests {
     use super::*;
+    use crate::agent::paths::config_dir;
+    use crate::agent::paths::sessions_dir;
     use crate::run_status::{RunState, RunStatus};
+    use crate::testsupport::runs_in_its_own_process;
+    use hotl_provider_anthropic::DEFAULT_MODEL;
+    use hotl_store::Masker;
+    use hotl_store::SessionLog;
     use hotl_types::{EntryPayload, Item};
 
     fn stored_with_one_turn(extra: &[EntryPayload]) -> String {

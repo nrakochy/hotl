@@ -224,7 +224,7 @@ pub fn stats_main(args: &[String]) -> i32 {
             .unwrap_or(0);
         now.saturating_sub(d * 86_400_000)
     });
-    let stats = fold(&crate::agent::sessions_dir(), since);
+    let stats = fold(&crate::agent::paths::sessions_dir(), since);
     if json {
         println!(
             "{}",

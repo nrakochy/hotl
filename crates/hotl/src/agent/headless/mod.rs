@@ -1,10 +1,30 @@
-use super::*;
+pub(crate) mod args;
+pub(crate) mod surface;
 
-mod args;
-pub(crate) use args::*;
-
-mod surface;
-pub(crate) use surface::*;
+use crate::agent::headless::args::parse_args;
+use crate::agent::headless::args::set_launch_flags;
+use crate::agent::headless::args::Args;
+use crate::agent::headless::args::LaunchFlags;
+use crate::agent::headless::args::Prompt;
+use crate::agent::headless::surface::write_stdout;
+use crate::agent::headless::surface::Surface;
+use crate::agent::paths::data_dir;
+use crate::agent::paths::sessions_dir;
+use crate::agent::provider_select::select_provider;
+use crate::agent::scaffold::container::warm_sandbox_probe;
+use crate::agent::scaffold::headless_sandbox_warning;
+use crate::agent::scaffold::plan_mirror_at;
+use crate::agent::scaffold::print_warnings;
+use crate::agent::scaffold::scaffold;
+use crate::agent::scaffold::Scaffold;
+use crate::agent::session::lineage::cold_cache_note;
+use crate::agent::session::lineage::headless_lineage;
+use crate::agent::session_open;
+use hotl_platform::EnvSecrets;
+use hotl_provider::CacheTtl;
+use hotl_tools::sandbox;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 pub async fn agent_main(
     args: Vec<String>,
@@ -297,6 +317,7 @@ fn headless_file_refs(scaffold: &Scaffold, typed: bool) -> crate::setup::FileRef
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+    use crate::testsupport::runs_in_its_own_process;
     use hotl_testkit::fake_anthropic::{FakeAnthropic, Script};
 
     const MARKS: [&str; 15] = [

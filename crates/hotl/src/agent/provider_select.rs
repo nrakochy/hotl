@@ -1,4 +1,9 @@
-use super::*;
+use crate::agent::engine_config::env_number;
+use hotl_platform::SecretStore;
+use hotl_provider_anthropic::AnthropicProvider;
+use hotl_provider_anthropic::DEFAULT_MODEL;
+use hotl_store::Masker;
+use std::sync::Arc;
 
 /// Env-named secrets plus, when a helper minted this process's key, that
 /// value too — it never appears as a process env var, so `Masker::from_env()`

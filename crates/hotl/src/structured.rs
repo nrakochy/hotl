@@ -98,7 +98,7 @@ async fn wait_for_done(handle: &mut SessionHandle) -> Result<(String, TokenUsage
     while let Some(event) = handle.events.recv().await {
         match event {
             EngineEvent::Ask { summary, reply, .. } => {
-                let message = crate::agent::headless_bash_denial(
+                let message = crate::agent::scaffold::headless_bash_denial(
                     &summary,
                     &hotl_tools::sandbox::probe(),
                     hotl_tools::sandbox::reachable_daemon_socket().is_some(),

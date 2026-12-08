@@ -347,8 +347,11 @@ fn init_script(shell: &str) -> Option<String> {
 /// `hotl __sessions`: `id<TAB>name` per line, newest first, 20 rows — what
 /// the completion scripts read after `-r`, `--resume`, `--fork-from`, `export`.
 fn print_sessions_for_completion() {
-    let dir = agent::sessions_dir();
-    for summary in agent::sessions_newest_first(&dir).into_iter().take(20) {
+    let dir = agent::paths::sessions_dir();
+    for summary in agent::session::lineage::sessions_newest_first(&dir)
+        .into_iter()
+        .take(20)
+    {
         let name = summary.name.unwrap_or_default();
         println!("{}\t{name}", summary.id);
     }
@@ -391,11 +394,11 @@ pub fn run(args: Vec<String>) -> i32 {
             rest.extend(args[1..].iter().cloned());
             // `hotl resume <s> -p "…"` is the headless resume, not the console's.
             if is_headless(&rest) {
-                if !agent::headless_args_parse("hotl resume", &rest) {
+                if !agent::headless::args::headless_args_parse("hotl resume", &rest) {
                     eprintln!("{}", usage_of("resume").unwrap_or_default());
                     std::process::exit(2);
                 }
-                std::process::exit(block_on(|loaded| agent::agent_main(rest, loaded)));
+                std::process::exit(block_on(|loaded| agent::headless::agent_main(rest, loaded)));
             }
             if let Err(e) = tui::parse_tui_flags(&rest) {
                 usage_error("resume", e.trim_end_matches(" (try --help)"));
@@ -404,7 +407,7 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Some("acp") => {
             no_arguments("acp", &args[1..]);
-            std::process::exit(block_on(agent::acp_main))
+            std::process::exit(block_on(agent::session::factory::acp_main))
         }
         Some("bg") => {
             let BgArgs {
@@ -418,7 +421,7 @@ pub fn run(args: Vec<String>) -> i32 {
                 std::process::exit(code);
             }
             let resume = resume.map(|asked| {
-                bg_resume(&asked, &agent::sessions_dir()).unwrap_or_else(|msg| {
+                bg_resume(&asked, &agent::paths::sessions_dir()).unwrap_or_else(|msg| {
                     eprintln!("hotl bg: {msg}");
                     std::process::exit(2)
                 })
@@ -449,12 +452,12 @@ pub fn run(args: Vec<String>) -> i32 {
                 std::process::exit(code);
             }
             std::process::exit(block_on(|loaded| {
-                agent::serve_main(id, prompt, name, worktree, resume, loaded)
+                agent::serve::serve_main(id, prompt, name, worktree, resume, loaded)
             }));
         }
         Some("setup") => {
             let force = parse_setup_args(&args[1..]).unwrap_or_else(|e| usage_error("setup", &e));
-            std::process::exit(setup::setup_main(&agent::config_dir(), force));
+            std::process::exit(setup::setup_main(&agent::paths::config_dir(), force));
         }
         Some("gc") => {
             let parsed = gc::parse_args(&args[1..]).unwrap_or_else(|e| usage_error("gc", &e));
@@ -488,7 +491,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Some("--version") | Some("-V") | Some("version") => print_version(),
         _ => {
             if is_headless(&args) {
-                std::process::exit(block_on(|loaded| agent::agent_main(args, loaded)));
+                std::process::exit(block_on(|loaded| agent::headless::agent_main(args, loaded)));
             }
             std::process::exit(block_on(|loaded| tui::tui_main(args, loaded)));
         }
@@ -670,7 +673,10 @@ fn resume_id(next: Option<&String>) -> Result<String, String> {
 }
 
 fn bg_resume(asked: &str, sessions_dir: &std::path::Path) -> Result<String, String> {
-    agent::resolve_session_ref(asked, &agent::sessions_newest_first(sessions_dir))
+    agent::session::lineage::resolve_session_ref(
+        asked,
+        &agent::session::lineage::sessions_newest_first(sessions_dir),
+    )
 }
 
 fn resume_conflict(
@@ -729,7 +735,7 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
     timing::mark("args");
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all();
-    let loaded = crate::config::Config::load(&agent::config_dir());
+    let loaded = crate::config::Config::load(&agent::paths::config_dir());
     let fallback = crate::config::Config::default();
     let cfg = loaded.as_ref().unwrap_or(&fallback);
     let blocking_threads = resolve_blocking_threads(cfg);
@@ -737,7 +743,7 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
     debug_log::start(
         std::env::var("HOTL_LOG").ok().as_deref(),
         cfg,
-        &agent::data_dir(),
+        &agent::paths::data_dir(),
     );
     if let Some(n) = blocking_threads {
         builder.max_blocking_threads(n);
@@ -784,7 +790,7 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
 fn resolve_blocking_threads(cfg: &crate::config::Config) -> Option<usize> {
     let secrets = hotl_platform::EnvSecrets;
     let (_worker_threads, blocking_threads) =
-        agent::layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
+        agent::engine_config::layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
     blocking_threads.map(|n| n.max(1))
 }
 
@@ -1454,7 +1460,7 @@ mod tests {
         };
         match scope {
             "console" => crate::tui::parse_tui_flags(args).is_ok(),
-            "-p" => crate::agent::headless_args_parse("hotl", args),
+            "-p" => crate::agent::headless::args::headless_args_parse("hotl", args),
             "doctor" => crate::doctor::parse_args(args).is_ok(),
             "config" => crate::config_show::parse(&with("show", &[])).is_ok(),
             "bg" => super::parse_bg_args(args).is_ok(),
@@ -1506,7 +1512,7 @@ mod tests {
             assert!(accepted(scope, &args), "{scope} refuses {args:?}");
         }
         assert!(!crate::tui::parse_tui_flags(&v(&["--bogus"])).is_ok());
-        assert!(!crate::agent::headless_args_parse(
+        assert!(!crate::agent::headless::args::headless_args_parse(
             "hotl",
             &v(&["-p", "hi", "--bogus"])
         ));
@@ -1560,7 +1566,7 @@ mod tests {
         let args = crate::attach::parse_args(&v(&["no-such-session"])).unwrap();
         let code = super::block_on(|_| crate::attach::attach_main(args));
         assert_eq!(code, 1);
-        assert!(!crate::agent::sandbox_probe_warmed());
+        assert!(!crate::agent::scaffold::container::sandbox_probe_warmed());
     }
 
     #[test]

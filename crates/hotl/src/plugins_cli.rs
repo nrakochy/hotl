@@ -16,8 +16,8 @@ use std::path::Path;
 use hotl_mcp::trust::{Fingerprint, TrustStore};
 
 pub fn plugins_main(args: &[String]) -> i32 {
-    let config_dir = crate::agent::config_dir();
-    let data_dir = crate::agent::data_dir();
+    let config_dir = crate::agent::paths::config_dir();
+    let data_dir = crate::agent::paths::data_dir();
     if let Some(code) = extra_words(args) {
         return code;
     }

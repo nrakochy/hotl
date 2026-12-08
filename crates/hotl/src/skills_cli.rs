@@ -10,7 +10,7 @@ use crate::cli_common::{report, usage};
 use std::path::Path;
 
 pub fn skills_main(args: &[String]) -> i32 {
-    let config_dir = crate::agent::config_dir();
+    let config_dir = crate::agent::paths::config_dir();
     if let Some(code) = extra_words(args) {
         return code;
     }
@@ -20,7 +20,7 @@ pub fn skills_main(args: &[String]) -> i32 {
                 "{}",
                 render_list(
                     &config_dir,
-                    &crate::agent::data_dir(),
+                    &crate::agent::paths::data_dir(),
                     &std::env::current_dir().unwrap_or_default()
                 )
             );
@@ -104,9 +104,9 @@ pub(crate) fn discover_for_cli(
     // The same budget the session gets: the configured model's window and
     // tokenizer profile, read as `scaffold` reads them.
     let secrets = hotl_platform::EnvSecrets;
-    let (_, model) = crate::agent::selected_model(&cfg, &secrets);
-    let (profile, _) = crate::agent::model_profile(&model, &secrets, &cfg);
-    let budget = crate::agent::skill_catalog_budget_bytes(
+    let (_, model) = crate::agent::provider_select::selected_model(&cfg, &secrets);
+    let (profile, _) = crate::agent::engine_config::model_profile(&model, &secrets, &cfg);
+    let budget = crate::agent::session::wiring::skill_catalog_budget_bytes(
         &cfg,
         profile.context_window,
         &profile.token_profile,

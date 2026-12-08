@@ -242,8 +242,10 @@ pub fn bg_main(
     worktree: Option<&crate::tui::WorktreeArg>,
     resume: Option<&str>,
 ) -> i32 {
-    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
-    if let Err(why) = crate::agent::refuse_before_serving(&cfg, &hotl_platform::EnvSecrets) {
+    let cfg = crate::config::Config::load_or_refuse(&crate::agent::paths::config_dir());
+    if let Err(why) =
+        crate::agent::rules_load::refuse_before_serving(&cfg, &hotl_platform::EnvSecrets)
+    {
         eprintln!("hotl: {why}");
         return 1;
     }

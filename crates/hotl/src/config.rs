@@ -3489,7 +3489,7 @@ path_prefix = "/Volumes/secrets"
         std::fs::create_dir_all(&data_dir).unwrap();
         // Both call sites build their rules the same way; the point of the test
         // is that neither invents a narrower set.
-        let (rules, _) = crate::agent::load_rules_with(&cfg, None, None, None).unwrap();
+        let (rules, _) = crate::agent::rules_load::load_rules_with(&cfg, None, None, None).unwrap();
         let (a, _) = cfg.sandbox.resolve(&config_dir, &data_dir, &rules);
         let (b, _) = cfg.sandbox.resolve(&config_dir, &data_dir, &rules);
         std::fs::remove_dir_all(&vault).ok();

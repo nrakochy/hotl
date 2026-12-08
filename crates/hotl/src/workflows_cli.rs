@@ -6,7 +6,7 @@ use crate::cli_common::{report_text, usage};
 use std::path::Path;
 
 pub fn workflows_main(args: &[String]) -> i32 {
-    let config_dir = crate::agent::config_dir();
+    let config_dir = crate::agent::paths::config_dir();
     if let Some(code) = extra_words(args) {
         return code;
     }

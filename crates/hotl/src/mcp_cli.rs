@@ -23,9 +23,9 @@ use hotl_mcp::config::ServerConfig;
 use hotl_mcp::trust::{Fingerprint, TrustState, TrustStore};
 
 pub fn mcp_main(args: &[String]) -> i32 {
-    let config_dir = crate::agent::config_dir();
+    let config_dir = crate::agent::paths::config_dir();
     let config_file = config_dir.join("config.toml");
-    let data_dir = crate::agent::data_dir();
+    let data_dir = crate::agent::paths::data_dir();
     if let Some(code) = extra_words(args) {
         return code;
     }

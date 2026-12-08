@@ -1,4 +1,7 @@
-use super::*;
+use crate::agent::scaffold::Scaffold;
+use crate::agent::session::lineage::Resumed;
+use hotl_context::load_memory;
+use hotl_context::project_instructions;
 
 /// Starting context for a session. A resumed session inherits the replayed
 /// projection verbatim (it already carries the original memory and

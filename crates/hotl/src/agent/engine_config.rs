@@ -1,4 +1,14 @@
-use super::*;
+use crate::agent::provider_select::auth_mode;
+use crate::agent::provider_select::parse_switch;
+use crate::agent::provider_select::resolve_dialect;
+use crate::agent::provider_select::selected_model;
+use crate::agent::provider_select::Dialect;
+use hotl_engine::EngineConfig;
+use hotl_platform::EnvSecrets;
+use hotl_platform::SecretStore;
+use hotl_provider::effort::EFFORT_LEVELS;
+use hotl_provider::Effort;
+use std::sync::Arc;
 
 /// What a model name decides (0067): the window, the tokenizer profile and
 /// the output cap. Startup (`engine_config`) and a `/model` switch

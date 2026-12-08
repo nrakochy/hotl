@@ -52,7 +52,7 @@ fn max_age(days: u64) -> Duration {
 }
 
 pub fn gc_main(args: GcArgs) -> i32 {
-    let cfg = crate::config::Config::load_or_refuse(&crate::agent::config_dir());
+    let cfg = crate::config::Config::load_or_refuse(&crate::agent::paths::config_dir());
     let data_dir = data_dir();
     // The session-worktree sweep (0065 T8) runs first and regardless of the
     // policy: it is about the repo you are standing in, not the store.

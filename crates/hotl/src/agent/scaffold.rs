@@ -1,7 +1,53 @@
-use super::*;
+pub(crate) mod container;
 
-mod container;
-pub(crate) use container::*;
+use crate::agent::engine_config::concurrency_limits;
+use crate::agent::engine_config::engine_config;
+use crate::agent::engine_config::layer_c_resolved;
+use crate::agent::engine_config::layer_c_warning;
+use crate::agent::headless::args::launch_flags;
+use crate::agent::headless::args::sandbox_request;
+use crate::agent::paths::config_dir;
+use crate::agent::paths::data_dir;
+use crate::agent::paths::sessions_dir;
+use crate::agent::provider_select::helper_ttl;
+use crate::agent::provider_select::masker_with_helper;
+use crate::agent::rules_load::admin_rules_path_from_env;
+use crate::agent::rules_load::load_hooks;
+use crate::agent::rules_load::load_rules_reporting;
+use crate::agent::scaffold::container::container_sandbox_after_start;
+use crate::agent::scaffold::container::container_sandbox_request;
+use crate::agent::scaffold::container::container_sandbox_warnings;
+use crate::agent::scaffold::container::sandbox_off_after_start;
+use crate::agent::scaffold::container::sandbox_off_by_config;
+use crate::agent::scaffold::container::ContainerSandboxFacts;
+use crate::agent::scaffold::container::ContainerSandboxRequest;
+use crate::agent::session::child_builder::child_builder;
+use crate::agent::session::child_builder::ChildParts;
+use crate::agent::session::child_builder::HotlChildBuilder;
+use crate::agent::session::context::GitReads;
+use crate::agent::session::lineage::Inherited;
+use crate::agent::session::lineage::ResumedModel;
+use crate::agent::session::wiring::build_registry;
+use crate::agent::session::wiring::line_numbers_format;
+use crate::agent::session::wiring::minify_config;
+use crate::agent::session::wiring::skill_catalog_budget_bytes;
+use crate::agent::session::wiring::system_prompt;
+use crate::agent::session::wiring::BuiltRegistry;
+use crate::agent::session::wiring::HookSettings;
+use crate::agent::session::wiring::RecallRegistration;
+use crate::agent::session::wiring::SpawnRegistration;
+use hotl_engine::EngineConfig;
+use hotl_engine::SessionDeps;
+use hotl_platform::Clock;
+use hotl_platform::SecretStore;
+use hotl_platform::SystemClock;
+use hotl_store::Masker;
+use hotl_store::SessionLog;
+use hotl_tools::rules::Rules;
+use hotl_tools::sandbox;
+use hotl_tools::Registry;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The deps every session shares (provider, registry-with-spawn, rules, hooks,
 /// config, sandbox, cwd). Built once per process; `deps()` stamps a per-session

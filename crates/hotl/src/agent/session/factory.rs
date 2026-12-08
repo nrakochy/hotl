@@ -1,4 +1,20 @@
-use super::*;
+use crate::acp::KeepSpec;
+use crate::agent::engine_config::model_resolver;
+use crate::agent::paths::config_dir;
+use crate::agent::paths::sessions_dir;
+use crate::agent::provider_select::select_provider_typed;
+use crate::agent::provider_select::PlaceholderKeys;
+use crate::agent::provider_select::SelectError;
+use crate::agent::scaffold::container::warm_sandbox_probe;
+use crate::agent::scaffold::print_warnings;
+use crate::agent::scaffold::scaffold;
+use crate::agent::scaffold::Scaffold;
+use crate::agent::session::lineage::load_lineage;
+use crate::agent::session::lineage::LogHome;
+use crate::agent::session_open;
+use hotl_platform::EnvSecrets;
+use hotl_platform::SecretStore;
+use std::sync::Arc;
 
 /// `hotl acp`: serve the ACP JSON-RPC protocol over stdio (M4). Wires the
 /// real engine deps into a session factory and hands the streams to the
@@ -307,6 +323,8 @@ pub(crate) fn reload_hook() -> crate::acp::Reload {
 #[cfg(test)]
 mod ephemeral_acp_tests {
     use super::*;
+    use crate::agent::paths::sessions_dir;
+    use crate::testsupport::runs_in_its_own_process;
     use hotl_testkit::fake_anthropic::{text, tool_use, FakeAnthropic, Script};
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};

@@ -6,7 +6,10 @@
 use hotl_store::{Masker, Replayed};
 use hotl_types::{Item, SyntheticReason};
 
-use crate::agent::{resolve_session_ref, sessions_dir, sessions_newest_first};
+use crate::agent::{
+    paths::sessions_dir, session::lineage::resolve_session_ref,
+    session::lineage::sessions_newest_first,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Format {

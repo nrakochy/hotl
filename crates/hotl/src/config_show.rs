@@ -108,7 +108,7 @@ pub(crate) fn config_main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let config_dir = crate::agent::config_dir();
+    let config_dir = crate::agent::paths::config_dir();
     match command {
         Command::Path => {
             emit(&format!("{}\n", config_dir.join("config.toml").display()));
@@ -121,7 +121,9 @@ pub(crate) fn config_main(args: &[String]) -> i32 {
                 &Facts {
                     secrets: &secrets,
                     sandbox: &hotl_tools::sandbox::probe,
-                    admin_default_exists: present(Path::new(crate::agent::ADMIN_RULES_PATH)),
+                    admin_default_exists: present(Path::new(
+                        crate::agent::rules_load::ADMIN_RULES_PATH,
+                    )),
                 },
             );
             if json {
@@ -206,10 +208,13 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
         out.push(Setting { key, value, source });
     };
 
-    let (provider, model) = crate::agent::selected_model(cfg, secrets);
+    let (provider, model) = crate::agent::provider_select::selected_model(cfg, secrets);
     let openai = matches!(
-        crate::agent::Dialect::parse(&provider),
-        Some(crate::agent::Dialect::OpenAi | crate::agent::Dialect::OpenAiResponses)
+        crate::agent::provider_select::Dialect::parse(&provider),
+        Some(
+            crate::agent::provider_select::Dialect::OpenAi
+                | crate::agent::provider_select::Dialect::OpenAiResponses
+        )
     );
     row(
         "provider.model",
@@ -229,7 +234,8 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     };
     row(
         "provider.base_url",
-        crate::agent::active_endpoint(cfg, secrets).unwrap_or_else(|| "the provider's own".into()),
+        crate::agent::provider_select::active_endpoint(cfg, secrets)
+            .unwrap_or_else(|| "the provider's own".into()),
         env_or(
             secrets,
             &[legacy_base, "HOTL_PROVIDER_BASE_URL"],
@@ -238,19 +244,22 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
         ),
     );
 
-    let auth = crate::agent::auth_mode(cfg, secrets);
+    let auth = crate::agent::provider_select::auth_mode(cfg, secrets);
     let auth_source = env_or(
         secrets,
         &["HOTL_PROVIDER_AUTH"],
         false,
         cfg.provider.auth.is_some(),
     );
-    let subscription = matches!(auth, Ok(crate::agent::AuthMode::Subscription));
+    let subscription = matches!(
+        auth,
+        Ok(crate::agent::provider_select::AuthMode::Subscription)
+    );
     row(
         "provider.auth",
         match &auth {
-            Ok(crate::agent::AuthMode::ApiKey) => "api_key".into(),
-            Ok(crate::agent::AuthMode::Subscription) => "subscription".into(),
+            Ok(crate::agent::provider_select::AuthMode::ApiKey) => "api_key".into(),
+            Ok(crate::agent::provider_select::AuthMode::Subscription) => "subscription".into(),
             Err(e) => {
                 problems.push(e.clone());
                 "not valid".into()
@@ -266,7 +275,8 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     };
     let static_key = secrets.get(key_name);
     let has_static_key = static_key.is_some();
-    let helper = crate::agent::key_source_for(cfg, secrets, static_key).refreshable();
+    let helper =
+        crate::agent::provider_select::key_source_for(cfg, secrets, static_key).refreshable();
     let (key_value, key_source) = if subscription {
         ("not needed (subscription)".to_string(), Source::Default)
     } else if helper {
@@ -281,7 +291,7 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     };
     row("provider key", key_value, key_source);
 
-    let engine = match crate::agent::engine_config(&model, secrets, cfg) {
+    let engine = match crate::agent::engine_config::engine_config(&model, secrets, cfg) {
         Ok((config, _)) => Some(config),
         Err(e) => {
             problems.push(e);
@@ -539,14 +549,14 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     }
 
     let env_admin = secrets.get("HOTL_PREAPPROVED");
-    let (admin, admin_warning) = crate::agent::admin_rules_path(
+    let (admin, admin_warning) = crate::agent::rules_load::admin_rules_path(
         env_admin.as_deref(),
         facts.admin_default_exists,
         hotl_tools::rules::enforced_build(),
     );
     problems.extend(admin_warning);
     if present(&admin) {
-        let source = if admin == Path::new(crate::agent::ADMIN_RULES_PATH) {
+        let source = if admin == Path::new(crate::agent::rules_load::ADMIN_RULES_PATH) {
             Source::Default
         } else {
             Source::Env("HOTL_PREAPPROVED")
@@ -600,7 +610,10 @@ fn sandbox_row(cfg: &Config, facts: &Facts) -> (String, Source) {
         );
     }
     if env.as_deref() == Some("off")
-        || crate::agent::sandbox_off_by_config(cfg.behavior.sandbox, env.as_deref())
+        || crate::agent::scaffold::container::sandbox_off_by_config(
+            cfg.behavior.sandbox,
+            env.as_deref(),
+        )
     {
         return ("off".into(), source);
     }
@@ -1039,8 +1052,9 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), text).unwrap();
         let cfg = Config::load(dir.path()).unwrap();
         let secrets = keys(&[("HOTL_FAST_MODEL", "claude-haiku-4-5")]);
-        let (_, model) = crate::agent::selected_model(&cfg, &secrets);
-        let (engine, _) = crate::agent::engine_config(&model, &secrets, &cfg).unwrap();
+        let (_, model) = crate::agent::provider_select::selected_model(&cfg, &secrets);
+        let (engine, _) =
+            crate::agent::engine_config::engine_config(&model, &secrets, &cfg).unwrap();
         let r = report(
             dir.path(),
             &Facts {

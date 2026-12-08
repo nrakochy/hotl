@@ -69,9 +69,12 @@ pub(crate) fn own_process_output(module: &str, test: &str) -> Option<std::proces
 
 /// The guard is the child store: keep it alive for the whole test, or the
 /// session log outlives its directory (absolute-path tempdir, 0030 lesson).
-pub(crate) fn test_child_builder() -> (crate::agent::HotlChildBuilder, tempfile::TempDir) {
+pub(crate) fn test_child_builder() -> (
+    crate::agent::session::child_builder::HotlChildBuilder,
+    tempfile::TempDir,
+) {
     let store = tempfile::tempdir().unwrap();
-    let cb = crate::agent::HotlChildBuilder {
+    let cb = crate::agent::session::child_builder::HotlChildBuilder {
         hooks: None,
         parent_scope: hotl_tools::agents::ToolScope::All,
         provider: std::sync::Arc::new(hotl_provider::ScriptedProvider::new(vec![])),
@@ -89,7 +92,7 @@ pub(crate) fn test_child_builder() -> (crate::agent::HotlChildBuilder, tempfile:
         actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
         parent_session: String::new(),
         nested: false,
-        deps: std::sync::Arc::new(crate::agent::ProcessDeps {
+        deps: std::sync::Arc::new(crate::agent::scaffold::ProcessDeps {
             rules: std::sync::Arc::new(hotl_tools::rules::Rules::default()),
             sessions_dir: store.path().to_path_buf(),
             concurrency: Default::default(),
@@ -98,7 +101,7 @@ pub(crate) fn test_child_builder() -> (crate::agent::HotlChildBuilder, tempfile:
             include_claude: false,
             config_dir: tempfile::tempdir().unwrap().keep(),
             data_dir: tempfile::tempdir().unwrap().keep(),
-            hook_settings: crate::agent::HookSettings::default(),
+            hook_settings: crate::agent::session::wiring::HookSettings::default(),
             minify: hotl_tools::MinifyConfig::default(),
         }),
         network_session: None,

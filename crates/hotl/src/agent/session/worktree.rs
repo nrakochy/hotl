@@ -1,4 +1,5 @@
-use super::*;
+use crate::agent::session::lineage::log_or_stop;
+use hotl_store::SessionLog;
 
 /// A session's worktree, open and locked, with the one line both the human
 /// and the model read about it (0065).
@@ -142,6 +143,10 @@ pub(crate) fn worktree_note(
 #[cfg(test)]
 mod worktree_session_tests {
     use super::*;
+    use crate::agent::scaffold::files_for_root;
+    use crate::agent::scaffold::memory_files_at;
+    use crate::agent::scaffold::plan_files_at;
+    use crate::agent::session::context::fresh_context_capped;
     use crate::tui::WorktreeArg;
     use hotl_store::worktree::{list_session_worktrees, SessionWorktree};
     use hotl_store::{Masker, SessionLog};
@@ -530,7 +535,7 @@ mod worktree_session_tests {
                 ..
             }
         )));
-        let items = super::tests::with_four_turns(&seed);
+        let items = crate::agent::tests::with_four_turns(&seed);
         let plan = hotl_context::compaction::plan(&items, 10, usize::MAX).expect("plan");
         assert_eq!(plan.prefix_end, seed.len());
     }

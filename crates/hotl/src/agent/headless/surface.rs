@@ -1,4 +1,15 @@
-use super::*;
+use crate::agent::scaffold::headless_bash_denial;
+use crate::exit_codes::exit_code;
+use crate::exit_codes::EXIT_BRAKE;
+use crate::exit_codes::EXIT_CAP;
+use crate::exit_codes::EXIT_OUTPUT_CLOSED;
+use crate::exit_codes::EXIT_PLAN_CHANGED;
+use crate::exit_codes::EXIT_TERMINATED;
+use hotl_engine::EngineEvent;
+use hotl_engine::Outcome;
+use hotl_engine::SessionHandle;
+use hotl_tools::sandbox;
+use std::path::PathBuf;
 
 pub(crate) fn write_stdout(text: &str) -> i32 {
     write_to(&mut std::io::stdout(), text)
@@ -1013,7 +1024,24 @@ mod progress_tests {
 #[cfg(test)]
 mod headless_output_tests {
     use super::*;
+    use crate::agent::headless::args::parse_args;
+    use crate::agent::headless::args::read_as_flag;
+    use crate::agent::headless::args::unknown_argument;
+    use crate::agent::headless::args::Prompt;
+    use crate::agent::session::wiring::spawn_session_with_todos;
+    use crate::exit_codes::EXIT_OUTPUT_CLOSED;
+    #[cfg(unix)]
+    use crate::exit_codes::EXIT_TERMINATED;
+    #[cfg(unix)]
+    use crate::testsupport::runs_in_its_own_process;
+    use hotl_engine::EngineConfig;
+    use hotl_engine::SessionDeps;
+    use hotl_platform::SystemClock;
+    use hotl_store::Masker;
+    use hotl_store::SessionLog;
+    use hotl_tools::Registry;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[derive(Clone, Default)]

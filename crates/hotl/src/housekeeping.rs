@@ -23,7 +23,7 @@ pub(crate) struct Dirs {
 
 impl Dirs {
     pub(crate) fn of_process() -> Self {
-        let data = crate::agent::data_dir();
+        let data = crate::agent::paths::data_dir();
         Self {
             sessions: data.join("sessions"),
             run: crate::run_status::run_dir(),

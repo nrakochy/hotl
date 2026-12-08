@@ -1,4 +1,13 @@
-use super::*;
+use crate::agent::paths::data_dir;
+use crate::agent::scaffold::post_edit_confined;
+use hotl_context::load_system_prompt;
+use hotl_engine::SessionDeps;
+use hotl_engine::SessionHandle;
+use hotl_tools::rules::Rules;
+use hotl_tools::sandbox;
+use hotl_tools::Registry;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Spawn a session with `todo_write` *and* `ask_user` registered and wired
 /// to *its own* actor. Both tools' sinks need a live sender before the actor

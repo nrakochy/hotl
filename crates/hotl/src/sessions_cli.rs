@@ -101,7 +101,7 @@ pub(crate) fn sessions_main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let data_dir = crate::agent::data_dir();
+    let data_dir = crate::agent::paths::data_dir();
     let live = crate::run_status::read_live();
     match command {
         Command::List(list_args) => {
@@ -177,7 +177,7 @@ pub(crate) fn list(
     here: Option<&Path>,
     out: &mut dyn Write,
 ) -> i32 {
-    let all = crate::agent::sessions_newest_first(sessions_dir);
+    let all = crate::agent::session::lineage::sessions_newest_first(sessions_dir);
     if all.is_empty() {
         let _ = writeln!(out, "no sessions yet.");
         return 0;
@@ -285,8 +285,8 @@ pub(crate) fn rm(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let all = crate::agent::sessions_newest_first(&data_dir.join("sessions"));
-    let id = match crate::agent::resolve_session_ref(&args.session, &all) {
+    let all = crate::agent::session::lineage::sessions_newest_first(&data_dir.join("sessions"));
+    let id = match crate::agent::session::lineage::resolve_session_ref(&args.session, &all) {
         Ok(id) => id,
         Err(e) => {
             let _ = writeln!(err, "hotl sessions rm: {e}");

@@ -55,22 +55,22 @@ pub async fn tui_main(
     if let Some(lines) = pre_screen_refusal(
         &cfg,
         &hotl_platform::EnvSecrets,
-        &crate::agent::config_dir(),
+        &crate::agent::paths::config_dir(),
     ) {
         for line in lines {
             eprintln!("{line}");
         }
         return 1;
     }
-    crate::agent::warm_sandbox_probe(&cfg);
+    crate::agent::scaffold::container::warm_sandbox_probe(&cfg);
     // Prompt-history tail, loaded (and startup-compacted) before the screen is
     // taken; the store is handed to the loop to append each submitted prompt.
     // Startup-only on purpose — `/reload` does not re-read `[history]`.
     let (history_store, history) =
-        crate::history::History::load(&cfg.history, &crate::agent::data_dir());
+        crate::history::History::load(&cfg.history, &crate::agent::paths::data_dir());
     // Deferred to a transcript notice: with the composer painted immediately
     // (0033 Task 8b), a stderr line would only flash under the alt screen.
-    let first_run_hint = crate::setup::first_run_hint(&crate::agent::config_dir());
+    let first_run_hint = crate::setup::first_run_hint(&crate::agent::paths::config_dir());
     // The same read `/reload` repeats. Warnings print as plain lines here,
     // before the alternate screen owns stdout; on reload they become notices.
     let settings = client_settings(&cfg);
@@ -84,9 +84,9 @@ pub async fn tui_main(
     let depth = color.depth;
     let config_path = watch_types::HotlConfig::path();
     let first_palette =
-        crate::theme_switch::should_ask(config_path.as_deref(), &crate::agent::data_dir());
+        crate::theme_switch::should_ask(config_path.as_deref(), &crate::agent::paths::data_dir());
     let mut palette_ask =
-        crate::theme_switch::PaletteAsk::new(first_palette, &crate::agent::data_dir());
+        crate::theme_switch::PaletteAsk::new(first_palette, &crate::agent::paths::data_dir());
 
     // Armed before the screen is taken: a signal or panic between here and
     // the guard's `Drop` must not strand the terminal in raw mode.
@@ -240,7 +240,7 @@ fn pre_screen_refusal(
     secrets: &dyn hotl_platform::SecretStore,
     config_dir: &std::path::Path,
 ) -> Option<Vec<String>> {
-    let message = crate::agent::missing_key(cfg, secrets)?;
+    let message = crate::agent::provider_select::missing_key(cfg, secrets)?;
     let mut lines = vec![format!("hotl: {message}")];
     lines.extend(crate::setup::first_run_hint(config_dir).map(|hint| format!("hotl: {hint}")));
     Some(lines)
@@ -375,7 +375,8 @@ async fn open_session(
     ),
     String,
 > {
-    let (factory, info, startup_warnings) = crate::agent::build_acp_strict(cfg).await?;
+    let (factory, info, startup_warnings) =
+        crate::agent::session::factory::build_acp_strict(cfg).await?;
     let model = info.model.clone();
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server_io);
@@ -387,7 +388,7 @@ async fn open_session(
         swrite,
         factory,
         info,
-        Some(crate::agent::reload_hook()),
+        Some(crate::agent::session::factory::reload_hook()),
         None,
     ));
     let (cread, cwrite) = tokio::io::split(client_io);
@@ -998,7 +999,8 @@ async fn run_loop(
                 // at once — the theme flips while the rebuild is still in
                 // flight.
                 Cmd::ReloadSettings => {
-                    let Ok(cfg) = crate::config::Config::load(&crate::agent::config_dir()) else {
+                    let Ok(cfg) = crate::config::Config::load(&crate::agent::paths::config_dir())
+                    else {
                         continue;
                     };
                     let s = client_settings(&cfg);
@@ -2120,7 +2122,7 @@ pub(crate) fn parse_tui_flags(args: &[String]) -> Result<RawTuiArgs, String> {
                 Some(v) if v == hotl_tools::sandbox::CONTAINER_SANDBOX_VALUE => {
                     out.sandbox = Some(v.clone())
                 }
-                _ => return Err(crate::agent::SANDBOX_FLAG_ERROR.to_string()),
+                _ => return Err(crate::agent::headless::args::SANDBOX_FLAG_ERROR.to_string()),
             },
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument `{flag}` (try --help)"))
@@ -2246,7 +2248,10 @@ fn parse_tui_args(args: &[String]) -> Result<TuiArgs, i32> {
         plan,
         sandbox,
     } = raw;
-    crate::agent::set_launch_flags(crate::agent::LaunchFlags { plan, sandbox });
+    crate::agent::headless::args::set_launch_flags(crate::agent::headless::args::LaunchFlags {
+        plan,
+        sandbox,
+    });
     let sessions = newest_first();
     let spec = match spec {
         Some(arg) if spec_is_positional => Some(by_prefix(&arg)?),
@@ -2260,8 +2265,8 @@ fn parse_tui_args(args: &[String]) -> Result<TuiArgs, i32> {
             // Library code never prints; this is the CLI, and the honest
             // framing of the feature's economics belongs where the user can
             // still change their mind about running the phases back-to-back.
-            if let Some(note) = crate::agent::cold_cache_note(
-                &crate::agent::sessions_dir(),
+            if let Some(note) = crate::agent::session::lineage::cold_cache_note(
+                &crate::agent::paths::sessions_dir(),
                 &id,
                 hotl_provider::CacheTtl::OneHour,
             ) {
@@ -2308,7 +2313,7 @@ fn session_arg(
             return Ok(sessions[n - 1].id.clone());
         }
     }
-    crate::agent::resolve_session_ref(arg, sessions)
+    crate::agent::session::lineage::resolve_session_ref(arg, sessions)
 }
 
 /// What `/resume <arg>` asks for.
@@ -2386,7 +2391,11 @@ fn positional_session(
     match matches.len() {
         1 => return Ok(matches[0].id.clone()),
         0 => {}
-        _ => return Err(crate::agent::ambiguous_sessions(word, &matches)),
+        _ => {
+            return Err(crate::agent::session::lineage::ambiguous_sessions(
+                word, &matches,
+            ))
+        }
     }
     if word.contains(char::is_whitespace) {
         let first: String = word.chars().take(60).collect();
@@ -2415,7 +2424,7 @@ fn positional_session(
 }
 
 fn newest_first() -> Vec<hotl_store::SessionSummary> {
-    crate::agent::sessions_newest_first(&crate::agent::sessions_dir())
+    crate::agent::session::lineage::sessions_newest_first(&crate::agent::paths::sessions_dir())
 }
 
 /// The sessions whose log mentions `needle`, newest first, each with one
@@ -4027,15 +4036,18 @@ mod tests {
             2,
         )
         .unwrap();
-        let found =
-            super::filter_sessions(crate::agent::sessions_newest_first(dir.path()), "pelican");
+        let found = super::filter_sessions(
+            crate::agent::session::lineage::sessions_newest_first(dir.path()),
+            "pelican",
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0.id, hit.session_id);
         assert!(found[0].1.contains("Pelican"), "{}", found[0].1);
-        assert!(
-            super::filter_sessions(crate::agent::sessions_newest_first(dir.path()), "heron")
-                .is_empty()
-        );
+        assert!(super::filter_sessions(
+            crate::agent::session::lineage::sessions_newest_first(dir.path()),
+            "heron"
+        )
+        .is_empty());
     }
 
     #[test]
@@ -4130,7 +4142,7 @@ mod tests {
                 .unwrap();
         let named_id = named.session_id.clone();
         drop((named, plain));
-        let mut s = crate::agent::sessions_newest_first(dir.path());
+        let mut s = crate::agent::session::lineage::sessions_newest_first(dir.path());
         s.sort_by_key(|x| x.id != named_id);
         assert_eq!(resolve_session_arg("fix-auth", &s), Ok(named_id.clone()));
     }
@@ -4266,7 +4278,7 @@ mod tests {
         assert_eq!(lines[12], "type more of the id, or use the name");
         assert_eq!(lines.len(), 13);
         assert_eq!(
-            crate::agent::resolve_session_ref("01J", &s).unwrap_err(),
+            crate::agent::session::lineage::resolve_session_ref("01J", &s).unwrap_err(),
             err,
             "the -r path lists them the same way"
         );
@@ -4305,7 +4317,7 @@ mod tests {
                 .unwrap();
         let (named_id, plain_id) = (named.session_id.clone(), plain.session_id.clone());
         drop((named, plain));
-        let mut s = crate::agent::sessions_newest_first(dir.path());
+        let mut s = crate::agent::session::lineage::sessions_newest_first(dir.path());
         s.sort_by_key(|x| x.id != named_id);
         let rows = picker_rows(s.clone(), None).unwrap();
         assert_eq!(rows.len(), 2);
