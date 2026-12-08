@@ -207,7 +207,10 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
     };
 
     let (provider, model) = crate::agent::selected_model(cfg, secrets);
-    let openai = matches!(provider.as_str(), "openai" | "oai" | "openai-responses");
+    let openai = matches!(
+        crate::agent::Dialect::parse(&provider),
+        Some(crate::agent::Dialect::OpenAi | crate::agent::Dialect::OpenAiResponses)
+    );
     row(
         "provider.model",
         format!("{provider}/{model}"),

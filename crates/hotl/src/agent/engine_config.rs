@@ -56,25 +56,20 @@ pub(crate) fn resolve_switch(
             _ => ("anthropic".to_string(), raw.to_string()),
         }
     };
-    let provider_name = match provider_name.as_str() {
-        "oai" => "openai".to_string(),
-        other => other.to_string(),
+    let Some(dialect) = Dialect::parse(&provider_name) else {
+        let other = provider_name;
+        return Err(format!(
+            "unknown provider `{other}`. Supported: anthropic/<model>, openai/<model>, \
+             openai-responses/<model>"
+        ));
     };
+    let provider_name = dialect.name();
     let auth = auth_mode(cfg, secrets)?;
-    let provider = if provider_name == configured_provider {
+    let provider = if Some(dialect) == Dialect::parse(&configured_provider) {
         None
     } else {
-        let (provider, _source, provider_warnings) = match provider_name.as_str() {
-            "anthropic" => resolve_anthropic(cfg, secrets, auth, &model)?,
-            "openai" => resolve_openai(cfg, secrets, auth, &model)?,
-            "openai-responses" => resolve_openai_responses(cfg, secrets, auth, &model)?,
-            other => {
-                return Err(format!(
-                    "unknown provider `{other}`. Supported: anthropic/<model>, openai/<model>, \
-                     openai-responses/<model>"
-                ))
-            }
-        };
+        let (provider, _source, provider_warnings) =
+            resolve_dialect(dialect, cfg, secrets, auth, &model)?;
         Some((provider, provider_warnings))
     };
     let (provider, provider_warnings) = provider.unzip();
@@ -103,7 +98,7 @@ pub(crate) fn resolve_switch(
 /// Validates `[provider] fallback_models` against the session model: at most
 /// two kept, all on the session's provider, bare names, no duplicates. Every
 /// problem is a warning; the chain is trimmed, never refused.
-fn fallback_chain(
+pub(crate) fn fallback_chain(
     raw: &[String],
     session_provider: &str,
     session_model: &str,
@@ -118,11 +113,8 @@ fn fallback_chain(
         }
         let bare = match entry.split_once('/') {
             Some((p, m)) => {
-                let p = match p.to_ascii_lowercase().as_str() {
-                    "oai" => "openai".to_string(),
-                    other => other.to_string(),
-                };
-                if p != session_provider {
+                let dialect = Dialect::parse(&p.to_ascii_lowercase());
+                if dialect.is_none() || dialect != Dialect::parse(session_provider) {
                     warnings.push(format!(
                         "fallback `{entry}` is on another provider; fallbacks run on the \
                          session's provider"

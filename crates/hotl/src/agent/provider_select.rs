@@ -100,6 +100,32 @@ impl SecretStore for PlaceholderKeys<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    Anthropic,
+    OpenAi,
+    OpenAiResponses,
+}
+
+impl Dialect {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "anthropic" => Some(Self::Anthropic),
+            "openai" | "oai" => Some(Self::OpenAi),
+            "openai-responses" => Some(Self::OpenAiResponses),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenAiResponses => "openai-responses",
+        }
+    }
+}
+
 type ProviderAndSource = (
     Arc<dyn hotl_provider::Provider>,
     Arc<dyn hotl_provider::key::KeySource>,
@@ -132,19 +158,16 @@ pub(crate) fn select_provider_typed(
     let (provider_name, model) = selected_model(cfg, secrets);
     let auth = auth_mode(cfg, secrets)?;
     trust_company_root(cfg, secrets)?;
-    let (provider, source, warnings) = match provider_name.as_str() {
-        "anthropic" => resolve_anthropic(cfg, secrets, auth, &model)?,
-        "openai" | "oai" => resolve_openai(cfg, secrets, auth, &model)?,
-        "openai-responses" => resolve_openai_responses(cfg, secrets, auth, &model)?,
-        other => {
-            return Err(SelectError::Other(format!(
-                "unknown provider `{other}` in the model setting `{other}/{model}` (from \
-                 HOTL_MODEL or [provider] model). Use anthropic/<model>, openai/<model> (any \
-                 OpenAI-compatible endpoint; HOTL_PROVIDER_BASE_URL points it at a local one) \
-                 or openai-responses/<model>."
-            )));
-        }
+    let Some(dialect) = Dialect::parse(&provider_name) else {
+        let other = provider_name;
+        return Err(SelectError::Other(format!(
+            "unknown provider `{other}` in the model setting `{other}/{model}` (from \
+             HOTL_MODEL or [provider] model). Use anthropic/<model>, openai/<model> (any \
+             OpenAI-compatible endpoint; HOTL_PROVIDER_BASE_URL points it at a local one) \
+             or openai-responses/<model>."
+        )));
     };
+    let (provider, source, warnings) = resolve_dialect(dialect, cfg, secrets, auth, &model)?;
     Ok((provider, model, source, warnings))
 }
 
@@ -241,11 +264,11 @@ pub(crate) fn active_endpoint(
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
 ) -> Option<String> {
-    match selected_model(cfg, secrets).0.as_str() {
+    match Dialect::parse(&selected_model(cfg, secrets).0) {
         // Both OpenAI dialects share the base (and DEFAULT_BASE_URL compares
         // equal for both crates), so `hotl doctor`'s v1_base probe works
         // unchanged for openai-responses.
-        "openai" | "oai" | "openai-responses" => {
+        Some(Dialect::OpenAi | Dialect::OpenAiResponses) => {
             provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL")
                 .filter(|b| b != hotl_provider_openai::DEFAULT_BASE_URL)
         }
@@ -375,7 +398,40 @@ pub(crate) fn missing_key(
     }
 }
 
-pub(crate) fn resolve_openai(
+pub(crate) fn resolve_dialect(
+    dialect: Dialect,
+    cfg: &crate::config::Config,
+    secrets: &dyn SecretStore,
+    auth: AuthMode,
+    model: &str,
+) -> Result<ProviderAndSource, SelectError> {
+    match dialect {
+        Dialect::Anthropic => resolve_anthropic(cfg, secrets, auth, model),
+        Dialect::OpenAi => resolve_openai(
+            dialect,
+            hotl_provider_openai::DEFAULT_BASE_URL,
+            openai_chat_provider,
+            cfg,
+            secrets,
+            auth,
+            model,
+        ),
+        Dialect::OpenAiResponses => resolve_openai(
+            dialect,
+            hotl_provider_openai_responses::DEFAULT_BASE_URL,
+            openai_responses_provider,
+            cfg,
+            secrets,
+            auth,
+            model,
+        ),
+    }
+}
+
+fn resolve_openai<P: hotl_provider::Provider + 'static>(
+    dialect: Dialect,
+    default_base: &str,
+    build: fn(&crate::config::Config, String, Arc<dyn hotl_provider::key::KeySource>) -> P,
     cfg: &crate::config::Config,
     secrets: &dyn SecretStore,
     auth: AuthMode,
@@ -387,17 +443,16 @@ pub(crate) fn resolve_openai(
         let warnings = warn_cleartext(&base, auth, false);
         let source: Arc<dyn hotl_provider::key::KeySource> =
             Arc::new(hotl_provider::key::StaticKey(None));
-        return Ok((
-            Arc::new(openai_chat_provider(cfg, base, source.clone())),
-            source,
-            warnings,
-        ));
+        return Ok((Arc::new(build(cfg, base, source.clone())), source, warnings));
     }
-    let base = configured.unwrap_or_else(|| hotl_provider_openai::DEFAULT_BASE_URL.to_string());
+    let base = configured.unwrap_or_else(|| default_base.to_string());
     let key = secrets.get("OPENAI_API_KEY");
     let source = key_source_for(cfg, secrets, key.clone());
-    if !source.refreshable() && key.is_none() && base == hotl_provider_openai::DEFAULT_BASE_URL {
-        return Err(SelectError::MissingKey(missing_key_text("openai", model)));
+    if !source.refreshable() && key.is_none() && base == default_base {
+        return Err(SelectError::MissingKey(missing_key_text(
+            dialect.name(),
+            model,
+        )));
     }
     // H-09: a bearer key over cleartext http:// to a non-loopback host
     // crosses the network unencrypted. Warn loudly (don't silently send
@@ -405,11 +460,7 @@ pub(crate) fn resolve_openai(
     // key (source.refreshable()) is just as real a bearer credential as the
     // static env key, so it must trip this warning too.
     let warnings = warn_cleartext(&base, auth, key.is_some() || source.refreshable());
-    Ok((
-        Arc::new(openai_chat_provider(cfg, base, source.clone())),
-        source,
-        warnings,
-    ))
+    Ok((Arc::new(build(cfg, base, source.clone())), source, warnings))
 }
 
 /// `0`/`false`/`off` → off, `1`/`true`/`on` → on, anything else → unset.
@@ -457,51 +508,6 @@ pub(crate) fn openai_responses_provider(
         Some(on) => provider.cache_breakpoints(on),
         None => provider,
     }
-}
-
-/// Twin of [`resolve_openai`] for the Responses dialect: the same base-URL
-/// precedence (`HOTL_OPENAI_BASE_URL` deliberately reused — a proxy that
-/// serves `/v1/chat/completions` at a base serves `/v1/responses` at the
-/// same base) and the same key sources, differing only in the provider
-/// constructed.
-pub(crate) fn resolve_openai_responses(
-    cfg: &crate::config::Config,
-    secrets: &dyn SecretStore,
-    auth: AuthMode,
-    model: &str,
-) -> Result<ProviderAndSource, SelectError> {
-    let configured = provider_base_url(cfg, secrets, "HOTL_OPENAI_BASE_URL");
-    if auth == AuthMode::Subscription {
-        let base = configured.ok_or_else(subscription_needs_base_url)?;
-        let warnings = warn_cleartext(&base, auth, false);
-        let source: Arc<dyn hotl_provider::key::KeySource> =
-            Arc::new(hotl_provider::key::StaticKey(None));
-        return Ok((
-            Arc::new(openai_responses_provider(cfg, base, source.clone())),
-            source,
-            warnings,
-        ));
-    }
-    let base =
-        configured.unwrap_or_else(|| hotl_provider_openai_responses::DEFAULT_BASE_URL.to_string());
-    let key = secrets.get("OPENAI_API_KEY");
-    let source = key_source_for(cfg, secrets, key.clone());
-    if !source.refreshable()
-        && key.is_none()
-        && base == hotl_provider_openai_responses::DEFAULT_BASE_URL
-    {
-        return Err(SelectError::MissingKey(missing_key_text(
-            "openai-responses",
-            model,
-        )));
-    }
-    // H-09 twin: see resolve_openai for the cleartext-bearer rationale.
-    let warnings = warn_cleartext(&base, auth, key.is_some() || source.refreshable());
-    Ok((
-        Arc::new(openai_responses_provider(cfg, base, source.clone())),
-        source,
-        warnings,
-    ))
 }
 
 /// A cleartext base URL pointing somewhere other than the local machine.

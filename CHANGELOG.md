@@ -249,6 +249,12 @@ semver promise of their own.
   on a quiet Mac, and 100 ms or more while the disk is busy, for example
   during a build. Both now run on a helper thread.
 
+- `oai/` and `openai/` now mean the same provider everywhere. With the model
+  set as `oai/<model>`, `/model openai/<other>` keeps the running provider
+  instead of building a new one, and a fallback model written `openai/<name>`
+  (or `oai/<name>` under `openai/`) is kept instead of being dropped as
+  another provider.
+
 - On Windows, `/remember` no longer fails with "the process cannot access
   the file because it is being used by another process" when two sessions
   save a note to a project for the first time at the same moment; the

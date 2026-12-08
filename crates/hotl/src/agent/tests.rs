@@ -4861,6 +4861,38 @@ fn resolve_switch_keeps_the_provider_for_a_same_dialect_switch() {
     );
 }
 
+#[test]
+fn oai_and_openai_name_the_same_dialect_everywhere() {
+    assert_eq!(Dialect::parse("oai"), Some(Dialect::OpenAi));
+    assert_eq!(Dialect::parse("openai"), Some(Dialect::OpenAi));
+    assert_eq!(
+        Dialect::parse("openai-responses"),
+        Some(Dialect::OpenAiResponses)
+    );
+    assert_eq!(Dialect::parse("anthropic"), Some(Dialect::Anthropic));
+    assert_eq!(Dialect::parse("nope"), None);
+    let cfg = config_from_toml("[provider]\nmodel = \"oai/gpt-5\"\n");
+    let secrets = MapSecrets::default();
+    let (sw, _) = resolve_switch(&cfg, &secrets, "openai/gpt-5-mini").unwrap();
+    assert_eq!(sw.spec, "openai/gpt-5-mini");
+    assert!(sw.provider.is_none(), "oai is openai: the provider stays");
+    let mut warnings = Vec::new();
+    let chain = fallback_chain(
+        &["oai/gpt-5-mini".to_string()],
+        "openai",
+        "gpt-5",
+        &mut warnings,
+    );
+    assert_eq!(chain, vec!["gpt-5-mini".to_string()]);
+    let chain = fallback_chain(
+        &["openai/gpt-5-mini".to_string()],
+        "oai",
+        "gpt-5",
+        &mut warnings,
+    );
+    assert_eq!(chain, vec!["gpt-5-mini".to_string()]);
+}
+
 fn container_facts(mode: hotl_tools::rules::PermissionMode) -> ContainerSandboxFacts {
     ContainerSandboxFacts {
         mode,
