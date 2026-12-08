@@ -287,8 +287,8 @@ fn headless_file_refs(scaffold: &Scaffold, typed: bool) -> crate::setup::FileRef
         return crate::setup::FileRefPolicy::not_typed();
     }
     crate::setup::FileRefPolicy::typed(
-        scaffold.rules.clone(),
-        &scaffold.config_dir,
+        scaffold.deps.rules.clone(),
+        &scaffold.deps.config_dir,
         &data_dir(),
         crate::config::home_dir().as_deref(),
     )

@@ -10,9 +10,7 @@ pub(crate) struct Scaffold {
     pub(crate) provider: Arc<dyn hotl_provider::Provider>,
     pub(crate) model: String,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) config_dir: PathBuf,
     pub(crate) system: String,
-    pub(crate) rules: Arc<Rules>,
     pub(crate) sandbox_enforced: bool,
     pub(crate) cwd: PathBuf,
     pub(crate) config: EngineConfig,
@@ -32,26 +30,13 @@ pub(crate) struct Scaffold {
     /// doesn't exist yet at scaffold time. Concrete, not `dyn`, so
     /// `use_sessions_dir` can re-point it.
     pub(crate) spawn_builder: Arc<HotlChildBuilder>,
-    /// Where this process's sessions (and its children's) are written. The
-    /// real store unless `-p --ephemeral` points it at the run's temp dir.
-    pub(crate) sessions_dir: PathBuf,
+    pub(crate) deps: Arc<ProcessDeps>,
     /// The resolved `[provider] stream_idle_secs`, advertised at open so the
     /// strip can name the number it is counting toward (0071 T2).
     pub(crate) stream_idle_secs: u64,
     /// `[behavior] auto_title` (0071 T4): the interactive factory titles a
     /// session that opens with no name and no title. `-p` never does.
     pub(crate) auto_title: bool,
-    /// The ONE process-wide `SessionConcurrency` (shared `Arc` semaphores) —
-    /// cloned into every registration site that needs it (web tools here,
-    /// `spawn`'s `agents` permit at session-registration time), never rebuilt.
-    pub(crate) concurrency: hotl_tools::concurrency::SessionConcurrency,
-    /// `[agents] claude` — whether `spawn`'s agent_type resolution also reads
-    /// `~/.claude/agents/*.md` (mirrors `[skills] claude`).
-    agents_include_claude: bool,
-    /// `[agents] prefix_stagger_ms`, resolved once at startup.
-    pub(crate) prefix_stagger: std::time::Duration,
-    /// `[agents] child_idle_secs` / `completion_grace_secs`, likewise.
-    pub(crate) child_deadlines: (u64, u64),
     /// `[workflows]` (0044): the process-wide agent gate every run shares,
     /// built once here like `concurrency`, and the limits a plan may lower.
     pub(crate) workflow_gate: Arc<tokio::sync::Semaphore>,
@@ -68,6 +53,29 @@ pub(crate) struct Scaffold {
     pub(crate) warnings: Vec<String>,
     early_git: std::sync::Mutex<Option<GitReads>>,
     pub(crate) housekeeping: Option<crate::housekeeping::Dirs>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProcessDeps {
+    pub(crate) rules: Arc<Rules>,
+    /// Where this process's sessions (and its children's) are written. The
+    /// real store unless `-p --ephemeral` points it at the run's temp dir.
+    pub(crate) sessions_dir: PathBuf,
+    /// The ONE process-wide `SessionConcurrency` (shared `Arc` semaphores) —
+    /// cloned into every registration site that needs it (web tools here,
+    /// `spawn`'s `agents` permit at session-registration time), never rebuilt.
+    pub(crate) concurrency: hotl_tools::concurrency::SessionConcurrency,
+    /// `[agents] claude` — whether `spawn`'s agent_type resolution also reads
+    /// `~/.claude/agents/*.md` (mirrors `[skills] claude`).
+    pub(crate) include_claude: bool,
+    /// `[agents] prefix_stagger_ms`, resolved once at startup.
+    pub(crate) prefix_stagger: std::time::Duration,
+    /// `[agents] child_idle_secs` / `completion_grace_secs`, likewise.
+    pub(crate) child_deadlines: (u64, u64),
+    pub(crate) config_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) hook_settings: HookSettings,
+    pub(crate) minify: hotl_tools::MinifyConfig,
 }
 
 pub(crate) struct KeyHelperRun {
@@ -323,33 +331,36 @@ pub(crate) async fn scaffold(
     crate::timing::add(crate::timing::Count::Subprocesses, 1);
     crate::timing::mark("project_id");
     let initial_helper_key = helper.finish().await?;
-    let spawn_builder = child_builder(
-        provider.clone(),
-        hooks.clone(),
-        rules.clone(),
-        clock.clone(),
-        child_engine_config,
-        cwd.clone(),
+    let deps = Arc::new(ProcessDeps {
+        rules,
+        sessions_dir,
+        concurrency,
+        prefix_stagger,
+        child_deadlines,
+        include_claude: agents_include_claude,
+        config_dir,
+        data_dir: data_dir(),
         hook_settings,
-        hotl_tools::MinifyConfig {
+        minify: hotl_tools::MinifyConfig {
             line_numbers,
             ..minify_config(cfg).0
         },
-        system.clone(),
-        model.clone(),
-        sandbox_enforced,
-        initial_helper_key.clone(),
-        agents_isolation,
-        sessions_dir.clone(),
-        concurrency.clone(),
-        cfg.agents.review_model.clone(),
-        max_depth,
-        NestedSpawn {
-            prefix_stagger: cfg.agents.prefix_stagger(),
-            child_deadlines: cfg.agents.child_deadlines(),
-            config_dir: config_dir.clone(),
-            include_claude: cfg.agents.claude.unwrap_or(true),
-            data_dir: data_dir(),
+    });
+    let spawn_builder = child_builder(
+        deps.clone(),
+        ChildParts {
+            provider: provider.clone(),
+            hooks: hooks.clone(),
+            clock: clock.clone(),
+            config: child_engine_config,
+            cwd: cwd.clone(),
+            system: system.clone(),
+            model: model.clone(),
+            sandbox_enforced,
+            initial_helper_key: initial_helper_key.clone(),
+            default_isolation: agents_isolation,
+            review_model: cfg.agents.review_model.clone(),
+            max_depth,
         },
     );
     let plan_files = plan_files_at(&project, cfg.plan.repo_dir.as_deref(), &cwd);
@@ -366,9 +377,7 @@ pub(crate) async fn scaffold(
         provider,
         model,
         clock,
-        config_dir,
         system,
-        rules,
         sandbox_enforced,
         cwd,
         config,
@@ -378,13 +387,9 @@ pub(crate) async fn scaffold(
         hooks,
         initial_helper_key,
         spawn_builder,
-        sessions_dir,
+        deps,
         stream_idle_secs: cfg.provider.stream_idle().0.as_secs(),
         auto_title: cfg.behavior.auto_title(),
-        concurrency,
-        agents_include_claude,
-        prefix_stagger,
-        child_deadlines,
         workflow_gate,
         workflow_limits,
         retrieval,
@@ -540,11 +545,11 @@ impl Scaffold {
     /// lineage walk included — at `dir` instead of the real store. Both
     /// capture sites move together so an ephemeral run cannot half-leak.
     pub(crate) fn use_sessions_dir(&mut self, dir: PathBuf) {
+        Arc::make_mut(&mut self.deps).sessions_dir = dir;
         self.spawn_builder = Arc::new(HotlChildBuilder {
-            sessions_dir: dir.clone(),
+            deps: self.deps.clone(),
             ..(*self.spawn_builder).clone()
         });
-        self.sessions_dir = dir;
     }
 
     /// Session masker: env-named secrets plus the helper-acquired key.
@@ -562,13 +567,12 @@ impl Scaffold {
         let Some(root) = root else {
             return (*self.registry).clone();
         };
-        let b = &self.spawn_builder;
         self.registry.rerooted(
-            b.hook_settings.formatters.clone(),
-            b.hook_settings.diagnostics.clone(),
-            b.minify.clone(),
+            self.deps.hook_settings.formatters.clone(),
+            self.deps.hook_settings.diagnostics.clone(),
+            self.deps.minify.clone(),
             root.into(),
-            self.rules.clone(),
+            self.deps.rules.clone(),
         )
     }
 
@@ -598,14 +602,14 @@ impl Scaffold {
                 .memory_files
                 .as_ref()
                 .is_some_and(|f| f.mode == hotl_engine::MemoryMode::ReadWrite),
-            prefix_stagger: self.prefix_stagger,
-            child_deadlines: self.child_deadlines,
-            concurrency: self.concurrency.clone(),
-            config_dir: self.config_dir.clone(),
-            include_claude: self.agents_include_claude,
+            prefix_stagger: self.deps.prefix_stagger,
+            child_deadlines: self.deps.child_deadlines,
+            concurrency: self.deps.concurrency.clone(),
+            config_dir: self.deps.config_dir.clone(),
+            include_claude: self.deps.include_claude,
             session_id,
             workflow: Some((self.workflow_gate.clone(), self.workflow_limits)),
-            data_dir: data_dir(),
+            data_dir: self.deps.data_dir.clone(),
         }
     }
 
@@ -614,7 +618,7 @@ impl Scaffold {
     /// so the tool is always advertised.
     pub(crate) fn recall_registration(&self, session_id: String) -> RecallRegistration {
         RecallRegistration {
-            sessions_dir: self.sessions_dir.clone(),
+            sessions_dir: self.deps.sessions_dir.clone(),
             session_id,
             backends: self.retrieval.clone(),
         }
@@ -638,9 +642,9 @@ impl Scaffold {
             auto_title,
         } = inherited;
         let rules = match (mode_override, plan_override) {
-            (None, None) => self.rules.clone(),
+            (None, None) => self.deps.rules.clone(),
             (m, p) => {
-                let mut r = (*self.rules).clone();
+                let mut r = (*self.deps.rules).clone();
                 if let Some(m) = m {
                     r = r.with_mode(m);
                 }
@@ -693,7 +697,7 @@ impl Scaffold {
             plan_files: self.plan_files.clone(),
             initial_goal,
             config,
-            concurrency: self.concurrency.clone(),
+            concurrency: self.deps.concurrency.clone(),
         }
     }
 }

@@ -38,7 +38,7 @@ pub(crate) fn session_context_with(
     match resumed {
         Some(r) => (r.items.clone(), Vec::new()),
         None => fresh_context_capped(
-            &scaffold.config_dir,
+            &scaffold.deps.config_dir,
             root.unwrap_or(&scaffold.cwd),
             &scaffold.model,
             &hotl_context::civil_date_utc(scaffold.clock.now_ms()),

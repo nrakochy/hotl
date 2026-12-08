@@ -264,7 +264,7 @@ pub(crate) fn acp_server_info(
     // Saved workflow recipes (0044): an unparsable file is a warning on the
     // same channel as every other discovery failure, never printed here.
     let mut workflows = Vec::new();
-    for found in hotl_workflow::discover(&scaffold.config_dir) {
+    for found in hotl_workflow::discover(&scaffold.deps.config_dir) {
         match found.plan {
             Ok(plan) => workflows.push(crate::acp::WorkflowInfo {
                 name: found.name,
@@ -285,8 +285,8 @@ pub(crate) fn acp_server_info(
         skills,
         workflows,
         workflows_report: crate::workflow::report,
-        default_mode: scaffold.rules.mode().as_str().to_string(),
-        default_plan: scaffold.rules.plan(),
+        default_mode: scaffold.deps.rules.mode().as_str().to_string(),
+        default_plan: scaffold.deps.rules.plan(),
         context_window: scaffold.config.context_window,
         stream_idle_secs: scaffold.stream_idle_secs,
         model: scaffold.model.clone(),

@@ -15,13 +15,9 @@ pub(crate) struct HotlChildBuilder {
     /// actor (0058 T3). A hook is the operator's policy, and a policy that
     /// stops applying the moment work is delegated is not one.
     pub(crate) hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
-    pub(crate) rules: Arc<Rules>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) config: EngineConfig,
     pub(crate) cwd: PathBuf,
-    pub(crate) hook_settings: HookSettings,
-    /// The parent's `[minify]`, captured the same way and for the same reason.
-    pub(crate) minify: hotl_tools::MinifyConfig,
     pub(crate) system: String,
     pub(crate) model: String,
     pub(crate) sandbox_enforced: bool,
@@ -31,13 +27,6 @@ pub(crate) struct HotlChildBuilder {
     /// `[agents] isolation` — the fallback for defs whose frontmatter is
     /// silent. A def that names `isolation:` itself always wins.
     pub(crate) default_isolation: hotl_tools::agents::Isolation,
-    /// Where child session logs land — injected (the parent's own resolved
-    /// dir), never re-resolved from KNOWN_PATHS here, so tests can point it
-    /// at a tempdir instead of littering the real store (0032 Task 7).
-    pub(crate) sessions_dir: PathBuf,
-    /// The parent's Layer-B budget, cloned: parent and every child draw
-    /// subprocess permits from the one shared pool.
-    pub(crate) concurrency: hotl_tools::concurrency::SessionConcurrency,
     /// `[agents] review_model`: applied to the built-in `review` def only.
     pub(crate) review_model: Option<String>,
     /// The depth of the children this builder makes: 1 under the main
@@ -50,22 +39,9 @@ pub(crate) struct HotlChildBuilder {
     /// child's builder); a child built here runs them as the next segment.
     pub(crate) actor: String,
     pub(crate) parent_session: String,
-    /// What a child's own `spawn` registration needs; `None` (tests) means a
-    /// child never gets one.
-    pub(crate) nested: Option<NestedSpawn>,
+    pub(crate) nested: bool,
+    pub(crate) deps: Arc<ProcessDeps>,
     pub(crate) network_session: Option<String>,
-}
-
-/// The per-process halves of a child's `SpawnRegistration` (0072 D9) —
-/// everything but the builder, the session id and the concurrency, which the
-/// child's own builder supplies.
-#[derive(Clone)]
-pub(crate) struct NestedSpawn {
-    pub(crate) prefix_stagger: std::time::Duration,
-    pub(crate) child_deadlines: (u64, u64),
-    pub(crate) config_dir: PathBuf,
-    pub(crate) include_claude: bool,
-    pub(crate) data_dir: PathBuf,
 }
 
 impl HotlChildBuilder {
@@ -114,22 +90,21 @@ impl HotlChildBuilder {
         session_id: &str,
     ) -> Option<SpawnRegistration> {
         let scope = def.tools.narrow(&self.parent_scope);
-        let nested = self.nested.as_ref()?;
-        if !self.gets_spawn(&scope) {
+        if !self.nested || !self.gets_spawn(&scope) {
             return None;
         }
         Some(SpawnRegistration {
             builder: Arc::new(self.nested_for(scope, root, hooks, actor.to_string(), session_id)),
             nested: true,
             memory_write: false,
-            prefix_stagger: nested.prefix_stagger,
-            child_deadlines: nested.child_deadlines,
-            concurrency: self.concurrency.clone(),
-            config_dir: nested.config_dir.clone(),
-            include_claude: nested.include_claude,
+            prefix_stagger: self.deps.prefix_stagger,
+            child_deadlines: self.deps.child_deadlines,
+            concurrency: self.deps.concurrency.clone(),
+            config_dir: self.deps.config_dir.clone(),
+            include_claude: self.deps.include_claude,
             session_id: session_id.to_string(),
             workflow: None,
-            data_dir: nested.data_dir.clone(),
+            data_dir: self.deps.data_dir.clone(),
         })
     }
 
@@ -206,11 +181,11 @@ impl HotlChildBuilder {
         report: Option<&std::path::Path>,
     ) -> Registry {
         let full = Registry::builtin_with_root(
-            self.hook_settings.formatters.clone(),
-            self.hook_settings.diagnostics.clone(),
-            self.minify.clone(),
+            self.deps.hook_settings.formatters.clone(),
+            self.deps.hook_settings.diagnostics.clone(),
+            self.deps.minify.clone(),
             root.into(),
-            self.rules.clone(),
+            self.deps.rules.clone(),
         );
         let mut registry =
             hotl_tools::agents::filter_registry_under(def, &self.parent_scope, &full);
@@ -312,7 +287,7 @@ impl HotlChildBuilder {
         };
         let config = self.child_config(def);
         let mut log = match SessionLog::create(
-            &self.sessions_dir,
+            &self.deps.sessions_dir,
             &config.model,
             lineage.map(|(parent, _)| parent),
             self.masker(),
@@ -383,7 +358,7 @@ impl HotlChildBuilder {
             |registry| SessionDeps {
                 provider: self.provider.clone(),
                 registry,
-                rules: child_rules(&self.rules),
+                rules: child_rules(&self.deps.rules),
                 sandbox_enforced: self.sandbox_enforced,
                 clock: self.clock.clone(),
                 log,
@@ -396,7 +371,7 @@ impl HotlChildBuilder {
                 plan_files: None,
                 initial_goal: None,
                 config,
-                concurrency: self.concurrency.clone(),
+                concurrency: self.deps.concurrency.clone(),
             },
         );
         Ok(crate::spawn::Child {
@@ -441,7 +416,7 @@ impl HotlChildBuilder {
                     .unwrap_or(hotl_tools::agents::DEFAULT_ACP_TIMEOUT_SECS),
             ),
             mode: def.mode.clone(),
-            rules: child_rules(&self.rules),
+            rules: child_rules(&self.deps.rules),
             hooks,
             sandbox_enforced: self.sandbox_enforced,
             sandbox: hotl_tools::sandbox::probe(),
@@ -613,50 +588,41 @@ fn wrap_background_context(history: &[hotl_types::Item]) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn child_builder(
-    provider: Arc<dyn hotl_provider::Provider>,
-    hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
-    rules: Arc<Rules>,
-    clock: Arc<dyn Clock>,
-    config: EngineConfig,
-    cwd: PathBuf,
-    hook_settings: HookSettings,
-    minify: hotl_tools::MinifyConfig,
-    system: String,
-    model: String,
-    sandbox_enforced: bool,
-    initial_helper_key: Option<String>,
-    default_isolation: hotl_tools::agents::Isolation,
-    sessions_dir: PathBuf,
-    concurrency: hotl_tools::concurrency::SessionConcurrency,
-    review_model: Option<String>,
-    max_depth: u32,
-    nested: NestedSpawn,
-) -> Arc<HotlChildBuilder> {
+pub(crate) struct ChildParts {
+    pub(crate) provider: Arc<dyn hotl_provider::Provider>,
+    pub(crate) hooks: Option<Arc<dyn hotl_engine::hooks::Hooks>>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) config: EngineConfig,
+    pub(crate) cwd: PathBuf,
+    pub(crate) system: String,
+    pub(crate) model: String,
+    pub(crate) sandbox_enforced: bool,
+    pub(crate) initial_helper_key: Option<String>,
+    pub(crate) default_isolation: hotl_tools::agents::Isolation,
+    pub(crate) review_model: Option<String>,
+    pub(crate) max_depth: u32,
+}
+
+pub(crate) fn child_builder(deps: Arc<ProcessDeps>, parts: ChildParts) -> Arc<HotlChildBuilder> {
     Arc::new(HotlChildBuilder {
         depth: 1,
-        max_depth,
+        max_depth: parts.max_depth,
         actor: hotl_engine::hooks::ACTOR_MAIN.to_string(),
         parent_session: String::new(),
-        nested: Some(nested),
-        provider,
-        hooks,
+        nested: true,
+        deps,
+        provider: parts.provider,
+        hooks: parts.hooks,
         parent_scope: hotl_tools::agents::ToolScope::All,
-        rules,
-        clock,
-        config,
-        cwd,
-        hook_settings,
-        minify,
-        system,
-        model,
-        sandbox_enforced,
-        initial_helper_key,
-        default_isolation,
-        sessions_dir,
-        concurrency,
-        review_model,
+        clock: parts.clock,
+        config: parts.config,
+        cwd: parts.cwd,
+        system: parts.system,
+        model: parts.model,
+        sandbox_enforced: parts.sandbox_enforced,
+        initial_helper_key: parts.initial_helper_key,
+        default_isolation: parts.default_isolation,
+        review_model: parts.review_model,
         network_session: None,
     })
 }
@@ -669,16 +635,6 @@ mod depth_tests {
     use hotl_tools::agents::{builtin, parse_def, AgentSource, ToolScope};
     use hotl_tools::Tool as _;
     use std::sync::Arc;
-
-    fn nested() -> NestedSpawn {
-        NestedSpawn {
-            prefix_stagger: std::time::Duration::ZERO,
-            child_deadlines: (0, 0),
-            config_dir: tempfile::tempdir().unwrap().keep(),
-            include_claude: false,
-            data_dir: tempfile::tempdir().unwrap().keep(),
-        }
-    }
 
     /// The tool names a child built by `cb` for `def` advertises on its first
     /// sample.
@@ -719,7 +675,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_child_at_the_default_depth_has_no_spawn_wait_send_or_resume() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         for name in ["general-purpose", "explore"] {
             let names = roster(&mut cb, &builtin(name).unwrap()).await;
             assert!(has_no_verbs(&names), "{name}: {names:?}");
@@ -730,7 +686,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_child_gets_the_four_tools_when_max_depth_allows_and_its_scope_is_all() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         let names = roster(&mut cb, &builtin("general-purpose").unwrap()).await;
         assert!(has_verbs(&names), "{names:?}");
@@ -738,9 +694,7 @@ mod depth_tests {
             !names.iter().any(|n| n == "workflow"),
             "workflow never nests: {names:?}"
         );
-        // Without the registration halves (no `NestedSpawn`), the knob alone
-        // grants nothing.
-        cb.nested = None;
+        cb.nested = false;
         let names = roster(&mut cb, &builtin("general-purpose").unwrap()).await;
         assert!(has_no_verbs(&names), "{names:?}");
     }
@@ -748,7 +702,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_read_only_child_never_gets_spawn() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 3;
         for name in ["explore", "plan", "review"] {
             let names = roster(&mut cb, &builtin(name).unwrap()).await;
@@ -759,7 +713,7 @@ mod depth_tests {
     #[tokio::test]
     async fn an_only_list_gets_spawn_only_by_naming_it() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         let named = parse_def(
             "---\nname: n\ntools: read, spawn\n---\nbody",
@@ -783,7 +737,7 @@ mod depth_tests {
     #[test]
     fn a_grandchild_at_the_limit_is_built_without_spawn() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         assert!(cb.gets_spawn(&ToolScope::All), "depth 1 < 2");
         let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
@@ -803,7 +757,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_grandchild_never_gets_workflow_mcp_skills_recall_or_web() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 3;
         let mut grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
         let names = roster(&mut grand, &builtin("general-purpose").unwrap()).await;
@@ -825,10 +779,11 @@ mod depth_tests {
     fn grandchild_mode_is_dontask_and_bypass_never_inherits() {
         use hotl_tools::rules::PermissionMode;
         let (mut cb, _store) = test_child_builder();
-        cb.rules = Arc::new(hotl_tools::rules::Rules::default().with_mode(PermissionMode::Bypass));
+        Arc::make_mut(&mut cb.deps).rules =
+            Arc::new(hotl_tools::rules::Rules::default().with_mode(PermissionMode::Bypass));
         let grand = cb.nested_for(ToolScope::All, &cb.cwd, None, "child:a".into(), "01JCHILDA");
         assert_eq!(
-            child_rules(&grand.rules).mode(),
+            child_rules(&grand.deps.rules).mode(),
             PermissionMode::DontAsk,
             "the grandchild runs the same forced dontask"
         );
@@ -837,7 +792,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_grandchild_narrows_against_its_parents_scope_not_the_roots() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 3;
         // The child was `explore` (read-only): its own `general-purpose`
         // grandchild cannot write either.
@@ -863,7 +818,7 @@ mod depth_tests {
     #[test]
     fn an_isolated_childs_grandchild_roots_in_the_childs_worktree() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         let worktree = tempfile::tempdir().unwrap();
         let reg = cb
@@ -892,7 +847,7 @@ mod depth_tests {
     #[tokio::test]
     async fn a_child_with_spawn_still_tells_ask_user_there_is_no_human() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
             hotl_provider::ScriptedProvider::tool_call(
@@ -978,12 +933,12 @@ mod depth_tests {
     #[tokio::test]
     async fn four_children_each_spawning_a_foreground_grandchild_do_not_deadlock() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         cb.provider = Arc::new(Routing);
         // The child's `spawn` asks; under its forced `dontask` only an allow
         // rule lets it through.
-        cb.rules = Arc::new(
+        Arc::make_mut(&mut cb.deps).rules = Arc::new(
             hotl_tools::rules::Rules::from_toml(
                 "[[allow]]\ntool = \"spawn\"\nprefix = \"explore\"\n",
             )
@@ -995,7 +950,7 @@ mod depth_tests {
                 ..Default::default()
             },
         );
-        cb.concurrency = concurrency.clone();
+        Arc::make_mut(&mut cb.deps).concurrency = concurrency.clone();
         // A read-only roster that names `spawn`: no shared-tree lock either,
         // so the four really overlap.
         let config_dir = tempfile::tempdir().unwrap();
@@ -1048,10 +1003,10 @@ mod depth_tests {
     #[tokio::test]
     async fn grandchild_spend_folds_through_to_the_root_cap() {
         let (mut cb, _store) = test_child_builder();
-        cb.nested = Some(nested());
+        cb.nested = true;
         cb.max_depth = 2;
         cb.provider = Arc::new(Routing);
-        cb.rules = Arc::new(
+        Arc::make_mut(&mut cb.deps).rules = Arc::new(
             hotl_tools::rules::Rules::from_toml(
                 "[[allow]]\ntool = \"spawn\"\nprefix = \"explore\"\n",
             )

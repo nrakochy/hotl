@@ -706,7 +706,7 @@ async fn child_sessions_write_only_to_the_injected_sessions_dir() {
 async fn an_ephemeral_runs_children_land_in_its_temp_dir() {
     let (mut cb, real) = test_child_builder();
     let parent = SessionLog::create_ephemeral("m", None, Masker::empty(), 0).unwrap();
-    cb.sessions_dir = parent.dir().to_path_buf();
+    Arc::make_mut(&mut cb.deps).sessions_dir = parent.dir().to_path_buf();
     cb.provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
         hotl_provider::ScriptedProvider::text_reply("child result"),
     ]));
@@ -914,7 +914,7 @@ fn child_registry_applies_the_defs_tool_scope() {
 async fn a_child_registry_inherits_the_parent_formatters() {
     let (mut cb, _store) = test_child_builder();
     let dir = tempfile::tempdir().unwrap();
-    cb.hook_settings = HookSettings::parse(Some(
+    Arc::make_mut(&mut cb.deps).hook_settings = HookSettings::parse(Some(
         "[formatters]\nrun_unsandboxed = true\nfoo = \"printf fmt > $FILE\"\n",
     ));
     let general = hotl_tools::agents::builtin("general-purpose").unwrap();

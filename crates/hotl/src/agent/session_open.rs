@@ -146,7 +146,7 @@ pub(crate) async fn open_off_thread<F>(
 where
     F: for<'s> FnOnce(&'s std::path::Path) -> OpenSpec<'s> + Send + 'static,
 {
-    let store = scaffold.sessions_dir.clone();
+    let store = scaffold.deps.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
         let opened = open_session_in(&mut scaffold, spec(&store), &cfg, &EnvSecrets);
         (scaffold, opened)
@@ -354,10 +354,10 @@ fn open_on_log(
     });
     let mode = mode_override
         .map(hotl_tools::rules::enforced_mode)
-        .unwrap_or_else(|| scaffold.rules.mode())
+        .unwrap_or_else(|| scaffold.deps.rules.mode())
         .as_str()
         .to_string();
-    let plan = plan_override.unwrap_or_else(|| scaffold.rules.plan());
+    let plan = plan_override.unwrap_or_else(|| scaffold.deps.rules.plan());
     let session_id = log.session_id.clone();
     let opened = match (
         &worktree_arg,
@@ -461,7 +461,7 @@ fn open_on_log(
         let (merged, warnings) = crate::acp_map::merge_mcp(&scaffold.mcp_servers, client_mcp);
         session_registry.replace(Box::new(hotl_mcp::McpTool::new(
             merged,
-            hotl_mcp::trust::TrustStore::load(&scaffold.config_dir),
+            hotl_mcp::trust::TrustStore::load(&scaffold.deps.config_dir),
         )));
         warnings
     };
@@ -928,7 +928,14 @@ mod tests {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
         let git = session_git(None, true, None, &scaffold.cwd);
-        let (before, _) = session_context(&scaffold, &None, scaffold.rules.plan(), None, None, git);
+        let (before, _) = session_context(
+            &scaffold,
+            &None,
+            scaffold.deps.rules.plan(),
+            None,
+            None,
+            git,
+        );
         let opened = headless_open(
             &mut scaffold,
             &mut Args::default(),
@@ -1004,7 +1011,8 @@ mod tests {
     #[tokio::test]
     async fn a_structured_run_with_plan_on_carries_the_plan_note() {
         let (mut scaffold, cfg) = test_scaffold().await;
-        scaffold.rules = Arc::new(scaffold.rules.as_ref().clone().with_plan(true));
+        Arc::make_mut(&mut scaffold.deps).rules =
+            Arc::new(scaffold.deps.rules.as_ref().clone().with_plan(true));
         let seed = structured_seed(&mut scaffold, &cfg);
         let note = serde_json::to_string(&hotl_types::Item::User {
             text: format!(
@@ -1039,7 +1047,7 @@ mod tests {
             "a note the user turned off\n",
         )
         .unwrap();
-        scaffold.config_dir = config_dir.path().to_path_buf();
+        Arc::make_mut(&mut scaffold.deps).config_dir = config_dir.path().to_path_buf();
         let seed_off = structured_seed(&mut scaffold, &cfg);
         let store = tempfile::tempdir().unwrap();
         let opened = headless_open(
@@ -1056,7 +1064,7 @@ mod tests {
             Some(hotl_engine::MemoryMode::Off)
         );
         let (mut before, _) = initial_items_capped(
-            &scaffold.config_dir,
+            &scaffold.deps.config_dir,
             &scaffold.cwd,
             &scaffold.model,
             &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
@@ -1075,9 +1083,9 @@ mod tests {
     #[tokio::test]
     async fn a_structured_seed_with_plan_off_is_byte_identical_to_before() {
         let (mut scaffold, cfg) = test_scaffold().await;
-        assert!(!scaffold.rules.plan());
+        assert!(!scaffold.deps.rules.plan());
         let (mut before, _) = initial_items_capped(
-            &scaffold.config_dir,
+            &scaffold.deps.config_dir,
             &scaffold.cwd,
             &scaffold.model,
             &hotl_context::civil_date_utc(scaffold.clock.now_ms()),
