@@ -765,13 +765,19 @@ impl Retake for TerminalGuard {
     }
 }
 
-fn recover_from_panic(taken: Option<String>, screen: &mut impl Retake, state: &mut State) -> bool {
-    let Some(text) = taken else {
+fn recover_from_panic(
+    taken: Option<crate::term::Panicked>,
+    screen: &mut impl Retake,
+    state: &mut State,
+) -> bool {
+    let Some(panicked) = taken else {
         return false;
     };
-    screen.retake();
+    if panicked.action == crate::term::PanicAction::RestoreAndPrint {
+        screen.retake();
+    }
     state.transcript.push(hotl_tui::app::TranscriptItem::Error {
-        text: internal_failure(&text).into(),
+        text: internal_failure(&panicked.text).into(),
     });
     true
 }
@@ -3392,7 +3398,10 @@ mod tests {
         assert_eq!(screen.0, 0);
         assert!(s.transcript.is_empty());
         assert!(super::recover_from_panic(
-            Some("the reader lost its pipe".into()),
+            Some(crate::term::Panicked {
+                text: "the reader lost its pipe".into(),
+                action: crate::term::PanicAction::RestoreAndPrint,
+            }),
             &mut screen,
             &mut s
         ));
@@ -3401,6 +3410,27 @@ mod tests {
             s.transcript.last(),
             Some(hotl_tui::app::TranscriptItem::Error { text })
                 if **text == *super::internal_failure("the reader lost its pipe")
+        ));
+    }
+
+    #[test]
+    fn a_worker_panic_is_shown_as_a_notice() {
+        let mut s = State::new(true, "m".into());
+        let mut screen = CountingScreen::default();
+        assert!(super::recover_from_panic(
+            Some(crate::term::Panicked {
+                text: "a worker lost its pipe (at src/x.rs:7)".into(),
+                action: crate::term::PanicAction::RecordOnly,
+            }),
+            &mut screen,
+            &mut s
+        ));
+        assert_eq!(screen.0, 0, "the screen was never given up");
+        assert_eq!(s.transcript.len(), 1);
+        assert!(matches!(
+            s.transcript.last(),
+            Some(hotl_tui::app::TranscriptItem::Error { text })
+                if **text == *super::internal_failure("a worker lost its pipe (at src/x.rs:7)")
         ));
     }
 

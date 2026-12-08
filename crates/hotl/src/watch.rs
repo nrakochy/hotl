@@ -55,6 +55,11 @@ pub(crate) fn watch_main() -> io::Result<()> {
         )
     }));
     drop(guard);
+    if let Some(panicked) =
+        crate::term::take_panic().filter(|p| p.action == crate::term::PanicAction::RecordOnly)
+    {
+        eprintln!("hotl watch: an internal task failed: {}", panicked.text);
+    }
     match result {
         Ok(r) => r,
         Err(payload) => std::panic::resume_unwind(payload),

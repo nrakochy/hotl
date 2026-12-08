@@ -24,6 +24,7 @@
 use std::io::{self, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::thread::ThreadId;
 
 use hotl_platform::ConsoleControl;
 
@@ -275,7 +276,19 @@ pub(crate) fn capture() {
 
 /// The guard now owns the screen — signals and panics must clean up after it.
 pub(crate) fn arm() {
+    *CONSOLE_THREAD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current().id());
     ARMED.store(true, Ordering::SeqCst);
+}
+
+static CONSOLE_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+fn on_console_thread() -> bool {
+    *CONSOLE_THREAD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        == Some(std::thread::current().id())
 }
 
 /// The guard has restored the screen itself (normal `Drop`, or the suspend
@@ -318,7 +331,28 @@ pub(crate) fn trap_signals() {
     });
 }
 
-static PANIC_TEXT: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanicAction {
+    RestoreAndPrint,
+    RecordOnly,
+    PrintOnly,
+}
+
+pub(crate) fn panic_action(armed: bool, on_console_thread: bool) -> PanicAction {
+    match (armed, on_console_thread) {
+        (true, true) => PanicAction::RestoreAndPrint,
+        (true, false) => PanicAction::RecordOnly,
+        (false, _) => PanicAction::PrintOnly,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Panicked {
+    pub(crate) text: String,
+    pub(crate) action: PanicAction,
+}
+
+static PANIC_TEXT: Mutex<Option<Panicked>> = Mutex::new(None);
 
 static PANIC_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
@@ -330,12 +364,35 @@ pub(crate) fn restore_on_panic() {
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if restore() {
-                record_panic(panic_text(info.payload()));
+            match panic_action(ARMED.load(Ordering::SeqCst), on_console_thread()) {
+                PanicAction::RestoreAndPrint => {
+                    if restore() {
+                        record_panic(Panicked {
+                            text: panic_text(info.payload()).to_string(),
+                            action: PanicAction::RestoreAndPrint,
+                        });
+                    }
+                    previous(info);
+                }
+                PanicAction::RecordOnly => {
+                    let text = with_place(panic_text(info.payload()), info.location());
+                    hotl_types::debug_log::note("panic", || text.clone());
+                    record_panic(Panicked {
+                        text,
+                        action: PanicAction::RecordOnly,
+                    });
+                }
+                PanicAction::PrintOnly => previous(info),
             }
-            previous(info);
         }));
     });
+}
+
+fn with_place(text: &str, place: Option<&std::panic::Location<'_>>) -> String {
+    match place {
+        Some(place) => format!("{text} (at {}:{})", place.file(), place.line()),
+        None => text.to_string(),
+    }
 }
 
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -346,16 +403,20 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("a task panicked")
 }
 
-fn record_panic(text: &str) {
+fn record_panic(panicked: Panicked) {
     let mut slot = PANIC_TEXT.lock().unwrap_or_else(PoisonError::into_inner);
-    if slot.is_none() {
-        *slot = Some(text.to_string());
+    match slot.as_mut() {
+        None => *slot = Some(panicked),
+        Some(first) if panicked.action == PanicAction::RestoreAndPrint => {
+            first.action = PanicAction::RestoreAndPrint;
+        }
+        Some(_) => {}
     }
     drop(slot);
     PANIC_WAKE.notify_one();
 }
 
-pub(crate) fn take_panic() -> Option<String> {
+pub(crate) fn take_panic() -> Option<Panicked> {
     PANIC_TEXT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -436,7 +497,13 @@ mod tests {
             !ARMED.load(Ordering::SeqCst),
             "the hook gave the screen back under the running caller"
         );
-        assert_eq!(take_panic().as_deref(), Some("the reader lost its pipe"));
+        assert_eq!(
+            take_panic(),
+            Some(Panicked {
+                text: "the reader lost its pipe".into(),
+                action: PanicAction::RestoreAndPrint,
+            })
+        );
     }
 
     #[test]
@@ -451,12 +518,62 @@ mod tests {
         let first = std::thread::spawn(|| panic!("first")).join();
         let second = std::thread::spawn(|| panic!("second")).join();
         assert!(first.is_err() && second.is_err());
-        assert_eq!(take_panic().as_deref(), Some("first"));
+        let taken = take_panic().expect("the first is recorded");
+        assert!(taken.text.starts_with("first (at "), "{}", taken.text);
         assert_eq!(take_panic(), None, "taken once");
 
         disarm();
         let _ = std::thread::spawn(|| panic!("while the editor has the screen")).join();
         assert_eq!(take_panic(), None, "nothing to take back");
+    }
+
+    #[test]
+    fn panic_action_restores_only_on_the_console_thread() {
+        assert_eq!(panic_action(true, true), PanicAction::RestoreAndPrint);
+        assert_eq!(panic_action(true, false), PanicAction::RecordOnly);
+        assert_eq!(panic_action(false, true), PanicAction::PrintOnly);
+        assert_eq!(panic_action(false, false), PanicAction::PrintOnly);
+    }
+
+    #[test]
+    fn a_panic_off_the_console_thread_leaves_the_screen_armed_and_is_recorded_with_its_place() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(hotl_types::debug_log::capture());
+        restore_on_panic();
+        let _ = take_panic();
+        arm();
+        let line = line!() + 1;
+        let worker = std::thread::spawn(|| panic!("a worker lost its pipe")).join();
+        assert!(worker.is_err());
+        assert!(
+            ARMED.load(Ordering::SeqCst),
+            "a worker's panic leaves the screen to the console"
+        );
+        let taken = take_panic().expect("the worker's panic is recorded");
+        assert_eq!(taken.action, PanicAction::RecordOnly);
+        assert_eq!(
+            taken.text,
+            format!("a worker lost its pipe (at {}:{line})", file!())
+        );
+        let notes = hotl_types::debug_log::captured(hotl_types::debug_log::Kind::Note, "panic");
+        assert!(
+            notes.iter().any(|n| n["detail"] == taken.text.as_str()),
+            "{notes:?}"
+        );
+
+        let main = std::panic::catch_unwind(|| panic!("the console itself"));
+        assert!(main.is_err());
+        assert!(
+            !ARMED.load(Ordering::SeqCst),
+            "a panic on the console's own thread still gives the screen back"
+        );
+        assert_eq!(
+            take_panic().map(|p| p.action),
+            Some(PanicAction::RestoreAndPrint)
+        );
+        disarm();
     }
 
     /// The signal-path restore must undo everything a guard turns on, not just

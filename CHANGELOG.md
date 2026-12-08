@@ -260,6 +260,16 @@ semver promise of their own.
   answers now starts as soon as that sibling answers, not after the full wait.
   The first sibling's second "done" no longer clears the place of a newer
   first sibling either, which let the next one start without waiting.
+- A fault inside hotl on any thread but the console's own (a worker thread
+  when `worker_threads` is above 0, or a helper thread such as the one that
+  reads keys) no longer gives the screen back to your shell, which with
+  worker threads could happen in the middle of drawing and leave pieces of
+  the console on the shell's screen. The console keeps
+  the screen and shows `an internal task failed: …` with the file and line
+  where it happened, and with the debug log on the same text is a `note`
+  named `panic`. A fault on the console's own thread puts the terminal back
+  and prints the message, as before. `hotl watch` prints such a fault after
+  it exits.
 - With `worker_threads` above 0, two sessions that start at the same moment
   in one hotl now always agree on `[behavior] sandbox` and on
   `container-sandbox`, and neither is told to restart when its setting
