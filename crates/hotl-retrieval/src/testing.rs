@@ -5,7 +5,7 @@ use crate::{Hit, Query, Retriever};
 
 /// Serves a fixed hit list (or a fixed error). No execution, no egress —
 /// permission stays the default `None`.
-pub struct StaticRetriever {
+pub(crate) struct StaticRetriever {
     pub name: String,
     pub description: String,
     pub hits: Vec<Hit>,
