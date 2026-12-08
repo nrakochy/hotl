@@ -60,8 +60,13 @@ pub struct Replayed {
 }
 
 pub fn replay(path: &Path) -> Result<Replayed, ReplayError> {
+    let file = File::open(path).map_err(|e| ReplayError::opening(path, e))?;
+    replay_lines(path, BufReader::new(file))
+}
+
+fn replay_lines(path: &Path, reader: impl BufRead) -> Result<Replayed, ReplayError> {
     let mut state = Projection::default();
-    let applied = apply_log(path, &mut state, None, false)?;
+    let applied = apply_lines(path, reader, &mut state, None, false)?;
     if let Some(damaged) = applied.damaged {
         state.warnings.push(damaged.warning(path));
     }
@@ -502,6 +507,16 @@ fn apply_log(
     line_up: bool,
 ) -> Result<Applied, ReplayError> {
     let file = File::open(path).map_err(|e| ReplayError::opening(path, e))?;
+    apply_lines(path, BufReader::new(file), state, stop_after, line_up)
+}
+
+fn apply_lines(
+    path: &Path,
+    reader: impl BufRead,
+    state: &mut Projection,
+    stop_after: Option<&str>,
+    line_up: bool,
+) -> Result<Applied, ReplayError> {
     let mut header = None;
     let mut prev_id: Option<String> = None;
     let mut horizon_reached = false;
@@ -518,7 +533,7 @@ fn apply_log(
     let mut pending_questions: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     // One-item lookahead so a parse failure can ask "was that the last line?".
-    let mut lines = byte_lines(BufReader::new(file)).enumerate().peekable();
+    let mut lines = byte_lines(reader).enumerate().peekable();
     while let Some((n, line)) = lines.next() {
         let line = line.map_err(|e| ReplayError::Io {
             path: path.to_path_buf(),
@@ -2675,5 +2690,84 @@ mod tests {
         );
         let as_text: String = err.into();
         assert_eq!(as_text, format!("{}: no header entry", headless.display()));
+    }
+}
+
+#[cfg(test)]
+mod cut_props {
+    use super::*;
+    use crate::{Masker, SessionLog};
+    use hotl_types::{EntryPayload, Item};
+    use proptest::prelude::*;
+    use proptest::test_runner::FileFailurePersistence;
+    use std::path::PathBuf;
+
+    fn build_log(dir: &Path, texts: &[String]) -> PathBuf {
+        let mut log = SessionLog::create(dir, "test-model", None, Masker::empty(), 1).unwrap();
+        for (n, text) in texts.iter().enumerate() {
+            log.append(
+                &EntryPayload::Item {
+                    item: Item::User {
+                        text: text.clone(),
+                        synthetic: None,
+                        images: Vec::new(),
+                    },
+                },
+                2 + n as u64,
+            )
+            .unwrap();
+        }
+        log.path().to_path_buf()
+    }
+
+    fn line_ends(bytes: &[u8]) -> Vec<usize> {
+        bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    fn whole_items_before(ends: &[usize], cut: usize) -> usize {
+        ends.iter().skip(1).filter(|end| **end <= cut).count()
+    }
+
+    fn texts() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec("[a-zé漢🦀 \"\\\\\n\t]{0,12}", 0..4).prop_map(|mut texts| {
+            texts.insert(0, "漢é🦀".to_string());
+            texts
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: Some(Box::new(FileFailurePersistence::Direct("proptest-regressions/prop_replay.txt"))),
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn a_log_cut_at_any_byte_never_panics(texts in texts()) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = build_log(&dir.path().join("sessions"), &texts);
+            let bytes = std::fs::read(&path).unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            prop_assert!(!text.is_ascii());
+            let ends = line_ends(&bytes);
+            prop_assert_eq!(ends.len(), texts.len() + 1);
+            let from_file = replay(&path).map_err(|e| TestCaseError::fail(e.to_string()))?;
+            prop_assert_eq!(from_file.items.len(), texts.len());
+            for cut in 0..=bytes.len() {
+                let replayed = replay_lines(&path, &bytes[..cut]);
+                if let Ok(replayed) = &replayed {
+                    prop_assert!(replayed.items.len() <= texts.len());
+                }
+                if cut >= ends[0] && text.is_char_boundary(cut) {
+                    let replayed = replayed.map_err(|e| TestCaseError::fail(format!("cut at {cut}: {e}")))?;
+                    let whole = whole_items_before(&ends, cut);
+                    prop_assert_eq!(replayed.items.len(), whole, "cut at {}", cut);
+                }
+            }
+        }
     }
 }
