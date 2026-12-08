@@ -3,7 +3,6 @@ pub(crate) mod container;
 use crate::agent::engine_config::concurrency_limits;
 use crate::agent::engine_config::engine_config;
 use crate::agent::engine_config::layer_c_resolved;
-use crate::agent::engine_config::layer_c_warning;
 use crate::agent::headless::args::launch_flags;
 use crate::agent::headless::args::sandbox_request;
 use crate::agent::paths::config_dir;
@@ -292,16 +291,8 @@ pub(crate) async fn scaffold(
     // The one process-wide SessionConcurrency (Layer-B budget): built once
     // here and cloned (shared Arc semaphores, not a fresh pool) into the
     // registry — today `web_fetch` is its only consumer.
-    // `blocking_threads` is resolved and wired separately, before the tokio
-    // runtime is even built (`main.rs::block_on`) — too early for anything
-    // in `scaffold()` (which runs *inside* that runtime) to affect. Only
-    // `worker_threads` still needs a startup warning here.
     let mut number_warnings = Vec::new();
-    let (layer_c_worker_threads, _layer_c_blocking_threads) =
-        layer_c_resolved(secrets, &cfg.concurrency, &mut number_warnings);
-    if let Some(warning) = layer_c_warning(layer_c_worker_threads) {
-        warnings.push(warning);
-    }
+    layer_c_resolved(secrets, &cfg.concurrency, &mut number_warnings);
     let concurrency = hotl_tools::concurrency::SessionConcurrency::new(concurrency_limits(
         secrets,
         cfg,

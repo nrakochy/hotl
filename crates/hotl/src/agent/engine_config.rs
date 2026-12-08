@@ -441,16 +441,6 @@ pub(crate) fn concurrency_limits(
     }
 }
 
-/// `[concurrency].worker_threads`/`.blocking_threads` resolved with the same
-/// env-over-config precedence as `concurrency_limits` (`HOTL_CONCURRENCY_*` >
-/// config.toml), so the index's full five-env-var surface
-/// (`HOTL_CONCURRENCY_{AGENTS,REQUESTS,SUBPROCS,WORKER_THREADS,
-/// BLOCKING_THREADS}`) is complete even though these two are inert today —
-/// an owner setting only the env var (no config.toml entry) must still be
-/// seen by `layer_c_warning` below, not silently ignored. Unlike the Layer-B
-/// limits, `0` is a meaningful explicit value here (the index's documented
-/// `worker_threads = 0` → tokio's `num_cpus` default), so it is never
-/// coerced back to "absent" the way a zero semaphore limit would be.
 pub(crate) fn layer_c_resolved(
     secrets: &dyn SecretStore,
     cfg: &crate::config::ConcurrencyCfg,
@@ -463,14 +453,4 @@ pub(crate) fn layer_c_resolved(
         pick("HOTL_CONCURRENCY_WORKER_THREADS", cfg.worker_threads),
         pick("HOTL_CONCURRENCY_BLOCKING_THREADS", cfg.blocking_threads),
     )
-}
-
-pub(crate) fn layer_c_warning(worker_threads: Option<usize>) -> Option<String> {
-    worker_threads.map(|_| {
-        "[concurrency] worker_threads is set but not wired to a runtime — hotl deliberately \
-         runs a single current_thread runtime (switching to multi_thread risks breaking !Send \
-         futures across the TUI/actor code), so this has no effect. blocking_threads, however, \
-         is wired (bounds main.rs's blocking-task pool)."
-            .to_string()
-    })
 }

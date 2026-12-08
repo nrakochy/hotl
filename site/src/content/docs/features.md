@@ -55,7 +55,7 @@ next release.
 | `HOTL_WEB_ALLOW_METADATA` | experimental | 0.5.2 | let web_fetch reach metadata addresses |
 | `HOTL_PROXY_AUTH` | experimental | 0.5.2 | egress proxy credential mode |
 | `HOTL_CONCURRENCY_SUBPROCS` | experimental | 0.5.0 | reserved; parsed but not wired |
-| `HOTL_CONCURRENCY_WORKER_THREADS` | experimental | 0.5.0 | reserved; parsed but not wired |
+| `HOTL_CONCURRENCY_WORKER_THREADS` | experimental | 0.5.0 | engine worker threads; 0 or unset runs on one thread |
 | `HOTL_SHELL_TRACE` | experimental | 0.29.0 | zsh plugin: attach the last command to `: ` |
 | `HOTL_TRACE_LINES` | experimental | 0.29.0 | zsh plugin: lines of output captured |
 | `HOTL_TRACE_MAX_AGE` | experimental | 0.29.0 | zsh plugin: oldest trace attached |

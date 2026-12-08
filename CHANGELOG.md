@@ -8,6 +8,11 @@ semver promise of their own.
 
 ### Added
 
+- `[concurrency] worker_threads` (or `HOTL_CONCURRENCY_WORKER_THREADS`) now
+  does something, as an experiment. A number runs the console on the main
+  thread and the engine on that many worker threads; `0` or unset runs
+  everything on one thread, as before. Setting it no longer prints a warning
+  that it has no effect.
 - New keys for a new line in the composer: `Ctrl-J`, and `\` at the end of
   a line followed by `Enter` (the `\` is removed). `Alt-B` and `Alt-F` move
   by word (so `Option-←` and `Option-→` work in Mac terminals), `Alt-D` and

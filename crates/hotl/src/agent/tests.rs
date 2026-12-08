@@ -2,7 +2,6 @@ use crate::agent::engine_config::concurrency_limits;
 use crate::agent::engine_config::engine_config;
 use crate::agent::engine_config::fallback_chain;
 use crate::agent::engine_config::layer_c_resolved;
-use crate::agent::engine_config::layer_c_warning;
 use crate::agent::engine_config::resolve_switch;
 use crate::agent::engine_config::DEFAULT_FAST_MODEL;
 use crate::agent::headless::args::parse_args;
@@ -490,34 +489,50 @@ fn build_registry_reports_a_bad_formatter_or_check_entry() {
     }
 }
 
-#[test]
-fn layer_c_worker_threads_warns_but_blocking_threads_no_longer_does() {
-    let secrets = MapSecrets::default();
-    let cfg = config_from_toml("");
-    let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
-    assert!(layer_c_warning(wt).is_none());
-
-    let cfg = config_from_toml("[concurrency]\nworker_threads = 4\n");
-    let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
-    let w = layer_c_warning(wt).expect("must warn");
-    assert!(w.contains("current_thread"));
-
-    // blocking_threads is wired now (main.rs's block_on) — setting it
-    // alone must NOT warn, unlike before this plan.
-    let cfg = config_from_toml("[concurrency]\nblocking_threads = 32\n");
-    let (wt, _bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
-    assert!(
-        layer_c_warning(wt).is_none(),
-        "blocking_threads alone must not warn — it's wired"
-    );
+#[tokio::test]
+async fn worker_threads_no_longer_warns() {
+    for (toml, env) in [
+        ("[concurrency]\nworker_threads = 4\n", None),
+        ("[concurrency]\nworker_threads = 0\n", None),
+        ("", Some("3")),
+    ] {
+        let cfg = config_from_toml(toml);
+        let mut pairs = vec![
+            ("ANTHROPIC_API_KEY", "sk-ant-x"),
+            ("HOTL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+        ];
+        if let Some(n) = env {
+            pairs.push(("HOTL_CONCURRENCY_WORKER_THREADS", n));
+        }
+        let secrets = MapSecrets(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
+        let Ok((provider, model, key_source, provider_warnings)) =
+            select_provider_typed(&cfg, &secrets)
+        else {
+            panic!("a key is set, so a provider is chosen");
+        };
+        let built = crate::agent::scaffold::scaffold(
+            provider,
+            model,
+            &secrets,
+            &cfg,
+            key_source,
+            provider_warnings,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !built.warnings.iter().any(|w| w.contains("worker_threads")),
+            "{toml} {env:?}: {:?}",
+            built.warnings
+        );
+    }
 }
 
-/// Finding 3: the index documents five `HOTL_CONCURRENCY_*` env vars;
-/// `WORKER_THREADS`/`BLOCKING_THREADS` must resolve with the same
-/// env-over-config precedence as `AGENTS`/`REQUESTS`/`SUBPROCS` — an
-/// env-only `worker_threads` override (no matching config.toml entry)
-/// must still surface and still trigger the "configured but inert"
-/// warning, and env must win over a conflicting config.toml value.
 #[test]
 fn layer_c_env_vars_parse_with_env_over_config_precedence() {
     let cfg = config_from_toml("");
@@ -525,10 +540,6 @@ fn layer_c_env_vars_parse_with_env_over_config_precedence() {
     let (wt, bt) = layer_c_resolved(&secrets, &cfg.concurrency, &mut Vec::new());
     assert_eq!(wt, Some(8));
     assert_eq!(bt, None);
-    assert!(
-        layer_c_warning(wt).is_some(),
-        "an env-only override must still warn, not be silently ignored"
-    );
 
     let cfg = config_from_toml("[concurrency]\nworker_threads = 2\nblocking_threads = 16\n");
     let secrets = MapSecrets::from([

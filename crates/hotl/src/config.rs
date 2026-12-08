@@ -1030,12 +1030,7 @@ pub(crate) struct ConcurrencyCfg {
     /// Concurrent `bash`/`grep`/hook child processes (unused until a
     /// subprocess-fan-out plan lands).
     pub subprocs: Option<usize>,
-    /// Reserved: tokio worker-thread pool size (`0` = num_cpus). Parsed, but
-    /// deliberately inert — see the struct doc.
     pub worker_threads: Option<usize>,
-    /// `spawn_blocking` pool cap (index default 16; tokio's own default is
-    /// 512 if unset). Wired: `main.rs::block_on` applies it to the
-    /// `current_thread` runtime's blocking pool.
     pub blocking_threads: Option<usize>,
 }
 

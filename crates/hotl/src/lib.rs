@@ -733,22 +733,18 @@ type Loaded = Result<crate::config::Config, crate::config::ConfigError>;
 
 fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> F) -> i32 {
     timing::mark("args");
-    let mut builder = tokio::runtime::Builder::new_current_thread();
-    builder.enable_all();
     let loaded = crate::config::Config::load(&agent::paths::config_dir());
     let fallback = crate::config::Config::default();
     let cfg = loaded.as_ref().unwrap_or(&fallback);
     let blocking_threads = resolve_blocking_threads(cfg);
+    let shape = runtime_shape(cfg);
     timing::mark("config");
     debug_log::start(
         std::env::var("HOTL_LOG").ok().as_deref(),
         cfg,
         &agent::paths::data_dir(),
     );
-    if let Some(n) = blocking_threads {
-        builder.max_blocking_threads(n);
-    }
-    let runtime = match builder.build() {
+    let runtime = match build_runtime(shape, blocking_threads) {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("hotl: could not start: {e}");
@@ -779,6 +775,47 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
     code
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeShape {
+    OneThread,
+    Workers(usize),
+}
+
+fn runtime_shape(cfg: &crate::config::Config) -> RuntimeShape {
+    runtime_shape_from(&hotl_platform::EnvSecrets, cfg)
+}
+
+fn runtime_shape_from(
+    secrets: &dyn hotl_platform::SecretStore,
+    cfg: &crate::config::Config,
+) -> RuntimeShape {
+    let (worker_threads, _blocking_threads) =
+        agent::engine_config::layer_c_resolved(secrets, &cfg.concurrency, &mut Vec::new());
+    match worker_threads {
+        None | Some(0) => RuntimeShape::OneThread,
+        Some(n) => RuntimeShape::Workers(n),
+    }
+}
+
+fn build_runtime(
+    shape: RuntimeShape,
+    blocking: Option<usize>,
+) -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = match shape {
+        RuntimeShape::OneThread => tokio::runtime::Builder::new_current_thread(),
+        RuntimeShape::Workers(n) => {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(n).thread_name("hotl-worker");
+            builder
+        }
+    };
+    builder.enable_all();
+    if let Some(n) = blocking {
+        builder.max_blocking_threads(n);
+    }
+    builder.build()
+}
+
 /// `[concurrency].blocking_threads` (env `HOTL_CONCURRENCY_BLOCKING_THREADS`
 /// wins over config.toml), reusing the exact same env-over-config precedence
 /// `agent::layer_c_resolved` already implements. `None` = the owner never
@@ -797,6 +834,76 @@ fn resolve_blocking_threads(cfg: &crate::config::Config) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::is_headless;
+    use super::{build_runtime, runtime_shape_from, RuntimeShape};
+
+    struct Vars(Vec<(&'static str, &'static str)>);
+
+    impl hotl_platform::SecretStore for Vars {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    fn config(toml: &str) -> crate::config::Config {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+        crate::config::Config::load(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn runtime_shape_is_one_thread_when_unset_or_zero() {
+        let none = Vars(Vec::new());
+        assert_eq!(
+            runtime_shape_from(&none, &config("")),
+            RuntimeShape::OneThread
+        );
+        assert_eq!(
+            runtime_shape_from(&none, &config("[concurrency]\nworker_threads = 0\n")),
+            RuntimeShape::OneThread
+        );
+        let zero = Vars(vec![("HOTL_CONCURRENCY_WORKER_THREADS", "0")]);
+        assert_eq!(
+            runtime_shape_from(&zero, &config("")),
+            RuntimeShape::OneThread
+        );
+        assert_eq!(
+            runtime_shape_from(&none, &config("[concurrency]\nworker_threads = 2\n")),
+            RuntimeShape::Workers(2)
+        );
+    }
+
+    #[test]
+    fn runtime_shape_takes_the_environment_over_the_config() {
+        let cfg = config("[concurrency]\nworker_threads = 2\n");
+        let three = Vars(vec![("HOTL_CONCURRENCY_WORKER_THREADS", "3")]);
+        assert_eq!(runtime_shape_from(&three, &cfg), RuntimeShape::Workers(3));
+        let zero = Vars(vec![("HOTL_CONCURRENCY_WORKER_THREADS", "0")]);
+        assert_eq!(runtime_shape_from(&zero, &cfg), RuntimeShape::OneThread);
+        let only_env = Vars(vec![("HOTL_CONCURRENCY_WORKER_THREADS", "4")]);
+        assert_eq!(
+            runtime_shape_from(&only_env, &config("")),
+            RuntimeShape::Workers(4)
+        );
+    }
+
+    #[test]
+    fn a_three_worker_runtime_has_three_workers() {
+        let runtime = build_runtime(RuntimeShape::Workers(3), None).unwrap();
+        let handle = runtime.handle();
+        assert_eq!(handle.metrics().num_workers(), 3);
+        assert_eq!(
+            handle.runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::MultiThread
+        );
+        let one = build_runtime(RuntimeShape::OneThread, Some(4)).unwrap();
+        assert_eq!(
+            one.handle().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::CurrentThread
+        );
+    }
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
     }

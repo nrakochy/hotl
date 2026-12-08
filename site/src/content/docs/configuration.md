@@ -376,7 +376,7 @@ Each variable's stage (experimental, beta, stable, deprecated) and the release t
 | `HOTL_CONCURRENCY_REQUESTS` | `[concurrency].requests` | Concurrent `web_fetch`/`web_search` HTTP requests (default 4). A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_CONCURRENCY_AGENTS` | `[concurrency].agents` | Concurrent sub-agent (`spawn`) sessions (default 4) — global across the parent and every child. A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_CONCURRENCY_SUBPROCS` | `[concurrency].subprocs` | Reserved (subprocess batching; no effect yet). A value that is not a whole number, spaces included, is ignored with a warning. |
-| `HOTL_CONCURRENCY_WORKER_THREADS` | `[concurrency].worker_threads` | Reserved (tokio worker-thread pool; parsed but deliberately not wired — see below). A value that is not a whole number, spaces included, is ignored with a warning. |
+| `HOTL_CONCURRENCY_WORKER_THREADS` | `[concurrency].worker_threads` | Experimental. How many worker threads run the engine; `0` or unset runs everything on one thread (see below). It wins over the config file. A value that is not a whole number, spaces included, is ignored with a warning. |
 | `HOTL_COLOR` | — | How many colours the console and `hotl watch` draw with: `truecolor`, `256`, `16` or `none`. Unset, hotl works it out from `NO_COLOR`, `COLORTERM` and `TERM` (see [Colours and terminals](../tui/#colours-and-terminals)). Any other value is ignored with a warning. It outranks `NO_COLOR`. |
 | `NO_COLOR` | — | Set to anything but an empty value, the console and `hotl watch` draw with no colour; anything that had a background colour is drawn in reverse video. `HOTL_COLOR` outranks it. |
 | `HOTL_CONCURRENCY_BLOCKING_THREADS` | `[concurrency].blocking_threads` | Cap on the helper threads that do slow work beside the console (file tools, git, hashing, images; default 16). A value that is not a whole number, spaces included, is ignored with a warning. |
@@ -907,7 +907,7 @@ The shared budget that bounds concurrent external work, one process-wide instanc
 - `agents` caps how many `spawn` children run their expensive step (the LLM call) at once — a model that issues 30 `spawn` calls in one batch still only runs `agents` at a time; the rest queue rather than stampeding the provider (default 4). Two *mutating* children that share your working directory are serialized on top of that cap; children with `isolation = "worktree"` are not. See [agents.md](../agents/).
 - `subprocs` is reserved config surface for upcoming subprocess-batching work; setting it has no effect yet.
 - `blocking_threads` caps the pool of helper threads that do slow work beside the console (default 16): file tools, git, hashing and images all run there. tokio's own unconfigured default is 512.
-- `worker_threads` is parsed for completeness but stays deliberately inert: it only applies to a multi-threaded async runtime, and hotl runs a single-threaded (`current_thread`) runtime everywhere by design (switching would risk breaking `!Send` futures in the TUI/actor code). Setting it logs a startup warning noting it has no effect.
+- `worker_threads` is experimental. `0` or unset runs everything on one thread, as before. A number runs the console on the main thread and the engine (sessions, turns, sub-agents, background jobs) on that many worker threads, so slow work in the engine cannot freeze the screen. It is read once, when hotl starts.
 
 ### Workflows (`[workflows]`)
 

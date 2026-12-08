@@ -370,7 +370,7 @@ pub const FEATURES: &[Feature] = &[
         Experimental,
         "HOTL_CONCURRENCY_WORKER_THREADS",
         "0.5.0",
-        "reserved; parsed but not wired",
+        "engine worker threads; 0 or unset runs on one thread",
     ),
     env(
         "shell trace",
