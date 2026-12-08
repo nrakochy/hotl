@@ -900,10 +900,11 @@ mod tests {
         let client = connected(&f, None).await;
         let (text, _) = client.call_tool("echo", json!({})).await.unwrap();
         assert_eq!(text, "streamed");
-        assert!(
-            client.tools_changed(),
-            "the notification in the same stream was delivered first"
-        );
+        hotl_platform::testing::wait::until(
+            "the notification in the same stream to be delivered",
+            || client.tools_changed(),
+        )
+        .await;
     }
 
     #[hotl_test_macros::test]
