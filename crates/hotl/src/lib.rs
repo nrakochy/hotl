@@ -752,12 +752,22 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
         }
     };
     timing::mark("runtime");
+    let logging = hotl_types::debug_log::enabled();
+    let workers = matches!(shape, RuntimeShape::Workers(_));
+    let worker_watch = (logging && workers)
+        .then(|| debug_log::watch_workers(runtime.metrics(), "worker"))
+        .flatten();
     let code = runtime.block_on(async {
-        if hotl_types::debug_log::enabled() {
-            tokio::spawn(debug_log::watch_stalls("runtime"));
+        if logging && workers {
+            debug_log::run_watched("main", entry(loaded)).await
+        } else {
+            if logging {
+                tokio::spawn(debug_log::watch_stalls("runtime"));
+            }
+            entry(loaded).await
         }
-        entry(loaded).await
     });
+    drop(worker_watch);
     // Bounded, not `Drop`: dropping the runtime waits forever for running
     // blocking-pool tasks, and `drain_capped_blocking` strands one whenever a
     // bash descendant escapes its process group and keeps the output pipe

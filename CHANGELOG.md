@@ -13,6 +13,11 @@ semver promise of their own.
   thread and the engine on that many worker threads; `0` or unset runs
   everything on one thread, as before. Setting it no longer prints a warning
   that it has no effect.
+- With the debug log on and `worker_threads` above 0, a held-up main thread
+  is written as a `stall` named `main`, and a worker busy for more than 50
+  milliseconds without a rest as a `stall` named `worker.<n>`. The console
+  also writes a `tui.frames` note every 10 seconds with how many frames it
+  drew, the slowest, and how many took over 16 and over 50 milliseconds.
 - New keys for a new line in the composer: `Ctrl-J`, and `\` at the end of
   a line followed by `Enter` (the `\` is removed). `Alt-B` and `Alt-F` move
   by word (so `Option-←` and `Option-→` work in Mac terminals), `Alt-D` and

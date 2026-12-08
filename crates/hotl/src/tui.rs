@@ -867,6 +867,7 @@ async fn run_loop(
         std::env::var("STY").ok().as_deref(),
     );
     let mut program_status = hotl_tui::program_status::Dedup::default();
+    let mut frame_notes = crate::debug_log::FrameNotes::new(std::time::Instant::now());
     'frame: loop {
         if recover_from_panic(crate::term::take_panic(), guard, &mut state) {
             needs_draw = true;
@@ -878,9 +879,11 @@ async fn run_loop(
             needs_draw = true;
         }
         if needs_draw {
+            let drawing = std::time::Instant::now();
             guard
                 .terminal
                 .draw(|f| paint(f, &state, &palette, &mut cache, depth))?;
+            frame_notes.drawn(drawing.elapsed(), std::time::Instant::now());
             read_viewports(&mut state, &cache);
             needs_draw = false;
         }

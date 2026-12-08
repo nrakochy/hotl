@@ -1,7 +1,8 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use hotl_platform::{PrivateFs as _, Writes};
 
@@ -140,7 +141,7 @@ pub(crate) fn start(
 const STALL_TICK: Duration = Duration::from_millis(20);
 const STALL_LATE: Duration = Duration::from_millis(50);
 
-pub(crate) async fn watch_stalls(name: &'static str) {
+pub(crate) async fn watch_stalls(name: &'static str) -> std::convert::Infallible {
     loop {
         let asleep = std::time::Instant::now();
         tokio::time::sleep(STALL_TICK).await;
@@ -152,6 +153,152 @@ pub(crate) async fn watch_stalls(name: &'static str) {
                     ..Default::default()
                 }
             });
+        }
+    }
+}
+
+pub(crate) async fn run_watched<F: std::future::Future>(name: &'static str, work: F) -> F::Output {
+    tokio::select! {
+        biased;
+        out = work => out,
+        never = watch_stalls(name) => match never {},
+    }
+}
+
+const WORKER_TICK: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Default)]
+struct BusyClock {
+    seen: Vec<Option<(u64, Instant)>>,
+}
+
+impl BusyClock {
+    fn observe(&mut self, worker: usize, count: u64, now: Instant) -> Option<Duration> {
+        if self.seen.len() <= worker {
+            self.seen.resize(worker + 1, None);
+        }
+        let slot = &mut self.seen[worker];
+        match *slot {
+            Some((last, _)) if last == count => None,
+            previous => {
+                *slot = Some((count, now));
+                let (last, since) = previous?;
+                let busy = now.saturating_duration_since(since);
+                (last % 2 == 0 && busy > STALL_LATE).then_some(busy)
+            }
+        }
+    }
+}
+
+pub(crate) struct WorkerWatch {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for WorkerWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(crate) fn watch_workers(
+    metrics: tokio::runtime::RuntimeMetrics,
+    prefix: &'static str,
+) -> Option<WorkerWatch> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let names: Vec<String> = (0..metrics.num_workers())
+        .map(|i| format!("{prefix}.{i}"))
+        .collect();
+    let thread = std::thread::Builder::new()
+        .name("hotl-worker-watch".to_string())
+        .spawn(move || {
+            let mut clock = BusyClock::default();
+            while !stopped.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                for (i, name) in names.iter().enumerate() {
+                    let count = metrics.worker_park_unpark_count(i);
+                    if let Some(busy) = clock.observe(i, count, now) {
+                        hotl_types::debug_log::record(
+                            hotl_types::debug_log::Kind::Stall,
+                            name,
+                            || hotl_types::debug_log::Fields {
+                                ms: Some(busy.as_millis() as u64),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                std::thread::park_timeout(WORKER_TICK);
+            }
+        })
+        .ok()?;
+    Some(WorkerWatch {
+        stop,
+        thread: Some(thread),
+    })
+}
+
+const FRAME_NOTE_EVERY: Duration = Duration::from_secs(10);
+const FRAME_SLOW: Duration = Duration::from_millis(16);
+const FRAME_VERY_SLOW: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Default)]
+pub(crate) struct FrameTally {
+    frames: u64,
+    slowest: Duration,
+    slow: u64,
+    very_slow: u64,
+}
+
+impl FrameTally {
+    pub(crate) fn add(&mut self, took: Duration) {
+        self.frames += 1;
+        self.slowest = self.slowest.max(took);
+        self.slow += u64::from(took > FRAME_SLOW);
+        self.very_slow += u64::from(took > FRAME_VERY_SLOW);
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "{} frames, slowest {} ms, {} over {} ms, {} over {} ms",
+            self.frames,
+            self.slowest.as_millis(),
+            self.slow,
+            FRAME_SLOW.as_millis(),
+            self.very_slow,
+            FRAME_VERY_SLOW.as_millis()
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameNotes {
+    tally: FrameTally,
+    since: Instant,
+}
+
+impl FrameNotes {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            tally: FrameTally::default(),
+            since: now,
+        }
+    }
+
+    pub(crate) fn drawn(&mut self, took: Duration, now: Instant) {
+        if !hotl_types::debug_log::enabled() {
+            return;
+        }
+        self.tally.add(took);
+        if now.saturating_duration_since(self.since) >= FRAME_NOTE_EVERY {
+            let tally = std::mem::take(&mut self.tally);
+            hotl_types::debug_log::note("tui.frames", || tally.summary());
+            self.since = now;
         }
     }
 }
@@ -185,6 +332,91 @@ mod tests {
             stalls.iter().filter(|ms| **ms >= 150).count(),
             1,
             "{stalls:?}"
+        );
+    }
+
+    fn stalls_named(name: &str) -> Vec<u64> {
+        hotl_types::debug_log::captured(hotl_types::debug_log::Kind::Stall, name)
+            .iter()
+            .filter_map(|r| r["ms"].as_u64())
+            .collect()
+    }
+
+    fn worker_stalls(prefix: &str, workers: usize) -> Vec<u64> {
+        (0..workers)
+            .flat_map(|i| stalls_named(&format!("{prefix}.{i}")))
+            .collect()
+    }
+
+    async fn until_within(limit: Duration, mut seen: impl FnMut() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        while tokio::time::Instant::now() < deadline {
+            if seen() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        seen()
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_held_main_thread_is_logged_as_a_main_stall() {
+        assert!(hotl_types::debug_log::capture());
+        let name = "main.for-the-main-stall-test";
+        let runtime = crate::build_runtime(crate::RuntimeShape::Workers(2), None).unwrap();
+        let seen = runtime.block_on(run_watched(name, async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            std::thread::sleep(Duration::from_millis(200));
+            until_within(Duration::from_secs(2), || {
+                stalls_named(name).iter().any(|ms| *ms >= 150)
+            })
+            .await
+        }));
+        assert!(seen, "{:?}", stalls_named(name));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_held_worker_is_logged_as_a_worker_stall() {
+        assert!(hotl_types::debug_log::capture());
+        let prefix = "worker-for-the-held-worker-test";
+        let runtime = crate::build_runtime(crate::RuntimeShape::Workers(2), None).unwrap();
+        let watch = watch_workers(runtime.metrics(), prefix).expect("the watcher thread");
+        let seen = runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::spawn(async { std::thread::sleep(Duration::from_millis(200)) })
+                .await
+                .unwrap();
+            until_within(Duration::from_secs(2), || {
+                worker_stalls(prefix, 2).iter().any(|ms| *ms >= 150)
+            })
+            .await
+        });
+        drop(watch);
+        assert!(seen, "{:?}", worker_stalls(prefix, 2));
+    }
+
+    #[test]
+    fn a_quiet_runtime_logs_no_stalls() {
+        assert!(hotl_types::debug_log::capture());
+        let prefix = "worker-for-the-quiet-test";
+        let runtime = crate::build_runtime(crate::RuntimeShape::Workers(2), None).unwrap();
+        let watch = watch_workers(runtime.metrics(), prefix).expect("the watcher thread");
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(500)).await });
+        drop(watch);
+        assert_eq!(worker_stalls(prefix, 2), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_frame_summary_counts_slow_frames() {
+        let mut tally = FrameTally::default();
+        for ms in [5, 20, 60] {
+            tally.add(Duration::from_millis(ms));
+        }
+        assert_eq!(
+            tally.summary(),
+            "3 frames, slowest 60 ms, 2 over 16 ms, 1 over 50 ms"
         );
     }
 
