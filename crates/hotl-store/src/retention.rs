@@ -256,8 +256,18 @@ pub fn delete_session(
 
 fn log_is_open(log_path: &Path) -> bool {
     match std::fs::File::open(log_path) {
-        Ok(file) => !matches!(hotl_platform::try_lock_exclusive(&file), Ok(true)),
+        Ok(file) => held_by_another(&file),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+fn held_by_another(file: &std::fs::File) -> bool {
+    match hotl_platform::try_lock_exclusive(file) {
+        Ok(true) => {
+            let _ = hotl_platform::unlock(file);
+            false
+        }
+        _ => true,
     }
 }
 
@@ -716,6 +726,22 @@ mod tests {
 
     fn pruned_ids(report: &GcReport) -> Vec<&str> {
         report.pruned.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_look_at_a_log_lets_go_of_its_lock_before_the_file_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let looker = std::fs::File::open(&path).unwrap();
+        assert!(!held_by_another(&looker));
+        let owner = std::fs::File::open(&path).unwrap();
+        assert!(matches!(
+            hotl_platform::try_lock_exclusive(&owner),
+            Ok(true)
+        ));
+        assert!(held_by_another(&looker));
+        drop(looker);
     }
 
     #[test]

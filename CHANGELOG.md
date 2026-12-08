@@ -230,6 +230,14 @@ semver promise of their own.
 
 ### Fixed
 
+- On Windows, a session that started while `hotl gc` (or hotl's own
+  retention clean-up) was checking whether its log was in use could start without
+  its in-use mark. `hotl gc` took the mark to check and let go of it only by
+  closing the file, which Windows may do late. A later `hotl gc` could then
+  count the running session as finished and delete it, or delete the temp
+  folder of a running `--ephemeral` session. The check now lets go of the
+  mark at once.
+
 - On Windows, `hotl attach` to a background session no longer fails at
   random with the session hanging up on it at once. When the session woke
   for something else (a change of state, a waiting ask, its timed check) at
