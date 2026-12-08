@@ -1089,12 +1089,22 @@ async fn session_fold_at_idle_acks_now_and_relays_the_outcome() {
         json!({"jsonrpc":"2.0","id":3,"method":"_hotl/session/fold","params":{}}),
     )
     .await;
-    let ack = next_matching(&mut lines, |m| m["id"] == 3).await;
+    let mut ack = None;
+    let mut skipped = None;
+    for _ in 0..12 {
+        if ack.is_some() && skipped.is_some() {
+            break;
+        }
+        let m = next(&mut lines).await;
+        if m["id"] == 3 {
+            ack = Some(m);
+        } else if m["params"]["update"]["type"] == "fold_skipped" {
+            skipped = Some(m);
+        }
+    }
+    let ack = ack.expect("the fold reply");
+    let skipped = skipped.expect("the fold_skipped update");
     assert_eq!(ack["result"]["queued"], false, "{ack}");
-    let skipped = next_matching(&mut lines, |m| {
-        m["params"]["update"]["type"] == "fold_skipped"
-    })
-    .await;
     assert!(!skipped["params"]["update"]["reason"]
         .as_str()
         .unwrap()
