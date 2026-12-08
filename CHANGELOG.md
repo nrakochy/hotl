@@ -2224,7 +2224,8 @@ hotl does.
   `hotl_tui::frame::Update`, and `Msg::Update` and `ServerMsg::Update` hold
   one instead of JSON. `hotl_tui::app::JobRow` and `ChildRow` are now the
   `hotl_wire::ext` rows, `DiffLine` is `hotl_wire::diff::DiffLine`, and
-  `DiffOp` is gone: use `hotl_wire::diff::Op`.
+  `DiffOp` is another name for `hotl_wire::diff::Op`, kept for one release
+  (its `from_wire` is now `parse`); use `hotl_wire::diff::Op`.
 - `hotl-tui` no longer depends on `hotl-tools` and has no `minify` feature;
   drop `hotl-tui/minify` from any feature list that names it.
   `hotl-tools` and `hotl-workflow` no longer depend on `hotl-provider`.

@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use hotl_types::Question;
 use hotl_types::ShellEnd;
 use hotl_types::{ContextKind, ContextRow, Todo, TokenUsage};
+pub use hotl_wire::diff::Op as DiffOp;
 pub use hotl_wire::diff::{DiffLine, Op};
 use hotl_wire::ext::{AcpOnlyUpdate, GrantRow, HostRow, MemoryEntryRow, ReplayUpdate, RuleRow};
 pub use hotl_wire::ext::{ChildRow, JobRow};
@@ -5096,6 +5097,17 @@ mod tests {
     fn press(s: &mut State, code: KeyCode) -> Vec<Cmd> {
         s.now_ms += 1_000;
         update(s, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    #[test]
+    fn the_diff_op_keeps_its_old_name_for_one_release() {
+        let op: crate::app::DiffOp = hotl_wire::diff::Op::Add;
+        assert_eq!(crate::app::DiffOp::parse("add"), Some(op));
+        let line = crate::app::DiffLine {
+            op: crate::app::DiffOp::Trailer,
+            text: String::new(),
+        };
+        assert_eq!(line.op.as_str(), "trailer");
     }
 
     fn key_at(s: &mut State, at: u64, code: KeyCode) -> Vec<Cmd> {
