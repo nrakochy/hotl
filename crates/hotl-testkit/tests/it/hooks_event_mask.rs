@@ -127,7 +127,7 @@ async fn run_to_done(s: &mut Session) -> Outcome {
 /// A session with hooks registered ONLY for `pre_tool`: post_tool, stop,
 /// user_prompt, notification, and session_end must all take the masked
 /// branch (recorded call count stays zero) while pre_tool still fires.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn only_the_registered_event_dispatches_the_rest_take_the_masked_branch() {
     let hooks = Arc::new(RecordingHooks::new(EventMask::PRE_TOOL));
     let write_dir = tempfile::tempdir().expect("tempdir");
@@ -229,7 +229,7 @@ impl Hooks for SelfEvictingHooks {
 /// once at session start. Four sequential `glob` calls (permission-free, so
 /// no `Ask` interrupts the sequence) in one turn; the third call narrows the
 /// impl's own mask, so the fourth must never reach `pre_tool` at all.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn mid_session_narrowing_through_a_live_mask_handle_reaches_the_engine() {
     let hooks = Arc::new(SelfEvictingHooks::new());
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -257,7 +257,7 @@ async fn mid_session_narrowing_through_a_live_mask_handle_reaches_the_engine() {
 /// Regression guard: a session with no hooks at all behaves end-to-end
 /// exactly as before this task — no masked-branch bookkeeping changes what a
 /// zero-hook session does.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_zero_hook_session_is_unaffected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

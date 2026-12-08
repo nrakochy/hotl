@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 const CANARY: &str = "hotl-token-canary-4b71";
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_file_tools_refuse_hotls_own_dirs_outright() {
     let scratch = tempfile::tempdir().expect("tempdir");
     let run_dir = scratch.path().join("data-hotl").join("run");

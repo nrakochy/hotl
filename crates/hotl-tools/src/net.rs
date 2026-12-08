@@ -1322,7 +1322,7 @@ mod tests {
         test_proxy_with(allow, Some(token)).await
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unfinished_head_does_not_hold_the_connection_forever() {
         let proxy = test_proxy(&["127.0.0.1"]).await;
         let mut client = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
@@ -1363,7 +1363,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_proxy_requires_its_credential() {
         let proxy = test_proxy_authed(&["127.0.0.1"], "s3cret").await;
         // No credential: 407, and no tunnel.
@@ -1408,7 +1408,7 @@ mod tests {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn connect_tunnels_bytes_both_ways() {
         // Local TCP "origin": reads 4 bytes, answers `pong`.
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1438,7 +1438,7 @@ mod tests {
         assert_eq!(&buf, b"pong");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn connect_to_unlisted_host_is_403() {
         let proxy = test_proxy(&["127.0.0.1"]).await;
         let mut client = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
@@ -1455,7 +1455,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn absolute_form_get_forwards_to_origin() {
         // Local HTTP origin: consume the head, answer 200 `ok`.
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1558,7 +1558,7 @@ mod tests {
     /// The headless posture: no sink installed. Denies, does not hang, and
     /// leaves the session table alone so an interactive surface later in the
     /// same process still gets to ask.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn absent_sink_denies() {
         let _guard = SinkGuard::none();
         assert_eq!(
@@ -1571,7 +1571,7 @@ mod tests {
     /// A timeout is not a decision (0026 decision 5): the connection is
     /// refused, but nothing is written, so a human who stepped away is asked
     /// again rather than having silently denied the host for the session.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn deadline_denies_without_recording() {
         let never: EgressAskSink =
             Arc::new(|_ask| Box::pin(std::future::pending::<EgressDecision>()));
@@ -1588,7 +1588,7 @@ mod tests {
         assert!(!recorded("deadline.example"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn answered_deny_is_recorded() {
         let (sink, calls) = counting_sink("answered-deny.example", EgressDecision::Deny);
         let _guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1607,7 +1607,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn answered_allow_is_recorded() {
         let (sink, calls) = counting_sink("answered-allow.example", EgressDecision::Allow);
         let _guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1625,7 +1625,7 @@ mod tests {
     /// One `npm install` opens many connections at once. Without the dedup the
     /// human gets a stampede of identical prompts *and* the proxy semaphore
     /// fills with blocked handlers — a liveness bug, not just noise.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn concurrent_asks_for_one_host_produce_one_prompt() {
         let slow: EgressAskSink = Arc::new(|ask: EgressAsk| {
             Box::pin(async move {
@@ -1658,7 +1658,7 @@ mod tests {
     /// A panicking sink must deny — and must not leave the in-flight entry
     /// behind, or every later connection to that host joins a channel nobody
     /// will ever write.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_panicking_sink_denies() {
         let boom: EgressAskSink = Arc::new(|ask: EgressAsk| {
             Box::pin(async move {
@@ -1682,7 +1682,7 @@ mod tests {
     /// Watch-out 5: if the table and `host_matches` normalized differently, a
     /// host could be "allowed" in one and rejected by the other — a bug that
     /// presents as the prompt reappearing forever.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn host_normalization_is_shared_with_the_matcher() {
         let (sink, calls) = counting_sink("normalize.example", EgressDecision::Allow);
         let _guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1703,7 +1703,7 @@ mod tests {
 
     /// Task 3's regression guard for every existing deployment: with nothing
     /// installed the proxy behaves exactly as it did before 0026.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn unlisted_host_with_no_sink_is_still_403() {
         let _guard = SinkGuard::none();
         let proxy = test_proxy(&["127.0.0.1"]).await;
@@ -1728,7 +1728,7 @@ mod tests {
     /// Watch-out 4: the model reads the deny body and adapts. When a sink is
     /// installed and the human says no, that body must be byte-identical to
     /// the pre-0026 one.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_403_body_is_unchanged_when_a_sink_is_installed() {
         let (sink, _calls) = counting_sink("body.example", EgressDecision::Deny);
         let _guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1749,7 +1749,7 @@ mod tests {
 
     /// A human `y` tunnels, and the next connection to that host does not ask
     /// again.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn allow_tunnels_and_the_second_connection_does_not_ask() {
         // A local origin standing in for the granted host.
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1786,7 +1786,7 @@ mod tests {
 
     /// Watch-out 7: the `200 Connection Established` must not go out before
     /// the human has answered, or the client believes it is already through.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn connect_does_not_send_200_before_the_decision() {
         let (release_tx, release_rx) = tokio::sync::watch::channel(false);
         let blocking: EgressAskSink = Arc::new(move |ask: EgressAsk| {
@@ -1824,7 +1824,7 @@ mod tests {
 
     /// A deny is remembered symmetrically with an allow, so a retrying command
     /// cannot use the human as a rate limiter.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn deny_is_remembered_for_the_session() {
         let (sink, calls) = counting_sink("remembered.example", EgressDecision::Deny);
         let _guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1842,7 +1842,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_second_ask_handler_replaces_the_first() {
         let held = SinkGuard::none();
         let (first, first_calls) = counting_sink("replaced.example", EgressDecision::Deny);
@@ -1861,7 +1861,7 @@ mod tests {
         assert_eq!(second_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_host_allowed_in_one_session_is_asked_again_in_the_next() {
         let (first, first_calls) = counting_sink("next-session.example", EgressDecision::Allow);
         let guard = SinkGuard::install(first, Duration::from_secs(5));
@@ -1880,7 +1880,7 @@ mod tests {
         assert_eq!(second_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn two_live_sessions_each_get_their_own_network_ask() {
         let _held = SinkGuard::none();
         let (sink_a, calls_a) = counting_sink("two-sessions.example", EgressDecision::Allow);
@@ -1922,7 +1922,7 @@ mod tests {
         assert_eq!(calls_b.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_request_without_a_session_id_goes_to_the_only_live_session() {
         let (sink, calls) = counting_sink("no-id.example", EgressDecision::Deny);
         let held = SinkGuard::install(sink, Duration::from_secs(5));
@@ -1950,7 +1950,7 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ending_a_session_forgets_its_allowed_hosts() {
         let held = SinkGuard::none();
         let (sink, _calls) = counting_sink("forgotten.example", EgressDecision::Allow);
@@ -2009,7 +2009,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_proxy_url_names_the_session_a_command_runs_for() {
         let outside = proxy_user_info();
         let inside = NETWORK_SESSION
@@ -2027,7 +2027,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_forgotten_host_asks_again() {
         let (sink, calls) = counting_sink("forgotten-again.example", EgressDecision::Deny);
         let guard = SinkGuard::install(sink, Duration::from_secs(5));
@@ -2066,7 +2066,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn malformed_head_is_400() {
         let proxy = test_proxy(&["127.0.0.1"]).await;
         let mut client = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();

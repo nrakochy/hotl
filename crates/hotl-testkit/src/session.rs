@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(deps.config.max_turns, 3);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn next_event_returns_the_event_that_is_waiting() {
         let (tx, mut rx) = mpsc::channel(1);
         tx.send(EngineEvent::TextDelta("hi".into()))
@@ -140,7 +140,7 @@ mod tests {
         assert!(matches!(event, EngineEvent::TextDelta(t) if t == "hi"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[should_panic(expected = "event channel closed")]
     async fn next_event_panics_when_the_session_is_gone() {
         let (tx, mut rx) = mpsc::channel::<EngineEvent>(1);
@@ -148,7 +148,7 @@ mod tests {
         next_event(&mut rx).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn run_to_done_allows_each_ask_and_returns_the_outcome() {
         let outside = tempfile::tempdir().expect("tempdir");
         let file = outside.path().join("f.txt");

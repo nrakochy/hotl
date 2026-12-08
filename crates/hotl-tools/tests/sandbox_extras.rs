@@ -19,7 +19,7 @@ async fn output(mut cmd: tokio::process::Command) -> std::process::Output {
         .expect("spawn")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn configured_extras_widen_the_floor_and_keep_the_probe_sound() {
     // An extra outside the default floor (a tempdir would sit under TMPDIR,
     // which is already writable — vacuous). $HOME is the documented probe

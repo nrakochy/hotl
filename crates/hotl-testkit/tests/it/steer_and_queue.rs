@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::engine_support::{cfg, is_steer};
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn steer_mid_turn_reaches_next_sample() {
     // Turn 1 runs a (slow-ish) bash; the harness steers when ToolStart
     // appears; sample 2 must include the steer in its request items.
@@ -66,7 +66,7 @@ async fn steer_mid_turn_reaches_next_sample() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn queued_prompt_promotes_after_turn() {
     let mut h = Harness::new(
         vec![

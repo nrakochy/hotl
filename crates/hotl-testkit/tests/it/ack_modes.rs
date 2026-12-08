@@ -10,7 +10,7 @@ use crate::engine_support::{cfg, cfg_with, dawdle_registry, is_steer, steered_to
 /// blocks → the steer is held per 72a6f1b, lands at the boundary after
 /// the assistant blocks it did not see, and the normalized transcript
 /// matches the same run in `Sync` mode."
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_between_pipelined_commits_lands_after_the_drained_batch() {
     let pipelined = steered_tool_turn(hotl_engine::AckMode::Pipelined).await;
 
@@ -39,7 +39,7 @@ async fn a_steer_between_pipelined_commits_lands_after_the_drained_batch() {
 /// through `Sync` and `Pipelined` modes produces the same normalized
 /// transcript". A mode switch can only move ids and timestamps, which
 /// normalization already erases — anything else is a reordering.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn both_ack_modes_produce_the_same_normalized_transcript() {
     let run = |mode| async move {
         let mut h = Harness::with_registry(
@@ -70,7 +70,7 @@ async fn both_ack_modes_produce_the_same_normalized_transcript() {
 /// the observable that instant used to break — the projection the next
 /// request is built from agrees with the log, item for item, in the
 /// log's order. That is the invariant, whichever mechanism holds it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_lands_after_a_whole_group_and_the_next_request_agrees_with_the_log() {
     let mut h = Harness::new(vec![], cfg());
     for sub in ["web", "api"] {
@@ -140,7 +140,7 @@ async fn a_steer_lands_after_a_whole_group_and_the_next_request_agrees_with_the_
 /// `a_queued_batch_syncs_once_and_acks_every_entry_with_its_own_offset`;
 /// this is the end-to-end half, where the grouping is a real race against
 /// a real writer thread.)
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_multi_entry_pipelined_proposal_spends_fewer_syncs_than_sync_mode() {
     // One batch, two fresh subdirs: the tool-results entry plus two
     // subdir-instruction entries travel as ONE proposal — three entries
@@ -192,7 +192,7 @@ async fn a_multi_entry_pipelined_proposal_spends_fewer_syncs_than_sync_mode() {
 /// (not two)". Both counts are deterministic — every commit here is one
 /// writer message on an otherwise idle queue, so the only difference
 /// between the modes is the boundary pair collapsing 2→1.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_completed_boundary_spends_one_sync_instead_of_two() {
     async fn run(mode: hotl_engine::AckMode) -> (u64, Vec<String>) {
         let mut h = Harness::new(vec![ScriptedProvider::text_reply("hi")], cfg_with(mode));
@@ -231,7 +231,7 @@ async fn the_completed_boundary_spends_one_sync_instead_of_two() {
 /// group was forwarded" and "the group is durable" for a steer to land
 /// in. The hold now ends at the *settle*, and the released steer joins
 /// the same published head as the group it followed.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_inside_the_boundary_group_lands_after_the_assistant_item() {
     async fn run(mode: hotl_engine::AckMode) -> Harness {
         let mut h = Harness::with_paused_completion(
@@ -277,7 +277,7 @@ async fn a_steer_inside_the_boundary_group_lands_after_the_assistant_item() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 #[ignore = "engine race handed to plan 0090: in Pipelined mode a steer sent before the prompt's own write is acknowledged is released at that acknowledgement, ahead of the assistant item"]
 async fn a_steer_sent_before_the_prompt_is_acknowledged_lands_after_the_assistant_item() {
     let (mut h, gate) = Harness::with_gated_completion(

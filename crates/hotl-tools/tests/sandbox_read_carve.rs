@@ -19,7 +19,7 @@ async fn run(script: &str, status: &SandboxStatus) -> std::process::Output {
         .expect("spawn")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_carve_denies_hotls_own_run_dir_through_the_process_global_path() {
     // A stand-in for `<data_dir>/hotl/run` holding a stand-in session token,
     // and an ordinary sibling that must stay readable. Both live outside the

@@ -1646,7 +1646,7 @@ mod tests {
         assert_eq!(ok, vec!["http://a".to_string(), "http://b".to_string()]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failed_client_build_is_reported_not_silently_downgraded() {
         // The stored-error path renders as an errors-as-prompt, never as a
         // fetch attempt with an unprotected client.
@@ -1792,7 +1792,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_malformed_url_fails_without_touching_the_network() {
         let tool = WebFetchTool::new(SessionConcurrency::new(ConcurrencyLimits::default()));
         let out = tool
@@ -1802,7 +1802,7 @@ mod tests {
         assert!(out.content.contains("not a valid http(s) URL"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetches_a_local_page_html_stripped_and_enveloped() {
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = origin.local_addr().unwrap().port();
@@ -1829,7 +1829,7 @@ mod tests {
         assert!(out.content.contains("web:127.0.0.1"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn multi_url_batch_fetches_concurrently_and_preserves_order() {
         // Two local origins; the batch must report them back in the
         // original request order regardless of which socket answers first.
@@ -1897,7 +1897,7 @@ mod tests {
         assert_eq!(search.result_cap, 8); // default
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn web_search_envelopes_results_and_caps_them() {
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = origin.local_addr().unwrap().port();
@@ -1940,7 +1940,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn web_search_missing_query_is_an_instruction() {
         let tool = WebSearchTool::new(
             SearchBackend {
@@ -1958,7 +1958,7 @@ mod tests {
     /// `web_fetch` does, not a second ungoverned lane. With the budget
     /// clamped to 1 and already held, a `web_search` call must queue behind
     /// the held permit rather than proceeding immediately.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn web_search_acquires_the_shared_requests_permit() {
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = origin.local_addr().unwrap().port();
@@ -2122,7 +2122,7 @@ mod tests {
         .expect("the fetch must finish")
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_stops_reading_at_the_download_cap() {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.set_send_buffer_size(16 * 1024).unwrap();
@@ -2168,7 +2168,7 @@ mod tests {
         assert!(written < 16 * 1024 * 1024, "server wrote {written} bytes");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_refuses_a_huge_content_length_without_reading_the_body() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2195,7 +2195,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_of_a_page_with_a_large_head_still_returns_the_article() {
         let mut body = String::from("<html><head><style>");
         body.push_str(&"x".repeat(300 * 1024));
@@ -2206,7 +2206,7 @@ mod tests {
         assert!(out.content.contains("needle"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_truncation_note_counts_page_text() {
         let mut body = "<div>".repeat(50_000);
         body.push_str("<p>");
@@ -2224,7 +2224,7 @@ mod tests {
         assert!(!out.content.contains("only its first 2MB"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_refuses_a_pdf() {
         let port = serve_once(page(Some("application/pdf"), &[b'%'; 1234])).await;
         let out = fetch(port).await;
@@ -2239,7 +2239,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_refuses_unlabelled_binary() {
         let mut body = b"PK".to_vec();
         body.extend_from_slice(&[0u8; 100]);
@@ -2254,7 +2254,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_reads_text_sent_under_a_generic_label() {
         for label in [
             "application/octet-stream",
@@ -2275,7 +2275,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fetch_refuses_binary_sent_under_a_generic_label() {
         let mut body = b"PK".to_vec();
         body.extend_from_slice(&[0u8; 100]);
@@ -2291,7 +2291,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_envelope_names_the_host_the_redirect_ended_on() {
         let target = serve_once(page(Some("text/plain"), b"landed")).await;
         let redirect = format!(
@@ -2313,7 +2313,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn web_search_stops_on_cancel() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2382,7 +2382,7 @@ mod tests {
         assert_eq!(address_class("2606:4700::1111"), AddressClass::Public);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_name_that_resolves_to_loopback_is_refused() {
         let calls = Arc::new(AtomicUsize::new(0));
         let tool = fetch_tool_with(fixed_lookup(
@@ -2411,7 +2411,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_redirect_to_a_name_that_resolves_to_loopback_is_refused() {
         let inner = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let inner_port = inner.local_addr().unwrap().port();
@@ -2456,7 +2456,7 @@ mod tests {
         assert_eq!(reached.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_name_that_resolves_to_the_metadata_address_is_refused() {
         let calls = Arc::new(AtomicUsize::new(0));
         let tool = fetch_tool_with(fixed_lookup(
@@ -2519,7 +2519,7 @@ mod tests {
         assert!(resolver.checks("intranet.example"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_literal_private_address_is_not_resolved() {
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = origin.local_addr().unwrap().port();

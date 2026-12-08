@@ -94,7 +94,7 @@ fn titles_in(log: &str) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_first_completed_turn_writes_one_title_entry_on_the_utility_model() {
     let r = run(
         vec![
@@ -118,7 +118,7 @@ async fn the_first_completed_turn_writes_one_title_entry_on_the_utility_model() 
     assert_eq!(r.titled[0].0.as_deref(), Some("Fix the auth flow"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_second_turn_does_not_retitle() {
     let r = run(
         vec![
@@ -135,7 +135,7 @@ async fn a_second_turn_does_not_retitle() {
     assert_eq!(titles_in(&r.log).len(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_rename_that_lands_first_outranks_the_title() {
     let r = run(
         vec![
@@ -151,7 +151,7 @@ async fn a_rename_that_lands_first_outranks_the_title() {
     assert!(r.log.contains("\"my-name\""));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_errored_first_turn_is_not_titled() {
     let r = run(
         vec![
@@ -172,7 +172,7 @@ async fn an_errored_first_turn_is_not_titled() {
     assert!(r.titled.is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unusable_title_writes_nothing() {
     let r = run(
         vec![
@@ -189,7 +189,7 @@ async fn an_unusable_title_writes_nothing() {
     assert_eq!(r.titled[0].0, None);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn title_spend_reaches_the_session_totals() {
     let r = run(
         vec![
@@ -208,7 +208,7 @@ async fn title_spend_reaches_the_session_totals() {
 
 /// A named or resumed session opens with `auto_title` off (the factory's
 /// rule); the engine then never spends the call.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_named_session_is_never_titled() {
     let r = run(
         vec![

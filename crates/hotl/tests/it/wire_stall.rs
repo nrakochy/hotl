@@ -181,7 +181,7 @@ fn actor_backed_requests() -> Vec<(u64, Value)> {
     .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn actor_backed_requests_are_answered_while_a_permission_ask_is_parked() {
     let (mut w, mut lines) = open(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -231,7 +231,7 @@ async fn actor_backed_requests_are_answered_while_a_permission_ask_is_parked() {
     assert!(done["result"]["stopReason"].is_string(), "{done}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn actor_backed_requests_are_answered_while_the_client_is_slow_to_read() {
     let (mut w, mut lines) = open(vec![
         long_stream_that_hangs(),

@@ -199,7 +199,7 @@ async fn notice_while_a_tool_runs(
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_job_notice_released_mid_turn_is_answered_by_that_turn_and_the_queued_prompt_sees_everything(
 ) {
     notice_while_a_tool_runs(
@@ -210,7 +210,7 @@ async fn a_job_notice_released_mid_turn_is_answered_by_that_turn_and_the_queued_
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_child_notice_released_mid_turn_is_answered_by_that_turn_and_the_queued_prompt_sees_everything(
 ) {
     notice_while_a_tool_runs(
@@ -221,7 +221,7 @@ async fn a_child_notice_released_mid_turn_is_answered_by_that_turn_and_the_queue
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mid_turn_notice_under_sync_acks_keeps_the_same_order() {
     notice_while_a_tool_runs(
         SyntheticReason::BackgroundJob,
@@ -234,7 +234,7 @@ async fn a_mid_turn_notice_under_sync_acks_keeps_the_same_order() {
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_real_background_job_ending_under_a_foreground_tool_keeps_the_queued_prompt_in_context() {
     let provider = Recording::new(vec![
         ScriptedProvider::tool_call(

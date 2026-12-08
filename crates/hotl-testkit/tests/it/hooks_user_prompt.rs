@@ -12,7 +12,7 @@ use hotl_store::{Masker, SessionLog};
 use hotl_testkit::session_deps;
 use hotl_types::{Item, SyntheticReason};
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn user_prompt_hook_injects_additional_context_after_the_prompt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -72,7 +72,7 @@ async fn user_prompt_hook_injects_additional_context_after_the_prompt() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn multiple_user_prompt_hooks_concatenate_into_one_item() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -127,7 +127,7 @@ async fn multiple_user_prompt_hooks_concatenate_into_one_item() {
     assert!(text.contains("first") && text.contains("second"), "{text}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn no_hooks_means_no_injected_reminder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -195,7 +195,7 @@ impl hotl_engine::hooks::Hooks for HungUserPrompt {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_the_prompt_hook_starts_no_sample() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

@@ -248,7 +248,7 @@ mod tests {
     /// 0061 T17: `try_subproc` is what tells a call it is about to wait, and
     /// the queue handle reports the depth it found — before anything awaits,
     /// so the announcement can precede the wait.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn try_subproc_fails_when_exhausted_and_subproc_queued_reports_waiters_ahead() {
         let c = SessionConcurrency::new(ConcurrencyLimits {
             agents: 1,
@@ -273,7 +273,7 @@ mod tests {
         let _permit = first.acquire().await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_queued_wait_ends_when_its_turn_is_stopped() {
         let c = SessionConcurrency::new(ConcurrencyLimits {
             agents: 1,
@@ -321,7 +321,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn zero_limits_clamp_to_one_and_never_deadlock() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 0,
@@ -336,7 +336,7 @@ mod tests {
         drop(permit);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn requests_budget_caps_concurrency_at_the_configured_width() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 4,
@@ -378,7 +378,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_agent_queue_refuses_past_four_times_the_width() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 1,
@@ -407,7 +407,7 @@ mod tests {
         assert!(sc.agent_queued().await.is_ok());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_waiter_handed_the_slot_no_longer_counts_as_queued() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 1,
@@ -435,7 +435,7 @@ mod tests {
         assert!(arrival.await.is_ok());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_wait_that_is_cancelled_gives_its_queue_place_back() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 1,
@@ -466,7 +466,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_clone_shares_the_same_semaphores_not_a_fresh_budget() {
         let sc = SessionConcurrency::new(ConcurrencyLimits {
             agents: 4,

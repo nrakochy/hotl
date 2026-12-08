@@ -39,7 +39,7 @@ fn assistant_payload() -> EntryPayload {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_stale_epoch_reject_holds_the_steer_until_the_retried_commit_lands() {
     let dir = tempfile::tempdir().expect("tempdir");
     // `Sync` admission, matching the proposals below: under the `Pipelined`

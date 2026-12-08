@@ -165,7 +165,7 @@ fn entries(s: &Session) -> Vec<Entry> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn constraints_and_decisions_reach_every_digest_and_the_span_is_named() {
     let mut s = session();
     // Long prompts: each one re-trips the 80% trigger after the last fold.

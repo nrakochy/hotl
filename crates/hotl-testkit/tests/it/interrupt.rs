@@ -39,7 +39,7 @@ fn session_with_hooks(
     Session { handle, dir }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn interrupt_ends_the_turn_while_an_ask_is_pending() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::tool_call(
         "t1",
@@ -66,7 +66,7 @@ async fn interrupt_ends_the_turn_while_an_ask_is_pending() {
     drop(held_reply);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cancelled_sample_adds_its_reported_input_tokens() {
     let mut script = vec![Ok(StreamEvent::UsageSoFar {
         usage: hotl_types::TokenUsage {
@@ -104,7 +104,7 @@ async fn a_cancelled_sample_adds_its_reported_input_tokens() {
     assert!((spend[0] - 50.0).abs() < 0.01, "{spend:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_abandoned_speculative_digest_is_counted() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let reported = Arc::new(tokio::sync::Notify::new());
@@ -159,7 +159,7 @@ async fn an_abandoned_speculative_digest_is_counted() {
     assert_eq!(usage.input_tokens, 650 + 850 + 4_321, "{usage:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fold_stopped_on_the_speculative_path_still_counts_the_digest() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut digest = ScriptedProvider::text_reply("GOAL: keep going");
@@ -288,7 +288,7 @@ fn held_summarize(main: &Arc<ScriptedProvider>) -> (Arc<HeldSummarize>, Gate) {
     (provider, gate)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn interrupt_lands_during_the_inline_compaction_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let (provider, summarize) = held_summarize(&main);
@@ -353,7 +353,7 @@ async fn interrupt_lands_during_the_inline_compaction_summarize() {
 /// calls `take_speculation`, and must still honor the interrupt — the test
 /// above sets `compaction_reset: true`, which DISABLES speculation and routes
 /// around this path entirely. Do not add that flag here.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn interrupt_lands_during_the_speculative_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let (provider, summarize) = held_summarize(&main);
@@ -412,7 +412,7 @@ async fn interrupt_lands_during_the_speculative_summarize() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn actor_exits_once_the_handle_drops() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider, EngineConfig::default());
@@ -588,7 +588,7 @@ fn replayed_items(s: &FoldSession) -> Vec<hotl_types::Item> {
     hotl_store::replay(&s.log_path).expect("replay").items
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_while_the_fold_entry_is_being_written_keeps_log_and_head_in_step() {
     let open = Arc::new(tokio::sync::Notify::new());
     let provider = Arc::new(GatedDigest {
@@ -629,7 +629,7 @@ async fn esc_while_the_fold_entry_is_being_written_keeps_log_and_head_in_step() 
     assert_eq!(replayed_items(&s), live_items(&s));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fold_that_cannot_be_saved_still_counts_its_summary() {
     let open = Arc::new(tokio::sync::Notify::new());
     let mut digest = ScriptedProvider::text_reply("GOAL: keep going");
@@ -664,7 +664,7 @@ async fn a_fold_that_cannot_be_saved_still_counts_its_summary() {
     assert_eq!(compaction_entries(&s.log_path), 0);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_summarize_writes_no_fold_entry() {
     let provider = Arc::new(GatedDigest {
         main: Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
@@ -690,7 +690,7 @@ async fn esc_during_summarize_writes_no_fold_entry() {
     assert_eq!(replayed_items(&s), live_items(&s));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_hung_pre_compact_hook_ends_on_esc() {
     let digest = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "GOAL: keep going",
@@ -758,7 +758,7 @@ impl hotl_tools::Tool for BatchProbe {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cancel_between_gates_starts_none_of_the_rest() {
     let mut registry = Registry::builtin();
     registry.register(Box::new(BatchProbe {
@@ -879,7 +879,7 @@ async fn wait_until_the_event_buffer_is_full(s: &Session) {
     .expect("the turn must fill the event buffer");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_full_event_channel_does_not_block_cancel() {
     let dropped = Arc::new(tokio::sync::Notify::new());
     let provider = Arc::new(EndlessDeltas {
@@ -961,7 +961,7 @@ fn pending_ask_logged(dir: &std::path::Path) -> bool {
         .any(|e| matches!(e.payload, hotl_types::EntryPayload::PendingAsk { .. }))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_ask_sent_into_a_full_event_channel_then_esc_runs_nothing() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(
@@ -1042,7 +1042,7 @@ impl hotl_engine::hooks::Hooks for SessionEndCount {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
     let mut reply = vec![
         Ok(StreamEvent::Started { request_id: None }),
@@ -1086,7 +1086,7 @@ async fn finish_runs_the_session_end_hook_with_a_full_event_buffer() {
     assert_eq!(hooks.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_call_gated_before_esc_with_a_free_slot_never_starts() {
     let mut registry = Registry::builtin();
     registry.register(Box::new(BatchProbe {
@@ -1162,7 +1162,7 @@ async fn a_call_gated_before_esc_with_a_free_slot_never_starts() {
     assert_eq!(free.as_deref(), Some("Not executed (turn stopped)."));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_idle_compact_stopped_by_esc_leaves_a_fresh_stop_signal() {
     let digest = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "GOAL: keep going",
@@ -1192,7 +1192,7 @@ async fn an_idle_compact_stopped_by_esc_leaves_a_fresh_stop_signal() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_interrupt_while_idle_leaves_a_fresh_stop_signal() {
     let s = session(
         Arc::new(ScriptedProvider::new(Vec::new())),

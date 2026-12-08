@@ -807,7 +807,7 @@ mod tests {
     /// only wants to police the human's own session can. `main` for the
     /// parent; `child:<ulid>` for a sub-agent, which the `ChildHooks`
     /// wrapper substitutes.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_envelope_names_the_actor_main_or_the_child() {
         let seen = tempfile::tempdir().unwrap();
         let out = seen.path().join("actor.txt");
@@ -852,7 +852,7 @@ mod tests {
     /// 0057's two compact events carry the actor too (0058 T3): a child folds
     /// its own context, and a hook that cannot tell whose context is folding
     /// cannot police either one.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_compact_events_name_the_actor_as_well() {
         let seen = tempfile::tempdir().unwrap();
         let out = seen.path().join("actor.txt");
@@ -910,7 +910,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn pre_hook_denies_over_stdio() {
         // A hook that reads the event on stdin and denies bash calls.
         let hooks = load_ok(
@@ -933,7 +933,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn post_hook_replaces_result_and_none_when_unconfigured() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"post_tool\"\n\
@@ -952,7 +952,7 @@ mod tests {
         assert!(load_ok("# no hooks here\n", concurrency()).is_none());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_later_shell_hook_answering_the_first_view_does_not_undo_a_redaction() {
         let cap = hotl_engine::hooks::HOOK_PAYLOAD_CAP;
         let first_view = format!("secret {}", "x".repeat(cap - 7));
@@ -983,7 +983,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_post_tool_payload_says_when_the_result_was_clipped() {
         let seen = tempfile::tempdir().unwrap();
         let out = seen.path().join("payload.json");
@@ -1030,7 +1030,7 @@ mod tests {
     /// The envelope a real `~/.claude`-style script keys on, and the reply
     /// shape it answers with (0057 T3).
     /// 0066: the envelope carries `focus` only for a focused human fold.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_shell_envelope_omits_focus_when_none() {
         if which_jq().is_none() {
             return;
@@ -1065,7 +1065,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_shell_pre_compact_hook_pins_by_id() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_compact\"\n\
@@ -1090,7 +1090,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_shell_post_compact_hook_sees_the_digest() {
         let out = tempfile::NamedTempFile::new().expect("tempfile");
         let path = out.path().to_str().expect("utf8").to_string();
@@ -1111,7 +1111,7 @@ mod tests {
         assert!(seen.contains("GOAL: ship it"), "{seen}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn failing_hook_is_evicted_after_three_strikes() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"post_tool\"\ncommand = \"exit 1\"\n",
@@ -1129,7 +1129,7 @@ mod tests {
         assert!(hooks.post[0].1.strikes.load(Ordering::Relaxed) >= MAX_STRIKES);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn on_failure_allow_keeps_the_old_behaviour() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\non_failure = \"allow\"\n",
@@ -1148,7 +1148,7 @@ mod tests {
         assert!(!hooks.event_mask().contains(EventMask::PRE_TOOL));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_pre_tool_hook_that_times_out_blocks_the_call() {
         let mut hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"sleep 30\"\n",
@@ -1168,7 +1168,7 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_hook_run_is_logged_with_its_duration_and_exit() {
         use hotl_types::debug_log::{capture, captured, Kind};
         assert!(capture());
@@ -1300,7 +1300,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_pre_tool_hook_that_exits_two_blocks_the_call() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"cat >/dev/null; exit 2\"\n",
@@ -1317,7 +1317,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_pre_tool_hook_that_prints_too_much_blocks_the_call() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"cat >/dev/null; head -c 70000 /dev/zero\"\n",
@@ -1336,7 +1336,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_pre_tool_hook_that_cannot_start_blocks_the_call() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"true\"\nenv = { BAD = \"a\\u0000b\" }\n",
@@ -1354,7 +1354,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failing_guard_is_still_consulted_on_the_tenth_call() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\n",
@@ -1372,7 +1372,7 @@ mod tests {
         assert!(hooks.event_mask().contains(EventMask::PRE_TOOL));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_guard_that_always_fails_ends_the_turn_as_a_denial_spiral() {
         use hotl_engine::{spawn_session, EngineConfig, EngineEvent, Outcome};
         use hotl_provider::ScriptedProvider;
@@ -1438,7 +1438,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn matcher_scopes_a_shell_hook_to_named_tools() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\nmatcher = \"bash\"\n\
@@ -1463,7 +1463,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn user_prompt_hook_returns_additional_context_via_the_claude_schema_shape() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"user_prompt\"\n\
@@ -1480,7 +1480,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stop_hook_can_block_with_a_reason() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"stop\"\n\
@@ -1496,7 +1496,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn event_mask_reflects_only_the_configured_events() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 0\"\n\
@@ -1548,7 +1548,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn event_mask_narrows_once_the_last_hook_for_an_event_is_evicted() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"pre_tool\"\ncommand = \"exit 1\"\non_failure = \"allow\"\n",
@@ -1570,7 +1570,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn identity_env_is_not_spoofable_by_a_hooks_own_env_table() {
         // The hook's own `env` table tries to set HOTL_HOOK_EVENT to a lie;
         // the real event ("stop") must still win because identity env is
@@ -1592,7 +1592,7 @@ env = { HOTL_HOOK_EVENT = "spoofed-should-not-win" }
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn notification_and_session_end_hooks_run_without_error() {
         let hooks = load_ok(
             "[[hook]]\nevent = \"notification\"\ncommand = \"cat >/dev/null\"\n\
@@ -1617,7 +1617,7 @@ env = { HOTL_HOOK_EVENT = "spoofed-should-not-win" }
     /// `event`. Capture the raw stdin envelope exactly as a real script
     /// would (`cat > file`) and assert both keys are present: `event` for
     /// already-shipped hotl hooks, `hookEventName` for the Claude ecosystem.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stdin_envelope_carries_the_claude_compat_hook_event_name() {
         let dir = tempfile::tempdir().unwrap();
         let notif_capture = dir.path().join("notification.json");

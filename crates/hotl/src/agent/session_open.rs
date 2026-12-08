@@ -647,7 +647,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn interactive_open_sets_the_one_hour_cache_lifetime() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::OneHour);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn a_console_open_starts_housekeeping() {
         let (mut scaffold, cfg) = test_scaffold().await;
@@ -741,7 +741,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failed_log_append_stops_the_open_with_a_clear_message() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
@@ -819,7 +819,7 @@ mod tests {
         open_session_in(scaffold, spec, cfg, secrets)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn headless_resume_runs_the_sessions_switched_model() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(written.model.as_deref(), Some("openai/gpt-5"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn headless_resume_of_a_model_this_machine_cannot_serve_says_so_and_runs_the_configured_one(
     ) {
         let (mut scaffold, cfg) = test_scaffold().await;
@@ -879,7 +879,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn headless_resume_of_a_legacy_plan_session_keeps_plan_on() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
@@ -936,7 +936,7 @@ mod tests {
         Some(tmp)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn headless_worktree_session_files_its_plan_under_the_worktree_project() {
         let Some(repo) = repo() else { return };
         let (mut scaffold, cfg) = test_scaffold().await;
@@ -966,7 +966,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_fresh_headless_seed_is_byte_identical_to_before() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let store = tempfile::tempdir().unwrap();
@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_backgrounded_worktree_session_files_its_plan_under_the_worktree_project() {
         let Some(repo) = repo() else { return };
         let (mut scaffold, cfg) = test_scaffold().await;
@@ -1051,7 +1051,7 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_structured_run_with_plan_on_carries_the_plan_note() {
         let (mut scaffold, cfg) = test_scaffold().await;
         Arc::make_mut(&mut scaffold.deps).rules =
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(scaffold.config.cache_ttl, CacheTtl::FiveMinutes);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_headless_open_leaves_memory_off_when_the_config_turns_it_off() {
         let (mut scaffold, cfg) = test_scaffold().await;
         let files = scaffold
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(seed_off, before);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_structured_seed_with_plan_off_is_byte_identical_to_before() {
         let (mut scaffold, cfg) = test_scaffold().await;
         assert!(!scaffold.deps.rules.plan());

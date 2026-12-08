@@ -11,7 +11,7 @@ use hotl_store::{Masker, SessionLog};
 use hotl_testkit::session_deps;
 use hotl_types::EntryPayload;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn rename_appends_a_durable_entry() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

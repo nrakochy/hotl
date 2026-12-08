@@ -17,7 +17,7 @@ fn config() -> EngineConfig {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_toggle_is_one_cache_break() {
     let mut h = Harness::with_rules(
         vec![
@@ -54,7 +54,7 @@ async fn plan_toggle_is_one_cache_break() {
 /// `Registry::builtin` carries neither — the binary registers them per
 /// session — so the test above prices a roster no real session advertises.
 /// This one hands both in.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_toggle_is_still_one_break_with_both_per_session_tools() {
     let mut registry = hotl_tools::Registry::builtin();
     registry.register(Box::new(hotl_tools::PresentPlanTool::new(

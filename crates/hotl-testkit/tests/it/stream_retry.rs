@@ -133,7 +133,7 @@ fn assistant_items(log: &str) -> Vec<String> {
 
 /// The headline: three deltas, then a 529. One retry notice, one completed
 /// sample, and the partial text never reaches the log.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_529_after_the_first_byte_is_resampled() {
     let r = run(vec![
         ScriptedProvider::error_after(ScriptedProvider::partial_text("half a th"), overloaded()),
@@ -161,7 +161,7 @@ async fn a_529_after_the_first_byte_is_resampled() {
 /// 0061 T15: nothing is computing during a backoff, so the countdown is the
 /// only liveness there is — and it has to be the sleep actually taken, not
 /// the un-jittered base.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mid_stream_retry_reports_status_and_the_delay_it_will_sleep() {
     let r = run(vec![
         ScriptedProvider::error_after(ScriptedProvider::partial_text("half a th"), overloaded()),
@@ -180,7 +180,7 @@ async fn a_mid_stream_retry_reports_status_and_the_delay_it_will_sleep() {
 
 /// 0071 T1: the id the provider sent on `Started` lands in the sample's
 /// `Usage` entry, so a log line can be matched to a support ticket.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_sample_usage_entry_records_the_request_id() {
     let mut script = ScriptedProvider::text_reply("hi");
     script[0] = Ok(StreamEvent::Started {
@@ -202,7 +202,7 @@ async fn a_sample_usage_entry_records_the_request_id() {
 
 /// 0071 T1: the retry frame names the attempt that died, not the one about
 /// to be sent; a provider that sent no id writes no key.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_retry_frame_carries_the_request_id_of_the_attempt_that_died() {
     let mut dead = ScriptedProvider::partial_text("half a th");
     dead[0] = Ok(StreamEvent::Started {
@@ -231,7 +231,7 @@ fn stall_config() -> EngineConfig {
 
 /// 0071 T2: a thinking block that goes quiet while the socket stays open is
 /// dropped and re-sampled — the idle watchdog would never see it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_stalled_thinking_block_is_retried_before_the_idle_timeout() {
     let r = run_with(
         vec![
@@ -254,7 +254,7 @@ async fn a_stalled_thinking_block_is_retried_before_the_idle_timeout() {
     assert_eq!(r.text, "the answer");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_stalled_thinking_block_past_the_ceiling_ends_the_turn() {
     let scripts = (0..8)
         .map(|_| ScriptedProvider::hang_after(ScriptedProvider::partial_thinking("…")))
@@ -268,7 +268,7 @@ async fn a_stalled_thinking_block_past_the_ceiling_ends_the_turn() {
     assert_eq!(r.requests, hotl_engine::STREAM_RETRY_MAX as usize + 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_sealed_tool_use_vetoes_the_thinking_stall_retry() {
     let mut script = vec![
         Ok(StreamEvent::Started { request_id: None }),
@@ -300,7 +300,7 @@ async fn a_sealed_tool_use_vetoes_the_thinking_stall_retry() {
 /// A text block that goes quiet after the thinking block closed is the idle
 /// watchdog's business, not this one's: the stream hangs until the test's
 /// own bound, and no stall retry fires.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_thinking_timer_is_disarmed_at_block_end() {
     let mut script = ScriptedProvider::partial_thinking("done thinking");
     script.push(Ok(StreamEvent::BlockEnd { index: 0 }));
@@ -343,7 +343,7 @@ async fn the_thinking_timer_is_disarmed_at_block_end() {
 
 /// A dead connection is the same class as a 529 — the idle watchdog reports
 /// `Transport`, and that was equally fatal before.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_transport_death_mid_stream_is_resampled() {
     let r = run(vec![
         ScriptedProvider::error_after(
@@ -358,7 +358,7 @@ async fn a_transport_death_mid_stream_is_resampled() {
     assert_eq!(assistant_items(&r.log), vec!["recovered".to_string()]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_reply_cut_off_cleanly_after_the_first_byte_is_sampled_again() {
     let r = run(vec![
         ScriptedProvider::error_after(
@@ -380,7 +380,7 @@ async fn a_reply_cut_off_cleanly_after_the_first_byte_is_sampled_again() {
 
 /// Only the availability class is re-sampled. Auth mid-stream means the key
 /// is wrong; retrying it burns the turn slower, not better.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_auth_error_mid_stream_is_not_resampled() {
     let r = run(vec![
         ScriptedProvider::error_after(
@@ -405,7 +405,7 @@ async fn an_auth_error_mid_stream_is_not_resampled() {
 
 /// The bound is real: a provider that dies every time ends the turn instead
 /// of re-sampling forever.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn repeated_interruptions_stop_at_the_cap() {
     let scripts = (0..8)
         .map(|_| ScriptedProvider::error_after(ScriptedProvider::partial_text("x"), overloaded()))
@@ -428,7 +428,7 @@ async fn repeated_interruptions_stop_at_the_cap() {
 /// The one shape that must NOT be re-sampled: a sealed `tool_use` block. Its
 /// side effects are the model's committed intent, and a second sample would
 /// either duplicate them or silently drop them.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_sealed_tool_use_block_is_not_resampled() {
     let sealed = vec![
         Ok(StreamEvent::Started { request_id: None }),
@@ -454,7 +454,7 @@ async fn a_sealed_tool_use_block_is_not_resampled() {
 
 /// A stream that dies before any byte keeps the old path exactly: the
 /// availability ladder (fallback models), not the mid-stream re-sample.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn nothing_changes_before_the_first_byte() {
     let r = run(vec![
         vec![Err(overloaded())],
@@ -472,7 +472,7 @@ async fn nothing_changes_before_the_first_byte() {
 
 /// A completed sample still commits exactly one assistant item and one usage
 /// entry — the retry path must not double-count what it re-sampled.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_resampled_turn_bills_only_the_sample_that_completed() {
     let r = run(vec![
         ScriptedProvider::error_after(ScriptedProvider::partial_text("no"), overloaded()),
@@ -494,7 +494,7 @@ async fn a_resampled_turn_bills_only_the_sample_that_completed() {
     assert_eq!(usages.len(), 1, "{usages:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_retried_sample_adds_its_reported_input_tokens() {
     let mut first = vec![Ok(StreamEvent::UsageSoFar {
         usage: TokenUsage {
@@ -534,7 +534,7 @@ async fn a_retried_sample_adds_its_reported_input_tokens() {
 
 /// Ctrl-C during the backoff. A sleep that only raced the timer would hold
 /// the session for a full second after the user asked it to stop.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cancel_during_the_backoff_ends_the_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -579,7 +579,7 @@ async fn cancel_during_the_backoff_ends_the_turn() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_provider_that_exhausted_its_own_ladder_is_not_re_laddered_by_the_engine() {
     let retrying = |attempt| {
         Ok(StreamEvent::Retrying {

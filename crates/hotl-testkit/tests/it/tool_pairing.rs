@@ -64,7 +64,7 @@ fn results(id: &str) -> Item {
 /// between the assistant turn and its results, so the message carrying the
 /// results was no longer the turn right after the calls — more tool_result
 /// blocks than the preceding turn had tool_use blocks.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_mid_batch_lands_after_the_results_not_before() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -109,7 +109,7 @@ async fn a_steer_mid_batch_lands_after_the_results_not_before() {
 
 /// Sessions already written with the broken order must not keep failing on
 /// resume — the projection is repaired as it loads.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn resumed_history_repairs_results_stranded_by_an_older_build() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -175,7 +175,7 @@ fn dangling_call<I: std::borrow::Borrow<Item>>(items: &[I]) -> Option<usize> {
 /// provider — the HTTP 400 "tool_calls must be followed by tool messages".
 /// The projection is answered as it loads, so the continued request is
 /// well-formed.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_resumed_dangling_batch_is_answered_not_rejected() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -214,7 +214,7 @@ async fn a_resumed_dangling_batch_is_answered_not_rejected() {
 
 /// Every assistant turn that called tools is answered by exactly one results
 /// item, holding exactly one result per call — the count the APIs compare.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn every_call_is_answered_once() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),

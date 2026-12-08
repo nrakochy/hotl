@@ -45,7 +45,7 @@ async fn read_big_with_threshold(threshold: u64) -> String {
     results[0].content.clone()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn oversized_tool_result_is_evicted_to_a_blob() {
     let content = read_big_with_threshold(5_000).await;
     assert!(content.contains("<evicted"), "result should be evicted");
@@ -56,7 +56,7 @@ async fn oversized_tool_result_is_evicted_to_a_blob() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn eviction_disabled_at_threshold_zero() {
     let content = read_big_with_threshold(0).await;
     assert!(

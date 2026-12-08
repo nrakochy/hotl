@@ -773,7 +773,7 @@ mod tests {
     /// Note this is a `run` assertion, not a `permission` one: `fsguard::classify`
     /// is purely lexical (an absolute path is `Outside` for every root), so the
     /// permission tier cannot see the difference. The bytes can.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_rooted_registry_resolves_relative_paths_under_its_own_root() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -1160,7 +1160,7 @@ mod reroot_tests {
     }
 
     /// Every rooted tool resolves under the new root; the rest ride along.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn rerooted_leaves_no_tool_rooted_at_the_process_cwd() {
         let main = tempfile::tempdir().unwrap();
         let root = main.path().join("wt");

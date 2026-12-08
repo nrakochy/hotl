@@ -126,7 +126,7 @@ fn text_with_stop_reporting(
     script
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_tokens_truncation_injects_a_reminder_and_continues() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply_with_stop("partial", StopReason::MaxTokens),
@@ -145,7 +145,7 @@ async fn max_tokens_truncation_injects_a_reminder_and_continues() {
     assert_eq!(cut_off_reminders(&s.log_path), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_tokens_with_complete_tool_calls_runs_the_tools() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -181,7 +181,7 @@ async fn max_tokens_with_complete_tool_calls_runs_the_tools() {
     assert_eq!(cut_off_reminders(&s.log_path), 0);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_tokens_continuations_are_bounded() {
     let provider = Arc::new(ScriptedProvider::new(
         (1..=4)
@@ -209,7 +209,7 @@ async fn max_tokens_continuations_are_bounded() {
     assert_eq!(provider.request_count(), 4);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_tokens_continues_survive_a_compaction_fold() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![
@@ -265,7 +265,7 @@ async fn max_tokens_continues_survive_a_compaction_fold() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn pause_turn_resamples_without_a_reminder() {
     // The committed projection already ends with the paused assistant turn —
     // exactly the resume shape the API expects, so nothing is injected.
@@ -335,7 +335,7 @@ fn results_by_id(path: &std::path::Path) -> std::collections::HashMap<String, (S
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cut_off_write_is_not_executed() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -366,7 +366,7 @@ async fn a_cut_off_write_is_not_executed() {
     assert_eq!(provider.request_count(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cut_off_call_under_plan_mode_is_not_run() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -400,7 +400,7 @@ async fn a_cut_off_call_under_plan_mode_is_not_run() {
     assert_eq!(provider.request_count(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cut_off_report_result_records_nothing() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session_with_registry(provider.clone(), EngineConfig::default(), |dir| {
@@ -436,7 +436,7 @@ async fn a_cut_off_report_result_records_nothing() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn complete_calls_before_a_cut_off_call_still_run() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -480,7 +480,7 @@ async fn complete_calls_before_a_cut_off_call_still_run() {
     assert_eq!(provider.request_count(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn four_cut_off_calls_in_a_row_end_the_turn() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -521,7 +521,7 @@ async fn four_cut_off_calls_in_a_row_end_the_turn() {
 
 const UNMATCHED_CUT_OFF_TEXT: &str = "Not executed (a call in this reply was cut off).";
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_refusal_with_a_cut_off_call_runs_nothing_and_ends_refused() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -557,7 +557,7 @@ async fn a_refusal_with_a_cut_off_call_runs_nothing_and_ends_refused() {
     assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_end_turn_with_a_cut_off_call_runs_nothing_and_ends_the_turn() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -583,7 +583,7 @@ async fn an_end_turn_with_a_cut_off_call_runs_nothing_and_ends_the_turn() {
     assert_eq!(results.get("w1"), Some(&(CUT_OFF_TEXT.to_string(), true)));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cut_off_id_that_matches_no_call_refuses_the_whole_batch() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -618,7 +618,7 @@ async fn a_cut_off_id_that_matches_no_call_refuses_the_whole_batch() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn four_cut_off_calls_on_a_tool_use_stop_do_not_blame_the_output_token_limit() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(provider.clone(), EngineConfig::default());
@@ -644,7 +644,7 @@ async fn four_cut_off_calls_on_a_tool_use_stop_do_not_blame_the_output_token_lim
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_reply_with_no_finish_signal_says_what_to_do() {
     let mut script = ScriptedProvider::text_reply("half an answer");
     script.retain(|e| !matches!(e, Ok(StreamEvent::Completed { .. })));

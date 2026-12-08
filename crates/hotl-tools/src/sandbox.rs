@@ -2740,7 +2740,7 @@ mod write_set_tests {
     /// exists only inside the task-local scope `turn.rs` wraps around the
     /// single `Tool::run` future — the next call in the same turn re-enters
     /// with no scope at all and is denied again.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[cfg(unix)]
     async fn the_secret_read_grant_is_scoped_and_never_lifts_tier_a() {
         let deny = ReadDeny {
@@ -2848,7 +2848,7 @@ mod tests {
     /// execute-later surfaces under the same `.git`. `git commit` writes
     /// objects, refs and the worktree's own index, all inside the cwd grant;
     /// `.git/hooks` and `.git/config` are carved back out of it.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn worktree_child_can_commit_but_not_touch_hooks_or_config() {
         let Some((dir, wt)) = worktree_repo() else {
@@ -2942,7 +2942,7 @@ mod tests {
         Some((dir, wt))
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn seatbelt_denies_protected_subpaths_under_cwd() {
         // Vuln 4: a sandboxed bash cannot write the execute-later dirs even by
@@ -3196,7 +3196,7 @@ mod tests {
     /// really is not, and a sibling outside the carve reads fine. Without
     /// that last positive control the test would pass on a broken profile
     /// that denied everything.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_denies_reading_a_carved_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let carved = canon(dir.path().to_path_buf()).join("secrets");
@@ -3250,7 +3250,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_denies_reading_a_listed_credential_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = canon(dir.path().to_path_buf());
@@ -3291,7 +3291,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_does_not_let_a_hard_link_read_a_denied_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = canon(dir.path().to_path_buf());
@@ -3338,7 +3338,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_allows_writes_under_a_configured_extra_dir() {
         // The extra must live *outside* the default floor or the test is
         // vacuous (a tempdir sits under TMPDIR, which is already writable) —
@@ -3578,7 +3578,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_file_entry_is_writable_and_its_siblings_are_not() {
         let base = probe_dir().expect("a dir outside the floor");
         let dir = base.join(format!("hotl-sbx-file-entry-{}", std::process::id()));
@@ -3653,7 +3653,7 @@ mod tests {
         assert_eq!(content, "old\nx\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_file_entry_inside_a_writable_directory_can_still_be_removed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = canon(dir.path().to_path_buf()).join("note");
@@ -3673,7 +3673,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_file_entry_cannot_be_chmodded_or_replaced_by_a_directory_or_a_link() {
         let base = probe_dir().expect("a dir outside the floor");
         let dir = base.join(format!("hotl-sbx-file-swap-{}", std::process::id()));
@@ -3729,7 +3729,7 @@ mod tests {
         assert_eq!(target_content, "target\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_file_entry_inside_a_read_denied_directory_can_be_read_and_written_and_its_siblings_cannot(
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3771,7 +3771,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot() {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = canon(dir.path().to_path_buf()).join("creds");
@@ -3805,7 +3805,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn with_the_one_command_read_grant_a_listed_file_and_its_siblings_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = canon(dir.path().to_path_buf()).join("creds");
@@ -3892,7 +3892,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing() {
         let (before, swapped, after) =
             seatbelt_lifted_swap_reads("id_secret", "ln -sfn ../id_secret id_secret").await;
@@ -3904,7 +3904,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing() {
         let (before, swapped, after) = seatbelt_lifted_swap_reads(
             "sub/id_secret",
@@ -3919,7 +3919,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lifted_directory_inside_a_read_denied_directory_can_be_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = canon(dir.path().to_path_buf()).join("creds");
@@ -3960,7 +3960,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_file_entry_does_not_reopen_git_config() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = canon(dir.path().to_path_buf());
@@ -4041,7 +4041,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_blocks_a_connect_to_a_denied_daemon_socket() {
         // A real unix socket at a denied path, in a temp dir we control, so the
         // test proves the *deny*, not the absence of Docker.
@@ -4085,7 +4085,7 @@ mod tests {
     /// unsandboxed, is already refused (-10004) by the *existing* profile. An
     /// assertion that the event fails would therefore pass before the change
     /// as well: a vacuous test. See the plan's execution findings.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_denies_apple_events_without_breaking_plain_applescript() {
         if !std::path::Path::new("/usr/bin/osascript").exists() {
             panic!("osascript is part of the base system; its absence is the bug, not a skip");
@@ -4133,7 +4133,7 @@ mod tests {
         assert_eq!(read_posture(), Reads::Carved);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_egress_off_confines_to_loopback() {
         // A loopback listener the confined command may reach.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -4157,7 +4157,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn seatbelt_confines_writes() {
         // Write inside cwd: allowed.
         let inside = format!(
@@ -4349,7 +4349,7 @@ mod linux_tests {
     }
 
     /// `seatbelt_confines_writes` had no Linux twin. This is it.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_confines_writes() {
         let dir = probe_dir().expect("a probe dir outside the confinement");
         let target = dir.join(format!("hotl-ll-write-{}", std::process::id()));
@@ -4393,7 +4393,7 @@ mod linux_tests {
     /// expressed by *not* granting read on any ancestor — the
     /// `grant_read_except` descent. Driven through the `apply_landlock_with`
     /// seam, never the process-global EXTRAS.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_denies_reading_a_carved_path() {
         let base = probe_dir().expect("a dir outside the floor");
         let root = base.join(format!("hotl-ll-carve-{}", std::process::id()));
@@ -4438,7 +4438,7 @@ mod linux_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_does_not_let_a_hard_link_read_a_denied_file() {
         let base = probe_dir().expect("a dir outside the floor");
         let root = base.join(format!("hotl-ll-link-{}", std::process::id()));
@@ -4489,7 +4489,7 @@ mod linux_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_denies_reading_a_listed_credential_file() {
         let base = probe_dir().expect("a dir outside the floor");
         let home = base.join(format!("hotl-ll-credfile-{}", std::process::id()));
@@ -4541,7 +4541,7 @@ mod linux_tests {
     /// The failure this test exists to catch is a missing ancestor `ReadDir`
     /// rule, which would break every user's shell in one commit: no rule
     /// covers `~` itself, so `ls ~` fails.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_narrowing_keeps_ancestor_listing_working() {
         let base = probe_dir().expect("a dir outside the floor");
         let root = base.join(format!("hotl-ll-listing-{}", std::process::id()));
@@ -4606,7 +4606,7 @@ mod linux_tests {
     }
 
     /// The Linux twin of `seatbelt_allows_writes_under_a_configured_extra_dir`.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_allows_writes_under_a_configured_extra_dir() {
         // The extra must live *outside* the default floor or the test is
         // vacuous (a tempdir sits under TMPDIR, which is already writable) —
@@ -4672,7 +4672,7 @@ mod linux_tests {
 
     /// The verified hole: `truncate(2)` by path is a *v3* right and the
     /// ruleset only handled v2, so this succeeded on every kernel.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_confines_truncate_by_path() {
         if !matches!(probe(), SandboxStatus::Enforced("landlock")) {
             // A `landlock(partial)` host genuinely cannot enforce this; the
@@ -4751,7 +4751,7 @@ mod linux_tests {
         dir
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_file_entry_is_writable_and_its_siblings_are_not() {
         let dir = probe_subdir("file-entry");
         let file = dir.join("known_hosts");
@@ -4828,7 +4828,7 @@ mod linux_tests {
         assert_eq!(size, Some(0));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_file_entry_inside_a_read_denied_directory_can_be_read() {
         let dir = probe_subdir("file-entry-read");
         let creds = dir.join("creds");
@@ -4864,7 +4864,7 @@ mod linux_tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_lifted_file_inside_a_read_denied_directory_can_be_read_and_its_siblings_cannot(
     ) {
         let dir = probe_subdir("lift-file");
@@ -4912,7 +4912,7 @@ mod linux_tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_lifted_directory_inside_a_read_denied_directory_can_be_read() {
         let dir = probe_subdir("lift-dir");
         let creds = dir.join("creds");
@@ -4964,7 +4964,7 @@ mod linux_tests {
         assert!(!String::from_utf8_lossy(&beside.stdout).contains("sibling-canary"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_file_entry_does_not_allow_creating_beneath_its_name() {
         let dir = probe_subdir("file-entry-gone");
         let file = dir.join("known_hosts");
@@ -4984,7 +4984,7 @@ mod linux_tests {
         assert!(!made, "something was created at the entry's name");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_with_the_one_command_read_grant_a_listed_file_and_its_siblings_read() {
         let dir = probe_subdir("read-grant");
         let creds = dir.join("creds");
@@ -5052,7 +5052,7 @@ mod linux_tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_file_entry_replaced_by_a_directory_grants_nothing_beneath_it() {
         let dir = probe_subdir("file-entry-now-dir");
         let file = dir.join("known_hosts");
@@ -5076,7 +5076,7 @@ mod linux_tests {
         assert_eq!(after, "old\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_file_entry_replaced_by_a_link_grants_nothing_through_it() {
         let dir = probe_subdir("file-entry-now-link");
         let file = dir.join("known_hosts");
@@ -5133,7 +5133,7 @@ mod linux_tests {
         )
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_a_lifted_name_re_pointed_at_a_secret_by_a_command_reads_nothing() {
         let (before, swapped, after) = lifted_swap_reads(
             "lift-swap-name",
@@ -5149,7 +5149,7 @@ mod linux_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_a_lifted_path_whose_folder_is_re_pointed_by_a_command_reads_nothing() {
         let (before, swapped, after) = lifted_swap_reads(
             "lift-swap-parent",
@@ -5165,7 +5165,7 @@ mod linux_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn landlock_a_file_entry_cannot_be_replaced_and_chmod_widens_nothing() {
         let dir = probe_subdir("file-entry-swap");
         let file = dir.join("known_hosts");
@@ -5259,7 +5259,7 @@ mod linux_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_udp_socket_is_refused_when_egress_is_off() {
         for domain in [libc::AF_INET, libc::AF_INET6] {
             let result = spawn_after(under(&EgressState::Off), move || {
@@ -5294,7 +5294,7 @@ mod linux_tests {
         refused_with(result, libc::EACCES, "an MPTCP socket");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_udp_socket_is_refused_under_the_allowlist() {
         let result = spawn_after(under(&EgressState::Proxy(9)), || {
             open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
@@ -5303,7 +5303,7 @@ mod linux_tests {
         refused_with(result, libc::EACCES, "a UDP socket under the allowlist");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tcp_connection_to_the_proxy_still_works_under_the_filter() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -5351,7 +5351,7 @@ mod linux_tests {
         ran(result, "a TCP connection to the proxy port");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_unix_socket_still_works_under_the_filter() {
         let udp = spawn_after(under(&EgressState::Off), || {
             open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)
@@ -5367,7 +5367,7 @@ mod linux_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn only_unix_netlink_and_internet_sockets_open_under_a_network_limit() {
         for egress in [EgressState::Off, EgressState::Proxy(9)] {
             for (domain, what) in [
@@ -5392,7 +5392,7 @@ mod linux_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn io_uring_setup_is_refused_under_the_filter() {
         let params = Box::new([0u8; 256]);
         let at = params.as_ptr() as usize;
@@ -5410,7 +5410,7 @@ mod linux_tests {
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_x32_system_call_is_refused_under_the_filter() {
         let result = spawn_after(under(&EgressState::Off), || {
             let rc = unsafe {
@@ -5431,7 +5431,7 @@ mod linux_tests {
         refused_with(result, libc::EPERM, "an x32 socket call");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn open_egress_installs_no_filter() {
         let result = spawn_after(under(&EgressState::Open), || {
             open_socket(libc::AF_INET, libc::SOCK_DGRAM, 0)

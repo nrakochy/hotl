@@ -65,7 +65,7 @@ fn tool_call_reporting(
     script
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn compaction_still_triggers_with_todos_active() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(

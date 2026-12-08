@@ -28,7 +28,7 @@ fn todo(content: &str, status: TodoStatus) -> Todo {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_changing_todo_list_never_breaks_the_cached_prefix() {
     let mut h = Harness::new(
         vec![

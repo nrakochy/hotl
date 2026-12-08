@@ -20,7 +20,7 @@ impl hotl_platform::SecretStore for NoSecrets {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn egress_off_refuses_a_url_server_with_the_policy_reason() {
     net::init(EgressPolicy::Off);
     let dir = tempfile::tempdir().unwrap();

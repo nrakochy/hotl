@@ -109,7 +109,7 @@ async fn tool_heavy_session(
 /// deleting the rolling anchors fails the assertion; at a narrow width the
 /// latest marker alone would still land inside the lookback and the suite
 /// would pass a session that re-bills its whole history.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn normal_turns_grow_the_prefix_byte_stably() {
     let h = tool_heavy_session(3, 12, hotl_provider::CacheTtl::OneHour).await;
     let requests = h.provider.requests();
@@ -162,7 +162,7 @@ fn done_todo(content: &str) -> hotl_types::Todo {
 /// whole history at write price. With the reminder in the ephemeral tail
 /// the durable prefix is unmoved by any of it: no list → a list → an
 /// edited list changes only the appended, unmarked tail message.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn todos_toggle_keeps_prefix_bytes_identical() {
     let mut h = Harness::with_registry(
         vec![
@@ -228,7 +228,7 @@ async fn todos_toggle_keeps_prefix_bytes_identical() {
 /// the cancelled speculative request is a strict prefix of the sequential
 /// rebuild that replaces it, so no cache entry the session already wrote
 /// is orphaned by the interruption.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn steer_injection_appends_without_prefix_break() {
     let h = steered_tool_turn(hotl_engine::AckMode::Pipelined).await;
     let requests = h.provider.requests();
@@ -263,7 +263,7 @@ async fn steer_injection_appends_without_prefix_break() {
 /// it are dead by construction. What must survive is the *prefix* segment
 /// — system + tools, sealed by the system marker — since that is the part
 /// a fold does not touch and the part most expensive to rebuild.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn compaction_is_the_single_sanctioned_discontinuity() {
     let h = compacting_session().await;
     let all = h.provider.requests();
@@ -306,7 +306,7 @@ async fn compaction_is_the_single_sanctioned_discontinuity() {
 /// call is the production path that uses it: a one-shot conversation that
 /// will never be sampled against again, so a marker on it would be a write
 /// nothing can ever read.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cache_off_paths_emit_zero_markers() {
     let h = compacting_session().await;
     let all = h.provider.requests();

@@ -4009,7 +4009,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_refuses_a_symlink_out_of_the_workspace_and_says_how_to_proceed() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(home.join("id_rsa"), root.join("notes.md"));
@@ -4167,7 +4167,7 @@ mod tests {
         refused_as_own_folder(got, &path);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_approved_absolute_read_still_works() {
         // The escalation is an ask, not a ban: reading ~/.gitconfig is a
         // legitimate request that should simply be prompted.
@@ -4182,7 +4182,7 @@ mod tests {
         assert!(out.content.contains("BEGIN PRIVATE KEY"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_caps_a_single_enormous_line() {
         let (_o, root, _home) = fsguard::tests::fixture();
         // No newline at all — a minified bundle or a binary blob.
@@ -4204,7 +4204,7 @@ mod tests {
         assert!(out.content.contains(&"x".repeat(1000)));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_honors_limit_and_offset() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
@@ -4232,7 +4232,7 @@ mod tests {
         done(read_in(root, &input, LineNumbers::Padded, &CancellationToken::new()).await)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_stops_on_a_file_with_no_line_break() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("blob.min.js"), "a".repeat(3 * 1024 * 1024)).unwrap();
@@ -4249,7 +4249,7 @@ mod tests {
         assert!(out.content.len() < 10 * 1024, "{}", out.content.len());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_with_an_offset_past_a_line_with_no_break_names_the_stop_and_shows_no_lines() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body = format!("first\n{}", "a".repeat(3 * 1024 * 1024));
@@ -4268,7 +4268,7 @@ mod tests {
         assert!(!out.content.contains("continue with offset"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_of_a_huge_one_line_file_then_a_short_line_still_reads_under_the_scan_cap() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body = format!("{}\ntail\n", "a".repeat(500 * 1024));
@@ -4284,7 +4284,7 @@ mod tests {
         assert!(!out.content.contains("[stopped"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_can_be_cancelled() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let body: String = (0..20_000).map(|i| format!("line {i:045}\n")).collect();
@@ -4305,7 +4305,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_approved_outside_read_refuses_a_device() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let out = tokio::time::timeout(
@@ -4322,7 +4322,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn an_approved_outside_read_refuses_a_fifo_without_blocking() {
         let (o, root, _home) = fsguard::tests::fixture();
@@ -4348,7 +4348,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_approved_outside_read_of_a_directory_names_glob() {
         let (_o, root, home) = fsguard::tests::fixture();
         let path = home.to_str().unwrap().to_string();
@@ -4360,7 +4360,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_of_a_file_with_exactly_limit_lines_prints_no_truncation_notice() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("three.txt"), "one\ntwo\nthree\n").unwrap();
@@ -4370,7 +4370,7 @@ mod tests {
         assert!(!out.content.contains("[truncated"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_of_a_longer_file_still_prints_it() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("four.txt"), "one\ntwo\nthree\nfour\n").unwrap();
@@ -4384,7 +4384,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_of_exactly_limit_lines_with_no_final_newline_prints_no_notice() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("three.txt"), "one\ntwo\nthree").unwrap();
@@ -4395,7 +4395,7 @@ mod tests {
         assert!(!out.content.contains("offset="), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_refuses_a_utf16_file() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let mut bytes = vec![0xFF, 0xFE];
@@ -4408,7 +4408,7 @@ mod tests {
         assert!(out.content.contains("is a binary file"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_shows_a_file_whose_only_zero_byte_is_past_the_first_8kb() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let mut bytes = "line\n".repeat(2000).into_bytes();
@@ -4420,7 +4420,7 @@ mod tests {
         assert!(out.content.contains("line"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_refuses_a_binary_file() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let mut bytes = b"PK\x03\x04header".to_vec();
@@ -4438,7 +4438,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn write_through_a_symlink_does_not_touch_the_target() {
         let (_o, root, home) = fsguard::tests::fixture();
         let target = home.join(".zshrc");
@@ -4459,7 +4459,7 @@ mod tests {
         assert!(out.content.contains("symlink"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_reports_what_the_file_held_before() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("old.txt"), "was here\n").unwrap();
@@ -4488,7 +4488,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_never_shows_what_a_read_may_not() {
         let (_o, root, home) = fsguard::tests::fixture();
         std::fs::write(root.join(".env"), "TOKEN=secret\n").unwrap();
@@ -4867,7 +4867,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn write_into_an_extra_root_goes_through_the_guard() {
         let (_o, root, home) = fsguard::tests::fixture();
         let extra = home.join("cache");
@@ -5017,7 +5017,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn write_to_a_granted_file_leaves_no_temp_file_beside_it() {
         let (_o, root, home) = fsguard::tests::fixture();
         let file = granted_file(&home, "data/known_hosts");
@@ -5050,7 +5050,7 @@ mod tests {
         assert_eq!(inode(), before);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_in_an_extra_root_round_trips() {
         let (_o, root, home) = fsguard::tests::fixture();
         let extra = home.join("cache");
@@ -5074,7 +5074,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "value = 2\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn write_creates_parents_but_never_through_a_link() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(&home, root.join("out"));
@@ -5115,7 +5115,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_over_an_existing_file_goes_through_a_rename() {
         use std::os::unix::fs::MetadataExt;
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -5137,7 +5137,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_leaves_a_second_hard_link_with_the_old_bytes() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let p = root.join("notes.txt");
@@ -5158,7 +5158,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_replaces_a_read_only_file_and_keeps_it_read_only() {
         use std::os::unix::fs::PermissionsExt;
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -5182,7 +5182,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_write_over_an_existing_file_keeps_its_mode() {
         use std::os::unix::fs::PermissionsExt;
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -5205,7 +5205,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_new_file_written_by_write_has_the_default_mode() {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -5237,7 +5237,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failed_write_leaves_the_old_file_intact() {
         use std::os::unix::fs::PermissionsExt;
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -5267,7 +5267,7 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_through_a_symlink_does_not_touch_the_target() {
         let (_o, root, home) = fsguard::tests::fixture();
         let target = home.join(".zshrc");
@@ -5289,7 +5289,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_detects_a_concurrent_modification_instead_of_losing_it() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let p = root.join("f.txt");
@@ -5557,7 +5557,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_keeps_the_files_indentation_on_a_tolerant_match() {
         let (_o, root, _home) = fsguard::tests::fixture();
         // File uses tabs; the model reproduces the block with spaces.
@@ -5610,7 +5610,7 @@ mod tests {
         std::fs::read_to_string(root.join("f.rs")).unwrap()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_with_trailing_newlines_adds_no_blank_line() {
         assert_eq!(
             tolerant_edit("\ta();\n}\n", "    a();\n", "    b();\n").await,
@@ -5618,12 +5618,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_delete_removes_the_whole_line() {
         assert_eq!(tolerant_edit("\ta();\n}\n", "    a();\n", "").await, "}\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_at_end_of_file_keeps_the_missing_final_newline() {
         assert_eq!(
             tolerant_edit("x\n\ta();", "    a();\n", "    b();\n").await,
@@ -5631,7 +5631,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_keeps_crlf_line_endings() {
         let out = tolerant_edit(
             "\ta();\r\n\tb();\r\n",
@@ -5644,7 +5644,7 @@ mod tests {
         assert_eq!(out.matches('\n').count(), out.matches("\r\n").count());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_can_add_more_lines_than_it_matched() {
         assert_eq!(
             tolerant_edit(
@@ -5657,13 +5657,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_whose_new_text_already_holds_crlf_is_not_doubled() {
         let out = tolerant_edit("\ta();\r\n}\r\n", "    a();\n", "    b();\r\n").await;
         assert_eq!(out, "\tb();\r\n}\r\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_on_mixed_endings_follows_the_first_matched_line() {
         let out = tolerant_edit(
             "\ta();\r\n\tb();\n}\n",
@@ -5700,7 +5700,7 @@ mod tests {
         (out.content, untouched)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ambiguous_edit_lists_the_matching_lines() {
         let mut file = String::new();
         for i in 1..=100 {
@@ -5725,7 +5725,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ambiguous_edit_with_many_matches_lists_five_and_a_count() {
         let mut file = String::new();
         for i in 1..=200 {
@@ -5743,7 +5743,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_edit_with_identical_strings_does_not_write() {
         let (msg, untouched) = failed_edit(b"a();\n", "a();", "a();").await;
         assert_eq!(
@@ -5754,7 +5754,7 @@ mod tests {
         assert!(untouched);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tolerant_edit_that_changes_nothing_does_not_write() {
         let (msg, untouched) = failed_edit(b"\ta();\n}\n", "    a();\n", "\ta();\n").await;
         assert_eq!(
@@ -5765,7 +5765,7 @@ mod tests {
         assert!(untouched);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_edit_of_a_non_utf8_file_points_at_bash() {
         let (msg, untouched) = failed_edit(b"caf\xe9 a();\n", "a();", "b();").await;
         assert_eq!(
@@ -5837,7 +5837,7 @@ mod tests {
         unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_ptr()) }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_inside_the_tree_still_works_and_keeps_the_mode() {
         let (_o, root, _home) = fsguard::tests::fixture();
         let script = root.join("run.sh");
@@ -5892,7 +5892,7 @@ mod tests {
         .await
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_matches_by_suffix_and_caps() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -5910,7 +5910,7 @@ mod tests {
         assert!(!out.content.contains(".git/"), "`.git` is never walked");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_handles_real_glob_syntax() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -5966,7 +5966,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_terminates_on_a_symlink_loop_and_never_leaves_the_tree() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(&root, root.join("src/loop")); // self-loop
@@ -5984,7 +5984,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_refuses_a_symlinked_search_root() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(&home, root.join("link"));
@@ -5996,7 +5996,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_honors_cancellation() {
         let cancel = CancellationToken::new();
         cancel.cancel();
@@ -6009,7 +6009,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_sorts_newest_first_by_default() {
         // Claude Code's Glob orders by mtime; exploration wants recent files.
         // Names are chosen so path order and mtime order disagree.
@@ -6047,7 +6047,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_matches_a_pattern_that_starts_with_dot_slash() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src/deep")).unwrap();
@@ -6062,7 +6062,7 @@ mod tests {
         assert!(!top.content.contains("b.rs"), "{}", top.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_matches_an_absolute_pattern_under_the_root() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -6083,7 +6083,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_matches_a_windows_absolute_pattern_and_refuses_a_rooted_one() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -6104,7 +6104,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_refuses_escape() {
         let out = GlobTool::default()
             .run(
@@ -6115,7 +6115,7 @@ mod tests {
         assert!(out.is_error && out.content.contains("outside the working directory"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_finds_matches_and_reports_no_matches_cleanly() {
         // Drives `grep_search` directly against an absolute tempdir path —
         // same rationale as `glob_matches_by_suffix_and_caps` above: no
@@ -6335,7 +6335,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_prints_paths_relative_to_the_root() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
@@ -6379,7 +6379,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_prints_a_file_name_holding_a_colon_whole() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("a:b")).unwrap();
@@ -6407,7 +6407,7 @@ mod tests {
         assert_eq!(files.content.trim_end(), "a:b/c:d.txt");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_stops_at_the_output_cap() {
         let dir = tempfile::tempdir().unwrap();
         let body: String = (0..2000)
@@ -6444,7 +6444,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_returns_matches_when_one_directory_is_unreadable() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -6482,7 +6482,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_refuses_a_symlinked_path_argument() {
         // ripgrep does not follow links while *walking*, but it does follow one
         // handed to it as an explicit path argument — so `path: "link"` with
@@ -6510,7 +6510,7 @@ mod tests {
         assert!(out.content.contains("symlink"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_does_not_follow_links_inside_the_tree() {
         let (_o, root, home) = fsguard::tests::fixture();
         symlink_or_skip!(&home, root.join("src/out"));
@@ -6530,7 +6530,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_refuses_out_of_workspace_path() {
         let out = GrepTool::default()
             .run(
@@ -6557,7 +6557,7 @@ mod tests {
         done(grep_in(root, &rules, &input, CancellationToken::new()).await)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_leaves_out_a_file_a_read_deny_rule_covers() {
         let (_dir, root) = deny_tree(&[(".env", "TOKEN=hunter2\n"), ("notes.txt", "TOKEN\n")]);
         let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
@@ -6579,7 +6579,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_drops_a_denied_file_whose_name_holds_a_colon_or_a_newline() {
         let (_dir, root) = deny_tree(&[
             ("secrets/a\nb.txt", "TOKEN=hunter2\n"),
@@ -6637,7 +6637,7 @@ mod tests {
         assert_eq!(out, "plain.txt:1:TOKEN=fine\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_drops_a_denied_file_listed_after_a_binary_file_warning() {
         let mut blob = b"TOKEN=fine\n".to_vec();
         blob.extend(std::iter::repeat_n(b'x', 70_000));
@@ -6660,7 +6660,7 @@ mod tests {
         assert!(!out.content.contains("hunter2"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_leaves_out_a_file_under_a_denied_folder_at_any_depth() {
         let (_dir, root) = deny_tree(&[
             ("a/b/secrets/key.txt", "TOKEN=hunter2\n"),
@@ -6677,7 +6677,7 @@ mod tests {
         assert!(!out.content.contains("key.txt"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_files_only_mode_is_filtered_too() {
         let (_dir, root) = deny_tree(&[("secrets/a.txt", "TOKEN\n"), ("src/b.txt", "TOKEN\n")]);
         let out = grep_under(
@@ -6692,7 +6692,7 @@ mod tests {
         assert!(out.content.contains(DENY_NOTE), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_leaves_out_hits_under_a_denied_folder() {
         let (_dir, root) = deny_tree(&[
             ("secrets/a.rs", "x"),
@@ -6721,7 +6721,7 @@ mod tests {
         text.replace(pattern, "<pattern>")
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn covered_padding_cannot_make_a_denied_match_stop_the_search() {
         let pad = "PAD".repeat(20) + "\n";
         let (_dir, root) = deny_tree(&[
@@ -6752,7 +6752,7 @@ mod tests {
         assert_eq!(seen[0], seen[1]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_output_cap_does_not_tell_whether_a_denied_file_matches() {
         let target = GREP_MAX_OUTPUT - 10;
         let mut pad = String::new();
@@ -6790,7 +6790,7 @@ mod tests {
         assert_eq!(seen[0], seen[1]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_search_a_deny_rule_reaches_still_stops_at_the_output_cap() {
         let body: String = (0..2000)
             .map(|i| format!("needle number {i} with some padding to make the line longer\n"))
@@ -6823,7 +6823,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ripgrep_s_error_lines_do_not_name_a_denied_file() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
@@ -6855,7 +6855,7 @@ mod tests {
         assert_eq!(open.is_error, shut.is_error);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_says_the_same_whether_or_not_a_denied_file_matches() {
         let (_dir, root) = deny_tree(&[(".env", "API_KEY=abc\n"), ("notes.txt", "API_KEY=zzz\n")]);
         let rule = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
@@ -6889,7 +6889,7 @@ mod tests {
         assert!(seen[0].2.contains(DENY_NOTE), "{}", seen[0].2);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_deny_note_depends_on_the_rules_and_the_search_path_only() {
         let (_dir, root) = deny_tree(&[("src/a.txt", "TOKEN\n"), ("docs/b.txt", "TOKEN\n")]);
         let floating = "[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n";
@@ -6919,7 +6919,7 @@ mod tests {
         assert!(!out.content.contains("deny rule"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_s_entry_bound_does_not_count_denied_files() {
         let rules = Arc::new(
             Rules::from_toml("[[deny]]\ntool = \"glob\"\npath_prefix = \"secret\"\n").unwrap(),
@@ -6946,7 +6946,7 @@ mod tests {
         assert!(!seen[0].contains("bound"), "{}", seen[0]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn glob_says_the_same_whether_or_not_a_denied_file_exists() {
         let (_dir, root) = deny_tree(&[("secret.txt", "x"), ("src/c.rs", "x")]);
         let rules = Arc::new(
@@ -6970,7 +6970,7 @@ mod tests {
         assert!(seen[0].contains(DENY_NOTE), "{}", seen[0]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_ends_with_the_deny_note_and_no_count() {
         let (_dir, root) = deny_tree(&[
             ("secrets/a.txt", "TOKEN 1\nTOKEN 2\nTOKEN 3\n"),
@@ -7003,7 +7003,7 @@ mod tests {
         assert!(all_gone.content.contains(DENY_NOTE), "{}", all_gone.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grep_without_deny_rules_is_unchanged() {
         let (_dir, root) = deny_tree(&[("a.rs", "fn needle() {}\nother\n")]);
         let rules = "[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n";
@@ -7528,7 +7528,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_numbers_lines_in_each_format() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("two.txt"), "alpha\n\tbeta\n").unwrap();
@@ -7551,7 +7551,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn edit_result_lines_use_the_read_format() {
         for (format, want) in [
             (
@@ -7585,7 +7585,7 @@ mod tests {
         assert!(missed.contains("\n1\taaa\n2\tbbb\n3\tccc\n"), "{missed}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn paging_still_works_with_numbers_off() {
         let (_o, root, _home) = fsguard::tests::fixture();
         std::fs::write(root.join("five.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();

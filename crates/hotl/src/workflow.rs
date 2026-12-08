@@ -911,7 +911,7 @@ mod tests {
         assert_eq!(fmt_elapsed(3_725_000), "1h 02m");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_stalled_consumer_holds_the_forwarder_at_256() {
         let (events, mut stalled) = tokio::sync::mpsc::channel::<EngineEvent>(1);
         let fwd = Arc::new(Forwarder::new(Some((events.downgrade(), "wf".into()))));
@@ -1144,7 +1144,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_dropped_workflow_question_is_withdrawn() {
         let asked = Arc::new(tokio::sync::Notify::new());
         let withdrawn = Arc::new(tokio::sync::Notify::new());
@@ -1187,7 +1187,7 @@ mod tests {
     /// 0058 T10: a resumed run replays the calls whose *content* is
     /// unchanged, and re-runs from the first one that differs. Replaying by
     /// position would be a lie — different `args` mean a different question.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn journal_replays_cached_agent_results_by_content_key() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
@@ -1251,7 +1251,7 @@ mod tests {
         assert!(changed.content.contains("did beta"), "{}", changed.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_result_file_that_cannot_be_written_is_named_in_the_reply() {
         let builder = Arc::new(ScriptedBuilder::new(|_def, _brief| {
             vec![ScriptedProvider::text_reply("ok")]
@@ -1301,7 +1301,7 @@ mod tests {
     /// The recipe digest is the guard resume needs: an old run's answers do
     /// not belong to a plan someone has since rewritten, and the refusal
     /// names both hashes so it can be checked.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn resume_refuses_a_changed_recipe() {
         let builder = Arc::new(ScriptedBuilder::new(|_def, _brief| {
             vec![ScriptedProvider::text_reply("ok")]
@@ -1394,7 +1394,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_two_phase_plan_runs_end_to_end_into_the_envelope_with_progress_frames() {
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
         let f = fixture(Arc::new(ScriptedBuilder::new(by_brief)));
@@ -1493,7 +1493,7 @@ mod tests {
         assert!(on_disk["error"].is_null());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_brief_inlines_the_schema_contract_and_retries_a_mismatch() {
         let f = fixture(Arc::new(ScriptedBuilder::new(|_, _| {
             vec![
@@ -1513,7 +1513,7 @@ mod tests {
         assert!(out.content.contains(r#"[{"files":[]}]"#), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn briefs_and_defs_carry_the_specs_overrides() {
         // Three "ok"s: the first answer plus two retries, all invalid for a
         // string schema.
@@ -1546,7 +1546,7 @@ mod tests {
         assert!(out.content.contains("1 failed"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn plan_xor_name_and_unknown_names_list_recipes() {
         let f = fixture(Arc::new(ScriptedBuilder::new(by_brief)));
         std::fs::create_dir_all(f.config_dir.path().join("workflows")).unwrap();
@@ -1624,7 +1624,7 @@ mod tests {
         assert!(!f.tool.parallel_safe());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn cancel_interrupts_a_slow_child_and_names_the_counts() {
         let probe = Arc::new(Probe {
             hold_ms: 10_000,
@@ -1658,7 +1658,7 @@ mod tests {
         assert!(out.content.contains("result.json"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn non_isolated_mutating_agents_hold_the_shared_tree_lock_and_readers_do_not() {
         let probe = Arc::new(Probe {
             hold_ms: 40,
@@ -1719,7 +1719,7 @@ mod tests {
     /// The child's edits land in its worktree during `build` (see
     /// `ScriptedBuilder`), so merge-back runs for real: disjoint edits apply
     /// and their worktrees go; a conflict is kept and its path is in the note.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn isolated_agents_merge_back_disjoint_edits_and_keep_a_conflict() {
         let Some(repo) = scratch_repo() else { return };
         let root = repo.path().to_path_buf();
@@ -1816,7 +1816,7 @@ mod tests {
         assert_eq!(worktree_count(&root), 1, "a worktree leaked");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_large_result_is_truncated_in_text_and_complete_on_disk() {
         let big = "x".repeat(RESULT_BYTES);
         let f = fixture(Arc::new(ScriptedBuilder::new(move |_, _| {

@@ -421,7 +421,7 @@ mod ephemeral_acp_tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ephemeral_session_is_never_listed_and_cannot_be_loaded() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -451,7 +451,7 @@ mod ephemeral_acp_tests {
         assert_eq!(stored(), Vec::<String>::new());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_normal_session_after_an_ephemeral_one_is_stored() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -488,7 +488,7 @@ mod ephemeral_acp_tests {
         assert_eq!(logs.len(), 2, "the session and its child: {logs:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_schema_prompt_works_in_an_ephemeral_session() {
         if !runs_in_its_own_process(
             module_path!(),

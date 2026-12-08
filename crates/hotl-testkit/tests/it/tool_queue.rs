@@ -42,7 +42,7 @@ fn one_bash() -> Arc<ScriptedProvider> {
 
 /// One permit, held by the test: the call must say it is queued, then wait —
 /// and only start once the permit is free.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_held_subproc_permit_makes_the_next_bash_call_announce_queued_before_start() {
     let concurrency = SessionConcurrency::new(ConcurrencyLimits {
         agents: 1,
@@ -93,7 +93,7 @@ async fn a_held_subproc_permit_makes_the_next_bash_call_announce_queued_before_s
 }
 
 /// The common case emits nothing new: an uncontended call is not a wait.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_uncontended_call_emits_no_tool_queued() {
     let mut s = session(one_bash(), Default::default());
     s.handle.prompt("go".into()).await;
@@ -111,7 +111,7 @@ async fn an_uncontended_call_emits_no_tool_queued() {
 
 /// The permit now lives past the gate, so a denial takes none — it used to
 /// draw one and never run.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_denied_call_takes_no_permit() {
     let concurrency = SessionConcurrency::new(ConcurrencyLimits {
         agents: 1,
@@ -141,7 +141,7 @@ async fn a_denied_call_takes_no_permit() {
 
 /// A tool that blocks on a nested session takes no leaf permit — a parent
 /// holding one across its child's own calls deadlocks a small budget.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_class_tool_never_queues() {
     let concurrency = SessionConcurrency::new(ConcurrencyLimits {
         agents: 1,
@@ -175,7 +175,7 @@ fn result_text(s: &Session, id: &str) -> Option<String> {
         })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_queued_call_is_released_by_esc_and_never_starts() {
     let concurrency = SessionConcurrency::new(ConcurrencyLimits {
         agents: 1,

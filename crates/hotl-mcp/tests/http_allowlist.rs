@@ -93,7 +93,7 @@ async fn mcp_origin() -> String {
     format!("http://127.0.0.1:{port}/mcp")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_allowlisted_host_connects() {
     net::init(EgressPolicy::Allowlist(vec!["127.0.0.1".to_string()]));
     let dir = tempfile::tempdir().unwrap();

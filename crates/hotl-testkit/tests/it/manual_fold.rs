@@ -233,7 +233,7 @@ fn digest_text(items: &[Arc<Item>]) -> Option<String> {
     })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_idle_fold_runs_now_and_announces_itself() {
     let mut s = session(1_600, seeded(), 1);
     let before = log_lines(&s.log_path);
@@ -252,7 +252,7 @@ async fn an_idle_fold_runs_now_and_announces_itself() {
     assert!(req.items.len() < seeded().len() + 1, "history was folded");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_focus_reaches_the_summarize_prompt_and_the_entry() {
     let mut s = session(1_600, seeded(), 0);
     s.handle.fold(Some("keep the auth notes".into())).await;
@@ -284,7 +284,7 @@ async fn the_focus_reaches_the_summarize_prompt_and_the_entry() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn nothing_to_fold_is_reported_not_folded() {
     let mut s = session(1_600, vec![user("hi")], 0);
     let before = log_lines(&s.log_path);
@@ -298,7 +298,7 @@ async fn nothing_to_fold_is_reported_not_folded() {
     assert!(s.unfocused.requests().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_human_compact_stops_on_esc() {
     let mut s = session_with(1_600, seeded(), 1, true);
     let before = log_lines(&s.log_path);
@@ -321,7 +321,7 @@ async fn a_human_compact_stops_on_esc() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fold_during_a_turn_waits_for_the_boundary() {
     let mut s = held_session(1_600, seeded(), 1);
     s.handle.prompt("go".into()).await;
@@ -342,7 +342,7 @@ async fn a_fold_during_a_turn_waits_for_the_boundary() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_pending_fold_runs_before_the_queued_prompt() {
     let mut s = held_session(1_600, seeded(), 2);
     s.handle.prompt("one".into()).await;
@@ -364,7 +364,7 @@ async fn a_pending_fold_runs_before_the_queued_prompt() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_focused_request_at_the_ladder_boundary_pays_for_a_fresh_digest() {
     let mut s = session(1_000, seeded(), 1);
     s.handle.prompt("go".into()).await;
@@ -390,7 +390,7 @@ async fn a_focused_request_at_the_ladder_boundary_pays_for_a_fresh_digest() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unfocused_request_at_the_ladder_boundary_adopts_the_speculative_digest() {
     let mut s = session(1_000, seeded(), 1);
     s.handle.prompt("go".into()).await;
@@ -408,7 +408,7 @@ async fn an_unfocused_request_at_the_ladder_boundary_adopts_the_speculative_dige
     assert!(s.focused.requests().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_newest_pending_focus_wins() {
     let mut s = held_session(1_600, seeded(), 1);
     s.handle.prompt("go".into()).await;
@@ -424,7 +424,7 @@ async fn the_newest_pending_focus_wins() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_idle_folds_digest_spend_rides_the_next_turn_done() {
     let mut s = session(1_600, seeded(), 1);
     s.handle.fold(None).await;
@@ -468,7 +468,7 @@ fn seed() -> Vec<Item> {
     ]
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn instructions_survive_two_folds() {
     let mut s = session(1_600, [seed(), seeded()].concat(), 2);
     for ask in ["next", "again"] {

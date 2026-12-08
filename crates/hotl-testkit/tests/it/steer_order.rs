@@ -63,7 +63,7 @@ async fn steer_inside_the_sample(s: &Session, text: &str) {
     s.gate.release();
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mid_stream_steer_commits_after_the_reply_it_did_not_see() {
     let mut s = session(&["the reply"]);
     steer_inside_the_sample(&s, "actually, do it differently").await;
@@ -98,7 +98,7 @@ async fn a_mid_stream_steer_commits_after_the_reply_it_did_not_see() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_sent_during_the_final_reply_is_answered_not_stranded() {
     let mut s = session(&["the reply", "answered the steer"]);
     steer_inside_the_sample(&s, "and also give me a status update").await;

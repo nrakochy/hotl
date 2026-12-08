@@ -15,7 +15,7 @@ use hotl_tools::{AskUserTool, Registry};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn notification_hook_sees_blocked_then_done_then_idle_in_order() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -151,7 +151,7 @@ async fn a_slow_notification_hook_never_stalls_turn_done() {
 /// before the actor exists), but also threads a `hooks` handle and the
 /// session's own `NotificationDrain` through — the two arguments this test
 /// exists to prove actually reach `question_sink` and actually fire.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_question_fires_a_blocked_notification() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

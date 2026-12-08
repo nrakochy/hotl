@@ -122,7 +122,7 @@ async fn run_once(initial_items: Vec<Item>, parent: Option<ParentRef>, answer: A
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn grants_do_not_survive_resume() {
     let first = run_once(Vec::new(), None, AskReply::AllowWithSecretReads).await;
     // Non-vacuous: the probe really can see the grant, so a `false` below is

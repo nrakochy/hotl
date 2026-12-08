@@ -46,7 +46,7 @@ async fn respond_with(response: String) -> u16 {
     port
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn redirect_to_a_denied_host_fails_closed_and_never_returns_its_body() {
     // Only 127.0.0.1 is allowed — the redirect target below (a distinct,
     // unresolvable hostname) is not, and must never be reached.
@@ -81,7 +81,7 @@ async fn redirect_to_a_denied_host_fails_closed_and_never_returns_its_body() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn redirect_between_two_allowed_hosts_still_succeeds() {
     net::init(EgressPolicy::Allowlist(vec!["127.0.0.1".to_string()]));
 
@@ -116,7 +116,7 @@ async fn redirect_between_two_allowed_hosts_still_succeeds() {
 /// would also have denied it here. The distinction is the point: the metadata
 /// guard must hold even under `egress = "open"`, where the allowlist says
 /// nothing at all.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_redirect_into_cloud_metadata_is_refused_by_name() {
     net::init(EgressPolicy::Allowlist(vec!["127.0.0.1".to_string()]));
 

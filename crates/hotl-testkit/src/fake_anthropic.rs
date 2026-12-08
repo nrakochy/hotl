@@ -870,7 +870,7 @@ mod tests {
             .expect("a Completed event")
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_frames_parse_through_the_real_sse_assembler() {
         let fake = FakeAnthropic::start(Script::queue(vec![
             text("hello there").into(),
@@ -918,7 +918,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_routes_a_child_request_by_body() {
         let fake = FakeAnthropic::start(
             Script::queue(vec![text("from the queue").into()]).route("child-A", text("routed")),
@@ -936,7 +936,7 @@ mod tests {
         assert_eq!(b[0]["text"], "ok");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_paces_frames_by_delay() {
         let fake = FakeAnthropic::start(Script::queue(vec![text("slow")
             .paced(Duration::from_millis(60))
@@ -952,7 +952,7 @@ mod tests {
         assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_usage_carries_both_cache_ttls() {
         let fake = FakeAnthropic::start(Script::queue(vec![text("u")
             .with_usage(Usage {
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(start["cache_creation"]["ephemeral_1h_input_tokens"], 300);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_records_every_body_in_order() {
         let fake = FakeAnthropic::start(Script::default()).await;
         completed(fake.base_url(), "first").await;
@@ -992,7 +992,7 @@ mod tests {
         assert!(fake.bodies()[0].contains("first") && fake.bodies()[1].contains("second"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_http_error_drives_the_retry_path() {
         let fake = FakeAnthropic::start(Script::queue(vec![
             http_error(529, "overloaded_error"),
@@ -1091,7 +1091,7 @@ mod tests {
         events.iter().map(|(e, _)| e.as_str()).collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_truncated_closes_after_n_frames_without_message_stop() {
         let fake = FakeAnthropic::start(Script::queue(vec![truncated(text("cut"), 3)])).await;
         let raw = raw(fake.base_url()).await;
@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(events[2].1["delta"]["text"], "cut");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_stream_error_sends_an_error_frame_mid_stream_then_closes() {
         let fake = FakeAnthropic::start(Script::queue(vec![stream_error(
             text("half"),
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(events[2].1["error"]["message"], "fake: overloaded_error");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_slow_headers_hold_back_the_status_line() {
         let fake = FakeAnthropic::start(Script::queue(vec![slow_headers(
             Duration::from_millis(300),
@@ -1147,7 +1147,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_http_error_sends_retry_after_and_a_request_id() {
         let fake = FakeAnthropic::start(Script::queue(vec![
             http_error_retry_after(429, "rate_limit_error", 7),
@@ -1178,7 +1178,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_stop_reason_max_tokens_cuts_a_streamed_tool_call_short() {
         let input = json!({"path": "a.txt", "content": "y".repeat(40)});
         let fake = FakeAnthropic::start(Script::queue(vec![tool_use_streamed(
@@ -1219,7 +1219,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_split_writes_cut_a_character_across_two_writes() {
         let message = text("h\u{e9}llo");
         let whole: Vec<u8> = message
@@ -1243,7 +1243,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_raw_bytes_are_sent_as_given_even_when_not_utf8() {
         let bytes = b"event: content_block_delta\ndata: \xff\xfe\n\n".to_vec();
         let fake = FakeAnthropic::start(Script::queue(vec![raw_bytes(bytes.clone())])).await;
@@ -1257,7 +1257,7 @@ mod tests {
         assert!(std::str::from_utf8(&raw.body).is_err());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_pings_fall_between_events() {
         let fake = FakeAnthropic::start(Script::queue(vec![text("p").with_pings().into()])).await;
         let raw = raw(fake.base_url()).await;
@@ -1310,7 +1310,7 @@ mod tests {
             .to_string()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_strict_names_the_rule_each_bad_request_breaks() {
         let tool_turn =
             assistant(json!([{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]));
@@ -1390,7 +1390,7 @@ mod tests {
         assert!(std::str::from_utf8(&ok.body).unwrap().contains("kept"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_strict_lets_through_what_the_real_api_accepts() {
         let fake = FakeAnthropic::start(Script::default().strict()).await;
         let bodies = vec![
@@ -1437,7 +1437,7 @@ mod tests {
         assert_eq!(fake.request_count(), bodies.len() + 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_strict_passes_the_real_providers_tool_round_trip() {
         let fake = FakeAnthropic::start(Script::default().strict()).await;
         let mut request = req("go");
@@ -1470,7 +1470,7 @@ mod tests {
         assert!(fake.rejections().is_empty());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fake_without_strict_takes_any_request() {
         let fake = FakeAnthropic::start(Script::default()).await;
         let raw = raw_post(fake.base_url(), "", &body_of(vec![assistant(json!(""))])).await;

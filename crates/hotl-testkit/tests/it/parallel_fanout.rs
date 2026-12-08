@@ -144,7 +144,7 @@ async fn max_concurrent(limits: ConcurrencyLimits) -> usize {
 
 /// A narrowed budget caps the batch, and the default budget still runs it
 /// wide: the permit bounds fan-out, it does not serialize it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn parallel_batch_never_exceeds_the_subproc_budget() {
     let narrow = max_concurrent(ConcurrencyLimits {
         subprocs: 3,
@@ -206,7 +206,7 @@ impl Tool for NestingProbe {
 /// The deadlock this exemption exists for: a parent holding a leaf permit
 /// across a child that needs one of its own never gets it back. With
 /// `subprocs: 1` the turn only ends if the nesting call drew no permit.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_nesting_tool_draws_no_subproc_permit() {
     let concurrency = SessionConcurrency::new(ConcurrencyLimits {
         subprocs: 1,

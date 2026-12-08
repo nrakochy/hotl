@@ -73,7 +73,7 @@ fn bash(id: &str, cmd: &str) -> Vec<Result<StreamEvent, ProviderError>> {
     ScriptedProvider::tool_call(id, "bash", json!({"command": cmd}))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn two_identical_failing_bash_calls_are_named_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -97,7 +97,7 @@ async fn two_identical_failing_bash_calls_are_named_once() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_alternating_pair_whose_results_keep_changing_is_named() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("counter.txt");
@@ -121,7 +121,7 @@ async fn an_alternating_pair_whose_results_keep_changing_is_named() {
     assert!(hits[0].contains("stop and reassess."), "{hits:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn many_successful_edits_to_one_file_earn_no_reminder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("churn.txt");
@@ -143,7 +143,7 @@ async fn many_successful_edits_to_one_file_earn_no_reminder() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn three_failed_edits_to_one_file_are_named_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("churn.txt");
@@ -172,7 +172,7 @@ async fn three_failed_edits_to_one_file_are_named_once() {
 
 /// A turn that is making progress says nothing: the nudges are for
 /// stagnation, and a reminder on a healthy turn is pure noise.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_productive_turn_earns_no_nudge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("f.txt");

@@ -165,7 +165,7 @@ mod tests {
 
     const NOT_CONFINED: &str = "not run: the sandbox here cannot stop it from reaching a container socket, or the network limit is not enforced. Set run_unsandboxed = true under [formatters] to run it anyway.)";
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_formatter_is_skipped_when_the_sandbox_is_not_enforced() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "a.foo", "body\n");
@@ -186,7 +186,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_formatter_is_skipped_when_the_sandbox_cannot_confine_it() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "a.foo", "body\n");
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_formatter_runs_unsandboxed_when_the_owner_opted_in() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "a.foo", "body\n");
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\nx\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_skip_notice_appears_once() {
         let dir = tempfile::tempdir().unwrap();
         let a = file(&dir, "a.foo", "body\n");
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "body\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn run_unsandboxed_is_not_treated_as_an_extension() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "x.run_unsandboxed", "body\n");
@@ -282,7 +282,7 @@ mod tests {
         p
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_formatter_runs_only_for_its_extension() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"echo x >> $FILE\"\n");
@@ -298,7 +298,7 @@ mod tests {
         assert!(fmt("").is_empty());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn file_placeholder_is_shell_quoted() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"echo x >> $FILE\"\n");
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn success_without_a_change_is_silent() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"echo chatter; true\"\n");
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(format(&f, &p).await, None, "output never reaches the model");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_changed_file_names_the_command_and_no_output() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"echo stdout-noise; printf fmt > $FILE\"\n");
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "fmt");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn failure_reports_the_head_like_diagnostics() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"echo broken; exit 1\"\n");
@@ -344,7 +344,7 @@ mod tests {
         assert!(report.starts_with("\n<formatter>\n") && report.ends_with("\n</formatter>"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn formatter_output_cannot_forge_the_closing_tag() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt(
@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_formatter_runs_in_the_given_root() {
         let dir = tempfile::tempdir().unwrap();
         let f = fmt("[formatters]\nfoo = \"pwd > out.txt\"\n");

@@ -64,7 +64,7 @@ fn session_with_recall(provider: Arc<dyn Provider>) -> Session {
     Session { handle, dir }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn recall_result_lands_enveloped_in_the_transcript() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "recall", json!({"query": "error handling style"})),
@@ -99,7 +99,7 @@ async fn recall_result_lands_enveloped_in_the_transcript() {
 
 /// A mispredicted `bash` leaves its result in the log; `recall` over the
 /// session log fetches it back by text, with the entry id it lives at.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn recall_finds_an_earlier_result_in_the_session_log() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "false"})),

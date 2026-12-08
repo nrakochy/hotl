@@ -237,7 +237,7 @@ async fn run_scenario(sync_delay: std::time::Duration) -> (u64, u64) {
 // baseline yields false p99 regressions. The gate's teeth are still checked on
 // Windows by `gate_would_catch_a_real_regression`.
 #[cfg_attr(windows, ignore = "loop-overhead baseline is Unix-calibrated")]
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn loop_overhead_stays_within_the_regression_band() {
     let _measuring = MEASUREMENT.lock().await;
     let mut p50s = Vec::with_capacity(TRIAL_COUNT);
@@ -299,7 +299,7 @@ async fn loop_overhead_stays_within_the_regression_band() {
 /// own regression check against the committed baseline. Guards against the
 /// median-of-trials fix (above) smoothing away a genuine regression along
 /// with the noise it was built to absorb.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn gate_would_catch_a_real_regression() {
     let _measuring = MEASUREMENT.lock().await;
     let mut p50s = Vec::with_capacity(TEETH_CHECK_TRIALS);

@@ -106,7 +106,7 @@ async fn permission_request(
     panic!("no permission request in 12 frames");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn two_pending_asks_are_both_answerable() {
     let events: Events = Arc::default();
     let (client, server) = tokio::io::duplex(64 * 1024);

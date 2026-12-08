@@ -168,7 +168,7 @@ fn bash_deny_curl() -> Rules {
     Rules::from_toml("[[deny]]\ntool = \"bash\"\nprefix = \"curl \"\n").expect("rules")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused_before_the_child_starts() {
     let r = run_spawn(
         bash_deny_curl(),
@@ -198,7 +198,7 @@ async fn a_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused_before_the_ch
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_validate_cmd_is_refused_under_bypass_when_bash_would_ask() {
     if hotl_tools::rules::enforced_build() || hotl_tools::sandbox::container_sandbox() {
         return;
@@ -221,7 +221,7 @@ async fn a_spawn_validate_cmd_is_refused_under_bypass_when_bash_would_ask() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_validate_cmd_runs_when_a_person_approved_the_spawn() {
     let r = run_spawn(
         Rules::default(),
@@ -235,7 +235,7 @@ async fn a_spawn_validate_cmd_runs_when_a_person_approved_the_spawn() {
     assert!(!r.is_error, "{}", r.content);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_pre_tool_hook_sees_a_spawn_validate_cmd_as_a_bash_call() {
     let hooks = Arc::new(BashBlockingHooks::default());
     let r = run_spawn(
@@ -260,7 +260,7 @@ async fn a_pre_tool_hook_sees_a_spawn_validate_cmd_as_a_bash_call() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_without_validate_cmd_is_gated_as_before() {
     let hooks = Arc::new(BashBlockingHooks::default());
     let r = run_spawn(
@@ -277,7 +277,7 @@ async fn a_spawn_without_validate_cmd_is_gated_as_before() {
     assert!(!r.is_error, "{}", r.content);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_validate_cmd_is_refused_when_an_allow_rule_approved_the_spawn() {
     if hotl_tools::rules::enforced_build() || hotl_tools::sandbox::container_sandbox() {
         return;
@@ -304,7 +304,7 @@ async fn a_spawn_validate_cmd_is_refused_when_an_allow_rule_approved_the_spawn()
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_background_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused() {
     let r = run_spawn(
         bash_deny_curl(),
@@ -326,7 +326,7 @@ async fn a_background_spawn_validate_cmd_matching_a_bash_deny_rule_is_refused() 
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_validate_cmd_that_writes_a_protected_path_is_refused_even_when_approved() {
     for rules in [
         Rules::default(),

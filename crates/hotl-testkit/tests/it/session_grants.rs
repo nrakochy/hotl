@@ -188,7 +188,7 @@ async fn run_turn(s: &mut Session, answer: AskReply) -> Seen {
         .expect("turn should not hang")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_granted_command_runs_again_without_an_ask() {
     let mut s = session(
         "grant-again.invalid",
@@ -209,7 +209,7 @@ async fn a_granted_command_runs_again_without_an_ask() {
     assert_eq!(s.handle.session_grants().list().len(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_deny_rule_beats_a_session_grant() {
     let rules = Rules::from_toml("[[deny]]\ntool = \"bash\"\nprefix = \"cargo test\"\n").unwrap();
     let mut s = session("grant-deny.invalid", &["cargo test"], rules);
@@ -224,7 +224,7 @@ async fn a_deny_rule_beats_a_session_grant() {
     assert!(s.ran.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_granted_call_does_not_mark_its_hosts_as_shown() {
     let host = "grant-shown.invalid";
     let cmd = format!("curl https://{host}/x");
@@ -239,7 +239,7 @@ async fn a_granted_call_does_not_mark_its_hosts_as_shown() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_denied_ask_adds_no_session_grant() {
     let mut s = session("grant-plain.invalid", &["cargo test"], Rules::default());
     let seen = run_turn(&mut s, AskReply::Deny { message: None }).await;
@@ -248,7 +248,7 @@ async fn a_denied_ask_adds_no_session_grant() {
     assert!(s.handle.session_grants().list().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_session_grant_does_not_answer_a_protected_ask() {
     let input = json!({"command": "cargo test"});
     let mut s = guarded_session(
@@ -268,7 +268,7 @@ async fn a_session_grant_does_not_answer_a_protected_ask() {
     assert_eq!(s.ran.lock().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_session_grant_does_not_answer_a_file_change_in_plan_mode() {
     let input = json!({"path": "notes.txt"});
     let mut s = guarded_session(
@@ -289,7 +289,7 @@ async fn a_session_grant_does_not_answer_a_file_change_in_plan_mode() {
     assert_eq!(s.ran.lock().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_deny_rule_beats_a_session_grant_in_every_spelling_the_reader_catches() {
     let rules = Rules::from_toml("[[deny]]\ntool = \"bash\"\nprefix = \"curl\"\n").unwrap();
     let spellings = [
@@ -391,7 +391,7 @@ fn spawn_check_session(rules: Rules) -> Session {
     s
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spawn_with_a_check_command_is_never_offered_a_session_grant() {
     let mut s = spawn_check_session(Rules::default());
     let seen = run_turn(&mut s, AskReply::AllowForSession).await;
@@ -402,7 +402,7 @@ async fn a_spawn_with_a_check_command_is_never_offered_a_session_grant() {
     assert_eq!(s.handle.session_grants().list().len(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_bash_session_grant_does_not_let_a_spawn_check_command_through() {
     if hotl_tools::rules::enforced_build() || hotl_tools::sandbox::container_sandbox() {
         return;
@@ -415,7 +415,7 @@ async fn a_bash_session_grant_does_not_let_a_spawn_check_command_through() {
     assert!(s.ran.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_session_grant_does_not_survive_a_resume() {
     let mut first = session("grant-resume.invalid", &["cargo test"], Rules::default());
     let seen = run_turn(&mut first, AskReply::AllowForSession).await;
@@ -467,7 +467,7 @@ async fn a_session_grant_does_not_survive_a_resume() {
     assert!(resumed.ran.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_bash_session_grant_is_neither_offered_nor_used_without_the_sandbox() {
     let mut s = session_with(
         "grant-no-sandbox.invalid",
@@ -485,7 +485,7 @@ async fn a_bash_session_grant_is_neither_offered_nor_used_without_the_sandbox() 
     assert_eq!(s.ran.lock().unwrap().len(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unoffered_session_answer_without_the_sandbox_adds_no_grant() {
     let mut s = session_with(
         "grant-no-sandbox-answer.invalid",
@@ -500,7 +500,7 @@ async fn an_unoffered_session_answer_without_the_sandbox_adds_no_grant() {
     assert!(s.handle.session_grants().list().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_file_session_grant_still_works_without_the_sandbox() {
     let input = json!({"path": "notes.txt"});
     let mut s = guarded_session(

@@ -50,7 +50,7 @@ async fn run_answering(s: &mut Session, answer: impl Fn() -> AskReply) -> Outcom
 /// `ToolFailureBudget` (default budget 5). A denial is a decision, not a tool
 /// malfunction, and it is not retryable. Since 0059 T5 a run of them ends the
 /// turn as a *spiral* instead — a different outcome, for a different reason.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn user_denials_are_not_charged_to_the_tool_failure_budget() {
     let scripts: Vec<_> = (0..6)
         .map(|i| {
@@ -88,7 +88,7 @@ async fn user_denials_are_not_charged_to_the_tool_failure_budget() {
 /// 0059 T5: three denials in a row end the turn. Asking again after a human
 /// has said no three times spends samples on an answer that is not going to
 /// change.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn three_consecutive_denials_end_the_turn() {
     let scripts: Vec<_> = (0..5)
         .map(|i| {
@@ -120,7 +120,7 @@ async fn three_consecutive_denials_end_the_turn() {
 
 /// …and twenty scattered denials do too, even though no three ever land in a
 /// row. A session that keeps being told no is not making progress.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn twenty_scattered_denials_end_the_turn() {
     let scripts: Vec<_> = (0..40)
         .map(|i| {
@@ -166,7 +166,7 @@ async fn twenty_scattered_denials_end_the_turn() {
 
 /// An allowed call clears the run: a human who says no twice and then yes has
 /// not spiralled.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_allowed_call_clears_the_consecutive_run() {
     let scripts: Vec<_> = (0..6)
         .map(|i| {
@@ -208,7 +208,7 @@ async fn an_allowed_call_clears_the_consecutive_run() {
 /// T3-9: `DontAsk` is an unattended posture. The doom guard is a malfunction
 /// brake, not a permission — it must stop the turn, never emit an `Ask` that
 /// nobody is there to answer.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn dont_ask_mode_hard_stops_on_a_doom_loop() {
     // The same call three times over: `CallSig` ignores the tool_use id, so
     // these are one repeating signature and the detector's period-1 rule fires.
@@ -257,7 +257,7 @@ async fn dont_ask_mode_hard_stops_on_a_doom_loop() {
 /// y/N prompt. The engine must flatten it to a single control-free line at the
 /// ask chokepoint, so a `bash` command carrying `\r\x1b[2K` (a line-erase) or a
 /// bidi override cannot spoof what the human is about to approve.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_summaries_are_sanitized_before_they_reach_the_human() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call(
@@ -291,7 +291,7 @@ async fn ask_summaries_are_sanitized_before_they_reach_the_human() {
 /// Vuln 6: `read` is `Permission::None` in-workspace and short-circuited the
 /// gate before any rule ran, so a `[[deny]]` on it was silently dead. The gate
 /// must now consult the deny tiers for a `Permission::None` tool too.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_deny_rule_bites_a_permission_none_tool() {
     let rules = Rules::from_toml("[[deny]]\ntool = \"read\"\npath_prefix = \".env\"\n").unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![

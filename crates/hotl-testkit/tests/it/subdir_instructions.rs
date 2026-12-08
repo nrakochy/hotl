@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn subdir_agents_md_injected_on_first_touch() {
     let mut h = Harness::new(vec![], cfg());
     let sub = h.dir().join("web");

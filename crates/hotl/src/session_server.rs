@@ -1023,7 +1023,7 @@ mod tests {
         std::fs::read_to_string(path).is_ok_and(|s| s.contains(text))
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_peer_we_opened_ourselves_authenticates() {
         let id = endpoint_id("peer");
         let mut listener = hotl_platform::IPC.bind_private(&id).unwrap();
@@ -1039,7 +1039,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prompt_round_trip_answers_with_a_stop_reason() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1054,7 +1054,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn attach_receives_a_parked_ask_as_request_permission() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut first = Client::attach(&id, hotl_caps()).await;
@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(done["params"]["sessionId"], json!(id));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn detached_render_events_are_dropped() {
         let (handle, log_path) = scripted_session_logged();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1106,7 +1106,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_bad_byte_from_the_attached_client_does_not_detach_it() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1126,7 +1126,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_endless_first_line_from_an_unknown_peer_is_dropped() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut peer = Client::connect(&id).await;
@@ -1146,7 +1146,7 @@ mod tests {
         assert!(reply.get("error").is_some(), "{reply}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_second_client_takes_over_and_the_first_is_closed() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut first = Client::attach(&id, hotl_caps()).await;
@@ -1164,7 +1164,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_wrong_or_missing_token_is_refused_and_keeps_the_incumbent() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut incumbent = Client::attach(&id, hotl_caps()).await;
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_silent_connect_does_not_delay_a_permission_reply() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1215,7 +1215,7 @@ mod tests {
         allowed_in_time(&mut client, prompt, &ask).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn nine_silent_connects_leave_the_attached_client_working() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1243,7 +1243,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_socket_hosts_one_live_session() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::connect(&id).await;
@@ -1273,7 +1273,7 @@ mod tests {
         assert_eq!(reply["result"]["modes"]["currentModeId"], "ask", "{reply}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn session_close_detaches_and_the_session_lives_on() {
         let (id, task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1293,7 +1293,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stop_ends_the_session() {
         let (id, task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1306,7 +1306,7 @@ mod tests {
         assert!(client.hung_up().await);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_stop_reply_is_written_before_the_server_process_ends() {
         let id = endpoint_id("stopw");
         let handle = scripted_session();
@@ -1341,7 +1341,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_stopped_background_session_runs_a_slow_session_end_hook() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ended");
@@ -1408,7 +1408,7 @@ mod tests {
         assert!(!status.exists(), "the status file is gone");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_parked_ask_expires_and_is_denied() {
         let (handle, log_path) = scripted_session_logged();
         let (id, _task) = start(handle, std::time::Duration::from_millis(200));
@@ -1457,7 +1457,7 @@ mod tests {
         (handle, tx)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_question_parks_and_is_re_issued_on_attach() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::from_secs(3600));
@@ -1503,7 +1503,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_egress_ask_parks_and_a_malformed_reply_denies() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1546,7 +1546,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_egress_ask_is_announced_before_the_request_and_settled_after_it() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1658,7 +1658,7 @@ mod tests {
         got
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_plain_client_resumes_to_standard_requests_only() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1710,7 +1710,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_question_raised_after_a_plain_client_left_still_parks() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1728,7 +1728,7 @@ mod tests {
         assert_eq!(asked["method"], "elicitation/create", "{asked}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_egress_raised_after_a_plain_client_left_is_still_an_egress() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1747,7 +1747,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ask_raised_before_resume_is_sent_once() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1770,7 +1770,7 @@ mod tests {
         assert_eq!(asks, 1, "{got:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_second_resume_resends_nothing_and_a_new_initialize_starts_over() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1802,7 +1802,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_next_client_never_gets_replies_owed_to_the_last_one() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut first = Client::attach(&id, hotl_caps()).await;
@@ -1824,7 +1824,7 @@ mod tests {
             .any(|m| m["params"]["update"]["sessionUpdate"] == "usage_update"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_parked_ask_is_announced_again_before_it_is_re_sent() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1865,7 +1865,7 @@ mod tests {
         assert_eq!(got[2]["params"]["update"]["kind"], "fetch");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_settle_reaches_only_the_client_the_ask_was_shown_to() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::from_millis(300));
@@ -1907,7 +1907,7 @@ mod tests {
         assert_eq!(settled["params"]["update"]["status"], "completed");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_egress_ask_the_engine_abandons_settles_its_call_as_failed() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -1925,7 +1925,7 @@ mod tests {
         assert_eq!(settled["params"]["update"]["status"], "failed", "{settled}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_new_initialize_on_the_same_connection_keeps_the_prompt_reply_it_is_owed() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         let mut client = Client::attach(&id, hotl_caps()).await;
@@ -1959,7 +1959,7 @@ mod tests {
         (id, task)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_client_that_stops_reading_is_dropped_and_takeover_and_stop_proceed() {
         let (handle, events) = injected();
         let (id, task) = start_with_write_stall(handle, std::time::Duration::from_millis(300));
@@ -2023,7 +2023,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lone_client_that_stops_reading_is_detached_and_its_ask_stays_parked() {
         let (handle, events) = injected();
         let (id, _task) = start_with_write_stall(handle, std::time::Duration::from_millis(300));
@@ -2061,7 +2061,7 @@ mod tests {
         assert_eq!(answer.await.unwrap(), hotl_engine::AskReply::Allow);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn approve_sees_a_question_first_sent_as_a_hotl_request() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2083,7 +2083,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_attach_client_opens_with_the_token_and_is_closed_without_it() {
         let (id, _task) = start(scripted_session(), std::time::Duration::ZERO);
         for (token, attached) in [("tok", true), ("WRONG", false)] {
@@ -2120,7 +2120,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_side_connection_does_not_replace_the_attached_client() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2133,7 +2133,7 @@ mod tests {
         assert_eq!(asked["params"]["toolCall"]["toolCallId"], "c1", "{asked}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_side_connection_lists_parked_items_then_ready() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2168,7 +2168,7 @@ mod tests {
         assert_eq!(requests, 3, "still parked for the next client: {got:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_side_answer_resolves_the_ask_and_notifies_the_attached_client() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2194,7 +2194,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_side_answer_to_a_question_is_read_the_way_the_side_was_sent_it() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2221,7 +2221,7 @@ mod tests {
         ext_only.until(|m| m.to_string().contains(&want)).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_attached_clients_late_reply_to_an_answered_ask_is_ignored() {
         let (handle, events) = injected();
         let (id, _task) = start(handle, std::time::Duration::ZERO);
@@ -2267,7 +2267,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_served_session_writes_its_status_and_removes_it_on_stop() {
         use crate::run_status::{RunState, RunStatus};
         let (id, task) = start(scripted_session(), std::time::Duration::ZERO);
@@ -2303,7 +2303,7 @@ mod tests {
         assert!(!crate::run_status::status_path(&id).exists());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn status_follows_the_turn() {
         use crate::run_status::RunState;
         let (handle, events) = injected();
@@ -2318,7 +2318,7 @@ mod tests {
         state_becomes(&id, RunState::Idle).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_parked_ask_reads_as_waiting_until_answered() {
         use crate::run_status::RunState;
         let (handle, events) = injected();
@@ -2336,7 +2336,7 @@ mod tests {
         state_becomes(&id, RunState::Running).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ask_the_engine_abandons_stops_reading_as_waiting() {
         use crate::run_status::RunState;
         let (handle, events) = injected();
@@ -2352,7 +2352,7 @@ mod tests {
         state_becomes(&id, RunState::Idle).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_stale_file_is_not_listed() {
         use crate::run_status::{RunState, RunStatus};
         let stale = endpoint_id("stale");
@@ -2378,7 +2378,7 @@ mod tests {
         assert!(listed.contains(&live), "{listed:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_stale_status_of_the_same_run_id_is_gone_once_the_run_binds() {
         use crate::run_status::{RunState, RunStatus};
         let id = endpoint_id("reused");

@@ -206,7 +206,7 @@ fn push_main_scripts(main: &ScriptedProvider, dir: &Path) {
     main.push_script(ScriptedProvider::text_reply("done after compaction"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn speculative_digest_overlaps_the_turn() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![
@@ -253,7 +253,7 @@ async fn speculative_digest_overlaps_the_turn() {
 /// 0061 T16 / decision: the speculative digest is background work. A retry
 /// there is not a wait the human is sitting through, so it is deliberately
 /// not forwarded — only the inline fold's ladder is.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_speculative_summarize_retry_is_not_forwarded() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut digest = ScriptedProvider::text_reply("GOAL: SPEC DIGEST of the early work");
@@ -306,7 +306,7 @@ async fn a_speculative_summarize_retry_is_not_forwarded() {
     assert!(digest.contains("SPEC DIGEST"), "digest was: {digest}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn failed_speculation_falls_back_to_inline_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![
@@ -374,7 +374,7 @@ impl Provider for HangFirstSummarize {
 /// can no longer drive the actor's write path (0011's standing constraint), so
 /// this pays `SPECULATION_WAIT` in real time. The precise race (bound fires,
 /// cancel wins, handle is aborted) is unit-tested in `turn.rs` instead.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn hung_speculation_falls_back_to_the_inline_summarize() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
@@ -401,7 +401,7 @@ async fn hung_speculation_falls_back_to_the_inline_summarize() {
     assert!(!degraded, "the inline path succeeded; no floor digest");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reset_mode_compaction_stays_inline() {
     // Reset-mode folds everything after the prefix; a speculative digest
     // covering only part of that span must not be used.
@@ -467,7 +467,7 @@ impl hotl_tools::Tool for Dawdle {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_dropped_speculative_sample_is_counted() {
     let mut next = ScriptedProvider::text_reply("after the steer");
     next.insert(

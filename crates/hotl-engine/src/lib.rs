@@ -2772,7 +2772,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_actor_panic_reaches_the_surface_as_a_final_error() {
         assert!(hotl_types::debug_log::capture());
         let dir = tempfile::tempdir().expect("tempdir");

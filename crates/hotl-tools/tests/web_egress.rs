@@ -18,7 +18,7 @@ use hotl_tools::Tool;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn egress_off_refuses_web_fetch_and_web_search_without_a_request() {
     net::init(EgressPolicy::Off);
 

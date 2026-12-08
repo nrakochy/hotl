@@ -549,7 +549,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn run_captured_stops_at_its_deadline() {
         let mut cmd = tokio::process::Command::new("sleep");
         cmd.arg("5")
@@ -589,7 +589,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn run_captured_stops_at_the_cap() {
         let mut cmd = tokio::process::Command::new("yes");
         cmd.stdin(std::process::Stdio::null())

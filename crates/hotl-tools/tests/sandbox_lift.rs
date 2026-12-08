@@ -16,7 +16,7 @@ async fn run(script: &str, status: &SandboxStatus) -> std::process::Output {
     output(sandbox::build_command(script, status, &EgressState::Open)).await
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_lifted_file_reads_through_the_real_spawn_path_and_its_sibling_does_not() {
     let base = sandbox::probe_dir().expect("a dir outside the floor");
     let secrets = base.join(format!("hotl-lift-secrets-{}", std::process::id()));

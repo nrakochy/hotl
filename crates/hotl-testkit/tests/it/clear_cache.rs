@@ -59,7 +59,7 @@ fn seeded() -> Vec<Item> {
     ]
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn clearing_is_one_cache_break() {
     let mut h = Harness::with_items(
         vec![

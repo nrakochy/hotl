@@ -79,7 +79,7 @@ fn done_todo(content: &str) -> hotl_types::Todo {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn every_sample_extends_the_previous_prefix_and_marks_nothing_ephemeral() {
     let mut h = Harness::with_registry(
         vec![

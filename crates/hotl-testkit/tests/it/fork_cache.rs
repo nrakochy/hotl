@@ -74,7 +74,7 @@ fn replayed_projection(parent: &Harness) -> Vec<Item> {
         .items
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_forks_first_request_extends_the_parents_last_request_byte_identically() {
     let parent = parent_session(3).await;
     let parent_last = parent
@@ -130,7 +130,7 @@ async fn a_forks_first_request_extends_the_parents_last_request_byte_identically
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prefix_forks_first_request_matches_the_parents_bytes_through_the_kept_items() {
     let parent = parent_session(3).await;
     let parent_last = parent.provider.last_request().expect("the parent sampled");
@@ -190,7 +190,7 @@ async fn a_prefix_forks_first_request_matches_the_parents_bytes_through_the_kept
 /// start in a different cache namespace — the exact "helpful" injection this
 /// design forbids. If someone adds per-phase system prompts later, this test
 /// is what tells them what it cost.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fork_with_a_different_system_prompt_is_detected_as_a_prefix_break() {
     let parent = parent_session(2).await;
     let parent_last = parent.provider.last_request().expect("the parent sampled");

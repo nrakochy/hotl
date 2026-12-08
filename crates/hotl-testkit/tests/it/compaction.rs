@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::engine_support::{compacting_session, tool_call_reporting};
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn compaction_folds_history_and_continues() {
     // The plan folds the big early history and keeps the small recent
     // exchange verbatim — see `compacting_session` for the arithmetic.
@@ -38,7 +38,7 @@ async fn compaction_folds_history_and_continues() {
     assert!(flat.contains(&"B".repeat(64)), "the tail stays verbatim");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn compaction_floor_survives_summarize_failure() {
     let scripts = vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo start"})),
@@ -80,7 +80,7 @@ async fn compaction_floor_survives_summarize_failure() {
     assert!(degraded, "the compaction entry records the floor");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reset_mode_compaction_drops_the_verbatim_tail() {
     // Same overflow setup as the in-place test, but compaction_reset=true:
     // the continuation request carries the digest and NO verbatim tail.

@@ -212,7 +212,7 @@ mod tests {
         (handle, provider, dir)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn retries_on_invalid_then_succeeds() {
         let (mut handle, provider, _dir) = invalid_then_valid();
         let schema = json!({"type":"object","required":["name"]});
@@ -237,7 +237,7 @@ mod tests {
     /// D8: the first attempt is today's bytes — no `output_format` — and the
     /// retry carries the **adapted** schema (`additionalProperties: false`
     /// added, the constraint keywords stripped), not the file's.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_validation_miss_retries_with_the_adapted_schema() {
         let (mut handle, provider, _dir) = invalid_then_valid();
         let schema = json!({
@@ -263,7 +263,7 @@ mod tests {
 
     /// A schema the grammar cannot take (`$ref`) retries as before: tagged
     /// feedback, no format.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_ref_schema_retries_without_a_format() {
         let (mut handle, provider, _dir) = invalid_then_valid();
         let schema = json!({
@@ -292,7 +292,7 @@ mod tests {
 
     /// The loop itself, driven by a caller-issued prompt: usage is the sum
     /// over every attempt, not the last one's.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn structured_loop_sums_usage_across_attempts() {
         let (mut handle, _provider, _dir) = invalid_then_valid();
         let schema = json!({"type":"object","required":["name"]});

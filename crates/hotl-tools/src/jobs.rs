@@ -577,7 +577,7 @@ mod tests {
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_started_job_writes_cmd_pid_started_and_no_rc() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -609,7 +609,7 @@ mod tests {
         wait_done(&seen, &r.id).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_waiter_writes_rc_and_notifies_with_the_tail() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(ctx.jobs.running(), 0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_tail_is_capped_at_job_tail_bytes_on_a_char_boundary() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
@@ -692,7 +692,7 @@ mod tests {
         assert_eq!(read_tail(&dir.path().join("missing")), "");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_job_killed_by_sigpipe_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -707,7 +707,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn finished_jobs_are_pruned_to_the_newest_32() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -762,7 +762,7 @@ mod tests {
         wait_done(&seen, &ok[0].id).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stop_kills_the_whole_tree() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -796,7 +796,7 @@ mod tests {
         assert!(!ctx.jobs.stop("nope"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn kill_all_skips_detached_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -824,7 +824,7 @@ mod tests {
         wait_done(&seen, &detached.id).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_timeout_kills_and_records_it() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 8);
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(stopped_by, Some("timeout"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_registry_refuses_past_max_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, seen) = ctx(dir.path(), 2);
@@ -868,7 +868,7 @@ mod tests {
         wait_done(&seen, &c.id).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn job_files_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

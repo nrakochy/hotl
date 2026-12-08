@@ -82,7 +82,7 @@ async fn served_by_read(minified: bool) -> (Harness, String) {
     (h, served)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_minified_read_reaches_the_model_and_lands_in_the_transcript() {
     let (h, served) = served_by_read(true).await;
     assert!(
@@ -97,7 +97,7 @@ async fn a_minified_read_reaches_the_model_and_lands_in_the_transcript() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_plain_read_is_unchanged_by_the_minified_mode_existing() {
     let (_h, served) = served_by_read(false).await;
     // `cat -n` prefixes and the truncation trailer, exactly as before.
@@ -118,7 +118,7 @@ async fn the_plain_read_is_unchanged_by_the_minified_mode_existing() {
 
 /// The whole-file contract, seen from the engine: a minified read that also
 /// asks to be paged is refused with advice rather than quietly served.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_minified_read_with_offset_is_refused_through_the_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("gen.rs");

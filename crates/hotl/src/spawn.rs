@@ -2636,7 +2636,7 @@ pub(crate) mod tests {
 
     /// The brief goes to disk *and* inline, and the child is told where the
     /// file is before anything else.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn spawn_writes_task_md_and_the_child_is_pointed_at_it() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -2681,7 +2681,7 @@ pub(crate) mod tests {
     /// only the plan steps this child's work touches. Handing a child the
     /// parent's entire plan invites it to overstep; handing it none loses the
     /// settled choices it cannot rediscover.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_brief_carries_the_decisions_and_only_the_relevant_steps() {
         use hotl_types::{Decision, Todo, TodoStatus};
         let node = |id: &str, content: &str, status: TodoStatus| Todo {
@@ -2752,7 +2752,7 @@ pub(crate) mod tests {
 
     /// An empty plan, or a brief that touches nothing, writes exactly the
     /// two-section file it wrote before the plan block existed.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_brief_that_touches_no_step_gets_no_plan_block() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -2778,7 +2778,7 @@ pub(crate) mod tests {
     }
 
     /// A child that calls `report_result` answers with the file, not its prose.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn child_returns_a_typed_response() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -2813,7 +2813,7 @@ pub(crate) mod tests {
 
     /// Two nudges, then the child's last words become an `unverifiable`
     /// summary — the parent always gets a shape.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn child_without_report_result_is_reprompted_twice_then_unverifiable() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -2844,7 +2844,7 @@ pub(crate) mod tests {
     }
 
     /// `fork` seeds differently but returns the same shape.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fork_true_still_returns_the_typed_shape() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -2877,7 +2877,7 @@ pub(crate) mod tests {
     /// The child's whole token bill reaches the parent on one `agent` frame,
     /// and its own prose arrives as `ChildText` — never as a parent log entry
     /// (the child logs its words in its own session).
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn child_usage_and_text_reach_the_parent_stream() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
@@ -2935,7 +2935,7 @@ pub(crate) mod tests {
 
     /// A `validate_cmd` that fails turns a `completed` claim into a marked
     /// false completion, and the parent is told so outside the envelope.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failing_validate_cmd_marks_a_completed_claim_unverified() {
         let spawn_dir = tempfile::tempdir().unwrap();
         let builder = Arc::new(TypedChild::new(vec![
@@ -3279,7 +3279,7 @@ pub(crate) mod tests {
     /// Zero disables the gate entirely — every arrival is a follower with
     /// nothing to wait on — and a different prefix is never held behind one
     /// it could not read.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_zero_stagger_disables_and_a_different_prefix_is_never_held() {
         let gate = StaggerGate::default();
         assert!(matches!(
@@ -3326,7 +3326,7 @@ pub(crate) mod tests {
     /// call. An unknown key is refused rather than dropped — a caller that
     /// believes it asked for isolation and silently did not get it is worse
     /// off than one that is told.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn isolation_comes_from_the_def_not_the_call() {
         let tool = tool(Arc::new(ScriptedChild::new()));
         let out = tool
@@ -3381,7 +3381,7 @@ pub(crate) mod tests {
         assert_eq!(tool.shell_command(&json!({"task": "t"})), None);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn subagent_runs_and_returns_enveloped_result() {
         let tool = tool(Arc::new(ScriptedChild::new()));
         let out = tool
@@ -3397,7 +3397,7 @@ pub(crate) mod tests {
     /// The drained usage is the child's own `TurnDone` total — what a caller
     /// that reports per-child tokens (0044) reads, and what the spawn card
     /// still ignores.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn drain_child_reports_usage() {
         let def = hotl_tools::agents::builtin("general-purpose").unwrap();
         let mut child = ScriptedChild::new()
@@ -3466,7 +3466,7 @@ pub(crate) mod tests {
         spawn_session(deps)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_sub_agent_does_not_inherit_session_grants() {
         let command = json!({"command": "cargo test"});
         let parent = bash_session(Vec::new(), Arc::default());
@@ -3565,7 +3565,7 @@ pub(crate) mod tests {
     /// 0039 T4: the child's tool lifecycle is re-emitted on the parent stream
     /// as `ChildTool`, stamped with the id `turn.rs` scoped around this very
     /// `run` — start (`ok: None`) strictly before done (`ok: Some`) per call.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn child_tool_events_are_forwarded_with_the_spawn_calls_own_id() {
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
         let tool = SpawnTool::new(
@@ -3634,7 +3634,7 @@ pub(crate) mod tests {
 
     /// No sink attached (or no call id in scope) → no forwarding, no panic,
     /// and the spawn's own result is untouched.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn no_event_sink_means_no_forwarding_and_no_panic() {
         let tool = SpawnTool::new(
             Arc::new(ToolRunningChild),
@@ -3661,7 +3661,7 @@ pub(crate) mod tests {
         assert!(tool.parallel_safe());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn teammate_stays_reserved_and_task_is_required() {
         let tool = tool(Arc::new(ScriptedChild::new()));
         let teammate = tool
@@ -3680,7 +3680,7 @@ pub(crate) mod tests {
         assert!(no_task.is_error && no_task.content.contains("`task` is required"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn spawn_selects_agent_type_and_defaults_to_general_purpose() {
         let child = Arc::new(ScriptedChild::new());
         let tool = tool(child.clone());
@@ -3705,7 +3705,7 @@ pub(crate) mod tests {
         assert_eq!(child.last_def().name, "general-purpose");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn unknown_agent_type_is_a_prompt_error_listing_available() {
         let tool = tool(Arc::new(ScriptedChild::new()));
         let out = tool
@@ -3718,7 +3718,7 @@ pub(crate) mod tests {
         assert!(out.content.contains("general-purpose"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fork_without_a_snapshot_provider_is_a_prompt_error() {
         // No `with_snapshot` attached: this context has no live session to
         // fork from (e.g. a standalone test) — must fail honestly, not panic.
@@ -3732,7 +3732,7 @@ pub(crate) mod tests {
         assert!(out.is_error && out.content.to_lowercase().contains("fork"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fork_seeds_build_fork_with_the_snapshot_and_continues() {
         let child = Arc::new(ScriptedChild::new());
         let history = vec![Item::User {
@@ -3765,7 +3765,7 @@ pub(crate) mod tests {
         assert_eq!(child.last_fork_history(), history);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fork_when_the_snapshot_is_unavailable_is_a_prompt_error() {
         // The session closed between the tool call and the snapshot request
         // (e.g. the weak sender's upgrade failed) — a `None` from the
@@ -4033,7 +4033,7 @@ pub(crate) mod tests {
     /// The atomicity contract, end to end. A patch that does not apply must
     /// leave the parent bit-for-bit as it was — working tree *and* index — and
     /// the child's work must survive somewhere the human can reach it.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_conflicting_child_diff_leaves_the_parent_tree_untouched_and_reports_the_path() {
         let Some(repo) = scratch_repo() else { return };
         let root = repo.path().to_path_buf();
@@ -4067,7 +4067,7 @@ pub(crate) mod tests {
     /// tag. hotl's own statement about what it did must therefore land
     /// *after* that tag, or a sub-agent could make its output look like hotl
     /// speaking.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_applied_line_is_outside_the_untrusted_envelope() {
         let Some(repo) = scratch_repo() else { return };
         let tool = worktree_tool(WorktreeChild {
@@ -4106,7 +4106,7 @@ pub(crate) mod tests {
     /// serialized exactly this pair. Without this test a future refactor
     /// re-serializes them and nothing else notices — the results stay correct,
     /// only slower.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn two_isolated_children_run_concurrently() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let Some(repo) = scratch_repo() else { return };
@@ -4218,7 +4218,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_timed_out_worktree_fails_the_spawn_and_does_not_share_the_tree() {
         let Some(repo) = scratch_repo() else { return };
         let bin = tempfile::tempdir().unwrap();
@@ -4255,7 +4255,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn esc_during_worktree_creation_cancels_the_spawn() {
         let Some(repo) = scratch_repo() else { return };
         let bin = tempfile::tempdir().unwrap();
@@ -4307,7 +4307,7 @@ pub(crate) mod tests {
     /// The other half of the same narrowing: a mutating child *without* a
     /// worktree still takes the lifetime lock, so the pre-0024 guarantee is
     /// unchanged for anyone who has not opted in (or whose host has no git).
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_non_isolated_mutating_child_still_takes_the_lifetime_lock() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let running = Arc::new(AtomicUsize::new(0));
@@ -4345,7 +4345,7 @@ pub(crate) mod tests {
     /// A cancelled child's diff is discarded and its worktree goes with it.
     /// Leaving one behind would accumulate a checkout per interrupted spawn,
     /// invisibly (they live under `.git/`).
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_cancelled_isolated_child_leaves_no_worktree() {
         use std::sync::atomic::AtomicUsize;
         let Some(repo) = scratch_repo() else { return };
@@ -4391,7 +4391,7 @@ pub(crate) mod tests {
     /// The runaway-spawn guard, end to end: `agents = 1` must bound real
     /// concurrent children to one in flight at a time, even though the batch
     /// (Layer A) is dispatched all at once.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn agents_budget_bounds_concurrent_children() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let running = Arc::new(AtomicUsize::new(0));
@@ -4444,7 +4444,7 @@ pub(crate) mod tests {
     /// children must never overlap, even when the `agents` budget alone
     /// would allow it — worktree isolation is deferred, so this is the
     /// correctness guard until it lands.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn mutating_children_serialize_even_when_the_agents_budget_allows_more() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let running = Arc::new(AtomicUsize::new(0));
@@ -4495,7 +4495,7 @@ pub(crate) mod tests {
     /// children are *not* forced through the mutating-child mutex and can
     /// genuinely overlap — proving the guard is selective, not a blanket
     /// serialization that would throw away the read-only fan-out win.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_only_children_are_not_serialized_by_the_mutating_guard() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let running = Arc::new(AtomicUsize::new(0));
@@ -4581,7 +4581,7 @@ mod background_tests {
     }
 
     /// The old string golden: the factor-out changed nothing the parent reads.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_foreground_result_is_unchanged_by_the_factor_out() {
         let tool = SpawnTool::new(
             Arc::new(ScriptedChild::new()),
@@ -4612,7 +4612,7 @@ mod background_tests {
         assert_eq!((facts.tool_calls, facts.model.as_str()), (0, "m"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_background_spawn_returns_at_once_with_the_child_id_and_no_facts() {
         let reg = registry();
         let builder = Arc::new(ScriptedChild::new());
@@ -4657,7 +4657,7 @@ mod background_tests {
         ));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_background_child_finishes_into_a_notify_with_the_typed_envelope_and_charge() {
         let reg = registry();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<SessionCmd>(8);
@@ -4735,7 +4735,7 @@ mod background_tests {
         assert_eq!(notification_text(&short, None), "short");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn esc_on_the_parent_turn_leaves_a_background_child_running() {
         let reg = registry();
         let spawn_dir = tempfile::tempdir().unwrap();
@@ -4775,7 +4775,7 @@ mod background_tests {
         .await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stop_all_interrupts_a_background_child_and_drops_its_handle() {
         let reg = registry();
         let spawn_dir = tempfile::tempdir().unwrap();
@@ -4808,7 +4808,7 @@ mod background_tests {
         assert_eq!(reg.running(), 0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_background_mutating_shared_tree_child_is_refused_before_anything_starts() {
         let reg = registry();
         let spawn_dir = tempfile::tempdir().unwrap();
@@ -4849,7 +4849,7 @@ mod background_tests {
         assert!(reg.list().is_empty(), "nothing was registered");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_isolated_or_read_only_child_backgrounds() {
         let reg = registry();
         let Some(repo) = scratch_repo() else { return };
@@ -4896,7 +4896,7 @@ mod background_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_agent_start_frame_precedes_the_childs_first_tool_in_the_background_path() {
         let reg = registry();
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
@@ -4950,7 +4950,7 @@ mod background_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_errored_background_child_notifies_with_an_error_outcome_never_an_empty_success() {
         let reg = registry();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<SessionCmd>(8);
@@ -4984,7 +4984,7 @@ mod background_tests {
         ));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_background_child_still_gets_the_wrap_up_turn_at_turn_limit() {
         let reg = registry();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<SessionCmd>(8);
@@ -5054,7 +5054,7 @@ mod nested_permit_tests {
 
     /// The one `agents` permit is held (by "the parent") and the shared-tree
     /// lock too: a nested foreground spawn of a mutating child still runs.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_nested_foreground_spawn_draws_no_agents_permit_and_no_tree_lock() {
         let concurrency = one_agent();
         let _parent_permit = concurrency.agent_queued().await.unwrap();
@@ -5084,7 +5084,7 @@ mod nested_permit_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_nested_background_spawn_draws_a_real_permit() {
         let concurrency = one_agent();
         let _parent_permit = concurrency.agent_queued().await.unwrap();
@@ -5262,7 +5262,7 @@ mod acp_tests {
         ]
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_acp_child_streams_into_the_band_like_a_native_child() {
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
         let tool = acp_tool(Arc::new(AcpFixture::new(answering(reporting()))))
@@ -5312,7 +5312,7 @@ mod acp_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_acp_childs_fenced_report_reaches_the_parent_typed() {
         let tool = acp_tool(Arc::new(AcpFixture::new(answering(reporting()))));
         let out = run(
@@ -5335,7 +5335,7 @@ mod acp_tests {
         assert_eq!(d.usage, Default::default());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_acp_child_that_never_reports_is_reprompted_then_unverifiable() {
         let builder = Arc::new(AcpFixture::new(answering(vec![chunk("I looked around.")])));
         let tool = acp_tool(builder.clone());
@@ -5371,7 +5371,7 @@ mod acp_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fork_is_refused_for_an_external_def() {
         let builder = Arc::new(AcpFixture::new(answering(vec![])));
         let tool = acp_tool(builder.clone());
@@ -5408,7 +5408,7 @@ mod acp_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_agent_frame_is_marked_external_with_no_token_count() {
         let (event_tx, mut event_rx) = hotl_engine::event_channel();
         let tool = acp_tool(Arc::new(AcpFixture::new(answering(reporting()))))
@@ -5445,7 +5445,7 @@ mod acp_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn parent_cancel_reaches_the_acp_child_as_session_cancel() {
         // Never answers the prompt.
         let builder = Arc::new(AcpFixture::new(Box::new(|| {
@@ -5474,7 +5474,7 @@ mod acp_tests {
         .await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_isolated_acp_child_merges_back_like_a_native_one() {
         let Some(repo) = scratch_repo() else { return };
         let mut fixture = AcpFixture::new(answering(vec![chunk(VALID)]));
@@ -5499,7 +5499,7 @@ mod acp_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failed_start_is_a_plain_tool_error_with_the_agents_stderr() {
         let mut fixture = AcpFixture::new(Box::new(|| {
             Box::new(|m: &Value| match method(m) {

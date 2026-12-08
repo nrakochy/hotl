@@ -73,7 +73,7 @@ fn probe_registry(safe: bool) -> Registry {
     reg
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn parallel_safe_calls_in_one_batch_overlap() {
     let mut h = Harness::with_registry(
         vec![
@@ -106,7 +106,7 @@ async fn parallel_safe_calls_in_one_batch_overlap() {
     assert_eq!(ids, ["t1", "t2"]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn unsafe_calls_in_one_batch_stay_serial() {
     let mut h = Harness::with_registry(
         vec![

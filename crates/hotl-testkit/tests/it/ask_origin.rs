@@ -50,7 +50,7 @@ async fn asks_until_done(s: &mut Session) -> Vec<(String, AskOrigin)> {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tool_ask_names_the_tool_as_its_origin_whatever_its_id_looks_like() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("loop-7", "bash", json!({"command": "echo hi"})),
@@ -64,7 +64,7 @@ async fn a_tool_ask_names_the_tool_as_its_origin_whatever_its_id_looks_like() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_doom_guard_ask_names_the_loop_as_its_origin() {
     let repeat = |i: usize| {
         ScriptedProvider::tool_call(&format!("t{i}"), "bash", json!({"command": "echo same"}))
@@ -92,7 +92,7 @@ async fn the_doom_guard_ask_names_the_loop_as_its_origin() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_first_bash_ask_names_what_the_sandbox_does_not_cover_once() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo one"})),

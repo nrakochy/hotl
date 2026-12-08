@@ -35,7 +35,7 @@ async fn run_to_done(handle: &mut hotl_engine::SessionHandle) -> Outcome {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_stop_hook_can_block_once_then_allow() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -93,7 +93,7 @@ async fn a_stop_hook_can_block_once_then_allow() {
     assert!(text.contains("not done: tests unrun"), "{text}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_always_block_stop_hook_composed_with_the_todo_gate_never_exceeds_the_combined_cap() {
     // Unfinished todos would make the TodoGate want to fire on every pass,
     // AND the stop hook always wants to Block — if the two gates had
@@ -161,7 +161,7 @@ async fn an_always_block_stop_hook_composed_with_the_todo_gate_never_exceeds_the
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn no_hooks_means_stop_never_fires_and_todo_gate_is_unaffected() {
     // Regression guard: a session with no hooks at all must behave exactly
     // as before Task 4 landed (the pre-existing TodoGate-only test already
@@ -216,7 +216,7 @@ impl hotl_engine::hooks::Hooks for HungStop {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_the_stop_hook_ends_the_turn_at_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -251,7 +251,7 @@ async fn esc_during_the_stop_hook_ends_the_turn_at_once() {
     assert_eq!(provider.request_count(), 1, "the turn was not extended");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_the_stop_hook_commits_no_todo_nudge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

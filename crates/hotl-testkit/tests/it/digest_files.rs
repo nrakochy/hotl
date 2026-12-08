@@ -139,7 +139,7 @@ async fn run(s: &mut Session) -> (Outcome, bool) {
 
 const INTRO: &str = "Files touched in this span";
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_summarize_request_carries_the_block_and_the_main_prefix_does_not() {
     let full = "GOAL: g\nFILES:\n- src/a.rs — read\n- src/b.rs — edited (1×)\n- src/c.rs — written\n- src/big.rs — read\nNEXT: n";
     let mut s = session(vec![full, full]);
@@ -175,7 +175,7 @@ async fn the_summarize_request_carries_the_block_and_the_main_prefix_does_not() 
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_digest_that_drops_a_path_gets_it_back() {
     // The model's FILES names two of three paths; `src/b.rs` is missing.
     let dropped = "GOAL: g\nSTATE: s\nFILES: read src/a.rs, wrote src/c.rs\nNEXT: n";

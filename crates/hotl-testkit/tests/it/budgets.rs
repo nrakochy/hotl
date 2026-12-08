@@ -68,7 +68,7 @@ fn reads(
     (scripts, path)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_tool_calls_refuses_the_batch_that_would_cross_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut scripts, _) = reads(dir.path(), 8);
@@ -99,7 +99,7 @@ async fn max_tool_calls_refuses_the_batch_that_would_cross_it() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn no_tool_call_cap_by_default() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut scripts, _) = reads(dir.path(), 8);
@@ -121,7 +121,7 @@ async fn no_tool_call_cap_by_default() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_cost_usd_refuses_a_sample_it_cannot_afford() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "never reached",
@@ -153,7 +153,7 @@ async fn max_cost_usd_refuses_a_sample_it_cannot_afford() {
 
 /// hotl allowlists no model names, so an uncatalogued model has no price.
 /// Refusing on a guessed price would be worse than not capping.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_uncatalogued_model_is_never_refused_on_price() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -174,7 +174,7 @@ async fn an_uncatalogued_model_is_never_refused_on_price() {
 /// Samples big enough to move the meter: each threshold is announced once,
 /// and when the meter finally cannot afford the next sample the turn ends
 /// with the typed outcome rather than a bare error.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn budget_notices_fire_once_per_threshold() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("f.txt");
@@ -221,7 +221,7 @@ async fn budget_notices_fire_once_per_threshold() {
 }
 
 /// The cap is session-level, not per-turn: a fresh prompt does not refill it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_spent_budget_refuses_the_next_turn() {
     let expensive = || {
         let mut script = ScriptedProvider::text_reply("spent");
@@ -255,7 +255,7 @@ async fn a_spent_budget_refuses_the_next_turn() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_completed_sample_is_not_counted_twice() {
     let mut script = ScriptedProvider::text_reply("ok");
     script.insert(
@@ -301,7 +301,7 @@ async fn a_completed_sample_is_not_counted_twice() {
     assert!((notices[0].1 - 50.0).abs() < 0.01, "{notices:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_cap_stops_a_model_priced_only_by_the_user() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "never reached",
@@ -331,7 +331,7 @@ async fn the_cap_stops_a_model_priced_only_by_the_user() {
     assert!(provider.requests().is_empty(), "nothing was sent");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unpriced_child_model_is_announced_once() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("one"),

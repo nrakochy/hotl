@@ -67,7 +67,7 @@ async fn drain_started(s: &mut Session, window: Duration) -> Vec<Vec<u64>> {
     started
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tagged_structured_prompt_reports_its_tag_at_turn_start() {
     let mut s = session(Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("{}"),
@@ -83,7 +83,7 @@ async fn a_tagged_structured_prompt_reports_its_tag_at_turn_start() {
     assert_eq!(tags, vec![7]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tagged_structured_prompt_sent_after_a_cancel_still_runs() {
     let (mut s, ask) = parked_at_an_ask(4).await;
     let cmd = s.handle.commands().upgrade().expect("actor alive");
@@ -114,7 +114,7 @@ async fn a_tagged_structured_prompt_sent_after_a_cancel_still_runs() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_queued_tagged_structured_prompt_is_dropped_by_drop_queued() {
     let (mut s, _ask) = parked_at_an_ask(4).await;
     s.handle

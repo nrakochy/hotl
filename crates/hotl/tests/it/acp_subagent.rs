@@ -147,7 +147,7 @@ fn alive(pid: &str) -> bool {
     !stat.is_empty() && !stat.starts_with('Z')
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_real_process_agent_completes_the_handshake_prompt_and_report() {
     let f = fixture();
     let mut child = AcpChild::spawn(spec(&f, Rules::default(), "skip"))
@@ -176,7 +176,7 @@ async fn a_real_process_agent_completes_the_handshake_prompt_and_report() {
     child.finish(Duration::from_millis(500)).await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_permission_reply_is_allow_once_only_when_a_rule_matches() {
     // No rule: rejected once, and the band shows the denial.
     let f = fixture();
@@ -215,7 +215,7 @@ async fn the_permission_reply_is_allow_once_only_when_a_rule_matches() {
     child.finish(Duration::from_millis(500)).await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_fake_agent_runs_in_the_child_root_under_the_floor() {
     let f = fixture();
     // Outside every write root: not the cwd, not a temp dir, not the root.
@@ -249,7 +249,7 @@ async fn the_fake_agent_runs_in_the_child_root_under_the_floor() {
     child.finish(Duration::from_millis(500)).await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn killing_the_parent_token_reaps_the_agent_process_group() {
     let f = fixture();
     let mut child = AcpChild::spawn(spec(&f, Rules::default(), "skip"))

@@ -89,7 +89,7 @@ fn request_has(s: &Session, n: usize, pick: impl Fn(&Item) -> bool) -> bool {
     s.provider.requests()[n].items.iter().any(|i| pick(i))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_idle_shell_note_is_logged_and_starts_no_turn() {
     let mut s = session(
         vec![ScriptedProvider::text_reply("the reply")],
@@ -115,7 +115,7 @@ async fn an_idle_shell_note_is_logged_and_starts_no_turn() {
     assert!(text.contains("clean"), "{text}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_shell_note_mid_reply_lands_after_it_and_earns_no_continuation() {
     let mut s = session(
         vec![
@@ -152,7 +152,7 @@ async fn a_shell_note_mid_reply_lands_after_it_and_earns_no_continuation() {
     assert!(note > assistant, "{items:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_next_prompt_carries_the_note() {
     let mut s = session(
         vec![ScriptedProvider::text_reply("the reply")],
@@ -177,7 +177,7 @@ async fn the_next_prompt_carries_the_note() {
     assert!(note < prompt);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_shell_note_behind_an_answered_steer_starts_no_extra_turn() {
     let mut s = session(
         vec![

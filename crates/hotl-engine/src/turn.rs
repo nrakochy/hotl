@@ -4639,7 +4639,7 @@ mod tests {
 
     // --- Task 8 (S2a PreparedPayload) --------------------------------
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_masks_and_stamps_the_epoch() {
         let masker = Arc::new(hotl_store::Masker::from_vars([(
             "HOTL_T8_TURN_TOKEN".into(),
@@ -4663,7 +4663,7 @@ mod tests {
         assert!(matches!(prepared.item.as_deref(), Some(Item::User { .. })));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_has_no_item_for_non_item_kinds() {
         let masker = Arc::new(hotl_store::Masker::empty());
         let payload = EntryPayload::Usage {
@@ -4675,7 +4675,7 @@ mod tests {
         assert_eq!(prepared.payload.kind(), hotl_store::EntryKind::Usage);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_clean_input_matches_raw_serialization_byte_for_byte() {
         let masker = Arc::new(
             hotl_store::Masker::empty().with_value("HOTL_T8_UNUSED", "not-present-anywhere-12345"),
@@ -4689,7 +4689,7 @@ mod tests {
         assert_eq!(prepared.payload.bytes().as_ref(), raw.as_bytes());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_dirty_input_matches_masker_apply() {
         let masker = Arc::new(
             hotl_store::Masker::empty().with_value("HOTL_T8_DIRTY", "present-secret-value-67890"),
@@ -4709,7 +4709,7 @@ mod tests {
 
     /// requirement 7: payloads at/above `PREPARE_OFFLOAD_BYTES` still
     /// produce byte-identical output — only *where* masking runs changes.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_offloads_large_payloads_with_identical_bytes() {
         let masker = Arc::new(hotl_store::Masker::empty());
         let big_text = "x".repeat(PREPARE_OFFLOAD_BYTES + 4096);
@@ -4776,7 +4776,7 @@ mod tests {
     /// from the estimate alone, without needing to serialize first (unlike
     /// the pre-fix version, which checked `json.len()` after the inline
     /// `serde_json::to_string` had already run).
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prepare_entry_offload_decision_uses_the_pre_serialization_estimate() {
         let masker = Arc::new(hotl_store::Masker::empty());
         let payload = EntryPayload::Item {
@@ -4845,7 +4845,7 @@ mod tests {
     /// commit-protocol.md §Pipelined commits: "a turn holding 16 unresolved
     /// tickets waits on the oldest before it may propose again". The window
     /// is the backpressure, so it can never grow past [`ACK_WINDOW`].
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_ticket_window_waits_on_the_oldest_before_it_overflows() {
         let mut pipeline = TicketPipeline::default();
         for seq in 0..ACK_WINDOW as u64 {
@@ -4870,7 +4870,7 @@ mod tests {
     /// The bound's second job: "it caps how wrong a turn can be about
     /// durability" — a sealed log is reported through the ticket, at the
     /// barrier that resolves it.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_barrier_reports_the_first_failing_ticket_and_empties_the_window() {
         let mut pipeline = TicketPipeline::default();
         pipeline
@@ -4893,7 +4893,7 @@ mod tests {
     /// Cancelled ≠ Failed: an `Aborted` ticket means a compaction or branch
     /// move superseded the turn, which is a clean termination, never an
     /// error outcome.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_aborted_ticket_ends_the_turn_cancelled_not_failed() {
         let mut pipeline = TicketPipeline::default();
         pipeline
@@ -4906,7 +4906,7 @@ mod tests {
 
     /// A dropped actor is a shutdown, not log corruption (T3-5) — the same
     /// distinction `Commit::Gone` already draws for the `Sync` path.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_dropped_ticket_channel_is_a_shutdown_not_a_seal() {
         let mut pipeline = TicketPipeline::default();
         let (ticket, tx) = ticket(1);
@@ -5060,7 +5060,7 @@ mod tests {
         assert_eq!(t.false_completions, 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_continuation_clamps_its_model_index() {
         let dir = tempfile::tempdir().unwrap();
         let shared = crate::actor::tests::test_shared_deps(dir.path());
@@ -5081,7 +5081,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn every_prompt_counter_crosses_a_fold_as_one_value() {
         let dir = tempfile::tempdir().unwrap();
         let shared = crate::actor::tests::test_shared_deps(dir.path());
@@ -5186,7 +5186,7 @@ mod tests {
             .is_some_and(|f| Arc::ptr_eq(f, &schema)));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_tool_result_item_is_shared_not_copied() {
         let dir = tempfile::tempdir().unwrap();
         let shared = crate::actor::tests::test_shared_deps(dir.path());

@@ -113,7 +113,7 @@ fn cwd_target(name: &str) -> std::path::PathBuf {
     target
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_protected_write_runs_with_a_flag_and_no_ask() {
     if bypass_unavailable() {
         return;
@@ -137,7 +137,7 @@ async fn bypass_protected_write_runs_with_a_flag_and_no_ask() {
     assert!(!is_error, "{content}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_outside_write_is_refused_with_a_flag() {
     if bypass_unavailable() {
         return;
@@ -163,7 +163,7 @@ async fn bypass_outside_write_is_refused_with_a_flag() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_outside_read_flows_with_a_flag() {
     if bypass_unavailable() {
         return;
@@ -244,7 +244,7 @@ async fn run_flag_batches(batches: Vec<Vec<(String, &str, Value)>>) -> Vec<(Stri
 /// decision — one ⚑ notice per turn, not one per page — while a distinct
 /// file still gets its own, and a NEW prompt re-flags (the memo is per
 /// prompt, so nothing stays buried across a session).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn repeat_page_reads_flag_once_per_turn_and_reflag_next_prompt() {
     if bypass_unavailable() {
         return;
@@ -297,7 +297,7 @@ async fn repeat_page_reads_flag_once_per_turn_and_reflag_next_prompt() {
 
 /// 0037 D5: a flagged REFUSAL is never buried by an earlier allow-notice on
 /// the same file — `denied` (with the class) is part of the memo key.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_flagged_refusal_is_not_buried_by_a_prior_allow_flag() {
     if bypass_unavailable() {
         return;
@@ -329,7 +329,7 @@ async fn a_flagged_refusal_is_not_buried_by_a_prior_allow_flag() {
 
 /// The control: under `Ask` mode all three calls still raise the blocking
 /// prompt — the floor survives outside bypass.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_mode_is_unchanged_for_all_three() {
     let outside = tempfile::tempdir().expect("tempdir");
     let readable = outside.path().join("notes.txt");
@@ -384,7 +384,7 @@ impl hotl_tools::Tool for ChangesGitConfig {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tool_result_that_carries_a_flag_is_shown_as_a_flag_and_still_runs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

@@ -267,7 +267,7 @@ async fn run(tool: &McpTool, input: Value) -> hotl_tools::ToolOutcome {
     tool.run(input, CancellationToken::new()).await
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_changed_tool_set_is_announced_to_the_model() {
     // §8: `tools_stale` was written in two places and read nowhere. The gap
     // that matters is not the cache — it is that the model was never told the
@@ -300,7 +300,7 @@ async fn a_changed_tool_set_is_announced_to_the_model() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn malformed_json_does_not_wedge_the_connection() {
     // A server that emits a garbage line, then a valid reply: the garbage is
     // skipped and the valid reply still lands.
@@ -332,7 +332,7 @@ async fn malformed_json_does_not_wedge_the_connection() {
     assert!(!client.is_dead(), "a skipped line is not a fatal desync");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
     // Covers the `notifications/cancelled` emit that had no test. It is
     // exercised through the *cancel* arm, which shares the one helper with the
@@ -411,7 +411,7 @@ async fn a_cancelled_call_notifies_the_server_and_stays_usable() {
     assert_eq!(got, json!({"ok": true}));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_crashed_server_is_reconnected_not_waited_on() {
     // T2-13a. The scripted server exits after its first tools/call; the
     // second call must reconnect within seconds, not time out at 600s.
@@ -449,7 +449,7 @@ async fn a_crashed_server_is_reconnected_not_waited_on() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_server_restart_log_leaves_out_the_servers_stderr() {
     use hotl_types::debug_log::{capture, captured, Kind};
     const SERVER: &str = r#"while IFS= read -r line; do
@@ -508,7 +508,7 @@ done"#;
     assert!(leaked.is_empty(), "{leaked:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_server_restart_is_logged_with_its_reason() {
     use hotl_types::debug_log::{capture, captured, Kind};
     assert!(capture());
@@ -559,7 +559,7 @@ async fn a_server_restart_is_logged_with_its_reason() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn eof_with_a_pending_request_fails_immediately_with_diagnostics() {
     // The other half of T2-13a: a request already in flight when the server dies.
     let dir = tempfile::tempdir().unwrap();
@@ -587,7 +587,7 @@ async fn eof_with_a_pending_request_fails_immediately_with_diagnostics() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn escape_cancels_an_in_flight_call() {
     // T2-13c: ESC used to wait the full 600s.
     let dir = tempfile::tempdir().unwrap();
@@ -612,7 +612,7 @@ async fn escape_cancels_an_in_flight_call() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn run_without_a_permission_screen_records_no_grant_and_refuses() {
     // T2-7c: the comment at tool.rs claimed "reaching run() means the ask was
     // approved upstream" — an invariant enforced nowhere. The engine's gate
@@ -636,7 +636,7 @@ async fn run_without_a_permission_screen_records_no_grant_and_refuses() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_binary_swapped_after_the_screen_does_not_connect() {
     // T2-7d: the session-lifetime hash cache made a mid-session swap invisible.
     let dir = tempfile::tempdir().unwrap();
@@ -656,7 +656,7 @@ async fn a_binary_swapped_after_the_screen_does_not_connect() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_screened_fingerprint_is_the_one_recorded() {
     // H-07 regression guard: shown == recorded, from one read.
     let dir = tempfile::tempdir().unwrap();
@@ -678,7 +678,7 @@ async fn the_screened_fingerprint_is_the_one_recorded() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn first_use_screen_then_trust_then_sanitized_traffic() {
     let dir = tempfile::tempdir().unwrap();
     let tool = scripted_tool(dir.path());
@@ -762,7 +762,7 @@ fn url_tool(cfg: ServerConfig, trust_dir: &std::path::Path) -> McpTool {
     McpTool::with_connector(vec![cfg], TrustStore::load(trust_dir), connect_scripted())
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_url_server_connects_after_the_screen() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = url_cfg(
@@ -792,7 +792,7 @@ async fn a_url_server_connects_after_the_screen() {
     ));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_url_server_without_a_screen_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = url_cfg("https://api.githubcopilot.com/mcp/", None);
@@ -809,7 +809,7 @@ async fn a_url_server_without_a_screen_refuses() {
 /// The binary-swap mirror: a grant names one address; the same server name
 /// pointed elsewhere (or with other headers) is screened again and, without
 /// that screen, never connects.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_url_changed_after_the_screen_does_not_connect() {
     let dir = tempfile::tempdir().unwrap();
     let first = url_cfg("https://api.githubcopilot.com/mcp/", None);
@@ -854,7 +854,7 @@ impl hotl_platform::SecretStore for Planted {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_missing_bearer_env_refuses_before_any_connect_and_names_the_var() {
     let dir = tempfile::tempdir().unwrap();
     // An unroutable address: a connect attempt would fail differently (and
@@ -915,7 +915,7 @@ async fn refusing_origin() -> String {
     format!("http://127.0.0.1:{port}/mcp")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_token_never_appears_anywhere() {
     let dir = tempfile::tempdir().unwrap();
     let url = refusing_origin().await;

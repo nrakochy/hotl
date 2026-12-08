@@ -57,7 +57,7 @@ fn logged_payloads(path: &std::path::Path) -> Vec<EntryPayload> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_resolves_from_a_selected_answer_and_logs_the_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -116,7 +116,7 @@ async fn ask_user_resolves_from_a_selected_answer_and_logs_the_round_trip() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_resolves_to_no_human_when_the_reply_channel_is_dropped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

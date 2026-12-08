@@ -123,7 +123,7 @@ fn assistant_models(log_path: &std::path::Path) -> Vec<Option<String>> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_between_turns_reaches_the_next_request() {
     let mut s = session(vec![
         ScriptedProvider::text_reply("one"),
@@ -145,7 +145,7 @@ async fn set_model_between_turns_reaches_the_next_request() {
     assert_eq!(reqs[1].model, "other");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_during_a_turn_waits_for_the_boundary() {
     let mut s = session_with(
         vec![
@@ -210,7 +210,7 @@ async fn set_model_during_a_turn_waits_for_the_boundary() {
     assert_eq!(models[2].as_deref(), Some("other"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_second_switch_while_parked_replaces_the_first() {
     let mut s = session_with(
         vec![
@@ -246,7 +246,7 @@ async fn a_second_switch_while_parked_replaces_the_first() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_appends_a_model_set_and_nothing_else() {
     let mut s = session(vec![ScriptedProvider::text_reply("one")]);
     let before = kinds(&s.log_path);
@@ -260,7 +260,7 @@ async fn set_model_appends_a_model_set_and_nothing_else() {
     assert_eq!(kinds(&s.log_path), expected);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_switch_to_the_active_model_appends_nothing() {
     let mut s = session(vec![ScriptedProvider::text_reply("one")]);
     let before = kinds(&s.log_path);
@@ -273,7 +273,7 @@ async fn a_switch_to_the_active_model_appends_nothing() {
     assert!(!after.iter().any(|k| k == "model_set"), "{after:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn assistant_items_record_the_model_that_produced_them() {
     let mut s = session(vec![
         ScriptedProvider::text_reply("one"),
@@ -295,7 +295,7 @@ async fn assistant_items_record_the_model_that_produced_them() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fallback_sample_is_stamped_with_the_fallback_model() {
     let mut s = session_with(
         vec![
@@ -321,7 +321,7 @@ async fn a_fallback_sample_is_stamped_with_the_fallback_model() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cross_dialect_switch_swaps_the_provider() {
     let mut s = session(vec![ScriptedProvider::text_reply("one")]);
     run_turn(&mut s, "a").await;
@@ -346,7 +346,7 @@ async fn a_cross_dialect_switch_swaps_the_provider() {
     assert_eq!(other.requests()[0].model, "gpt-5");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cross_dialect_switch_drops_the_startup_fallback_chain() {
     let mut s = session_with(
         vec![ScriptedProvider::text_reply("one")],
@@ -375,7 +375,7 @@ async fn a_cross_dialect_switch_drops_the_startup_fallback_chain() {
     assert_eq!(other.request_count(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn housekeeping_follows_the_active_dialect() {
     // A window small enough that the second turn folds.
     let config = EngineConfig {
@@ -432,7 +432,7 @@ async fn housekeeping_follows_the_active_dialect() {
     assert_eq!(digest.model, "gpt-5");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_switch_past_the_new_window_is_refused() {
     let big = "x".repeat(700_000);
     let mut s = session_with(
@@ -464,7 +464,7 @@ async fn a_switch_past_the_new_window_is_refused() {
     assert!(s.handle.events.try_recv().is_err());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_parked_switch_applies_on_cancel() {
     let mut s = session_with(
         vec![ScriptedProvider::hang_after(
@@ -503,7 +503,7 @@ async fn a_parked_switch_applies_on_cancel() {
 /// 0067 decision 3: hotl never strips thinking on a switch. A signed block
 /// stays in the log and the projection across A → B → A, and A gets its own
 /// block back unchanged on the third request.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn signed_thinking_survives_a_round_trip_in_the_log() {
     let signed =
         serde_json::json!({"type": "thinking", "thinking": "private", "signature": "sig=="});
@@ -621,7 +621,7 @@ fn folding_config() -> EngineConfig {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_parked_switch_waits_through_a_fold() {
     let mut s = session_with(Vec::new(), folding_config(), false);
     let path = small_file(&s);
@@ -671,7 +671,7 @@ async fn a_parked_switch_waits_through_a_fold() {
     assert_eq!(model_sets(&s.log_path), vec!["anthropic/other".to_string()]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_parked_switch_to_another_provider_after_a_fallback_does_not_panic() {
     let mut s = session_with(
         Vec::new(),
@@ -722,7 +722,7 @@ async fn a_parked_switch_to_another_provider_after_a_fallback_does_not_panic() {
     assert_eq!(other.requests()[0].model, "gpt-5");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn btw_uses_the_switched_model() {
     let mut s = session(vec![
         ScriptedProvider::text_reply("one"),
@@ -745,7 +745,7 @@ async fn btw_uses_the_switched_model() {
     assert_eq!(s.main.requests().last().unwrap().model, "other");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_refused_switch_is_reported_as_a_model_event() {
     let mut s = session_with(
         vec![ScriptedProvider::text_reply(&"y".repeat(20_000))],
@@ -787,7 +787,7 @@ async fn a_refused_switch_is_reported_as_a_model_event() {
     assert!(model_sets(&s.log_path).is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_switch_to_a_model_with_no_price_is_announced_once_under_a_cap() {
     let mut s = session_with(
         vec![ScriptedProvider::text_reply("one")],

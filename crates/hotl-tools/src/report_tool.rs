@@ -282,7 +282,7 @@ mod tests {
         ReportResultTool::new(dir.join(RESPONSE_FILE))
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_valid_report_lands_on_disk_and_tells_the_child_to_stop() {
         let dir = tempfile::tempdir().unwrap();
         let t = tool(dir.path());
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(v["commits"], json!([]));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_oversized_summary_is_refused_with_the_numbers_named() {
         let dir = tempfile::tempdir().unwrap();
         let big = "x".repeat(MAX_SUMMARY_CHARS + 1);
@@ -324,7 +324,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unknown_outcome_and_a_questionless_needs_input_are_both_refused() {
         let dir = tempfile::tempdir().unwrap();
         let t = tool(dir.path());
@@ -360,7 +360,7 @@ mod tests {
 
     /// The factored validator and the tool agree on every input, error
     /// strings included.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn validate_matches_the_tool_byte_for_byte() {
         let cases = [
             json!({"summary": "s"}),

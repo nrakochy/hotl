@@ -103,7 +103,7 @@ async fn run(utility: Option<&str>, fast: Option<&str>) -> (Vec<String>, Vec<Str
     one_off_models(&provider.requests())
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn summarize_and_goal_eval_take_the_utility_model() {
     let (digests, verdicts) = run(Some("utility-1"), Some("fast-1")).await;
     assert!(!digests.is_empty(), "the fixture must compact");
@@ -118,7 +118,7 @@ async fn summarize_and_goal_eval_take_the_utility_model() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unset_utility_model_falls_through_to_fast_then_to_the_session() {
     let (digests, verdicts) = run(None, Some("fast-1")).await;
     assert!(digests.iter().all(|m| m == "fast-1"), "{digests:?}");
@@ -227,7 +227,7 @@ async fn run_collecting_retries(retry_digest: bool, retry_verdict: bool) -> Vec<
     scopes
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_summarize_retry_is_forwarded_with_scope_summarize() {
     let scopes = run_collecting_retries(true, false).await;
     assert!(
@@ -237,7 +237,7 @@ async fn a_summarize_retry_is_forwarded_with_scope_summarize() {
     assert!(!scopes.contains(&RetryScope::GoalEval), "{scopes:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_goal_eval_retry_is_forwarded_with_scope_goal_eval() {
     let scopes = run_collecting_retries(false, true).await;
     assert!(
@@ -248,7 +248,7 @@ async fn a_goal_eval_retry_is_forwarded_with_scope_goal_eval() {
 }
 
 /// A quiet baseline: nothing to forward, nothing forwarded.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_clean_utility_call_forwards_nothing() {
     assert!(run_collecting_retries(false, false).await.is_empty());
 }

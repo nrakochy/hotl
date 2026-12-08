@@ -119,7 +119,7 @@ async fn remember_answering(
     (result, changed)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_from_the_handle_asks_then_appends_logs_and_emits() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -153,7 +153,7 @@ async fn remember_from_the_handle_asks_then_appends_logs_and_emits() {
     )));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_denied_writes_nothing_and_logs_the_denial() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -171,7 +171,7 @@ async fn remember_denied_writes_nothing_and_logs_the_denial() {
         .any(|p| matches!(p, EntryPayload::MemoryAppended { .. })));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_refuses_in_read_only_mode_without_asking() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -192,7 +192,7 @@ async fn remember_refuses_in_read_only_mode_without_asking() {
         .any(|p| matches!(p, EntryPayload::PendingAsk { .. })));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_refuses_past_the_budget_after_a_yes() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -218,7 +218,7 @@ async fn remember_refuses_past_the_budget_after_a_yes() {
         .any(|p| matches!(p, EntryPayload::MemoryAppended { .. })));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_remember_tool_writes_once_after_the_gate_allows() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -272,7 +272,7 @@ async fn the_remember_tool_writes_once_after_the_gate_allows() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_remember_tool_denied_at_the_gate_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -308,7 +308,7 @@ fn a_child_registry_has_no_remember_tool() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unanswered_confirm_re_surfaces_on_resume() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -348,7 +348,7 @@ async fn an_unanswered_confirm_re_surfaces_on_resume() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn memory_entries_reads_without_appending() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![]));

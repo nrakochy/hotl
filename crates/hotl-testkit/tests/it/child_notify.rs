@@ -129,7 +129,7 @@ async fn until_tool_done(h: &mut Harness, id: &str) {
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_child_notify_while_idle_starts_a_subagent_result_turn() {
     let mut h = Harness::new(
         vec![ScriptedProvider::text_reply("read the child's result")],
@@ -150,7 +150,7 @@ async fn a_child_notify_while_idle_starts_a_subagent_result_turn() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_child_notify_while_running_lands_after_the_batch_and_the_turn_continues() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -184,7 +184,7 @@ async fn a_child_notify_while_running_lands_after_the_batch_and_the_turn_continu
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_child_notify_never_splits_a_tool_batch() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -239,7 +239,7 @@ async fn a_child_notify_never_splits_a_tool_batch() {
     assert_eq!(subagent_items(&items), 1, "{:?}", shape(&items));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn unnotify_drops_a_held_notification_by_key() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -268,7 +268,7 @@ async fn unnotify_drops_a_held_notification_by_key() {
         .any(|i| matches!(i, Item::User { text, .. } if text == "child k1 result")));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_late_unnotify_after_release_is_a_no_op() {
     let mut h = Harness::new(
         vec![
@@ -291,7 +291,7 @@ async fn a_late_unnotify_after_release_is_a_no_op() {
 
 /// The D5 proof: the `Unnotify` is sent only after the `Notify` send
 /// completed, from a different sender — channel order still drops it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn notify_then_unnotify_from_two_senders_keep_channel_order() {
     let mut h = Harness::with_paused_completion(
         vec![bash("t1", "true"), ScriptedProvider::text_reply("done")],
@@ -371,7 +371,7 @@ fn facts(bill: &ChildCharge) -> DelegationFacts {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn child_spend_counts_toward_max_cost_usd_and_the_next_batch_is_budget_stopped() {
     let mut h = Harness::with_registry(
         vec![
@@ -399,7 +399,7 @@ async fn child_spend_counts_toward_max_cost_usd_and_the_next_batch_is_budget_sto
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_background_charge_is_applied_on_admit_not_on_release() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -436,7 +436,7 @@ async fn a_background_charge_is_applied_on_admit_not_on_release() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn child_tool_calls_count_toward_max_tool_calls() {
     let bill = ChildCharge {
         usage: TokenUsage::default(),
@@ -462,7 +462,7 @@ async fn child_tool_calls_count_toward_max_tool_calls() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn turn_done_usage_excludes_child_tokens() {
     let mut h = Harness::with_registry(
         vec![
@@ -579,7 +579,7 @@ impl Tool for FinishChild {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_goal_gate_waits_for_a_running_background_child() {
     let reg = Registered::default();
     let mut registry = Registry::builtin();
@@ -616,7 +616,7 @@ async fn the_goal_gate_waits_for_a_running_background_child() {
         .any(|e| e.contains("GoalVerdict") && e.contains("Met")));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn children_are_stopped_before_the_session_end_hook() {
     let reg = Registered::default();
     let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
@@ -656,7 +656,7 @@ async fn children_are_stopped_before_the_session_end_hook() {
     assert_eq!(*order.lock().unwrap(), vec!["children stopped, then hook"]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn stop_child_interrupts_one_by_id() {
     let reg = Registered::default();
     let mut h = Harness::with_registry(

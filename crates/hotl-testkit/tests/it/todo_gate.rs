@@ -13,7 +13,7 @@ use hotl_store::{Masker, SessionLog};
 use hotl_testkit::session_deps;
 use hotl_types::{Item, SyntheticReason, Todo, TodoStatus};
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_gate_fires_at_most_twice_then_lets_the_turn_end() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

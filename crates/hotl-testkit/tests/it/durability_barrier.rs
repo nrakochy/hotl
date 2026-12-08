@@ -79,7 +79,7 @@ async fn watched_batch(calls: &[(&str, &str, serde_json::Value)]) -> Vec<String>
 /// the spawned batch path". By the time a call runs, every entry this
 /// turn committed — header, prompt, assistant blocks, usage — is on
 /// disk, and the turn holds no unresolved ticket.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_inline_tool_path_dispatches_only_behind_the_durability_barrier() {
     let seen = watched_batch(&[("t1", "watch_log", json!({}))]).await;
     assert_eq!(
@@ -89,7 +89,7 @@ async fn the_inline_tool_path_dispatches_only_behind_the_durability_barrier() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_batch_tool_path_dispatches_only_behind_the_durability_barrier() {
     let seen = watched_batch(&[
         ("t1", "watch_log", json!({})),

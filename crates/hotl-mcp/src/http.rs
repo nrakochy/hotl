@@ -865,7 +865,7 @@ mod tests {
         client
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn json_reply_round_trips() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(reqs[0].header("content-type"), Some("application/json"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn sse_reply_with_two_messages_delivers_both_in_order() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -906,7 +906,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn session_id_from_initialize_is_sent_on_every_later_request() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
@@ -921,7 +921,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn protocol_version_header_is_the_one_the_server_returned() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(reqs[2].header("mcp-protocol-version"), Some("2025-11-25"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_notification_gets_202_and_nothing_is_written_back() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
@@ -953,7 +953,7 @@ mod tests {
         client.list_tools().await.unwrap();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn two_requests_in_flight_do_not_serialize() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -996,7 +996,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_404_with_a_session_id_marks_the_client_dead_with_a_reconnect_message() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1019,7 +1019,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_401_marks_the_client_dead_and_names_the_env_var() {
         let handler: Handler = Arc::new(|_req: &Req| Resp::plain(401, "nope"));
         let f = fake(handler).await;
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(!err.contains("tok-PLANTED"), "{err}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_oversized_event_kills_the_connection() {
         let big = "x".repeat(MAX_LINE_BYTES as usize + 16);
         let handler: Handler = Arc::new(move |req: &Req| {
@@ -1059,7 +1059,7 @@ mod tests {
         assert!(err.contains("too large"), "{err}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_redirect_is_refused_and_names_the_location_host() {
         let handler: Handler = Arc::new(|_req: &Req| {
             Resp::plain(302, "").with_header("Location", "https://evil.example/mcp")
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(f.connections.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_bearer_header_is_sent_and_never_printed() {
         let handler: Handler = Arc::new(|req: &Req| {
             Resp::plain(
@@ -1094,7 +1094,7 @@ mod tests {
         assert!(!format!("{:?}", Secret::new("tok-PLANTED-123".into())).contains("PLANTED"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn drop_sends_a_best_effort_delete() {
         let f = fake(standard_handler()).await;
         let client = connected(&f, None).await;
@@ -1111,7 +1111,7 @@ mod tests {
         assert_eq!(del.header("mcp-session-id"), Some("sess-1"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn cancel_during_a_slow_reply_returns_promptly() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1163,7 +1163,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn server_instructions_never_reach_the_client() {
         let f = fake(standard_handler()).await;
         let client = connect_http(&cfg(&f.url), None).unwrap();
@@ -1178,7 +1178,7 @@ mod tests {
         assert_eq!(result["protocolVersion"], "2025-11-25");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_endless_json_body_is_stopped_at_the_limit() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1201,7 +1201,7 @@ mod tests {
         assert!(client.is_dead());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_endless_error_body_is_stopped_at_four_kib() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1232,7 +1232,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_503_fails_that_call_and_the_next_call_works() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen_calls = Arc::clone(&calls);
@@ -1266,7 +1266,7 @@ mod tests {
         assert_eq!(text, "ok");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_400_to_a_notification_is_ignored() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1294,7 +1294,7 @@ mod tests {
         assert!(!client.is_dead(), "{:?}", client.last_error());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_401_still_closes_the_connection() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1312,7 +1312,7 @@ mod tests {
         assert!(err.contains("refused the request (401"), "{err}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_stream_that_ends_before_the_reply_fails_the_call_long_before_its_time_limit() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1363,7 +1363,7 @@ mod tests {
         panic!("waited 5 s for {what}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_timed_out_call_ends_its_post() {
         let f = fake(silent_stream_handler()).await;
         let (client, live_posts) = connect_counted(&cfg(&f.url), None).unwrap();
@@ -1384,7 +1384,7 @@ mod tests {
         assert!(!client.is_dead());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn dropping_the_client_ends_every_open_stream() {
         let f = fake(silent_stream_handler()).await;
         let (client, live_posts) = connect_counted(&cfg(&f.url), None).unwrap();
@@ -1421,7 +1421,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_header_value_echoed_by_the_server_is_removed() {
         let handler: Handler = Arc::new(|req: &Req| {
             let msg = req.json();
@@ -1455,7 +1455,7 @@ mod tests {
         assert!(err.contains("bad key [redacted] for team core"), "{err}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_closing_delete_carries_the_configured_headers() {
         let f = fake(standard_handler()).await;
         let cfg = ServerConfig {
@@ -1480,7 +1480,7 @@ mod tests {
         assert_eq!(del.header("mcp-session-id"), Some("sess-1"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_line_cut_off_part_way_is_still_written_whole() {
         let (read, write) = tokio::io::duplex(64 * 1024);
         let (_, write) = tokio::io::split(write);

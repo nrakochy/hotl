@@ -137,7 +137,7 @@ async fn run_turn(session: &mut Session, reply_with: impl Fn() -> AskReply) -> O
         .expect("turn should not hang")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn human_approved_host_is_shown_while_the_call_runs() {
     let (mut s, saw) = session(
         "curl https://approved.example.com/x",
@@ -160,7 +160,7 @@ async fn human_approved_host_is_shown_while_the_call_runs() {
 /// shown-hosts rule silently becomes "allow-rules grant egress": a
 /// `Verdict::Auto` returns the same `AskReply::Allow` a human does, and any
 /// code that infers "was there a human?" downstream gets it wrong.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn auto_allowed_call_does_not_suppress_the_ask() {
     let rules =
         Rules::from_toml("[[allow]]\ntool = \"probe\"\nfield = \"cmd\"\nprefix = \"curl \"\n")
@@ -180,7 +180,7 @@ async fn auto_allowed_call_does_not_suppress_the_ask() {
 
 /// Bypass mode is the other way a call auto-allows with no human in the loop,
 /// and it reaches `Verdict::Auto` without any rule at all.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_mode_does_not_suppress_the_ask() {
     if bypass_unavailable() {
         return;
@@ -198,7 +198,7 @@ async fn bypass_mode_does_not_suppress_the_ask() {
 
 /// `https://good.com@evil.com/` parses to host `evil.com` while a reader's eye
 /// lands on `good.com`. The approval is therefore not evidence about either.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_userinfo_url_shows_nothing() {
     let (mut s, saw) = session(
         "curl https://userinfo.example.com@evil.example/",
@@ -216,7 +216,7 @@ async fn a_userinfo_url_shows_nothing() {
 
 /// The human edited the input after reading the summary, so the summary is
 /// stale and no longer evidence of what is about to run.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn allow_edited_does_not_suppress() {
     let (mut s, saw) = session(
         "curl https://edited.example.com/x",
@@ -233,7 +233,7 @@ async fn allow_edited_does_not_suppress() {
 
 /// Prose that merely mentions a hostname must not pre-authorize it — only
 /// URL-shaped tokens count, and they are parsed, never substring-matched.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_bare_hostname_in_prose_shows_nothing() {
     let (mut s, saw) = session(
         "echo talking about prose.example.com",
@@ -246,7 +246,7 @@ async fn a_bare_hostname_in_prose_shows_nothing() {
 }
 
 /// A denial registers nothing: there is no approval to reuse.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_denied_call_shows_nothing() {
     let (mut s, saw) = session(
         "curl https://denied.example.com/x",
@@ -272,7 +272,7 @@ impl hotl_provider::Provider for SilentProvider {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_idle_session_after_an_interrupt_still_asks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

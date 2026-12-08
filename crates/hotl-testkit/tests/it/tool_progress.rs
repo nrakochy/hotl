@@ -62,7 +62,7 @@ fn log_lines(path: &std::path::Path) -> usize {
         .count()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 #[cfg(unix)]
 async fn bash_progress_frames_carry_the_calls_id_and_all_precede_its_tool_done() {
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -107,7 +107,7 @@ async fn bash_progress_frames_carry_the_calls_id_and_all_precede_its_tool_done()
 
 /// Only bash has a sink; every other tool's silence means nothing, so it must
 /// not pretend otherwise.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_non_bash_tool_emits_no_progress() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "read", json!({"path": "Cargo.toml", "limit": 5})),
@@ -126,7 +126,7 @@ async fn a_non_bash_tool_emits_no_progress() {
 
 /// The `ChildTool` precedent: liveness is a view of work in flight, never a
 /// record. A session that printed a lot must log exactly what a quiet one did.
-#[tokio::test]
+#[hotl_test_macros::test]
 #[cfg(unix)]
 async fn tool_progress_is_never_a_log_entry() {
     let script = |command: &str| {
@@ -155,7 +155,7 @@ async fn tool_progress_is_never_a_log_entry() {
 /// 0062 T3: while the model streams a tool call's arguments the screen used
 /// to get nothing until `ToolStart`. Now it gets a byte count, and the count
 /// precedes the start.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn tool_input_progress_precedes_tool_start_and_counts_bytes() {
     use hotl_provider::StreamEvent;
     use hotl_types::{StopReason, TokenUsage};

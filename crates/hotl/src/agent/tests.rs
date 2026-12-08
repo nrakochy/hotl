@@ -489,7 +489,7 @@ fn build_registry_reports_a_bad_formatter_or_check_entry() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn worker_threads_no_longer_warns() {
     for (toml, env) in [
         ("[concurrency]\nworker_threads = 4\n", None),
@@ -561,7 +561,7 @@ fn test_concurrency() -> hotl_tools::concurrency::SessionConcurrency {
 /// (dontask) and the parent's hooks under the child's actor, the program
 /// resolved on PATH, no hotl session at all.
 #[cfg(unix)] // resolves `sh` on PATH
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn build_routes_an_acp_def_to_the_acp_child_with_child_rules_and_child_hooks() {
     use crate::spawn::ChildBuilder as _;
     struct Actors(std::sync::Mutex<Vec<String>>);
@@ -639,7 +639,7 @@ async fn build_routes_an_acp_def_to_the_acp_child_with_child_rules_and_child_hoo
     assert!(err.contains("not on PATH"), "{err}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_childs_log_header_names_the_model_it_runs() {
     let (cb, store) = test_child_builder();
     let mut def = hotl_tools::agents::builtin("explore").unwrap();
@@ -726,7 +726,7 @@ fn isolation_precedence_is_frontmatter_then_config_then_off() {
 /// the ones in `spawn.rs` cover the merge-back; this is the seam between
 /// them — the one the plan's manual end-to-end was there to catch, minus
 /// the model.
-#[tokio::test]
+#[hotl_test_macros::test]
 #[allow(clippy::disallowed_methods)]
 async fn spawn_child_isolates_into_a_worktree_seeded_from_the_live_tree() {
     let Some(repo) = hotl_platform::testing::git::scratch_repo() else {
@@ -794,7 +794,7 @@ async fn spawn_child_isolates_into_a_worktree_seeded_from_the_live_tree() {
 /// from the platform KNOWN_PATHS — ~942 fixture sessions in the real store
 /// said otherwise. Asserting the injected dir's contents is the whole
 /// check; the real dir cannot be asserted in CI.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn child_sessions_write_only_to_the_injected_sessions_dir() {
     let (mut cb, store) = test_child_builder();
     cb.provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
@@ -831,7 +831,7 @@ async fn child_sessions_write_only_to_the_injected_sessions_dir() {
 /// `-p --ephemeral`: a builder pointed at the ephemeral log's dir writes
 /// the child there and nothing in the real store, and the dir goes with
 /// the parent log.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_ephemeral_runs_children_land_in_its_temp_dir() {
     let (mut cb, real) = test_child_builder();
     let parent = SessionLog::create_ephemeral("m", None, Masker::empty(), 0).unwrap();
@@ -881,7 +881,7 @@ async fn an_ephemeral_runs_children_land_in_its_temp_dir() {
 /// config to `OneHour` directly (as if capture order ran the other way,
 /// or a future default changed) and assert `spawn_child` still forces
 /// `FiveMinutes` explicitly on the wire request the child actually sent.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn spawned_children_never_carry_the_one_hour_ttl() {
     let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
         hotl_provider::ScriptedProvider::text_reply("child result"),
@@ -989,7 +989,7 @@ fn def_with_effort(raw: Option<&str>) -> hotl_tools::agents::AgentDef {
     .expect("def parses")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_def_effort_overrides_the_parent() {
     let def = def_with_effort(Some("low"));
     assert_eq!(
@@ -998,7 +998,7 @@ async fn a_def_effort_overrides_the_parent() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_def_without_effort_inherits() {
     let def = def_with_effort(None);
     assert_eq!(
@@ -1011,7 +1011,7 @@ async fn a_def_without_effort_inherits() {
 /// reach for, and exactly the rung this ladder does not carry — so the
 /// recoverable outcome is inheriting, not failing. The warning is emitted
 /// at parse time (`parse_effort`); only the inheritance is asserted here.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unparseable_def_effort_inherits_and_warns() {
     let def = def_with_effort(Some("ultra"));
     assert_eq!(
@@ -1039,7 +1039,7 @@ fn child_registry_applies_the_defs_tool_scope() {
     assert!(reg.get("spawn").is_none(), "children never recurse");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_child_registry_inherits_the_parent_formatters() {
     let (mut cb, _store) = test_child_builder();
     let dir = tempfile::tempdir().unwrap();
@@ -1067,7 +1067,7 @@ async fn a_child_registry_inherits_the_parent_formatters() {
 /// call site and it is `self.shared` — the turn's own session — and a
 /// child is a separate `spawn_session`, so one wide fan-out can never end
 /// the parent's turn on `max_tool_calls`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_childs_tool_calls_draw_against_its_own_budget() {
     let (mut cb, _store) = test_child_builder();
     cb.config.max_tool_calls = 1;
@@ -1119,7 +1119,7 @@ async fn a_childs_tool_calls_draw_against_its_own_budget() {
 /// 0058 T9: `ask_user` inside a child does not park and does not invent
 /// an assumption — it tells the child to escalate through its typed
 /// return, which its caller (a model) can act on.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_in_a_child_says_to_escalate_through_report_result() {
     let provider = Arc::new(hotl_provider::ScriptedProvider::new(vec![
         hotl_provider::ScriptedProvider::tool_call(
@@ -1276,7 +1276,7 @@ fn def_tools_only_narrow() {
 /// 0058 T3: the parent's hooks run inside a child. A hook is the
 /// operator's policy, and a policy that stops applying the moment work is
 /// delegated is not one — before this, `spawn_child` passed `hooks: None`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn child_pre_tool_hook_can_deny() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let saw = Arc::new(AtomicUsize::new(0));
@@ -1517,7 +1517,7 @@ fn web_fetch_always_present_web_search_gated_on_config() {
 /// `build_registry` — it needs a sink wired to *this* session's own
 /// actor), actually reaches that same session's `SetTodos` handling —
 /// not a no-op, not another session's actor.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn todo_write_reaches_its_own_sessions_actor() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();
@@ -1596,7 +1596,7 @@ fn interactive_test_session(dir: &std::path::Path) -> (SessionHandle, String) {
     (handle, session_id)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_network_ask_reaches_the_session_after_a_reload() {
     let dir = tempfile::tempdir().unwrap();
     let (before, _) = interactive_test_session(dir.path());
@@ -1654,7 +1654,7 @@ impl hotl_tools::Tool for EgressProbe {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_sub_agent_ask_goes_to_its_top_level_session() {
     let (mut cb, _store) = test_child_builder();
     cb.network_session = Some("01TOPLEVEL".into());
@@ -1729,7 +1729,7 @@ async fn a_sub_agent_ask_goes_to_its_top_level_session() {
 ///
 /// Drives the real production function against a real seeded head — with
 /// todos active, proved non-vacuous by the tail assertion.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fork_seed_never_carries_the_ephemeral_todo_reminder() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();
@@ -1828,7 +1828,7 @@ fn is_todo_reminder<I: std::borrow::Borrow<hotl_types::Item>>(item: &I) -> bool 
 /// sender, since no turn is in flight) must let the actor exit — which
 /// is only observable, from outside the engine crate, as its `events`
 /// sender clone dropping and closing the channel.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn dropping_the_handle_lets_a_todo_wired_actor_exit() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();
@@ -1883,7 +1883,7 @@ async fn dropping_the_handle_lets_a_todo_wired_actor_exit() {
 /// `todo_write`, reaches this same session's own actor: the sink's
 /// `EngineEvent::Question` shows up on *this* handle's `events`, and the
 /// answer sent back becomes the tool's result.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_reaches_its_own_sessions_actor() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();
@@ -1946,7 +1946,7 @@ async fn ask_user_reaches_its_own_sessions_actor() {
 /// `question_sink` holds only weak senders — dropping the handle (the
 /// last strong sender, since no turn is in flight) must let the actor
 /// exit.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn dropping_the_handle_lets_an_ask_user_wired_actor_exit() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();
@@ -3741,7 +3741,7 @@ async fn acp_replies(secrets: &MapSecrets, calls: &[serde_json::Value]) -> Vec<s
     out
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_rules_warning_reaches_scaffold_warnings_and_not_stderr() {
     if let Some(run) = own_process_output(
         module_path!(),
@@ -3775,7 +3775,7 @@ async fn a_rules_warning_reaches_scaffold_warnings_and_not_stderr() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cleartext_base_url_warns_once_per_start() {
     if let Some(run) =
         own_process_output(module_path!(), "a_cleartext_base_url_warns_once_per_start")
@@ -3803,7 +3803,7 @@ async fn a_cleartext_base_url_warns_once_per_start() {
     assert_eq!(cleartext(&warnings), 1, "{warnings:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn acp_starts_without_a_key_and_asks_for_auth() {
     let calls = [
         serde_json::json!({"method":"initialize","params":{"protocolVersion":1}}),
@@ -3859,7 +3859,7 @@ async fn counted_scaffold(toml: &str) -> Scaffold {
         .expect("the scaffold builds")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn hook_settings_are_parsed_once_per_scaffold() {
     let built =
         counted_scaffold("[diagnostics]\nrs = \"true\"\n[formatters]\nfoo = \"true\"\n").await;
@@ -3875,7 +3875,7 @@ async fn hook_settings_are_parsed_once_per_scaffold() {
     assert_eq!(HOOK_SETTINGS_PARSES.with(std::cell::Cell::get), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn retrieval_backends_are_built_once_per_scaffold() {
     let built = counted_scaffold(
         "[[retrieval]]\nname = \"notes\"\nkind = \"mcp\"\ncommand = \"/bin/true\"\n\
@@ -3899,7 +3899,7 @@ async fn retrieval_backends_are_built_once_per_scaffold() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_failed_key_helper_still_gives_its_own_error() {
     let cfg = config_from_toml("");
     let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
@@ -4016,7 +4016,7 @@ fn session_open_stays_live_while_git_status_is_slow() {
     assert!(gap < std::time::Duration::from_millis(300), "{gap:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn acp_with_a_key_authenticates() {
     let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
     let calls = [serde_json::json!({"method":"authenticate","params":{"methodId":"hotl-key"}})];
@@ -4024,7 +4024,7 @@ async fn acp_with_a_key_authenticates() {
     assert_eq!(replies[0]["result"], serde_json::json!({}));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_client_mcp_server_reaches_the_session_tool_roster() {
     use hotl_testkit::fake_anthropic::{text, FakeAnthropic, Script};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -4089,7 +4089,7 @@ async fn a_client_mcp_server_reaches_the_session_tool_roster() {
     assert!(description.contains("`editor-fs`"), "{description}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_session_opened_on_another_root_keeps_its_memory_under_that_root() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let secrets = MapSecrets::from([
@@ -4254,7 +4254,7 @@ fn plan_and_memory_files_follow_the_root_they_are_given() {
     ));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_placeholder_provider_refuses_before_any_network_io() {
     use futures_util::StreamExt;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4305,7 +4305,7 @@ fn the_unknown_provider_error_names_both_sources() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn acp_still_fails_on_an_unknown_provider_without_a_key() {
     let secrets = MapSecrets::from([("HOTL_MODEL", "nope/x")]);
     let err = build_acp_with(config_from_toml(""), &secrets).await.err();

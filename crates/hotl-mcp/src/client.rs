@@ -468,7 +468,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_string_id_response_completes_the_request() {
         // T2-13d: `"id": "1"` used to match no arm; the caller waited 30s.
         let (client_end, server_end) = tokio::io::duplex(64 * 1024);
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(got, json!({"ok": true}));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_server_request_with_a_string_id_is_answered() {
         // T2-13d second half: the -32601 wedge-breaker must fire for string
         // ids too, echoing the id back in the same JSON type it arrived in.
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(reply.pointer("/error/code"), Some(&json!(-32601)));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unbounded_line_is_bounded() {
         // Endless bytes, never a newline: must fail fast, not grow until OOM.
         let (client_end, server_end) = tokio::io::duplex(64 * 1024);
@@ -548,7 +548,7 @@ mod tests {
     // Real time, not `start_paused`: pausing needs tokio's `test-util` feature,
     // and this plan adds no workspace dependency changes. The cost is one test
     // that waits out `WRITE_TIMEOUT_SECS`.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_blocked_writer_does_not_hang_forever() {
         // T2-13b: the server never reads stdin; the pipe fills; `send` used to
         // block inside the writer mutex, wedging every other request.
@@ -569,7 +569,7 @@ mod tests {
         assert!(client.is_dead());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn eof_fails_pending_immediately() {
         // A request already in flight when the server dies must not wait out
         // the timeout for a reply that can never arrive.
@@ -592,7 +592,7 @@ mod tests {
     // Spawns a real `/bin/sh`; the portable stderr-tail path (EPIPE on write)
     // is covered by `a_failed_write_still_carries_the_stderr_tail` below.
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stderr_tail_reaches_the_disconnect_error() {
         // T2-13e: a crashing server's own diagnostics used to go to /dev/null.
         let client = Client::connect(
@@ -613,7 +613,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_failed_write_still_carries_the_stderr_tail() {
         // The other way a crashed server surfaces: its stdin is already gone
         // when the request is written, so the failure is EPIPE on the write,
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_server_that_writes_invalid_bytes_to_stderr_still_answers() {
         let script = "printf '\\377\\n' >&2; \
                       head -c 204800 /dev/zero | tr '\\0' x >&2; \
@@ -654,7 +654,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn dropping_the_last_client_stops_the_server_and_what_it_started_unix() {
         let dir = tempfile::tempdir().unwrap();
         let pids = dir.path().join("pids");
@@ -710,7 +710,7 @@ mod tests {
         !stat.is_empty() && !stat.starts_with('Z')
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_ping_from_the_server_is_answered_with_an_empty_result() {
         let (client_end, server_end) = tokio::io::duplex(64 * 1024);
         let (r, w) = tokio::io::split(client_end);
@@ -774,7 +774,7 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_paged_tool_list_is_read_to_the_end() {
         let (client, seen) = fake_server(|msg| match method(msg) {
             Some("tools/list") => {
@@ -800,7 +800,7 @@ mod tests {
         assert_eq!(cursors, [None, Some(json!("p2")), Some(json!("p3"))]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_endless_tool_list_stops_at_fifty_pages() {
         let (client, seen) = fake_server(|msg| match method(msg) {
             Some("tools/list") => Some(json!({"tools":[{"name":"x"}],"nextCursor":"more"})),
@@ -823,7 +823,7 @@ mod tests {
             .0
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_image_only_result_names_the_image() {
         let image = "A".repeat(65536);
         let audio = "A".repeat(2 * 1024 * 1024 / 3 * 4 + 4);
@@ -849,7 +849,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn structured_content_is_used_when_there_is_no_text() {
         let (client, _) = fake_server(|msg| match method(msg) {
             Some("tools/call") => Some(json!({
@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(call(&client).await, r#"{"ok":true,"temperature":22.5}"#);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn text_blocks_join_with_newlines() {
         let (client, _) = fake_server(|msg| match method(msg) {
             Some("tools/call") => Some(json!({
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(size_words(2 * 1024 * 1024), "2 MiB");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn esc_returns_at_once_when_the_server_has_stopped_reading() {
         let (client_end, server_end) = tokio::io::duplex(1024);
         let _kept = server_end;
@@ -911,7 +911,7 @@ mod tests {
         assert_eq!(err, "the user cancelled this call");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unknown_protocol_version_fails_the_connect() {
         let (client, seen) = fake_server(|msg| match method(msg) {
             Some("initialize") => Some(json!({
@@ -929,7 +929,7 @@ mod tests {
         assert!(calls_to(&seen, "notifications/initialized").is_empty());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn every_handshake_version_of_the_spec_is_accepted() {
         for version in ACCEPTED_VERSIONS {
             let (client, _) = fake_server(move |msg| match method(msg) {
@@ -946,7 +946,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_server_without_tools_lists_nothing() {
         let (client, seen) = fake_server(|msg| match method(msg) {
             Some("initialize") => Some(json!({

@@ -34,7 +34,7 @@ async fn run(s: &mut Session, prompt: &str) -> (Outcome, usize, bool) {
 
 /// 0061 T14: clearing is the free rung — no model call, no blocked actor, so
 /// nothing to announce. Only a fold opens the `folding history…` window.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_clear_announces_no_compacting() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, config());
@@ -106,7 +106,7 @@ fn config() -> EngineConfig {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn old_results_are_cleared_to_stubs_before_any_fold() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, config());
@@ -188,7 +188,7 @@ async fn old_results_are_cleared_to_stubs_before_any_fold() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_projection_estimate_drops_and_one_entry_covers_the_batch() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, config());
@@ -244,7 +244,7 @@ async fn the_projection_estimate_drops_and_one_entry_covers_the_batch() {
 
 /// A stub is not a candidate, so the second prompt after a clear does not
 /// re-clear — and, `TurnContinuation::cleared` aside, could not.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn clearing_is_once_and_idempotent() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, config());
@@ -268,7 +268,7 @@ async fn clearing_is_once_and_idempotent() {
 /// prompt's reported spend must cover the samples on *both* sides of it
 /// (0051 decision 6 composed with this rung). A `carry_usage` that reset at
 /// the respawn would under-report every cleared prompt.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_clear_carries_the_turn_spend_across_the_respawn() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     let mut s = session(Arc::clone(&provider) as Arc<dyn Provider>, config());

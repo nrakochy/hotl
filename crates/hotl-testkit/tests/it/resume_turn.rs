@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn resume_continues_an_interrupted_turn() {
     // A projection ending in a user turn the model never answered (the
     // process died mid-turn). continue_turn re-samples and completes it
@@ -50,7 +50,7 @@ async fn resume_continues_an_interrupted_turn() {
     assert_eq!(user_turns, 1, "continue must not append a second user item");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn continue_is_a_noop_on_a_complete_projection() {
     // Last item is an assistant reply → nothing to continue.
     let done = vec![

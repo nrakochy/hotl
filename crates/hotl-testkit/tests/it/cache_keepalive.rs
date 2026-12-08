@@ -134,7 +134,7 @@ fn kinds(log_path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_long_bash_call_on_a_five_minute_ttl_gets_a_keep_alive_ping() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.6", 100_000),
@@ -186,7 +186,7 @@ async fn a_long_bash_call_on_a_five_minute_ttl_gets_a_keep_alive_ping() {
     assert_eq!(usages, 2 + pings, "{kinds:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_one_hour_ttl_never_pings() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 100_000),
@@ -206,7 +206,7 @@ async fn a_one_hour_ttl_never_pings() {
     assert!(ran.warmed.is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_uncatalogued_model_never_pings() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 100_000),
@@ -225,7 +225,7 @@ async fn an_uncatalogued_model_never_pings() {
     assert_eq!(provider.request_count(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_small_prefix_is_not_worth_a_ping() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 2_000),
@@ -238,7 +238,7 @@ async fn a_small_prefix_is_not_worth_a_ping() {
     assert_eq!(provider.request_count(), 2);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fast_tool_finishes_before_the_deadline() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0", 100_000),
@@ -257,7 +257,7 @@ async fn a_fast_tool_finishes_before_the_deadline() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cache_warming_false_never_pings() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 100_000),
@@ -280,7 +280,7 @@ async fn cache_warming_false_never_pings() {
 /// 1M read is $0.50. With a $1.00 cap the sample alone is 5% and the first
 /// ping crosses 50%. `max_tokens` is small so the pre-flight worst case
 /// (a full output at list price) does not refuse the first sample.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_ping_counts_against_the_cost_cap() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 100_000),
@@ -306,7 +306,7 @@ async fn a_ping_counts_against_the_cost_cap() {
     assert_eq!(first.2, 1.0);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_rejected_ping_latches_for_the_session() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         long_bash("0.3", 100_000),

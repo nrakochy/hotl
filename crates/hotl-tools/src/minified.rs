@@ -514,7 +514,7 @@ mod enabled {
             std::fs::write(root.join(rel), body).unwrap();
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_read_is_one_header_line_then_the_view_with_no_savings_figure() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let source = "fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
@@ -549,7 +549,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn an_unsupported_extension_falls_back_to_the_plain_read_with_a_note() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "notes.md", "# hi\n");
@@ -569,7 +569,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_file_with_syntax_errors_falls_back_to_the_plain_read() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/broken.rs", "fn broken( {\n");
@@ -585,7 +585,7 @@ mod enabled {
             assert!(out.content.contains("does not parse"), "{}", out.content);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn offset_and_limit_are_refused_in_minified_mode_with_advice() {
             let (_o, root, _home) = fsguard::tests::fixture();
             for extra in [json!({"offset": 5}), json!({"limit": 5})] {
@@ -603,7 +603,7 @@ mod enabled {
             }
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn disabling_the_feature_by_config_serves_the_plain_view() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let cfg = MinifyConfig {
@@ -627,7 +627,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn stripping_comments_saves_more_than_keeping_them() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(
@@ -660,7 +660,7 @@ mod enabled {
             assert!(stripped.content.len() < kept.content.len());
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_read_refuses_to_leave_the_workspace_through_a_symlink() {
             // The guard is shared with the plain read, and this pins that it is
             // actually on the minified path too.
@@ -677,7 +677,7 @@ mod enabled {
             assert!(!err.content.contains("PRIVATE KEY"), "{}", err.content);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_edit_splices_exact_bytes_and_preserves_all_formatting() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn add(a: u32, b: u32) -> u32 {\n    // sum\n    a + b\n}\n";
@@ -702,7 +702,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn an_ambiguous_minified_match_is_refused_with_the_count() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(
@@ -724,7 +724,7 @@ mod enabled {
             assert!(err.content.contains("matches 2 places"), "{}", err.content);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_miss_tells_the_model_to_take_a_minified_read_first() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let err = edit_minified_in(
@@ -745,7 +745,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_match_covering_only_invented_formatting_is_refused() {
             let (_o, root, _home) = fsguard::tests::fixture();
             // The newline after a kept line comment is synthesized — the source
@@ -771,7 +771,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_span_over_several_tokens_replaces_the_source_region_between_them() {
             // The projected range is a superset in source space: the newline and
             // indentation *between* the matched tokens go too. That is what makes
@@ -797,7 +797,7 @@ mod enabled {
             assert_eq!(after, "fn f() -> u32 {\n    1\n}\n");
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn an_edit_quoted_from_a_comment_stripped_view_still_lands_correctly() {
             // The view the model quoted from had no comments; the file does. The
             // segments are the same source bytes either way.
@@ -827,7 +827,7 @@ mod enabled {
             assert_eq!(after, "/// doc\nfn f() -> u32 {\n    // why\n    42\n}\n");
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_utf8_splice_lands_on_character_boundaries() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(
@@ -850,7 +850,7 @@ mod enabled {
             assert_eq!(after, "fn f() -> &'static str {\n    \"日本語\"\n}\n");
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn an_edit_quoting_a_string_with_escapes_writes_no_extra_space() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(
@@ -894,7 +894,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_b_a_round_trips_to_a_byte_identical_file() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn add(a: u32, b: u32) -> u32 {\n    // sum\n    a + b\n}\n";
@@ -924,7 +924,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn an_unsupported_extension_refuses_the_edit_rather_than_guessing() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "notes.md", "# hi\n");
@@ -947,7 +947,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_splice_that_breaks_the_parse_is_refused_and_the_file_is_untouched() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn f() -> u32 { 1 }\n";
@@ -971,7 +971,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_multiline_replacement_in_python_is_refused_with_advice() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/m.py", "def f(a):\n    return a\n");
@@ -1013,7 +1013,7 @@ mod enabled {
             .await
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_python_line_replaced_with_its_view_indent_keeps_the_file_s_indent() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/k.py", K_PY);
@@ -1024,7 +1024,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_python_line_two_levels_deep_stays_in_its_block() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "def f(a, b):\n  z = 0\n  if a:\n    x = 1\n    if b:\n      y = 1\n    z = 2\n  return z\n";
@@ -1036,7 +1036,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_python_edit_that_adds_indentation_is_refused_and_the_file_is_untouched() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/k.py", K_PY);
@@ -1055,7 +1055,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn replacing_text_after_a_made_up_semicolon_that_would_join_two_statements_is_refused(
         ) {
             let (_o, root, _home) = fsguard::tests::fixture();
@@ -1072,7 +1072,7 @@ mod enabled {
             assert_eq!(std::fs::read_to_string(root.join("src/a.js")).unwrap(), src);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_line_comment_added_at_the_end_of_a_rust_statement_lands() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn f() {\n    let a = 1;\n    let b = 2;\n}\n";
@@ -1086,7 +1086,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_line_comment_added_at_the_end_of_a_javascript_call_lands() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "const x = foo\nbar()\nbaz()\n";
@@ -1100,7 +1100,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_python_edit_that_drops_the_view_indent_is_refused_and_the_file_is_untouched() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/k.py", K_PY);
@@ -1114,7 +1114,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_python_line_start_edit_with_no_leading_space_lands() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/k.py", K_PY);
@@ -1135,7 +1135,7 @@ mod enabled {
             }
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_strip_mode_edit_that_spans_a_hidden_comment_is_refused_and_names_it() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/b.rs", SAFETY_RS);
@@ -1163,7 +1163,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_strip_mode_edit_beside_a_hidden_comment_still_lands() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/b.rs", SAFETY_RS);
@@ -1186,7 +1186,7 @@ mod enabled {
             assert_eq!(after, SAFETY_RS.replace("let b = 2", "let b=3"));
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_strip_mode_edit_across_a_block_comment_inside_a_call_is_refused_and_beside_it_lands(
         ) {
             let (_o, root, _home) = fsguard::tests::fixture();
@@ -1222,7 +1222,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_hidden_comment_longer_than_sixty_characters_is_cut_in_the_message() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let long = "// é".to_string() + &"x".repeat(80);
@@ -1248,7 +1248,7 @@ mod enabled {
             assert_eq!(std::fs::read_to_string(root.join("src/c.rs")).unwrap(), src);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_rust_edit_that_starts_on_an_invented_space_adds_no_space() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/r.rs", "fn f() -> u32 { let a = 1; a }\n");
@@ -1259,7 +1259,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_made_up_semicolon_at_the_front_of_both_strings_is_written_so_two_statements_stay_two(
         ) {
             let (_o, root, _home) = fsguard::tests::fixture();
@@ -1273,7 +1273,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_made_up_semicolon_at_the_back_of_both_strings_is_written_so_two_statements_stay_two(
         ) {
             let (_o, root, _home) = fsguard::tests::fixture();
@@ -1285,7 +1285,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_multiline_replacement_is_allowed_where_indentation_is_not_syntax() {
             // The refusal is Python-specific, not a blanket ban: Rust's
             // indentation carries no meaning, so a multi-line splice is fine.
@@ -1306,7 +1306,7 @@ mod enabled {
             assert!(after.contains("let x = 1;"), "{after}");
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_edit_refuses_to_follow_a_symlink_out_of_the_workspace() {
             let (_o, root, home) = fsguard::tests::fixture();
             let secret = home.join("secret.rs");
@@ -1329,7 +1329,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_view_over_the_byte_cap_falls_back_to_the_paged_plain_read() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let body: String = (0..9000)
@@ -1356,7 +1356,7 @@ mod enabled {
             )
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_source_over_the_size_limit_is_served_plain_without_being_parsed() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let body = just_over_the_size_limit();
@@ -1397,7 +1397,7 @@ mod enabled {
             assert_eq!(not_text.kind(), std::io::ErrorKind::InvalidData);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_big_file_with_minify_off_or_no_grammar_gets_that_note_not_the_size_note() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let body = just_over_the_size_limit();
@@ -1430,7 +1430,7 @@ mod enabled {
             assert!(!tail.contains("byte limit"), "{tail}");
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_edit_over_the_size_limit_is_refused() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let body = just_over_the_size_limit();
@@ -1454,7 +1454,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn the_minified_edit_result_does_not_claim_formatting_was_preserved() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(&root, "src/m.rs", "fn f() -> u32 {\n    1\n}\n");
@@ -1492,7 +1492,7 @@ mod enabled {
             (plain, minified)
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_read_of_a_folder_is_refused_as_the_plain_read_refuses_it() {
             let (_o, root, _home) = fsguard::tests::fixture();
             std::fs::create_dir(root.join("src/d.rs")).unwrap();
@@ -1500,7 +1500,7 @@ mod enabled {
             assert_eq!(minified.unwrap_err().content, plain.unwrap_err().content);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_read_of_a_file_with_a_zero_byte_is_refused_as_binary() {
             let (_o, root, _home) = fsguard::tests::fixture();
             write(
@@ -1514,7 +1514,7 @@ mod enabled {
             assert_eq!(minified.unwrap_err().content, plain);
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_edit_that_adds_lines_to_a_crlf_file_writes_crlf() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn f() -> u32 {\r\n    let a = 1;\r\n    a\r\n}\r\n";
@@ -1528,7 +1528,7 @@ mod enabled {
             );
         }
 
-        #[tokio::test]
+        #[hotl_test_macros::test]
         async fn a_minified_edit_on_one_line_keeps_the_file_s_crlf_line_endings() {
             let (_o, root, _home) = fsguard::tests::fixture();
             let src = "fn f() -> u32 {\r\n    let a = 1;\r\n    a\r\n}\r\n";

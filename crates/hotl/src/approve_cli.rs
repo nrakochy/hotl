@@ -305,7 +305,7 @@ mod tests {
         got
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn approve_reads_the_parked_items_until_ready() {
         let text = [
             json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
@@ -325,7 +325,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_older_server_that_never_sends_ready_times_out() {
         let reply = format!(
             "{}\n",

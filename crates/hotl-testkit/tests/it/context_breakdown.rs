@@ -85,7 +85,7 @@ fn row(b: &ContextBreakdown, kind: ContextKind) -> u64 {
         .tokens
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_context_breakdown_reads_without_appending() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -121,7 +121,7 @@ async fn a_context_breakdown_reads_without_appending() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_breakdown_names_the_skill_and_spawn_tools_separately() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -157,7 +157,7 @@ async fn the_breakdown_names_the_skill_and_spawn_tools_separately() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_dropped_reply_channel_does_not_wedge_the_actor() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

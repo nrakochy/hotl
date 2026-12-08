@@ -71,7 +71,7 @@ fn memory_factory(mem: std::path::PathBuf) -> acp::SessionFactory {
     })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_confirm_allow_golden() {
     let dir = tempfile::tempdir().unwrap();
     let mem = dir.path().join("memory/proj");
@@ -385,7 +385,7 @@ async fn type_prompt(state: &mut State, client: &mut Client, text: &str) {
     exec(cmds, client).await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_console_asks_for_frames_only() {
     let caps = acp::caps_of_initialize(&json!({
         "method": "initialize",
@@ -472,7 +472,7 @@ async fn the_console_asks_for_frames_only() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompt_stream_ask_allow_done_golden() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
@@ -556,7 +556,7 @@ async fn prompt_stream_ask_allow_done_golden() {
 /// through the REAL dispatch (the harness runs without the runtime seam, so
 /// the wire frame is text-only, exactly as it already skips `@[file]`
 /// expansion; the JSON image shape is pinned in client.rs unit tests).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn dropped_image_paste_compacts_and_echoes_golden() {
     let (mut client, _reader) = start().await;
     let mut state = State::new(true, "m".into());
@@ -587,7 +587,7 @@ async fn dropped_image_paste_compacts_and_echoes_golden() {
 /// selected label as the tool result) completes normally. Also proves the
 /// SECURITY invariant at the TUI layer: a question never freezes into
 /// `session/request_permission` — only `elicitation/create`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_user_option_pick_golden() {
     let (mut client, mut reader) = start_with(scripted_ask_user_factory()).await;
     let mut state = State::new(true, "m".into());
@@ -638,7 +638,7 @@ async fn ask_user_option_pick_golden() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn deny_with_reason_reaches_engine() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
@@ -683,7 +683,7 @@ async fn deny_with_reason_reaches_engine() {
 /// runtime sees, and the runtime's own `selection_text` resolves it against a
 /// real rendered frame. The crossterm event → `Msg` half is covered by
 /// `tui::tests::a_left_drag_becomes_selection_messages` in the binary.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn drag_select_copies_transcript_prose_without_the_spine_golden() {
     let (mut client, mut reader) = start().await;
     let mut state = State::new(true, "m".into());
@@ -732,7 +732,7 @@ async fn drag_select_copies_transcript_prose_without_the_spine_golden() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn slash_plan_with_a_task_reaches_the_model_in_plan_mode() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "planned",
@@ -795,7 +795,7 @@ fn history_factory(history: Vec<hotl_types::Item>) -> acp::SessionFactory {
     })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_loaded_session_replays_its_shell_note_as_a_shell_card() {
     let note = hotl_types::Item::User {
         text: hotl_engine::shell_note_text("git status", "clean", Some(0), Some("exited")),
@@ -871,7 +871,7 @@ fn foregrounds(buffer: &ratatui::buffer::Buffer) -> Vec<ratatui::style::Color> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn slash_theme_picks_saves_and_repaints() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -921,7 +921,7 @@ async fn slash_theme_picks_saves_and_repaints() {
     assert!(old.contains(&Palette::default().muted));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn slash_theme_with_an_unknown_name_lists_the_names_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");

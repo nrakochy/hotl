@@ -56,7 +56,7 @@ async fn next_turn_done(handle: &mut hotl_engine::SessionHandle) -> Outcome {
 
 /// Matrix case 5: "Disk-full → log-sealed state, clean error surface, no torn
 /// entries."
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn disk_full_seals_the_session_with_a_clean_error_and_no_torn_entries() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -99,7 +99,7 @@ async fn disk_full_seals_the_session_with_a_clean_error_and_no_torn_entries() {
 /// projection never advanced (no divergence)." The writer takes the line and
 /// dies before fsync, so the ack never arrives; the actor must not project an
 /// entry it was never told was durable.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_writer_death_before_fsync_never_leaves_the_projection_ahead_of_the_log() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -143,7 +143,7 @@ async fn a_writer_death_before_fsync_never_leaves_the_projection_ahead_of_the_lo
 /// optimistically dispatches the next sample, so the failing ticket has to
 /// cancel an un-adopted stream — and adoption must never be reached, since
 /// the refresh sits behind the drain that surfaced the seal.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_writer_death_before_fsync_never_resolves_a_pipelined_ticket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

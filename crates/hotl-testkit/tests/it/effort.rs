@@ -74,7 +74,7 @@ async fn run_one_turn(handle: &mut SessionHandle) {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_configured_effort_reaches_the_request() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -93,7 +93,7 @@ async fn a_configured_effort_reaches_the_request() {
 
 // Engine contract only: since 0030 the CLI layer injects a session default
 // (`xhigh` on catalogued Anthropic), so `None` here is not the product behavior.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unconfigured_session_sends_no_effort() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -107,7 +107,7 @@ async fn an_unconfigured_session_sends_no_effort() {
 ///
 /// The fold happens mid-turn, so the fixture needs tool calls to reach a
 /// second step — a plain text reply ends the turn before the trigger is read.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn compaction_never_inherits_the_sessions_effort() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
@@ -149,7 +149,7 @@ async fn compaction_never_inherits_the_sessions_effort() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_effort_reaches_the_next_request() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -164,7 +164,7 @@ async fn set_effort_reaches_the_next_request() {
 }
 
 /// Mirrors `set_mode.rs`: the command writes its own entry kind and no other.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_effort_writes_an_effort_set_and_nothing_else() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -195,7 +195,7 @@ async fn set_effort_writes_an_effort_set_and_nothing_else() {
 
 /// Clearing is its own act: `SetEffort(None)` after `Some(Max)` restores the
 /// provider's default rather than leaving `Max` in place.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn unset_round_trips_through_the_log() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -239,7 +239,7 @@ fn scheduled_config() -> EngineConfig {
 
 /// Plan mode alone decides the `plan` phase (0056's active node is the seam
 /// this will read when it lands).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_mode_opens_the_turn_at_the_plan_rung() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -255,7 +255,7 @@ async fn plan_mode_opens_the_turn_at_the_plan_rung() {
 
 /// A turn that ran a `bash cargo test` and edited nothing puts the NEXT turn
 /// in `verify`; a batch that also edited does not.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_verify_only_batch_puts_the_next_turn_at_the_verify_rung() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     // The rung is read off the command *string*; the subprocess is incidental,
@@ -281,7 +281,7 @@ async fn a_verify_only_batch_puts_the_next_turn_at_the_verify_rung() {
 
 /// An edit in the same batch means the turn was implementing, whatever else
 /// it ran alongside.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_batch_that_edits_stays_at_the_implement_rung() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("f.txt");
@@ -316,7 +316,7 @@ async fn a_batch_that_edits_stays_at_the_implement_rung() {
 
 /// The rung moves at turn start and nowhere else: every sample inside one
 /// turn carries the same depth even when plan mode flips mid-turn.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_rung_changes_only_at_turn_start() {
     let provider = Arc::new(ScriptedProvider::new(Vec::new()));
     // Bounded for the same reason as above: the string is what is under test.
@@ -342,7 +342,7 @@ async fn the_rung_changes_only_at_turn_start() {
 }
 
 /// `/effort` pins a scalar for the session: the schedule stops writing.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_hand_set_rung_pins_the_session_and_stops_the_schedule() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("a"),
@@ -364,7 +364,7 @@ async fn a_hand_set_rung_pins_the_session_and_stops_the_schedule() {
 
 /// A phase with no rung inherits the session's own effort rather than
 /// clearing it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_phase_with_no_rung_inherits_the_sessions_effort() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -389,7 +389,7 @@ async fn a_phase_with_no_rung_inherits_the_sessions_effort() {
 
 /// No `EffortSet` entry: the schedule is configuration, not a user decision,
 /// and `hotl resume` re-derives it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_schedule_writes_no_effort_set_entry() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -418,7 +418,7 @@ fn node(content: &str, status: hotl_types::TodoStatus) -> hotl_types::Todo {
 
 /// Work left with nothing in progress is the planning moment: the last step
 /// landed and the next has not been chosen.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plan_between_steps_opens_the_turn_at_the_plan_rung() {
     use hotl_types::TodoStatus::{Completed, InProgress, Pending};
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -467,7 +467,7 @@ async fn a_plan_between_steps_opens_the_turn_at_the_plan_rung() {
 
 /// A session that never writes a plan must not sit in `plan` forever — an
 /// empty list trivially has no node in progress.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_empty_plan_is_not_a_plan() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "ok",
@@ -482,7 +482,7 @@ async fn an_empty_plan_is_not_a_plan() {
 
 /// A node that failed, or turned out to need splitting, is open work — and
 /// precisely the kind worth thinking about rather than grinding at.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_failed_or_oversized_node_counts_as_open_work() {
     use hotl_types::TodoStatus::{Failed, NeedsMoreSteps};
     for status in [Failed, NeedsMoreSteps] {

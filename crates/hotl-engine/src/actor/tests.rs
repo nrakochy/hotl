@@ -735,7 +735,7 @@ fn the_rosters_are_built_once_and_follow_the_plan_and_wrap_up_flags() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_zero_cap_never_divides_and_never_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let log =
@@ -765,7 +765,7 @@ async fn a_zero_cap_never_divides_and_never_refuses() {
     assert_eq!(shared.tool_call_budget(), None);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unpriced_notice_that_finds_the_buffer_full_is_sent_next_time() {
     let dir = tempfile::tempdir().unwrap();
     let log =
@@ -806,7 +806,7 @@ async fn an_unpriced_notice_that_finds_the_buffer_full_is_sent_next_time() {
 /// rejects a payload whose epoch predates the current masking rules" —
 /// tested directly against `commit_prepared`, the actor's real commit
 /// path for prepared entries, not just a hand-extracted predicate.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn commit_prepared_rejects_an_entry_whose_epoch_predates_current_and_commits_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -853,7 +853,7 @@ async fn commit_prepared_rejects_an_entry_whose_epoch_predates_current_and_commi
 /// actor has ever advanced to, which can't happen in production since
 /// the actor is the epoch's sole owner, but pins the direction the guard
 /// actually checks — is accepted, not rejected.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn commit_prepared_accepts_an_entry_whose_epoch_is_not_older_than_current() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -893,7 +893,7 @@ fn prepared(shared: &SharedDeps, item: Item) -> crate::PreparedEntry {
 /// commit-protocol.md §Durability ordering: `Pipelined` splits step 5.
 /// The actor answers with a ticket the moment it forwards, and the
 /// projection does NOT advance until the writer acks.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_pipelined_proposal_answers_with_a_ticket_before_the_projection_moves() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -932,7 +932,7 @@ async fn a_pipelined_proposal_answers_with_a_ticket_before_the_projection_moves(
 /// "acks arrive in order (one writer, one FIFO channel) and the
 /// projection advances in that order" — three proposals in, three items
 /// out, same order, with strictly increasing seq and offsets.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_pipeline_advances_the_projection_in_fifo_order() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -974,7 +974,7 @@ async fn the_pipeline_advances_the_projection_in_fifo_order() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unsaved_todo_list_is_never_published_behind_an_entry_in_flight() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -1036,7 +1036,7 @@ async fn an_unsaved_todo_list_is_never_published_behind_an_entry_in_flight() {
 /// decides it: an ack that never comes leaves the projection exactly
 /// where it was, and the ticket says `LogSealed` rather than naming an
 /// offset for bytes nobody synced.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unacked_pipelined_entry_never_advances_the_projection() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -1074,7 +1074,7 @@ async fn an_unacked_pipelined_entry_never_advances_the_projection() {
 /// append included — or the watch predicate S2c is built on
 /// (`epoch >= my_ack_seq`, where `epoch` is the seq of the newest entry
 /// applied to the published head) is comparing two different counters.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn seq_is_the_session_wide_commit_order_not_the_pipelined_subset() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -1131,7 +1131,7 @@ async fn seq_is_the_session_wide_commit_order_not_the_pipelined_subset() {
 /// drained leaf. The spec's digest is deliberately one the pre-drain
 /// projection could not have produced (`kept_from` past its length), so
 /// a fold that built before the drain would silently skip it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_compaction_drains_the_pipeline_before_it_builds_and_mints() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -1221,7 +1221,7 @@ async fn a_compaction_drains_the_pipeline_before_it_builds_and_mints() {
 ///
 /// This drives the guard with the declaration such a site would have to
 /// make.
-#[tokio::test]
+#[hotl_test_macros::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "drives a debug_assert, which release builds compile out"
@@ -1244,7 +1244,7 @@ async fn an_in_sample_commit_is_not_a_boundary_a_held_steer_may_land_at() {
         .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn every_steer_lost_to_a_sealed_log_is_counted() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, log, head) = test_shared(dir.path());
@@ -1275,7 +1275,7 @@ async fn every_steer_lost_to_a_sealed_log_is_counted() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_steer_released_onto_a_sealed_log_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, log, head) = test_shared(dir.path());
@@ -1307,7 +1307,7 @@ async fn a_steer_released_onto_a_sealed_log_is_reported() {
 }
 
 /// …and the boundary every shipped site actually declares does release.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_commit_that_closed_its_sample_releases_the_steer_it_held() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, log, head) = test_shared(dir.path());
@@ -1327,7 +1327,7 @@ async fn a_commit_that_closed_its_sample_releases_the_steer_it_held() {
     assert_eq!(actor.head.items().len(), 1, "…and reached the projection");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn commit_prepared_commits_a_fresh_entry_and_updates_the_projection() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, mut log, mut head) = test_shared(dir.path());
@@ -1523,7 +1523,7 @@ fn compactions(log_path: &std::path::Path) -> usize {
         .count()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fold_whose_summary_task_panics_lands_the_floor_digest() {
     let mut s = session_with_housekeeping(seeded_history(), vec![], vec![], true);
     assert_eq!(
@@ -1537,7 +1537,7 @@ async fn a_fold_whose_summary_task_panics_lands_the_floor_digest() {
     assert_eq!(compactions(&s.log_path), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_goal_check_whose_task_panics_still_ends_the_turn() {
     let mut s = session_with_housekeeping(
         Vec::new(),
@@ -1557,7 +1557,7 @@ async fn a_goal_check_whose_task_panics_still_ends_the_turn() {
     assert!(breakdown.is_some());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_read_command_is_answered_while_a_fold_is_summarizing() {
     let mut s = held_session(seeded_history(), vec![], vec![digest("GOAL: folded")]);
     assert_eq!(
@@ -1586,7 +1586,7 @@ async fn a_read_command_is_answered_while_a_fold_is_summarizing() {
     assert_eq!(compactions(&s.log_path), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_read_command_is_answered_while_the_goal_is_being_checked() {
     let mut s = held_session(
         Vec::new(),
@@ -1622,7 +1622,7 @@ async fn a_read_command_is_answered_while_the_goal_is_being_checked() {
     )));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prompt_sent_during_a_fold_runs_after_it_and_in_order() {
     let mut s = held_session(
         seeded_history(),
@@ -1683,7 +1683,7 @@ async fn a_prompt_sent_during_a_fold_runs_after_it_and_in_order() {
         .any(|i| matches!(&**i, Item::User { text, .. } if text.contains("GOAL: folded"))));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_a_fold_writes_no_compaction_entry() {
     let mut s = held_session(seeded_history(), vec![], vec![digest("GOAL: folded")]);
     assert_eq!(
@@ -1772,7 +1772,7 @@ fn on_disk(plan_dir: &std::path::Path) -> Option<String> {
         .and_then(|a| a.nodes.first().map(|n| n.content.clone()))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn todo_write_does_not_wait_for_the_plan_file() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
@@ -1805,7 +1805,7 @@ async fn todo_write_does_not_wait_for_the_plan_file() {
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_newest_plan_state_is_the_one_on_disk() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);

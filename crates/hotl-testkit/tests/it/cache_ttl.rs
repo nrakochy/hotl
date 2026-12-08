@@ -38,7 +38,7 @@ async fn run_one_turn_and_capture(config: EngineConfig) -> hotl_provider::Sampli
 /// The default config (`cache_ttl: FiveMinutes`) must still request
 /// `Static { prefix_ttl: FiveMinutes }` — this phase changes nothing about
 /// today's behavior unless a surface opts a session into `OneHour`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn default_config_composes_a_five_minute_static_policy() {
     let request = run_one_turn_and_capture(EngineConfig::default()).await;
     assert_eq!(
@@ -51,7 +51,7 @@ async fn default_config_composes_a_five_minute_static_policy() {
 
 /// `cfg.cache_ttl` is read, not just constructed: an `OneHour` config must
 /// produce an `OneHour` policy on the wire request the provider actually saw.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn one_hour_cache_ttl_composes_a_one_hour_static_policy() {
     let config = EngineConfig {
         cache_ttl: CacheTtl::OneHour,
@@ -68,7 +68,7 @@ async fn one_hour_cache_ttl_composes_a_one_hour_static_policy() {
 
 /// `cache_static: false` must still map to `Off` regardless of `cache_ttl` —
 /// the ttl is only ever consumed when explicit breakpoints are on at all.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cache_static_false_stays_off_regardless_of_ttl() {
     let config = EngineConfig {
         cache_static: false,

@@ -1205,17 +1205,17 @@ mod headless_output_tests {
         out.text()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn text_mode_ends_the_answer_with_one_newline() {
         assert_eq!(run_text("all done").await, "all done\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn text_mode_adds_none_when_the_answer_has_one() {
         assert_eq!(run_text("all done\n").await, "all done\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn json_mode_sends_the_no_shell_denial_text() {
         let dir = tempfile::tempdir().unwrap();
         let h = handle(dir.path(), Vec::new(), None);
@@ -1243,7 +1243,7 @@ mod headless_output_tests {
         assert!(out.text().contains("bash: cargo test"), "{}", out.text());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_closed_stdout_interrupts_the_turn_and_exits_141() {
         let dir = tempfile::tempdir().unwrap();
         let ran = Arc::new(AtomicBool::new(false));
@@ -1265,7 +1265,7 @@ mod headless_output_tests {
         assert!(ran.load(Ordering::SeqCst), "session end ran");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_closed_stdout_is_written_to_once_and_never_again() {
         let dir = tempfile::tempdir().unwrap();
         let h = handle(dir.path(), vec![hanging()], None);
@@ -1288,7 +1288,7 @@ mod headless_output_tests {
         assert_eq!(write_to(&mut Captured::default(), "{}\n"), 0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn force_quit_does_not_wait_for_finish() {
         let dir = tempfile::tempdir().unwrap();
         let hooks: Arc<dyn hotl_engine::hooks::Hooks> = Arc::new(SessionEnd {
@@ -1418,7 +1418,7 @@ mod headless_output_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_surface_remembers_the_last_denied_call_and_hints_once() {
         let dir = tempfile::tempdir().unwrap();
         let h = handle(dir.path(), Vec::new(), None);

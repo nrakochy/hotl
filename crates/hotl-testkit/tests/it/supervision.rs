@@ -70,7 +70,7 @@ impl hotl_tools::Tool for PanicTool {
 /// failure — do not "fix" it by removing the panic. Tests build under the dev
 /// profile, which unwinds; a future `panic = "abort"` profile would need this
 /// gated, never deleted.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_panicking_turn_reports_an_error_and_the_session_keeps_working() {
     let mut registry = Registry::builtin();
     registry.register(Box::new(PanicTool));

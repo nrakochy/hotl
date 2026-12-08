@@ -889,7 +889,7 @@ mod child_hooks_tests {
 
     /// 0072 D9: a grandchild's hooks read `child:<a>/<b>` — the lineage, not
     /// the last segment (tracker 170).
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn nested_hook_envelopes_read_child_a_slash_b() {
         let seen = Arc::new(Seen(Mutex::new(Vec::new())));
         let child = ChildHooks::nested(seen.clone(), ACTOR_MAIN, "aaa");
@@ -1274,7 +1274,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn pre_hook_denies_rewrites_or_continues() {
         let hooks = InProcessHooks::new().on_pre_tool(|name, input| {
             if name == "bash" && input.get("command").and_then(Value::as_str) == Some("rm -rf /") {
@@ -1309,7 +1309,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn post_hook_caps_and_replaces() {
         let hooks = InProcessHooks::new()
             .on_post_tool(|_n, result| Some(format!("[annotated] {} chars", result.len())));
@@ -1322,7 +1322,7 @@ mod tests {
         assert!(out.contains(&format!("{} chars", HOOK_PAYLOAD_CAP)));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_echoed_view_of_a_large_result_is_no_change() {
         let hooks: Arc<dyn Hooks> =
             Arc::new(InProcessHooks::new().on_post_tool(|_n, view| Some(view.to_string())));
@@ -1338,7 +1338,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_real_replacement_of_a_large_result_still_replaces_it() {
         let hooks: Arc<dyn Hooks> = Arc::new(
             InProcessHooks::new().on_post_tool(|_n, view| Some(view.replace("secret", "[gone]"))),
@@ -1352,7 +1352,7 @@ mod tests {
         assert!(out.len() < big.len());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_later_hook_cannot_undo_an_earlier_replacement_by_answering_the_first_view() {
         let big = format!("secret {}", "z".repeat(HOOK_PAYLOAD_CAP * 4));
         let first_view = cap_payload(&big).to_string();
@@ -1369,7 +1369,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_echo_after_an_earlier_replacement_keeps_that_replacement() {
         let big = format!("secret {}", "z".repeat(HOOK_PAYLOAD_CAP * 4));
         let hooks: Arc<dyn Hooks> = Arc::new(
@@ -1384,7 +1384,7 @@ mod tests {
         assert!(out.starts_with("[gone] "), "{out}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn matcher_scopes_pre_hook_to_named_tools() {
         let hooks = InProcessHooks::new().on_pre_tool_matching(
             Matcher::Names(vec!["bash".into()]),
@@ -1409,7 +1409,7 @@ mod tests {
     /// with a plain loop, and must keep passing after: registration order is
     /// the tiebreak `merge_stop`/`merge_pre_tool` document, and it is now
     /// stated plainly rather than implied by `join_all`'s input ordering.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn in_process_hooks_run_in_registration_order() {
         let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let push = |order: &Arc<Mutex<Vec<&'static str>>>, tag: &'static str| {
@@ -1438,7 +1438,7 @@ mod tests {
         assert!(!Matcher::Names(vec!["bash".into()]).matches("read"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn multiple_matching_pre_hooks_merge_most_restrictive_first() {
         // Registration order: Continue, Rewrite, Deny. Deny must win even
         // though it's registered last — most-restrictive-first, not
@@ -1459,7 +1459,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ties_among_same_severity_decisions_resolve_by_registration_order() {
         // Two Deny hooks: the FIRST registered must win, regardless of which
         // future would complete first — the fold is over registration
@@ -1479,7 +1479,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_non_matching_hook_never_contributes_to_the_merge() {
         let hooks = InProcessHooks::new()
             .on_pre_tool_matching(Matcher::Names(vec!["write".into()]), |_n, _i| {

@@ -110,7 +110,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_stream_holds_before_completed_until_released() {
         let gated = GatedProvider::before_completed(Arc::new(ScriptedProvider::new(vec![
             ScriptedProvider::text_reply("hi"),

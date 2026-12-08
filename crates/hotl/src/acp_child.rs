@@ -1446,7 +1446,7 @@ pub(crate) mod tests {
         })
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn initialize_sends_v1_and_no_fs_or_terminal_capabilities() {
         let dir = tempfile::tempdir().unwrap();
         let (_c, fake, started) =
@@ -1462,7 +1462,7 @@ pub(crate) mod tests {
         assert_eq!(init["params"]["clientInfo"]["name"], "hotl");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_v2_only_agent_is_refused_before_session_new() {
         let dir = tempfile::tempdir().unwrap();
         let handler: Handler = Box::new(|m| match method(m) {
@@ -1475,7 +1475,7 @@ pub(crate) mod tests {
         assert_eq!(fake.methods(), vec!["initialize"]);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn session_new_carries_the_child_root_as_cwd() {
         let dir = tempfile::tempdir().unwrap();
         let (_c, fake, started) =
@@ -1490,7 +1490,7 @@ pub(crate) mod tests {
         assert_eq!(new["params"]["mcpServers"], json!([]));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_mode_the_agent_does_not_offer_fails_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let handler: Handler = Box::new(|m| match method(m) {
@@ -1519,7 +1519,7 @@ pub(crate) mod tests {
         assert!(started.unwrap_err().contains("does not offer mode `ask`"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn message_and_thought_chunks_become_text_deltas_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let chunks = vec![
@@ -1552,7 +1552,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn tool_call_and_update_become_start_and_done_with_the_title_as_summary() {
         let dir = tempfile::tempdir().unwrap();
         let chunks = vec![
@@ -1600,7 +1600,7 @@ pub(crate) mod tests {
 
     pub(crate) const VALID: &str = "done.\n```json\n{\"outcome\": \"completed\", \"summary\": \"listed them\", \"citations\": [\"a.rs:1\"]}\n```\n";
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_end_turn_with_a_valid_fenced_block_writes_response_json_and_reports() {
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("scratch").join("RESPONSE.json");
@@ -1632,7 +1632,7 @@ pub(crate) mod tests {
         assert!(matches!(outcome(&events), Outcome::Done { .. }));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_very_long_answer_keeps_its_last_megabyte_and_its_report_block() {
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("RESPONSE.json");
@@ -1659,7 +1659,7 @@ pub(crate) mod tests {
         assert_eq!(v["outcome"], "completed");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_invalid_block_is_reprompted_with_the_validation_error_then_unverifiable() {
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("RESPONSE.json");
@@ -1698,7 +1698,7 @@ pub(crate) mod tests {
         assert!(prompts[1].contains("```json") && !prompts[1].contains("report_result"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn cancelled_refusal_and_max_turn_requests_map_to_the_engine_outcomes() {
         let dir = tempfile::tempdir().unwrap();
         for (stop, want) in [
@@ -1715,7 +1715,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn eof_mid_prompt_is_an_error_carrying_the_stderr_tail() {
         let dir = tempfile::tempdir().unwrap();
         let handler: Handler = Box::new(|m| handshake(m).unwrap_or_default());
@@ -1737,7 +1737,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn interrupt_sends_cancel_then_kills_after_the_grace() {
         let dir = tempfile::tempdir().unwrap();
         // Never answers the prompt, even after a cancel.
@@ -1769,7 +1769,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_timeout_cancels_and_errors_the_turn() {
         let dir = tempfile::tempdir().unwrap();
         let handler: Handler = Box::new(|m| handshake(m).unwrap_or_default());
@@ -1785,7 +1785,7 @@ pub(crate) mod tests {
         assert!(fake.methods().contains(&"session/cancel".to_string()));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn usage_update_cost_is_forwarded_as_text_and_never_as_usage() {
         let dir = tempfile::tempdir().unwrap();
         let chunks = vec![
@@ -1815,7 +1815,7 @@ pub(crate) mod tests {
         assert_eq!(outcome(&events), Outcome::Done { text: "hi".into() });
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn fs_and_terminal_requests_are_refused_with_method_not_found() {
         let dir = tempfile::tempdir().unwrap();
         let handler: Handler = Box::new(|m| {
@@ -1851,7 +1851,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn every_line_hotl_sends_an_agent_is_pinned_byte_for_byte() {
         let (_d, root) = root();
         let inside = root.join("a.rs");
@@ -1914,7 +1914,7 @@ pub(crate) mod tests {
         assert_eq!(got, want);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn malformed_agent_lines_and_fields_are_tolerated_the_same_way() {
         let (_d, root) = root();
         let raw_lines: Vec<String> = vec![
@@ -2033,7 +2033,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn malformed_handshake_replies_fail_the_start_the_same_way() {
         let dir = tempfile::tempdir().unwrap();
         let cases: Vec<(Value, Value, &str)> = vec![
@@ -2237,7 +2237,7 @@ pub(crate) mod tests {
         assert_eq!(g.input, json!({"command": "ls -la"}));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_edit_outside_the_child_root_is_rejected_as_protected() {
         let (_d, root) = root();
         // Even an allow rule for every write cannot carry an outside path.
@@ -2255,7 +2255,7 @@ pub(crate) mod tests {
         assert_eq!((d.allowed, d.option_id.as_deref()), (true, Some("a1")));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn read_and_search_kinds_are_read_only_and_allowed_without_a_rule() {
         let (_d, root) = root();
         let rules = Rules::default();
@@ -2280,7 +2280,7 @@ pub(crate) mod tests {
         assert!(!decide_with(&rules, &root, tc, false).await.allowed);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_allow_rule_for_cargo_test_selects_allow_once() {
         let (_d, root) = root();
         let rules =
@@ -2299,7 +2299,7 @@ pub(crate) mod tests {
         assert!(!d.allowed);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unknown_kind_is_rejected() {
         let (_d, root) = root();
         let rules = Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"\"\n").unwrap();
@@ -2315,7 +2315,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_kind_with_no_findable_input_is_rejected() {
         let (_d, root) = root();
         let rules = Rules::from_toml("[[allow]]\ntool = \"write\"\npath_prefix = \"\"\n").unwrap();
@@ -2329,7 +2329,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn allow_always_and_reject_always_are_never_selected() {
         let (_d, root) = root();
         let allow = Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"\"\n").unwrap();
@@ -2347,7 +2347,7 @@ pub(crate) mod tests {
         assert_eq!(answer(&d), json!({"outcome": {"outcome": "cancelled"}}));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_pre_tool_hook_deny_rejects_after_the_rules_allowed() {
         let (_d, root) = root();
         let rules = Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"\"\n").unwrap();
@@ -2381,7 +2381,7 @@ pub(crate) mod tests {
         assert!(d.allowed);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_rejection_emits_tool_denied_on_the_parent_stream() {
         let (_d, root) = root();
         let handler: Handler = Box::new(|m| {
@@ -2436,7 +2436,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unknown_tool_name_is_denied_not_a_panic() {
         let (_d, root) = root();
         let rules = Rules::from_toml("[[allow]]\ntool = \"bash\"\nprefix = \"\"\n").unwrap();
@@ -2465,7 +2465,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn no_reject_once_option_means_cancelled() {
         let (_d, root) = root();
         let tc = json!({"toolCallId": "t", "kind": "execute", "title": "ls"});
@@ -2508,7 +2508,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_flood_of_permission_requests_runs_at_most_sixteen_at_a_time() {
         let (_d, root) = root();
         let inside = root.join("a.rs");
@@ -2571,7 +2571,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_agent_that_writes_invalid_bytes_to_stderr_still_answers() {
         let dir = tempfile::tempdir().unwrap();
         let script = "printf '\\377\\n' >&2; \
@@ -2592,7 +2592,7 @@ pub(crate) mod tests {
             .expect("the handshake completes");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_unbounded_line_from_the_agent_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let (client, agent) = tokio::io::duplex(64 * 1024);
@@ -2764,7 +2764,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_protocol_version_hotl_cannot_hold_is_refused_with_a_message() {
         let dir = tempfile::tempdir().unwrap();
         let cases = [

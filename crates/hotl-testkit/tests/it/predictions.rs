@@ -70,7 +70,7 @@ fn batch(
 
 /// The headline: the miss is reported on the call that made it, the rest of
 /// the batch does not run, one reminder follows, and the turn continues.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_missed_expectation_stops_the_rest_of_the_batch() {
     let mut h = Harness::new(
         vec![
@@ -117,7 +117,7 @@ async fn a_missed_expectation_stops_the_rest_of_the_batch() {
 
 /// The unaffected path: the same batch without `expect` runs whole, says
 /// nothing, and counts nothing.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_batch_without_expect_is_untouched() {
     let mut h = Harness::new(
         vec![batch(None), ScriptedProvider::text_reply("done")],
@@ -145,7 +145,7 @@ async fn a_batch_without_expect_is_untouched() {
 /// both parallel-safe, so they run together and BOTH results are real; the
 /// stop takes effect at the next chunk. Cancelling a call that already ran
 /// would be a lie about what happened.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_search_miss_stops_the_next_chunk_not_the_one_already_running() {
     let mut h = Harness::new(
         vec![
@@ -188,7 +188,7 @@ async fn a_search_miss_stops_the_next_chunk_not_the_one_already_running() {
 
 /// A surprise is not an error: a command that exited 0 when the model
 /// predicted failure keeps `is_error: false` and still stops the batch.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_miss_on_a_successful_call_keeps_its_result_clean() {
     let mut h = Harness::new(
         vec![
@@ -214,7 +214,7 @@ async fn a_miss_on_a_successful_call_keeps_its_result_clean() {
 
 /// A malformed prediction is the model's own mistake, not a surprise about
 /// the world: reported on the call, batch runs on, nothing counted.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_malformed_expect_is_reported_and_does_not_stop_the_batch() {
     let mut h = Harness::new(
         vec![
@@ -241,7 +241,7 @@ async fn a_malformed_expect_is_reported_and_does_not_stop_the_batch() {
 
 /// Two mispredictions in one prompt sum to one number on the single
 /// `TurnDone` — the same shape `usage` has.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_count_accumulates_over_a_prompt() {
     let mut h = Harness::new(
         vec![
@@ -267,7 +267,7 @@ async fn the_count_accumulates_over_a_prompt() {
 /// The cache claim: everything a miss adds — the trailer, the not-executed
 /// results, the reminder — rides *after* the last durable marker, so the
 /// prefix a provider already cached stays a prefix.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mismatch_does_not_break_the_cache_prefix() {
     let mut h = Harness::new(
         vec![

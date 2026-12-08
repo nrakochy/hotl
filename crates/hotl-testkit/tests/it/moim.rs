@@ -8,7 +8,7 @@ use crate::engine_support::{cfg, without_moim};
 /// after every cache marker. Two sessions differing only in how much of
 /// the budget is left must therefore serialize to the same durable body —
 /// the number moves, the cached prefix does not.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_step_budget_rides_the_moim_and_never_the_durable_body() {
     let run = |max_turns: i64| async move {
         let mut h = Harness::new(
@@ -42,7 +42,7 @@ async fn the_step_budget_rides_the_moim_and_never_the_durable_body() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn moim_rides_the_request_but_never_the_log() {
     let mut h = Harness::new(vec![ScriptedProvider::text_reply("hi")], cfg());
     h.prompt_and_wait("hello").await;
@@ -61,7 +61,7 @@ async fn moim_rides_the_request_but_never_the_log() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn moim_context_pct_can_be_shown() {
     let mut h = Harness::new(
         vec![ScriptedProvider::text_reply("hi")],

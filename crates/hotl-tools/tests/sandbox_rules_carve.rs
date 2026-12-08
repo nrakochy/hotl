@@ -23,7 +23,7 @@ async fn run(script: &str, status: &SandboxStatus) -> std::process::Output {
         .expect("spawn")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_projected_deny_rule_denies_reads_to_a_sandboxed_command() {
     // Outside the write floor, or the carve could not be honored at all: a
     // write grant on an ancestor re-opens the read (Landlock unions rights

@@ -93,7 +93,7 @@ fn committed_results(log_path: &std::path::Path) -> Vec<hotl_types::ToolResultIt
 /// Five distinct paged reads of one file in a single assistant batch — the
 /// exact shape the 2026-08-19 screenshot came from. Every call's start and
 /// settle must carry its own id, and every id must get exactly one result.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_parallel_batch_emits_start_and_done_per_call_id() {
     let ids = ["p1", "p2", "p3", "p4", "p5"];
     // `read` resolves relative paths against the process-global workspace
@@ -162,7 +162,7 @@ async fn a_parallel_batch_emits_start_and_done_per_call_id() {
 /// 0037 D6: literally identical read-only parallel-safe calls in one batch
 /// execute once — one `ToolStart` — while every duplicate id still gets its
 /// own committed result (the provider requires one per `tool_use_id`).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn identical_reads_in_one_batch_run_once_and_fan_out() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         tool_batch(&[
@@ -257,7 +257,7 @@ impl hotl_tools::Tool for RecordingTool {
 /// 0039 T2: `CURRENT_CALL_ID` is scoped around exactly one `run` future, so
 /// a tool sees its OWN `tool_use` id — even in a parallel batch. This is the
 /// hook `spawn` uses to stamp forwarded child events with its card's id.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tool_sees_its_own_call_id_in_the_task_local() {
     let recorded: Arc<Recorded> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = Registry::builtin();
@@ -295,7 +295,7 @@ async fn a_tool_sees_its_own_call_id_in_the_task_local() {
 
 /// D6's exemption: a non-read-only duplicate runs twice — duplicate
 /// mutations are the model's to own and the doom guard's to catch.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_identical_mutating_duplicate_still_runs_twice() {
     if hotl_tools::rules::enforced_build() {
         return; // Bypass cannot exist on a security-enforced build.
@@ -331,7 +331,7 @@ async fn an_identical_mutating_duplicate_still_runs_twice() {
 /// `outcome.content` after the cap and any PostToolUse rewrite — not the raw
 /// process output. A human who answers as the tool (§2b `Respond`) never runs
 /// a process at all, and the counts still describe what was handed over.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn tool_done_counts_the_result_the_model_receives() {
     let answered = "answered\nby hand";
     let mut scripts = Vec::new();
@@ -396,7 +396,7 @@ async fn tool_done_counts_the_result_the_model_receives() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_ask_names_its_tool_call() {
     let input = json!({"command": "echo asked"});
     let provider = Arc::new(ScriptedProvider::new(vec![

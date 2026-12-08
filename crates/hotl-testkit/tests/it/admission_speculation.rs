@@ -20,7 +20,7 @@ async fn wait_until(cond: impl FnMut() -> bool, what: &str) {
 /// The overlap itself: with the prompt's ack withheld, the provider must
 /// receive the sample-1 request anyway; on release the turn adopts — exactly
 /// one provider call, no sequential rebuild — and completes normally.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn admission_dispatch_overlaps_the_prompt_fsync() {
     let mut h = Harness::new(
         vec![ScriptedProvider::text_reply("hi back")],
@@ -63,7 +63,7 @@ async fn admission_dispatch_overlaps_the_prompt_fsync() {
 /// the speculative stream is dropped and the sequential rebuild — steer
 /// included, prefix byte-stable — is what samples. Exactly two provider
 /// calls.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_intervening_steer_refuses_adoption_and_rebuilds() {
     let mut h = Harness::new(
         vec![ScriptedProvider::text_reply("hi back")],
@@ -118,7 +118,7 @@ async fn an_intervening_steer_refuses_adoption_and_rebuilds() {
 /// prompt, the writer fails it, and the ticket reports the seal at the first
 /// boundary — the outcome kind is an error, exactly as the awaited path
 /// reported it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_sealed_log_surfaces_as_a_turn_error() {
     let mut h = Harness::new(
         vec![ScriptedProvider::text_reply("never sampled to completion")],
@@ -137,7 +137,7 @@ async fn a_sealed_log_surfaces_as_a_turn_error() {
 /// the awaited path — the provider sees NO request until the prompt's ack
 /// releases (the hook may append a leaf-moving reminder, which would make
 /// every admission dispatch a billed mispredict).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_user_prompt_hook_keeps_the_awaited_path() {
     struct PromptHook;
     impl hotl_engine::hooks::Hooks for PromptHook {

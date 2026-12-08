@@ -4,7 +4,7 @@ use hotl_testkit::Harness;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn fallback_model_on_availability_error() {
     let mut h = Harness::new(
         vec![
@@ -31,7 +31,7 @@ async fn fallback_model_on_availability_error() {
     assert_eq!(reqs[1].model, "backup-model");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn auth_error_does_not_fall_back() {
     let mut h = Harness::new(
         vec![vec![Err(ProviderError::Auth {

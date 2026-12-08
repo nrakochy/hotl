@@ -78,7 +78,7 @@ async fn run_to_done(s: &mut Session) -> (Outcome, usize) {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_turns_is_enforced_across_a_compaction() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(vec![
@@ -127,7 +127,7 @@ async fn max_turns_is_enforced_across_a_compaction() {
 /// T2-3: `compact_streak` counts folds *without an intervening completed
 /// sample*. Three folds with real work between them is a long turn, not a
 /// fold-the-digest spiral, and must not be reported as an error.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn three_folds_with_progress_do_not_exhaust_the_streak() {
     let main = Arc::new(ScriptedProvider::new(Vec::new()));
     let summarize = Arc::new(ScriptedProvider::new(

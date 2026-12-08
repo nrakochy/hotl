@@ -271,7 +271,7 @@ mod serve_open_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resumed_serve_continues_the_stored_session() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -307,7 +307,7 @@ mod serve_open_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resume_of_an_unknown_id_fails_with_exit_1() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -331,7 +331,7 @@ mod serve_open_tests {
         assert_eq!(logs_in_store(), before);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resume_of_a_session_running_elsewhere_is_refused() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -365,7 +365,7 @@ mod serve_open_tests {
         assert_eq!(logs_in_store(), before, "a refusal writes no new log");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_live_run_id_is_refused_before_anything_is_written() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -400,7 +400,7 @@ mod serve_open_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resumed_serve_reports_the_mode_and_plan_it_inherited() {
         if !runs_in_its_own_process(
             module_path!(),
@@ -422,7 +422,7 @@ mod serve_open_tests {
         assert_eq!(plan_option(&result), true);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_fresh_serve_still_reports_the_defaults() {
         if !runs_in_its_own_process(module_path!(), "a_fresh_serve_still_reports_the_defaults") {
             return;

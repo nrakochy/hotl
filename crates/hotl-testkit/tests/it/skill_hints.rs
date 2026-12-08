@@ -55,7 +55,7 @@ fn hints(provider: &ScriptedProvider) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_touched_path_matching_a_skills_globs_injects_one_hint_per_session() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -118,7 +118,7 @@ fn subdir_hints(provider: &ScriptedProvider) -> usize {
         .count()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_hint_already_in_history_is_not_read_again() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir_all(dir.path().join("sub")).unwrap();
@@ -177,7 +177,7 @@ fn subdir_hint_texts(provider: &ScriptedProvider) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn two_nested_instruction_files_are_injected_once_each() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir_all(dir.path().join("a/b")).unwrap();

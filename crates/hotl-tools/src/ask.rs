@@ -284,7 +284,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn tool_forwards_to_sink_and_returns_its_answer() {
         let sink: QuestionSink = Arc::new(|q, _cancel| {
             Box::pin(async move { QuestionAnswer::Selected(vec![q.options[0].label.clone()]) })
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(out.content, "MVP");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn tool_reports_validation_errors_without_calling_the_sink() {
         let sink: QuestionSink = Arc::new(|_q, _cancel| {
             Box::pin(async move { panic!("sink must not be called on a validation error") })

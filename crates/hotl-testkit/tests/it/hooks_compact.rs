@@ -165,7 +165,7 @@ fn post_fold_items(s: &Session) -> Vec<Item> {
     last.items.iter().map(|i| (**i).clone()).collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_in_process_pre_compact_hook_keeps_a_pinned_item_verbatim() {
     let seen: Arc<Mutex<Vec<CompactInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
@@ -241,7 +241,7 @@ async fn an_in_process_pre_compact_hook_keeps_a_pinned_item_verbatim() {
 }
 
 /// 0066: a human fold hands its focus to the hook; the ladder's fold has none.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_focused_fold_hands_the_focus_to_the_pre_compact_hook() {
     let seen: Arc<Mutex<Vec<CompactInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
@@ -286,7 +286,7 @@ async fn a_focused_fold_hands_the_focus_to_the_pre_compact_hook() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn post_compact_receives_the_digest() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);

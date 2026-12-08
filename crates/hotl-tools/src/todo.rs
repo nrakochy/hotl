@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn tool_forwards_and_confirms() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn tool_reports_validation_errors_without_forwarding() {
         let seen = Arc::new(Mutex::new(Vec::<Todo>::new()));
         let s = seen.clone();

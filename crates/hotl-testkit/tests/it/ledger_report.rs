@@ -9,7 +9,7 @@ use crate::engine_support::cfg;
 /// it actually took (a tool-call sample plus the follow-up text-reply
 /// sample), and every sample's `BoundaryEnd` is at or after its
 /// `BoundaryStart` — the instrument must never invert its own window.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_turn_flushes_exactly_one_ledger_report_matching_its_samples() {
     let mut h = Harness::new(
         vec![
@@ -54,7 +54,7 @@ async fn a_turn_flushes_exactly_one_ledger_report_matching_its_samples() {
 /// the (ToolsJoined→BatchProposed) delta was provably always zero, and
 /// the tool-results commit's own latency was never measured at all
 /// (absorbed into WatermarkDurable→BoundaryEnd instead).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn batch_proposed_and_watermark_durable_track_each_samples_own_final_commit() {
     let mut h = Harness::new(
         vec![

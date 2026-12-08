@@ -687,7 +687,7 @@ mod depth_tests {
         VERBS.iter().all(|v| !names.iter().any(|n| n == v))
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_child_at_the_default_depth_has_no_spawn_wait_send_or_resume() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -698,7 +698,7 @@ mod depth_tests {
         assert!(!cb.gets_spawn(&ToolScope::All));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_child_gets_the_four_tools_when_max_depth_allows_and_its_scope_is_all() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -714,7 +714,7 @@ mod depth_tests {
         assert!(has_no_verbs(&names), "{names:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_read_only_child_never_gets_spawn() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -725,7 +725,7 @@ mod depth_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_only_list_gets_spawn_only_by_naming_it() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -769,7 +769,7 @@ mod depth_tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_grandchild_never_gets_workflow_mcp_skills_recall_or_web() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -804,7 +804,7 @@ mod depth_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_grandchild_narrows_against_its_parents_scope_not_the_roots() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -859,7 +859,7 @@ mod depth_tests {
     }
 
     /// The marker is the session's role now, not "has no spawn tool".
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_child_with_spawn_still_tells_ask_user_there_is_no_human() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -945,7 +945,7 @@ mod depth_tests {
     /// foreground grandchild. The grandchild draws no permit (its parent
     /// holds the slot) — otherwise four parents wait on four children that
     /// can never start.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn four_children_each_spawning_a_foreground_grandchild_do_not_deadlock() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;
@@ -1015,7 +1015,7 @@ mod depth_tests {
 
     /// The grandchild's bill reaches the root: the child's `Delegation` event
     /// carries it, and `drain_child` folds it into the child's own.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn grandchild_spend_folds_through_to_the_root_cap() {
         let (mut cb, _store) = test_child_builder();
         cb.nested = true;

@@ -104,7 +104,7 @@ fn reminders(s: &Session) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prediction_in_the_trimmed_middle_of_a_large_output_is_a_hit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let batch = vec![
@@ -160,7 +160,7 @@ impl Hooks for RewritingPostTool {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_hook_rewrite_does_not_turn_a_hit_into_a_miss() {
     let dir = tempfile::tempdir().expect("tempdir");
     let batch = vec![
@@ -184,7 +184,7 @@ async fn a_hook_rewrite_does_not_turn_a_hit_into_a_miss() {
     assert!(reminders(&s).is_empty(), "{:?}", reminders(&s));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_miss_after_duplicate_calls_names_the_call_that_missed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.txt");

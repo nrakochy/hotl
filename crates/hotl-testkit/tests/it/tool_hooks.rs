@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn pre_tool_hook_blocks_a_call() {
     use hotl_engine::hooks::{InProcessHooks, PreToolDecision};
     let hooks = Arc::new(InProcessHooks::new().on_pre_tool(|name, input| {
@@ -40,7 +40,7 @@ async fn pre_tool_hook_blocks_a_call() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn post_tool_hook_annotates_a_result() {
     use hotl_engine::hooks::InProcessHooks;
     let dir = tempfile::tempdir().unwrap();

@@ -91,7 +91,7 @@ fn finished() -> SessionCmd {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn two_quick_cancels_hold_the_queue_until_the_second_one_lands() {
     let (mut s, _ask) = parked_at_an_ask(4).await;
     s.handle
@@ -116,7 +116,7 @@ async fn two_quick_cancels_hold_the_queue_until_the_second_one_lands() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_drop_on_a_full_channel_never_takes_a_prompt_sent_after_it() {
     let (mut s, ask) = parked_at_an_ask(4).await;
     s.handle
@@ -148,7 +148,7 @@ async fn a_drop_on_a_full_channel_never_takes_a_prompt_sent_after_it() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tagged_prompt_past_the_cap_never_folds_into_an_untagged_entry() {
     let (mut s, ask) = parked_at_an_ask(4).await;
     for tag in 2..QUEUE_MAX + 1 {
@@ -175,7 +175,7 @@ async fn a_tagged_prompt_past_the_cap_never_folds_into_an_untagged_entry() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_untagged_prompt_past_the_cap_never_folds_into_a_tagged_entry() {
     let (mut s, ask) = parked_at_an_ask(4).await;
     for tag in 2..QUEUE_MAX + 2 {
@@ -196,7 +196,7 @@ async fn an_untagged_prompt_past_the_cap_never_folds_into_a_tagged_entry() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prompt_past_the_cap_never_jumps_ahead_of_a_newer_entry_of_the_other_kind() {
     let (mut s, ask) = parked_at_an_ask(QUEUE_MAX as usize + 4).await;
     for tag in 2..QUEUE_MAX + 2 {
@@ -227,7 +227,7 @@ async fn a_prompt_past_the_cap_never_jumps_ahead_of_a_newer_entry_of_the_other_k
     assert_eq!(started, expected);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompts_of_alternating_kinds_stop_growing_the_queue_at_the_hard_cap() {
     let waiting = 2 * QUEUE_MAX;
     let (mut s, ask) = parked_at_an_ask(waiting as usize + 4).await;

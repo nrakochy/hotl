@@ -176,7 +176,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stdout_is_trimmed_and_cached() {
         let dir = tempfile::tempdir().unwrap();
         let h = HelperKey::new(counting_cmd(dir.path()), None);
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(h.get().await.unwrap(), Some("key-1".into())); // cached, not re-run
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ttl_lapse_reruns_helper() {
         let dir = tempfile::tempdir().unwrap();
         let h = HelperKey::new(counting_cmd(dir.path()), Some(std::time::Duration::ZERO));
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(h.get().await.unwrap(), Some("key-2".into())); // ttl 0 = always stale
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn refresh_reruns_helper() {
         let dir = tempfile::tempdir().unwrap();
         let h = HelperKey::new(counting_cmd(dir.path()), None);
@@ -202,7 +202,7 @@ mod tests {
         assert!(h.refreshable());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn nonzero_exit_is_error_with_stderr_excerpt() {
         let h = HelperKey::new("echo broken-vault >&2; exit 3".into(), None);
         let e = h.get().await.unwrap_err();
@@ -210,20 +210,20 @@ mod tests {
         assert!(e.0.contains("broken-vault"), "{}", e.0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn empty_stdout_is_error() {
         let e = HelperKey::new("true".into(), None).get().await.unwrap_err();
         assert!(e.0.contains("printed nothing"), "{}", e.0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn oversized_stdout_is_error() {
         let h = HelperKey::new("head -c 70000 /dev/zero | tr '\\0' 'a'".into(), None);
         let e = h.get().await.unwrap_err();
         assert!(e.0.contains("more than"), "{}", e.0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn concurrent_first_requests_run_the_helper_once() {
         let dir = tempfile::tempdir().unwrap();
         let cmd = format!("sleep 0.3; {}", counting_cmd(dir.path()));
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(runs.trim(), "1");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_key_helper_run_is_logged_without_its_command_or_key() {
         use hotl_types::debug_log::{capture, captured, Kind};
         assert!(capture());
@@ -260,7 +260,7 @@ mod tests {
         assert!(!all.contains("sleep"), "{all}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn timeout_kills_helper() {
         let h = HelperKey::new("sleep 30".into(), None)
             .with_timeout(std::time::Duration::from_millis(100));
@@ -268,7 +268,7 @@ mod tests {
         assert!(e.0.contains("timed out"), "{}", e.0);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_poisoned_key_cache_still_gives_and_refreshes_the_key() {
         let dir = tempfile::tempdir().unwrap();
         let h = HelperKey::new(counting_cmd(dir.path()), None);

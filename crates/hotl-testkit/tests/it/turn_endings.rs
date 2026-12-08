@@ -11,7 +11,7 @@ use crate::engine_support::cfg;
 /// scripted end. The command reads a file it also appends to, so each
 /// repeat's output genuinely differs. Absolute path: bash runs in the
 /// test process's own cwd, and a bare `c` would litter the repo.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn polling_with_changing_results_is_not_a_doom_loop() {
     let dir = tempfile::tempdir().unwrap();
     let c = dir.path().join("c");
@@ -44,7 +44,7 @@ async fn polling_with_changing_results_is_not_a_doom_loop() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn doom_loop_stops_on_deny() {
     let scripts: Vec<_> = (0..5)
         .map(|_| ScriptedProvider::tool_call("t", "read", json!({"path": "/same"})))
@@ -68,7 +68,7 @@ async fn doom_loop_stops_on_deny() {
     )));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn tool_failure_budget_stops_turn() {
     // Distinct paths so the doom detector (identical sigs) stays quiet.
     let scripts: Vec<_> = (0..6)
@@ -111,7 +111,7 @@ async fn tool_failure_budget_stops_turn() {
     assert_eq!(hints, 1, "one warning, one failure before the budget blows");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn max_turns_caps_runaway() {
     let scripts: Vec<_> = (0..10)
         .map(|i| {
@@ -136,7 +136,7 @@ async fn max_turns_caps_runaway() {
     assert_eq!(outcome, Outcome::TurnLimit);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn negative_max_turns_never_caps() {
     // 30 tool steps — past the old hard-wired 25 — then a real answer.
     // A negative `max_turns` is the opt-in "run until the model is done"
@@ -167,7 +167,7 @@ async fn negative_max_turns_never_caps() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn interrupt_cancels_running_turn() {
     let mut h = Harness::new(
         vec![ScriptedProvider::tool_call(

@@ -56,7 +56,7 @@ fn shape(items: &[Item]) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_notify_while_idle_starts_a_tagged_turn() {
     let mut h = Harness::new(
         vec![
@@ -116,7 +116,7 @@ async fn a_notify_while_idle_starts_a_tagged_turn() {
 /// The job ends while the second sample is still streaming (paused
 /// completion): the notification waits for the boundary and lands after the
 /// batch's results, before the next assistant item — and the turn goes on.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_notify_while_running_lands_after_the_batch_and_the_turn_continues() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -152,7 +152,7 @@ async fn a_notify_while_running_lands_after_the_batch_and_the_turn_continues() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_notify_never_splits_a_tool_batch() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -189,7 +189,7 @@ async fn a_notify_never_splits_a_tool_batch() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cancelled_turn_leaves_the_job_running() {
     let mut h = Harness::with_paused_completion(
         vec![
@@ -241,7 +241,7 @@ async fn a_cancelled_turn_leaves_the_job_running() {
     assert!(!alive(pid), "session end kills the job");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn jobs_die_with_the_session_unless_detached() {
     let mut h = Harness::new(
         vec![
@@ -275,7 +275,7 @@ async fn jobs_die_with_the_session_unless_detached() {
     unsafe { libc::kill(-(detached.pid as i32), libc::SIGKILL) };
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_goal_gate_waits_for_a_running_job() {
     let mut h = Harness::new(
         vec![
@@ -309,7 +309,7 @@ async fn the_goal_gate_waits_for_a_running_job() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_job_notification_is_masked_like_any_entry() {
     let dir = tempfile::tempdir().unwrap();
     let config = EngineConfig::default();

@@ -73,7 +73,7 @@ fn existing_binary(dir: &Path) -> std::path::PathBuf {
 // unrunnable on Windows (os error 193); the two failure-path tests below
 // still exercise the install on Windows.
 #[cfg(unix)]
-#[tokio::test]
+#[hotl_test_macros::test]
 #[allow(clippy::disallowed_methods)]
 async fn downloads_verifies_and_replaces_the_binary() {
     let archive = targz(&fake_binary("0.8.0"));
@@ -115,7 +115,7 @@ async fn downloads_verifies_and_replaces_the_binary() {
 
 /// The checksum is the only thing standing between a corrupted download and
 /// the binary on your PATH.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_corrupted_download_leaves_the_original_in_place() {
     let archive = targz(&fake_binary("0.8.0"));
     let artifact = hotl::update::Artifact {
@@ -145,7 +145,7 @@ async fn a_corrupted_download_leaves_the_original_in_place() {
 }
 
 /// A download that passes its checksum but cannot run must not be installed.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_binary_that_fails_its_probe_is_not_installed() {
     let archive = targz("#!/bin/sh\nexit 3\n");
     let artifact = hotl::update::Artifact {

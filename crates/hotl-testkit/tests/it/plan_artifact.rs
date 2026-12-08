@@ -70,7 +70,7 @@ fn decision(what: &str, why: &str) -> Decision {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn todo_write_renders_the_artifact_and_decisions_append() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = tempfile::tempdir().expect("tempdir");
@@ -141,7 +141,7 @@ async fn todo_write_renders_the_artifact_and_decisions_append() {
 
 /// The nodes stay the truth even when there is nowhere to file them: a
 /// session with no plan dir must still work, and write nothing.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn without_plan_files_nothing_is_written() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut handle = session(dir.path(), None);
@@ -162,7 +162,7 @@ async fn without_plan_files_nothing_is_written() {
 /// The artifact survives the process: replay seeds the next session's list
 /// and decisions from the durable `Todos` entry, and re-rendering it is
 /// idempotent rather than a fresh empty file.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_resumed_session_re_renders_the_same_plan() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = tempfile::tempdir().expect("tempdir");
@@ -253,7 +253,7 @@ fn walkdir(root: &Path) -> Vec<std::path::PathBuf> {
 /// VERBATIM list, and the model cannot copy what it was not shown. The seam
 /// 0057 left (`summarize_prompt`'s `plan_md`) reads this plan's state, so a
 /// fold carries the plan and its decisions into the summarize call.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fold_shows_the_summarizer_the_plan_and_its_decisions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig {
@@ -330,7 +330,7 @@ async fn drain_turn(handle: &mut SessionHandle) {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plan_artifact_that_cannot_be_written_is_in_the_debug_log() {
     use hotl_types::debug_log::{capture, captured, Kind};
     assert!(capture());

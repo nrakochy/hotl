@@ -71,7 +71,7 @@ fn read_call(
     ScriptedProvider::tool_call(id, "read", json!({"path": file.to_str().unwrap()}))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_structured_prompt_puts_the_schema_on_every_sample_of_that_turn() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -126,7 +126,7 @@ async fn a_structured_prompt_puts_the_schema_on_every_sample_of_that_turn() {
 /// the prompt's first sample before its fsync resolves) must carry the same
 /// format the sequential build would — otherwise adoption would change the
 /// wire. Compared against the request the provider actually saw.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_adopted_speculative_request_carries_the_same_format() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         r#"{"name":"ok"}"#,
@@ -145,7 +145,7 @@ async fn an_adopted_speculative_request_carries_the_same_format() {
 /// retry turn's first sample compacts first, and the sample after the fold
 /// (the respawned continuation) still carries the schema. The digest call
 /// goes to its own script and carries none.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_compaction_respawn_keeps_the_format() {
     use hotl_provider::{Provider, ProviderError, SamplingRequest};
     use hotl_types::{Item, ToolResultItem};

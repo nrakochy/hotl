@@ -521,7 +521,7 @@ mod tests {
         ]
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_returns_the_typed_result_and_sends_unnotify() {
         let mut f = fixture(done_scripts());
         let id = f.start(true).await;
@@ -546,7 +546,7 @@ mod tests {
         assert!(matches!(f.next_cmd().await, Some(SessionCmd::Unnotify { key }) if key == id));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_parked_before_the_child_finished_gets_it_directly_and_nothing_is_notified() {
         // A child that takes a while, so the wait parks before it finishes.
         let mut f = slow(done_scripts(), 400);
@@ -575,7 +575,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_times_out_and_the_child_keeps_running() {
         let f = hanging(vec![ScriptedProvider::tool_call(
             "g1",
@@ -611,7 +611,7 @@ mod tests {
         f.reg.stop_all();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_with_no_id_returns_the_first_finished() {
         let f = fixture(done_scripts());
         let id = f.start(true).await;
@@ -629,7 +629,7 @@ mod tests {
         assert!(out.content.contains(&id), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_cancel_cancels_the_wait_not_the_child() {
         let f = hanging(vec![ScriptedProvider::tool_call(
             "g1",
@@ -659,7 +659,7 @@ mod tests {
         f.reg.stop_all();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn wait_on_an_unknown_id_names_the_known_ones() {
         let f = fixture(done_scripts());
         let id = f.start(true).await;
@@ -692,7 +692,7 @@ mod tests {
 
     /// The steer lands in the child's next sample as an `Item::User` tagged
     /// `Steer`, like a human's.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn send_steers_a_running_child() {
         let f = slow(
             vec![
@@ -728,7 +728,7 @@ mod tests {
         assert!(steered, "the child's second request carries the steer");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn send_to_a_parked_child_says_resume() {
         let f = fixture(done_scripts());
         let id = f.start(true).await;
@@ -760,7 +760,7 @@ mod tests {
 
     /// The child's second request body holds its first turn: no replay, the
     /// same actor.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn resume_continues_a_parked_child_with_its_context() {
         let f = fixture(vec![
             reports("completed", "first answer"),
@@ -797,7 +797,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn resume_background_true_returns_at_once_and_notifies() {
         let mut f = fixture(vec![
             reports("completed", "first answer"),
@@ -834,7 +834,7 @@ mod tests {
         assert!(text.contains("second answer"), "{text}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn resume_of_a_closed_child_is_refused_and_a_running_one_says_send() {
         let f = hanging(vec![ScriptedProvider::tool_call(
             "g1",
@@ -894,7 +894,7 @@ mod tests {
         let _ = test_concurrency();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_verbs_need_a_session() {
         for out in [
             WaitTool::new(None)
@@ -916,7 +916,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resumed_child_reports_its_own_turn_not_the_cancelled_one() {
         let f = holding_first_sample(vec![
             reports("completed", "second answer"),
@@ -960,7 +960,7 @@ mod tests {
         assert!(out.content.contains("second answer"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_child_can_resume_its_own_mutating_child_at_depth_two() {
         let builder = Arc::new(TypedChild::new(vec![
             reports("completed", "first answer"),
@@ -997,7 +997,7 @@ mod tests {
         assert!(out.content.contains("second answer"), "{}", out.content);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_resume_waiting_for_the_tree_lock_stops_when_its_turn_is_cancelled() {
         let builder = Arc::new(TypedChild::new(vec![
             reports("completed", "first answer"),

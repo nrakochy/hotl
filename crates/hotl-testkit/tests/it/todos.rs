@@ -32,7 +32,7 @@ fn is_todos<I: std::borrow::Borrow<Item>>(item: &I) -> bool {
     )
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_todos_appends_a_durable_entry_and_emits_todos_changed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -83,7 +83,7 @@ async fn set_todos_appends_a_durable_entry_and_emits_todos_changed() {
     assert_eq!(logged, vec![sent]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_todo_reminder_rides_the_snapshot_but_never_the_durable_projection() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -150,7 +150,7 @@ async fn the_todo_reminder_rides_the_snapshot_but_never_the_durable_projection()
 /// hand the replayed `todos` to a fresh actor's starting state — never a
 /// post-spawn `SetTodos` call, so resume never appends a second `Todos`
 /// entry to the log.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_resumed_actor_seeds_its_live_todos_from_the_replayed_log() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();
@@ -241,7 +241,7 @@ async fn a_resumed_actor_seeds_its_live_todos_from_the_replayed_log() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_failed_todo_append_leaves_the_old_list() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

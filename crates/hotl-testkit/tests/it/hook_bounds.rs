@@ -62,7 +62,7 @@ impl Hooks for HangingPreTool {
 }
 
 /// A hung `pre_tool` must not swallow the interrupt while it hangs.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_interrupt_lands_while_a_pre_tool_hook_hangs() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -87,7 +87,7 @@ async fn an_interrupt_lands_while_a_pre_tool_hook_hangs() {
     assert_eq!(outcome, Outcome::Cancelled);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_pre_tool_hook_sees_a_command_longer_than_2048_bytes_in_full() {
     let guard = InProcessHooks::new().on_pre_tool(|name, input| {
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");

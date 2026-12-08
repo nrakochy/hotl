@@ -71,7 +71,7 @@ mod drain_tests {
         buf.lines().map(str::to_string).collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_prompt_reply_in_flight_survives_a_new_initialize_on_the_same_connection() {
         let book = PendingPrompt::default();
         lock_prompts(&book).ids.insert(1, json!(7));
@@ -120,7 +120,7 @@ mod drain_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn cancelled_replies_for_dropped_prompts_survive_a_new_initialize() {
         let book = PendingPrompt::default();
         lock_prompts(&book).ids.insert(2, json!(8));
@@ -140,7 +140,7 @@ mod drain_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_refused_prompt_is_answered_with_the_reason() {
         let book = PendingPrompt::default();
         {
@@ -169,7 +169,7 @@ mod drain_tests {
         assert!(b.ids.contains_key(&4));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn every_outgoing_line_parses_to_the_same_value_as_before() {
         let (write, mut read) = tokio::io::duplex(1 << 20);
         let writer = Writer::new(write);
@@ -316,7 +316,7 @@ mod drain_tests {
         assert_eq!(after, before);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_reply_is_never_written_before_stream_lines_queued_ahead_of_it() {
         let book = PendingPrompt::default();
         lock_prompts(&book).ids.insert(1, json!(7));
@@ -382,7 +382,7 @@ mod drain_tests {
         assert!(last < reply, "{got:?}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn writer_drop_rules() {
         #[derive(Debug, Clone, Copy)]
         enum Kind {
@@ -440,7 +440,7 @@ mod drain_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn prompts_in_flight_when_the_session_ends_are_all_answered() {
         let book = PendingPrompt::default();
         {
@@ -538,7 +538,7 @@ mod drain_tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_turn_cancelled_by_the_client_answers_cancelled_whatever_its_outcome() {
         let book = PendingPrompt::default();
         {
@@ -570,7 +570,7 @@ mod drain_tests {
         assert!(b.cancelled.is_empty() && b.ids.is_empty());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_turn_that_names_no_prompt_answers_nobody() {
         let book = PendingPrompt::default();
         lock_prompts(&book).ids.insert(1, json!(7));
@@ -596,7 +596,7 @@ mod drain_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_fallback_lasts_one_turn_and_never_becomes_the_model_option() {
         let (tx, rx) = mpsc::channel(8);
         tx.send(EngineEvent::FallbackModel {
@@ -625,7 +625,7 @@ mod drain_tests {
 
     /// 0033 Task 2: a burst already sitting in the queue folds into ONE
     /// frame — one JSON line, one flush, one client parse.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn queued_text_deltas_coalesce_into_one_update() {
         let (tx, rx) = mpsc::channel(64);
         for chunk in ["a", "b", "c"] {
@@ -641,7 +641,7 @@ mod drain_tests {
 
     /// 0062 T1: a queued burst of one child's prose is one frame; a chunk
     /// from a different child ends the fold, in order.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn queued_child_text_coalesces_per_parent() {
         let standard = ClientCaps {
             ext: true,
@@ -702,7 +702,7 @@ mod drain_tests {
 
     /// Only *adjacent same-kind* deltas merge — a cross-kind event ends the
     /// fold and everything stays in order.
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_cross_kind_event_ends_the_fold_in_order() {
         let (tx, rx) = mpsc::channel(64);
         tx.send(EngineEvent::TextDelta("a".into())).await.unwrap();
@@ -804,7 +804,7 @@ mod parked_tests {
         std::time::Instant::now() - std::time::Duration::from_secs(7200)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn only_asks_past_the_deadline_are_denied_and_the_denial_says_why() {
         let connection = connection();
         let (old, old_rx) = ask(two_hours_ago());
@@ -831,7 +831,7 @@ mod parked_tests {
         assert!(connection.parked_requests().is_empty());
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_expired_egress_ask_is_no_answer_not_a_session_deny() {
         let connection = connection();
         let (reply, rx) = oneshot::channel();
@@ -857,7 +857,7 @@ mod parked_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_parked_question_expires_like_an_ask() {
         let connection = connection();
         let (ask_slot, ask_rx) = ask(two_hours_ago());
@@ -907,7 +907,7 @@ mod parked_tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_ask_reads_the_file_once() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("old.txt"), "before\n").unwrap();
@@ -994,7 +994,7 @@ mod parked_tests {
         drop(reply_rx);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_parked_ask_is_rebuilt_for_a_client_with_different_capabilities() {
         let mut connection = connection();
         let input = json!({"path": "a.rs", "old_string": "x", "new_string": "y"});
@@ -1321,7 +1321,7 @@ mod line_tests {
         json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}})
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_next_request_is_served() {
         let mut peer = Peer::start();
         peer.raw(b"\xff\xfe\n").await;
@@ -1337,7 +1337,7 @@ mod line_tests {
         peer.served(7).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_over_long_line_gets_an_error_and_the_connection_stays_open() {
         let mut peer = Peer::start();
         let mut big = vec![b'x'; hotl_rpc::SERVER_LINE_MAX + 1];
@@ -1351,7 +1351,7 @@ mod line_tests {
         peer.served(8).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_batch_is_refused_by_name() {
         let mut peer = Peer::start();
         peer.raw(b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}]\n")
@@ -1368,7 +1368,7 @@ mod line_tests {
         peer.served(9).await;
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_cancel_with_an_id_is_answered_with_null() {
         let mut peer = Peer::start();
         peer.raw(b"{\"jsonrpc\":\"2.0\",\"id\":\"c1\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n")
@@ -1379,7 +1379,7 @@ mod line_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_cancel_without_an_id_is_not_answered() {
         let mut peer = Peer::start();
         peer.raw(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n")
@@ -1490,7 +1490,7 @@ mod stall_tests {
         hotl_engine::spawn_session_with(deps, cmd, commands)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_prompt_sent_after_the_session_ended_gets_an_error() {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(server);
@@ -1542,7 +1542,7 @@ mod stall_tests {
         w.flush().await.expect("flush");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_client_that_writes_without_reading_does_not_stop_the_server_reading() {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(server);
@@ -1591,7 +1591,7 @@ mod stall_tests {
         drop(lines);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_client_that_never_reads_ends_serve_with_client_not_reading() {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(server);
@@ -1648,7 +1648,7 @@ mod stall_tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn every_reply_is_written_before_serve_returns_on_end_of_input() {
         use futures_util::FutureExt;
         use tokio::io::AsyncReadExt;
@@ -1817,7 +1817,7 @@ pub(crate) mod serve_tests {
         })
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_acp_client_that_disconnects_lets_session_end_finish() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ended");
@@ -2075,7 +2075,7 @@ mod permissions_tests {
         })
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_permissions_methods_answer_over_the_wire() {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (sread, swrite) = tokio::io::split(server);
@@ -2185,7 +2185,7 @@ mod writer_tests {
         out.contains("probe\n")
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_line_is_dropped_only_when_the_client_or_connection_it_was_written_for_has_changed() {
         use Change::*;
         use Kind::*;

@@ -11,7 +11,7 @@ use hotl_store::{Masker, SessionLog};
 use hotl_testkit::session_deps;
 use serde_json::json;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn every_sample_in_a_turn_carries_the_session_id_as_cache_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

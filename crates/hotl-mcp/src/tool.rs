@@ -746,7 +746,7 @@ mod tests {
     const REFUSAL: &str = "`docs` has crashed 4 times this session; hotl stopped restarting it. \
                            Tell the user to check the server, or use another tool.";
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_server_that_dies_on_every_call_is_started_four_times_and_no_more() {
         let dir = tempfile::tempdir().unwrap();
         let (tool, connects) = counting_tool(dir.path(), true);
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn the_refusal_repeats_on_every_later_call() {
         let dir = tempfile::tempdir().unwrap();
         let (tool, connects) = counting_tool(dir.path(), true);
@@ -782,7 +782,7 @@ mod tests {
         assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_lost_http_session_does_not_count_as_a_crash() {
         let dir = tempfile::tempdir().unwrap();
         let (tool, connects) = counting_tool(dir.path(), false);
@@ -936,7 +936,7 @@ mod tests {
         assert!(summary.chars().count() <= sanitize::MAX_SUMMARY_CHARS);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_forged_tool_name_never_reaches_the_envelope() {
         // Both arms: the call path and the error path.
         let dir = tempfile::tempdir().unwrap();
@@ -1028,7 +1028,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_swapped_binary_is_still_refused_on_the_next_call() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("docs-server");

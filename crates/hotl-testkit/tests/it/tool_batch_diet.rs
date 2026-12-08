@@ -59,7 +59,7 @@ fn items(log_path: &std::path::Path) -> Vec<Item> {
 /// call exactly as the multi-tool path does, so the turn ends `Cancelled`
 /// and the tool's own cancellation result — not a generic "not executed"
 /// stand-in — is what the log commits.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn interrupt_lands_while_the_lone_tool_in_a_single_tool_batch_is_running() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "sleep 5"})),

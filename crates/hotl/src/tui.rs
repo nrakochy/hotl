@@ -3437,7 +3437,7 @@ mod tests {
         assert_eq!(draw_after(false, true, false, &s), (true, false));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn frames_seen_during_the_handshake_are_kept_in_order() {
         use tokio::io::AsyncWriteExt;
         let (client, mut server) = tokio::io::duplex(64 * 1024);
@@ -3475,7 +3475,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn file_refs_expand_on_the_way_out_not_in_the_transcript() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("note.txt");
@@ -3524,7 +3524,7 @@ mod tests {
         assert!(sent.into_inner().unwrap().unwrap().contains("CONTENTS"));
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn an_image_the_disk_does_not_hand_over_in_time_is_noted_and_the_prompt_goes() {
         #[allow(clippy::disallowed_methods)]
         fn stuck(_: &str, _: u64) -> Result<(String, usize), String> {
@@ -3576,7 +3576,7 @@ mod tests {
         });
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn outbound_encodes_a_readable_image_and_annotates_a_missing_one() {
         let dir = tempfile::tempdir().unwrap();
         let img = dir.path().join("shot.png");
@@ -3615,7 +3615,7 @@ mod tests {
         assert!(err.contains("per-prompt image budget"), "{err}");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_zero_byte_file_is_refused_before_it_reaches_the_wire() {
         let dir = tempfile::tempdir().unwrap();
         let img = dir.path().join("empty.png");
@@ -4492,7 +4492,7 @@ mod tests {
         move |m| translate(m, sent)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn the_engine_keeps_streaming_while_the_editor_is_open() {
         let (engine, near) = tokio::io::duplex(64);
@@ -4540,7 +4540,7 @@ mod tests {
         drop(player);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn the_key_reader_is_stopped_before_the_editor_starts() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -4607,7 +4607,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     #[allow(clippy::disallowed_methods)]
     async fn no_frame_is_drawn_while_the_editor_owns_the_screen() {
         let (engine, near) = tokio::io::duplex(64);

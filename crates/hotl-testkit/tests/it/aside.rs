@@ -58,7 +58,7 @@ fn kinds(log: &str) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_aside_samples_over_the_byte_identical_prefix() {
     let mut s = session(
         vec![
@@ -109,7 +109,7 @@ async fn an_aside_samples_over_the_byte_identical_prefix() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_aside_writes_no_item_and_replay_shows_no_trace_of_it() {
     let mut s = session(
         vec![
@@ -139,7 +139,7 @@ async fn an_aside_writes_no_item_and_replay_shows_no_trace_of_it() {
     assert!(!log.contains("hm?"), "the question never enters the log");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_aside_during_a_turn_does_not_block_the_actor() {
     let mut s = session(
         vec![
@@ -162,7 +162,7 @@ async fn an_aside_during_a_turn_does_not_block_the_actor() {
     assert!(matches!(done, EngineEvent::AsideDone { text, .. } if text == "meanwhile: yes"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_aside_tool_call_is_reported_not_run() {
     let mut s = session(
         vec![
@@ -185,7 +185,7 @@ async fn an_aside_tool_call_is_reported_not_run() {
     assert_eq!(s.provider.request_count(), 2, "no tool result round-trip");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_aside_uses_the_session_model_not_the_utility_model() {
     let config = EngineConfig {
         utility_model: Some("tiny".into()),

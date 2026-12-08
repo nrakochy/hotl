@@ -1507,7 +1507,7 @@ mod tests {
         (code, sent)
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ctrl_c_with_nothing_running_detaches() {
         let (code, sent) = drive_until_interrupt(&[], async {}).await;
         assert_eq!(code, 130);
@@ -1515,7 +1515,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn ctrl_c_while_a_bang_runs_kills_it_and_shares_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("survived");
@@ -1554,7 +1554,7 @@ mod tests {
         assert!(!marker.exists(), "the ! command outlived Ctrl-C");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn stdin_closing_while_a_bang_runs_still_shares_its_output_before_detaching() {
         let sent = drive_lines(&["!sleep 0.3; echo late-0085"]).await;
         assert_eq!(
@@ -1571,7 +1571,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_prompt_typed_during_a_bang_goes_after_its_note() {
         let sent = drive_lines(&["!sleep 0.3; echo first-0085", "what did it say"]).await;
         assert_eq!(
@@ -1586,7 +1586,7 @@ mod tests {
         assert_eq!(sent[1]["params"]["prompt"][0]["text"], "what did it say");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_second_line_during_a_bang_replaces_the_held_one() {
         let sent = drive_lines(&["!sleep 0.3", "first try", "second try"]).await;
         assert_eq!(
@@ -1627,7 +1627,7 @@ mod tests {
         assert_eq!(err.text(), "allow bash: ls? [y/N] \n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_held_line_released_mid_turn_is_a_steer_after_the_note() {
         use tokio::io::AsyncReadExt;
         let (client_w, mut observe) = tokio::io::duplex(1 << 16);
@@ -1682,7 +1682,7 @@ mod tests {
         assert_eq!(shell_text("true", "", true), "\n$ true\n");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn session_output_prints_while_a_bang_runs() {
         let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellDone>();
         let (server_tx, mut server_rx) = mpsc::unbounded_channel::<Value>();
@@ -1821,7 +1821,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn attach_json_prints_one_object_per_live_session() {
         use crate::run_status::{RunState, RunStatus};
         let ids: Vec<String> = ["a", "b"]
@@ -1986,7 +1986,7 @@ mod tests {
         assert!(state.mid_line);
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_number_answers_a_parked_question_with_that_option() {
         let (sent, _) = answer(&["2"], false).await;
         assert_eq!(
@@ -2007,7 +2007,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn free_text_answers_a_parked_question() {
         let (sent, err) = answer(&["", "only the parser"], false).await;
         assert_eq!(err, format!("{QUESTION_TEXT}{QUESTION_TEXT}"));
@@ -2027,7 +2027,7 @@ mod tests {
         assert_eq!(sent[1]["method"], "_hotl/session/steer");
     }
 
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn status_lines_go_to_stderr() {
         let (mut state, out, err) = captured();
         drive_lines_into(&["!echo shown-0100"], &mut state).await;

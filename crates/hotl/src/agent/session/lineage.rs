@@ -1051,7 +1051,7 @@ mod fork_tests {
     /// parent is live **by definition** here (it just issued the spawn), so an
     /// id alone would turn "replays incomplete" into "replays the parent's
     /// entire future".
-    #[tokio::test]
+    #[hotl_test_macros::test]
     async fn a_forked_subagent_carries_pinned_lineage_a_plain_one_carries_none() {
         let (cb, store) = test_child_builder();
         let dir = store.path().to_path_buf();

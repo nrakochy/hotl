@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn golden_tool_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("hello.txt");
@@ -48,7 +48,7 @@ async fn golden_tool_roundtrip() {
     assert!(t1.contains("tool_use"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn transcript_normalization_is_deterministic() {
     let make = || async {
         let mut h = Harness::new(vec![ScriptedProvider::text_reply("stable")], cfg());
@@ -86,7 +86,7 @@ async fn harness_read_then_write() -> Harness {
     h
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn trajectory_matches() {
     let h = harness_read_then_write().await;
     h.assert_trajectory(&["read", "write"], TrajectoryMatch::Exact);
@@ -96,7 +96,7 @@ async fn trajectory_matches() {
     assert_eq!(h.tool_calls()[1].1["content"], "new");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 #[should_panic(expected = "trajectory")]
 async fn trajectory_exact_rejects_wrong_order() {
     let h = harness_read_then_write().await;

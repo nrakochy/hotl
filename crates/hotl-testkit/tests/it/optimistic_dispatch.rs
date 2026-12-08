@@ -104,7 +104,7 @@ fn assert_the_speculated_tail_crossed_an_anchor(requests: &[SamplingRequest]) {
 ///
 /// Both levels the brief asks for: the `SamplingRequest` the engine
 /// hands the provider, and the JSON body a real dialect puts on the wire.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_adopted_request_is_byte_identical_to_the_sequential_rebuild() {
     let adopted_run = dawdle_then_reply(hotl_engine::AckMode::Pipelined).await;
     let sequential_run = dawdle_then_reply(hotl_engine::AckMode::Sync).await;
@@ -157,7 +157,7 @@ async fn an_adopted_request_is_byte_identical_to_the_sequential_rebuild() {
 /// `items`) the adopted request would stop matching the sequential rebuild
 /// here, and only here. Also pins the structural guarantee the later
 /// breakpoint planner is built on: `items` is durable-only on BOTH paths.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_adopted_request_with_an_ephemeral_tail_still_equals_the_rebuild() {
     let adopted_run = dawdle_then_reply_with_todos(hotl_engine::AckMode::Pipelined).await;
     let sequential_run = dawdle_then_reply_with_todos(hotl_engine::AckMode::Sync).await;
@@ -203,7 +203,7 @@ async fn an_adopted_request_with_an_ephemeral_tail_still_equals_the_rebuild() {
 /// The mispredict half of case 9: "the mispredict path (a steer at the
 /// boundary) cancels without emitting an entry, without a `Failed`
 /// outcome, and produces the same transcript as the sequential path."
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mispredicted_speculation_cancels_without_a_trace() {
     let mispredicted = steered_tool_turn(hotl_engine::AckMode::Pipelined).await;
 

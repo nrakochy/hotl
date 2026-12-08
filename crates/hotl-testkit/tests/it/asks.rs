@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::engine_support::cfg;
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn denied_ask_feeds_error_back() {
     let mut h = Harness::new(
         vec![
@@ -26,7 +26,7 @@ async fn denied_ask_feeds_error_back() {
     assert!(h.seen.iter().any(|e| e.starts_with("Ask(")));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn deny_with_message_reaches_the_model() {
     // A denial that carries a reason surfaces as the tool-result feedback
     // (a steer fused with a "no").

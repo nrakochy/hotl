@@ -21,7 +21,7 @@ fn bypass_unavailable() -> bool {
     hotl_tools::rules::enforced_build()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_mode_runs_mutating_calls_without_asking() {
     if bypass_unavailable() {
         return;
@@ -69,7 +69,7 @@ async fn bypass_mode_runs_mutating_calls_without_asking() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_protected_write_flags_instead_of_asking() {
     if bypass_unavailable() {
         return;
@@ -105,7 +105,7 @@ async fn bypass_protected_write_flags_instead_of_asking() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn bypass_outside_write_is_flag_refused() {
     if bypass_unavailable() {
         return;
@@ -135,7 +135,7 @@ async fn bypass_outside_write_is_flag_refused() {
     assert!(!outside.exists(), "a flag-refused write must not land");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn auto_mode_doom_loop_stops_without_asking() {
     if bypass_unavailable() {
         return;

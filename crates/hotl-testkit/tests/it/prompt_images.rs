@@ -101,7 +101,7 @@ fn png(data: &str) -> UserImage {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompt_with_images_persists_them_to_the_log() {
     let mut s = session();
     s.handle
@@ -117,7 +117,7 @@ async fn prompt_with_images_persists_them_to_the_log() {
     assert_eq!(images, &vec![png("aW1nMQ==")]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_queued_prompt_keeps_its_images_through_promotion() {
     let mut s = session();
     s.handle.prompt("go".into()).await;
@@ -144,7 +144,7 @@ async fn a_queued_prompt_keeps_its_images_through_promotion() {
     assert_eq!(queued, &vec![png("cXVldWVk")]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_mid_stream_steer_carries_its_images_steer_tagged() {
     let mut s = session();
     s.handle.prompt("go".into()).await;

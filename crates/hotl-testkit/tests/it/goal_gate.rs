@@ -95,7 +95,7 @@ fn verdicts(events: &[EngineEvent]) -> Vec<(GoalVerdictKind, u32)> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn not_yet_then_met_runs_two_turns_under_one_turn_done() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -185,7 +185,7 @@ async fn not_yet_then_met_runs_two_turns_under_one_turn_done() {
     assert_eq!(replayed.goal, None);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn impossible_resolves_the_goal_and_ends_the_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -205,7 +205,7 @@ async fn impossible_resolves_the_goal_and_ends_the_turn() {
     assert_eq!(hotl_store::replay(&log_path).expect("replay").goal, None);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_garbage_verdict_fails_open_and_keeps_the_goal() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Both evaluator attempts return unparseable text; the gate must end the
@@ -242,7 +242,7 @@ async fn a_garbage_verdict_fails_open_and_keeps_the_goal() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_queued_prompt_outranks_the_continuation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -297,7 +297,7 @@ impl Provider for HangingEvaluator {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_during_goal_evaluation_reports_cancelled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (eval_started_tx, mut eval_started_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -334,7 +334,7 @@ async fn esc_during_goal_evaluation_reports_cancelled() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn clearing_an_active_goal_appends_the_tombstone_and_a_bare_clear_is_a_noop() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![]));
@@ -368,7 +368,7 @@ async fn clearing_an_active_goal_appends_the_tombstone_and_a_bare_clear_is_a_noo
 /// 0051 G1: a goal loop that never runs a tool is not making progress. Eight
 /// consecutive idle not-yet verdicts pause it — one `TurnDone`, and the goal
 /// stays set so the next prompt can re-arm it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn eight_idle_not_yet_turns_pause_the_loop_and_keep_the_goal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script: Vec<_> = (0..8).flat_map(|_| idle_turn()).collect();
@@ -408,7 +408,7 @@ async fn eight_idle_not_yet_turns_pause_the_loop_and_keep_the_goal() {
 
 /// The reset is the proof the brake counts *idle* turns, not turns: one
 /// executed tool at turn 8 buys eight more, so the pause lands at turn 16.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_tool_call_resets_the_idle_count() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut script: Vec<_> = (0..7).flat_map(|_| idle_turn()).collect();
@@ -446,7 +446,7 @@ async fn a_tool_call_resets_the_idle_count() {
 
 /// 0051 G6: an unrecoverable provider failure tombstones the goal, so a
 /// resume never re-arms the loop against a dead credential.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_unrecoverable_error_tombstones_the_goal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -489,7 +489,7 @@ async fn an_unrecoverable_error_tombstones_the_goal() {
 
 /// The other half of the rule: a transient failure is not the owner's to fix,
 /// so the goal stays armed and a later prompt picks it back up.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_transient_error_leaves_the_goal_armed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -530,7 +530,7 @@ async fn a_transient_error_leaves_the_goal_armed() {
 
 /// The pause hands control back without giving up: the next user prompt
 /// re-enters the gate with a fresh idle budget.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_stalled_goal_re_arms_on_the_next_prompt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut script: Vec<_> = (0..8).flat_map(|_| idle_turn()).collect();
@@ -590,7 +590,7 @@ impl Tool for NestingProbe {
 /// execute, which is downstream of the permit and independent of it. If the
 /// two were ever coupled, this call would count zero and the pause would
 /// land at turn 8 instead of turn 16.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_permit_exempt_nesting_tool_still_counts_as_progress() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut script: Vec<_> = (0..7).flat_map(|_| idle_turn()).collect();
@@ -690,7 +690,7 @@ fn ran(exit: i32) -> Registry {
 
 /// The gate's whole point (0056 T4): a scripted `met` while a node's
 /// `validate_cmd` is red becomes `not_yet`, with the command named.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_met_verdict_is_refused_while_a_validate_cmd_is_red() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -729,7 +729,7 @@ async fn a_met_verdict_is_refused_while_a_validate_cmd_is_red() {
 }
 
 /// The control: the same script with the command green passes `met` through.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_met_verdict_stands_when_every_validation_is_green() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -762,7 +762,7 @@ async fn a_met_verdict_stands_when_every_validation_is_green() {
 
 /// The evaluator reads the harness's own observations, not just the
 /// transcript's account of them.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_evaluator_prompt_carries_the_evidence_block() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -794,7 +794,7 @@ async fn the_evaluator_prompt_carries_the_evidence_block() {
 /// 0061 T18: the evaluation runs with the turn already over, so nothing else
 /// is on screen while it waits. The announcement precedes its verdict and
 /// names the turn the verdict will report.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_model_evaluation_is_announced_before_its_verdict() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -824,7 +824,7 @@ async fn a_model_evaluation_is_announced_before_its_verdict() {
 }
 
 /// A machine leaf costs no call and no wait, so it announces nothing.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_machine_settled_condition_announces_no_evaluation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -847,7 +847,7 @@ async fn a_machine_settled_condition_announces_no_evaluation() {
 
 /// T5: a false machine leaf settles the goal with no evaluator call at all —
 /// the scripted provider records exactly one request, the turn's own.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_false_machine_leaf_calls_no_model() {
     let dir = tempfile::tempdir().expect("tempdir");
     let provider = Arc::new(ScriptedProvider::new(vec![
@@ -876,7 +876,7 @@ async fn a_false_machine_leaf_calls_no_model() {
 
 /// …and a machine leaf that is true, with no prose left, says met without a
 /// model either.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_true_machine_leaf_meets_the_goal_without_a_model() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("out.json"), "{}").expect("write");
@@ -1012,7 +1012,7 @@ fn folding_config() -> EngineConfig {
 /// in `carry_usage` — the final `TurnDone` finds them there, but the gate
 /// used to see only the segment *after* the fold, so a goal loop that folded
 /// showed a progress line and a verdict lower than what was billed.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_goal_turn_that_folds_counts_the_summarizer_in_its_spend() {
     let dir = tempfile::tempdir().expect("tempdir");
     let main = Arc::new(ScriptedProvider::new(vec![billed(
@@ -1081,7 +1081,7 @@ async fn a_goal_turn_that_folds_counts_the_summarizer_in_its_spend() {
 /// count it. The abandoned speculative digest rides the same line and is not
 /// asserted here — `abandon_speculation` deliberately does not wait, so what
 /// it reports is a race (tracker 171), not a number a test can pin.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_goal_turn_that_clears_counts_the_segment_it_respawned() {
     let dir = tempfile::tempdir().expect("tempdir");
     let big = dir.path().join("big.txt");
@@ -1172,7 +1172,7 @@ async fn a_goal_turn_that_clears_counts_the_segment_it_respawned() {
 /// carry outlives a *not yet* turn (the branch that suppresses `TurnDone`
 /// folds the turn's own usage into it), so a gate that read carry would
 /// count the whole loop again on every later turn.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_folded_goal_loop_counts_the_fold_once_across_turns() {
     let dir = tempfile::tempdir().expect("tempdir");
     let main = Arc::new(ScriptedProvider::new(vec![
@@ -1266,7 +1266,7 @@ impl hotl_engine::hooks::Hooks for HungStop {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn esc_before_the_next_goal_turn_ends_the_loop_as_cancelled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig::default();

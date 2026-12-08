@@ -134,7 +134,7 @@ fn write_call(name: &str) -> (Value, std::path::PathBuf) {
 
 /// Plan's one permission effect. Under `Bypass` the same write would run
 /// silently; the overlay is what forces the human beat.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_asks_before_a_write_even_under_bypass() {
     let (input, target) = write_call("plan-bypass-declined.txt");
     let r = run_one(
@@ -157,7 +157,7 @@ async fn plan_asks_before_a_write_even_under_bypass() {
 }
 
 /// The control for the test above: same call, plan off, and it runs unattended.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn without_plan_bypass_writes_without_asking() {
     if bypass_unavailable() {
         return;
@@ -183,7 +183,7 @@ async fn without_plan_bypass_writes_without_asking() {
 /// opinion about who answers it — headless surfaces default-deny (see
 /// `agent.rs`'s no-human path), which is what makes this posture refuse a
 /// write in practice, landing where the old hard-blocking plan mode did.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_plus_dontask_asks_and_a_declined_write_never_lands() {
     let (input, target) = write_call("plan-dontask-declined.txt");
     let r = run_one(
@@ -208,7 +208,7 @@ async fn plan_plus_dontask_asks_and_a_declined_write_never_lands() {
 /// The motivating case for the whole change: under plan+bypass the agent can
 /// still shell out — reaching JIRA, fetching a page, running `git log` — while
 /// it works out what to propose.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_plus_bypass_still_runs_bash() {
     if bypass_unavailable() {
         return;
@@ -231,7 +231,7 @@ async fn plan_plus_bypass_still_runs_bash() {
 
 /// The same call under plan+ask does prompt — plan takes its cue from the
 /// mode rather than overriding it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_plus_ask_prompts_for_bash() {
     let r = run_one(
         PermissionMode::Ask,
@@ -284,7 +284,7 @@ impl Tool for AskingReadOnlyTool {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_does_not_block_a_read_only_tool_that_still_asks() {
     let r = run_one(
         PermissionMode::Ask,
@@ -388,7 +388,7 @@ fn reminders(log: &str) -> Vec<String> {
 
 /// A2, first half: the overlay used to be invisible in the roster too — the
 /// model was offered `write`/`edit` and then refused at the gate.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_hides_write_and_edit_from_the_roster() {
     let v = run_visible(true, [None, None]).await;
     assert_eq!(v.requests.len(), 2, "one request per prompt");
@@ -403,7 +403,7 @@ async fn plan_hides_write_and_edit_from_the_roster() {
 
 /// A2, second half: the toggle tells the model, both ways, and the roster it
 /// advertises next follows the same flag.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_toggle_tells_the_model_and_moves_the_roster() {
     let v = run_visible(false, [Some(true), Some(false)]).await;
     assert_eq!(v.requests.len(), 2, "one request per prompt");
@@ -429,7 +429,7 @@ async fn plan_toggle_tells_the_model_and_moves_the_roster() {
 /// The reminder rides the projection the model actually sees, not just the
 /// log: a `SetPlan` that appended nowhere the request reads would pass the
 /// test above and teach the model nothing.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_plan_reminder_reaches_the_next_request() {
     let v = run_visible(false, [Some(true), None]).await;
     let req = &v.requests[0];
@@ -451,7 +451,7 @@ async fn the_plan_reminder_reaches_the_next_request() {
 
 /// 0056 T3, the roster's other direction: plan mode is normally a strict
 /// subset, and `present_plan` is the one tool that only exists inside it.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn present_plan_is_advertised_only_in_plan_mode() {
     let v = run_visible(true, [None, Some(false)]).await;
     let on = tool_names(&v.requests[0]);
@@ -466,7 +466,7 @@ async fn present_plan_is_advertised_only_in_plan_mode() {
 /// The tool's whole point: the plan becomes durable state and reaches the
 /// surface as an event, rather than prose the human has to find in the
 /// transcript.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn present_plan_writes_the_artifact_and_emits_the_event() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = tempfile::tempdir().expect("tempdir");
@@ -666,7 +666,7 @@ fn calls_a_tool(item: &Item) -> bool {
     matches!(item, Item::Assistant { blocks, .. } if !hotl_types::assistant_tool_uses(blocks).is_empty())
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plan_toggle_during_a_tool_call_lands_after_the_results() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -704,7 +704,7 @@ async fn a_plan_toggle_during_a_tool_call_lands_after_the_results() {
     ));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plan_toggle_mid_sample_lands_after_that_reply() {
     let inner = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("one"),
@@ -734,7 +734,7 @@ async fn a_plan_toggle_mid_sample_lands_after_that_reply() {
     assert_eq!(items.iter().filter(|i| is_plan_reminder(i)).count(), 1);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_on_then_off_inside_one_batch_leaves_no_reminder() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -763,7 +763,7 @@ async fn plan_on_then_off_inside_one_batch_leaves_no_reminder() {
     assert!(names.contains(&"write".to_string()), "{names:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_parked_plan_reminder_does_not_start_a_turn() {
     let inner = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "one",
@@ -820,7 +820,7 @@ fn reminder_texts(items: &[Item]) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_on_while_on_then_off_inside_one_batch_tells_the_model_it_is_off() {
     let items = toggles_inside_one_batch(true, [true, false]).await;
     let said = reminder_texts(&items);
@@ -837,7 +837,7 @@ async fn plan_on_while_on_then_off_inside_one_batch_tells_the_model_it_is_off() 
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_off_while_off_then_on_inside_one_batch_tells_the_model_it_is_on() {
     let items = toggles_inside_one_batch(false, [false, true]).await;
     let said = reminder_texts(&items);
@@ -845,7 +845,7 @@ async fn plan_off_while_off_then_on_inside_one_batch_tells_the_model_it_is_on() 
     assert!(said[0].contains("Plan mode is on"), "{said:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_repeated_plan_toggle_outside_a_batch_adds_no_second_reminder() {
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
         "one",

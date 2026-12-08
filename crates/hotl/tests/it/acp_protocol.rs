@@ -202,7 +202,7 @@ fn interrupted_factory(seen: Arc<std::sync::Mutex<Vec<String>>>) -> acp::Session
 /// conversation somewhere else, and auto-continuing would spend a full-price
 /// sample re-answering the parent's stale prompt before the phase instruction
 /// ever arrives.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fork_never_auto_continues_but_a_resume_still_does() {
     // Resume: the reply arrives with no prompt from the client at all.
     let (client, server) = tokio::io::duplex(64 * 1024);
@@ -361,7 +361,7 @@ fn replayed(seen: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn resume_without_the_key_sends_no_replay() {
     let (seen, reply) = open_and_collect(
         init_params(),
@@ -388,7 +388,7 @@ async fn resume_without_the_key_sends_no_replay() {
     assert_eq!(chunks.len(), 2, "session/load still replays everything");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn resume_with_the_key_sends_frames_before_the_reply() {
     let (seen, reply) = open_and_collect(
         init_params(),
@@ -421,7 +421,7 @@ async fn resume_with_the_key_sends_frames_before_the_reply() {
 
 /// The two keep coordinates are alternatives, not a pair, and neither means
 /// anything without `fork: true`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn keep_params_are_rejected_without_a_fork_and_against_each_other() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -535,7 +535,7 @@ fn inherited_state_factory(effort: Option<Option<String>>) -> acp::SessionFactor
 /// inherited todo list, and the inherited effort — before any turn runs. A
 /// session without them says so honestly: `todos: []`, and the `effort` key
 /// *absent* (never-set ≠ cleared; the client falls back to `defaultEffort`).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_open_reply_seeds_context_todos_and_effort() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -611,7 +611,7 @@ async fn the_open_reply_seeds_context_todos_and_effort() {
 
 /// The inner half of the tri-state: an inherited *clear* rides as `null`, so
 /// the client knows to drop its `defaultEffort` seed rather than fall back.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cleared_inherited_effort_rides_as_null() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -649,7 +649,7 @@ async fn a_cleared_inherited_effort_rides_as_null() {
 /// transcript is a §5.7 lie. Same model (or a fresh session): key absent.
 /// 0071 T4: a restored title rides the open reply (absent when none), and a
 /// title the engine mints is broadcast as `session_titled`.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_open_reply_carries_the_title_and_session_titled_is_broadcast() {
     let factory: acp::SessionFactory = Box::new(move |spec| {
         let title = match &spec {
@@ -738,7 +738,7 @@ async fn the_open_reply_carries_the_title_and_session_titled_is_broadcast() {
     assert_eq!(titled["params"]["update"]["usage"]["input_tokens"], 10);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_open_reply_names_the_previous_model() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -805,7 +805,7 @@ async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
 
 /// `initialize` advertises the roster so a front end can resolve
 /// `/<skill>` without walking the config dirs itself.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_advertises_skill_names_and_descriptions() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -860,7 +860,7 @@ async fn initialize_advertises_skill_names_and_descriptions() {
 
 /// `_hotl/session/workflows` (0044): the `_hotl/session/context` shape — ack on the id,
 /// `workflows_report` as a broadcast, and an error with no session open.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_workflows_returns_an_ack_and_broadcasts_a_report() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -913,7 +913,7 @@ async fn session_workflows_returns_an_ack_and_broadcasts_a_report() {
 }
 
 /// `_hotl/session/context` (plan 0028): the report is the reply.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_context_returns_an_ack_and_broadcasts_a_report() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -960,7 +960,7 @@ async fn session_context_returns_an_ack_and_broadcasts_a_report() {
 }
 
 /// 0071 T5: `_hotl/session/aside` acks thinly; the engine broadcasts the answer.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_aside_acks_then_broadcasts_the_answer() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1058,7 +1058,7 @@ async fn session_aside_acks_then_broadcasts_the_answer() {
 
 /// 0066: `_hotl/session/fold` acks whether it ran now; a fresh session has
 /// nothing to fold, which comes back as a `fold_skipped` update.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_fold_at_idle_acks_now_and_relays_the_outcome() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1101,7 +1101,7 @@ async fn session_fold_at_idle_acks_now_and_relays_the_outcome() {
         .is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_fold_without_a_session_is_an_error() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1127,7 +1127,7 @@ async fn session_fold_without_a_session_is_an_error() {
         .contains("session"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_fold_rejects_a_bad_focus() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1179,7 +1179,7 @@ async fn session_fold_rejects_a_bad_focus() {
     assert_eq!(ack["result"]["queued"], false, "blank = no focus: {ack}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_context_without_a_session_is_an_error() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1216,7 +1216,7 @@ async fn session_context_without_a_session_is_an_error() {
 
 /// The wire tags are `snake_case` and stay that way: they are a protocol
 /// contract, and the TUI's display labels are a separate table.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_context_report_kinds_are_snake_case() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1257,7 +1257,7 @@ async fn the_context_report_kinds_are_snake_case() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_new_prompt_permission_and_result() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1373,7 +1373,7 @@ async fn initialize_new_prompt_permission_and_result() {
 
 /// Two prompts in flight: the engine queues the second, and each prompt
 /// request is answered by its own turn's outcome, in order.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn overlapping_prompts_resolve_in_order() {
     let factory: acp::SessionFactory = Box::new(|_spec| {
         let log = SessionLog::create_ephemeral("m", None, Masker::empty(), 0).expect("log");
@@ -1465,7 +1465,7 @@ async fn overlapping_prompts_resolve_in_order() {
 /// Replacing the session (session/new while one exists) aborts the old drain
 /// and clears its parked state — the new session works end to end, and the
 /// old in-flight prompt is never answered with the new session's outcome.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn replacing_a_session_clears_parked_state() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1549,7 +1549,7 @@ async fn replacing_a_session_clears_parked_state() {
 
 /// `_hotl/session/steer` queues mid-turn feedback: acknowledged `{queued:true}`
 /// with a session, an error without one.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn steer_is_acknowledged_and_reaches_engine() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1601,7 +1601,7 @@ async fn steer_is_acknowledged_and_reaches_engine() {
     assert!(err["error"]["message"].as_str().unwrap().contains("text"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn shell_note_is_acknowledged_and_lands_in_history() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("seen")], init_params()).await;
@@ -1638,7 +1638,7 @@ async fn shell_note_is_acknowledged_and_lands_in_history() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn shell_note_accepts_a_null_exit_code_and_rejects_missing_params() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1699,7 +1699,7 @@ async fn shell_note_accepts_a_null_exit_code_and_rejects_missing_params() {
 /// Images ride `session/prompt`/`_hotl/session/steer` params and are validated at
 /// the wire — a poisoned payload is rejected before anything is committed —
 /// and the open result advertises `images: true` for feature detection.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompt_images_are_validated_at_the_wire() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1827,7 +1827,7 @@ async fn read_until_id(
 }
 
 /// session/new carries a name back; _hotl/session/rename acks and re-renames.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn named_open_and_rename() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -1893,7 +1893,7 @@ async fn named_open_and_rename() {
     assert_eq!(info["params"]["update"]["title"], "better-name");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_color_acks_a_known_name_or_null_and_refuses_the_rest() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2044,7 +2044,7 @@ async fn open_ask_user(
 const FORM_CLIENT: fn() -> Value =
     || json!({"protocolVersion": 1, "clientCapabilities": {"elicitation": {"form": {}}}});
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn question_is_a_form_elicitation() {
     let (sid, mut w, mut lines) = open_ask_user(FORM_CLIENT(), false).await;
     send(
@@ -2077,7 +2077,7 @@ async fn question_is_a_form_elicitation() {
     assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_multi_question_offers_an_array_of_labels() {
     let (sid, mut w, mut lines) = open_ask_user(
         json!({
@@ -2107,7 +2107,7 @@ async fn a_multi_question_offers_an_array_of_labels() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn declined_elicitation_is_no_human() {
     let (sid, mut w, mut lines) = open_ask_user(FORM_CLIENT(), false).await;
     send(
@@ -2125,7 +2125,7 @@ async fn declined_elicitation_is_no_human() {
     assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plain_client_without_elicitation_gets_no_request_and_no_human() {
     let (sid, mut w, mut lines) = open_ask_user(json!({"protocolVersion": 1}), false).await;
     send(
@@ -2141,7 +2141,7 @@ async fn plain_client_without_elicitation_gets_no_request_and_no_human() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_opted_in_client_without_elicitation_gets_the_extension_question() {
     let (sid, mut w, mut lines) = open_ask_user(init_params(), false).await;
     send(
@@ -2164,7 +2164,7 @@ async fn an_opted_in_client_without_elicitation_gets_the_extension_question() {
     assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn unanswered_elicitation_resolves_on_cancel() {
     let (sid, mut w, mut lines) = open_ask_user(FORM_CLIENT(), false).await;
     send(
@@ -2199,7 +2199,7 @@ async fn unanswered_elicitation_resolves_on_cancel() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_mode_emits_current_mode_update() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2237,7 +2237,7 @@ async fn set_mode_emits_current_mode_update() {
     assert_eq!(update["params"]["update"]["currentModeId"], "dontask");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_mode_rejects_unknown_modes_and_the_old_mode_param() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2285,7 +2285,7 @@ async fn set_mode_rejects_unknown_modes_and_the_old_mode_param() {
     assert!(err["error"]["message"].as_str().unwrap().contains("modeId"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_old_set_calls_are_gone() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2329,7 +2329,7 @@ async fn the_old_set_calls_are_gone() {
 /// The permission mode is server-side truth. A client that renders a badge
 /// must never have to guess it — the evaluation's §5.7 bug was a UI that
 /// showed "ask" while the session ran "auto".
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_session_reports_its_effective_mode() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2397,7 +2397,7 @@ async fn the_session_reports_its_effective_mode() {
     assert_eq!(m["params"]["update"]["currentModeId"], "dontask");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn plan_is_a_boolean_option() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2510,7 +2510,7 @@ fn server_info_with_resolver() -> acp::ServerInfo {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_acks_applied_and_the_engine_broadcasts_model_changed() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2580,7 +2580,7 @@ async fn set_model_acks_applied_and_the_engine_broadcasts_model_changed() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_model_option_lists_the_configured_models() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2621,7 +2621,7 @@ async fn the_model_option_lists_the_configured_models() {
     assert_eq!(values, ["m", "anthropic/x"]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_during_a_turn_acks_queued_then_broadcasts_at_the_boundary() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2676,7 +2676,7 @@ async fn set_model_during_a_turn_acks_queued_then_broadcasts_at_the_boundary() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_rejects_an_unknown_provider_and_changes_nothing() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2731,7 +2731,7 @@ async fn set_model_rejects_an_unknown_provider_and_changes_nothing() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_model_without_a_resolver_is_an_error_not_a_silent_no_op() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2774,7 +2774,7 @@ async fn set_model_without_a_resolver_is_an_error_not_a_silent_no_op() {
 
 /// 0067: the open reply's `model` is the model the session runs — a
 /// resumed switch when the factory restored one, else the process default.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_resumed_session_runs_its_last_model_set() {
     let factory: acp::SessionFactory = Box::new(move |spec| {
         let switched = matches!(spec, acp::SessionSpec::Load { .. });
@@ -2846,7 +2846,7 @@ async fn a_resumed_session_runs_its_last_model_set() {
     assert_eq!(open_of(&open)["model"], server_info().model, "{open}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_config_option_effort_sets_clears_and_rejects_unknown_levels() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2920,7 +2920,7 @@ async fn set_config_option_effort_sets_clears_and_rejects_unknown_levels() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_config_option_model_switches_and_returns_all_options() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -2971,7 +2971,7 @@ async fn set_config_option_model_switches_and_returns_all_options() {
 /// attached surface as `goal_changed` through the drain's catch-all (the
 /// engine's own `GoalChanged` event — there is no handler-side notify to
 /// drift from it). `null` clears, and a non-string / overlong param errors.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn set_goal_acks_relays_the_engine_broadcast_and_rejects_invalid_params() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -3068,7 +3068,7 @@ async fn set_goal_acks_relays_the_engine_broadcast_and_rejects_invalid_params() 
 /// The open reply's `goal` key is the resume handshake: a factory restoring a
 /// goal on `session/load` reaches the client synchronously, and a fork's open
 /// carries `null` (forks never inherit the goal — 0034 decision 6).
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_open_reply_carries_the_resumed_goal_and_a_forks_is_null() {
     // A factory shaped like the real one: Load restores the chain's goal,
     // Fork (and New) never carry one.
@@ -3233,7 +3233,7 @@ fn failing_reload(reason: &'static str) -> acp::Reload {
 /// `/reload`'s engine half: the factory and the advertised roster are replaced
 /// and the live session is re-opened onto them, then every attached surface is
 /// told — the ack alone would leave a second client rendering a stale badge.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reload_config_swaps_the_engine_and_broadcasts_the_new_truth() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -3356,7 +3356,7 @@ async fn reload_config_swaps_the_engine_and_broadcasts_the_new_truth() {
 
 /// A `config.toml` with a typo must not cost you the session: the running
 /// engine is left exactly as it was, and both the ack and the broadcast say so.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_failed_reload_keeps_the_running_session_answering() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -3418,7 +3418,7 @@ async fn a_failed_reload_keeps_the_running_session_answering() {
 /// `serve` (no hook) is the `hotl acp`-over-stdio shape a host may embed
 /// without granting a config rebuild. It must say so rather than silently
 /// no-op — a client that read "ok" would show a reload that never happened.
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reload_config_without_a_hook_is_an_error_not_a_silent_no_op() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -3547,7 +3547,7 @@ async fn open_memory_session(
     (cwrite, lines, opened)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_asks_via_request_permission_then_acks_and_broadcasts_memory_changed() {
     let dir = tempfile::tempdir().unwrap();
     let mem = dir.path().join("memory/proj");
@@ -3610,7 +3610,7 @@ async fn remember_asks_via_request_permission_then_acks_and_broadcasts_memory_ch
     assert!(file.ends_with(": tests need nextest\n"), "{file}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_bare_returns_a_memory_report() {
     let dir = tempfile::tempdir().unwrap();
     let mem = dir.path().join("memory/proj");
@@ -3642,7 +3642,7 @@ async fn remember_bare_returns_a_memory_report() {
     assert!(r["path"].as_str().unwrap().ends_with("MEMORY.md"));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_rejects_an_empty_or_overlong_note() {
     let dir = tempfile::tempdir().unwrap();
     let (mut cwrite, mut lines, _) = open_memory_session(memory_factory(
@@ -3671,7 +3671,7 @@ async fn remember_rejects_an_empty_or_overlong_note() {
     assert!(!dir.path().join("memory/proj/MEMORY.md").exists());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn remember_in_read_only_mode_errors_without_a_permission_request() {
     let dir = tempfile::tempdir().unwrap();
     let (mut cwrite, mut lines, _) = open_memory_session(memory_factory(
@@ -3793,7 +3793,7 @@ async fn prompt_and_collect_job(
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_jobs_reports_running_and_finished_jobs() {
     let (mut cwrite, mut lines, _) = open_memory_session(jobs_factory("sleep 60")).await;
     let started = prompt_and_collect_job(&mut cwrite, &mut lines, 3).await;
@@ -3838,7 +3838,7 @@ async fn session_jobs_reports_running_and_finished_jobs() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_jobs_stop_kills_by_id_and_unknown_ids_say_so() {
     let (mut cwrite, mut lines, _) = open_memory_session(jobs_factory("sleep 60")).await;
     let started = prompt_and_collect_job(&mut cwrite, &mut lines, 3).await;
@@ -3996,7 +3996,7 @@ async fn children_report(
     r
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_children_reports_running_and_closed() {
     let (mut cwrite, mut lines, _) = open_memory_session(children_factory()).await;
     send(
@@ -4030,7 +4030,7 @@ async fn session_children_reports_running_and_closed() {
     assert_eq!(r["children"][0]["state"], "closed", "{r}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_children_stop_interrupts_by_id_and_unknown_ids_say_so() {
     let (mut cwrite, mut lines, _) = open_memory_session(children_factory()).await;
     send(
@@ -4107,7 +4107,7 @@ async fn initialize_with_info(params: Value, info: acp::ServerInfo) -> Value {
     next(&mut lines).await["result"].clone()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_answers_v1() {
     let r = initialize_with(json!({"protocolVersion": 1})).await;
     assert_eq!(r["protocolVersion"], json!(1));
@@ -4138,13 +4138,13 @@ async fn initialize_answers_v1() {
     assert!(r.get("skills").is_none());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_answers_1_to_a_future_version() {
     let r = initialize_with(json!({"protocolVersion": 7})).await;
     assert_eq!(r["protocolVersion"], json!(1));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_answers_1_to_an_old_client() {
     let r = initialize_with(json!({"protocolVersion": "0.1"})).await;
     assert_eq!(r["protocolVersion"], json!(1));
@@ -4152,7 +4152,7 @@ async fn initialize_answers_1_to_an_old_client() {
     assert_eq!(r["protocolVersion"], json!(1));
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_meta_only_for_opted_in_clients() {
     let r = initialize_with(json!({
         "protocolVersion": 1,
@@ -4216,7 +4216,7 @@ fn client_caps_read_what_the_client_announced() {
 /// match arms are read from the source, so a new arm without a roster entry
 /// fails here. Each advertised handler method also answers without
 /// "unknown method".
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn every_handled_method_is_advertised_as_an_extension() {
     let dir =
         std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/acp");
@@ -4303,7 +4303,7 @@ async fn error_code_for(request: Value) -> i64 {
     reply["error"]["code"].as_i64().unwrap()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reports_come_back_in_the_reply_for_a_client_that_did_not_opt_in() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -4352,7 +4352,7 @@ fn every_extension_method_is_underscore_prefixed() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn old_dialect_names_are_32601() {
     for name in [
         "rename",
@@ -4377,20 +4377,20 @@ async fn old_dialect_names_are_32601() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn unknown_method_is_32601() {
     let code = error_code_for(json!({"jsonrpc":"2.0","id":1,"method":"session/frobnicate"})).await;
     assert_eq!(code, -32601);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn missing_session_id_is_32602() {
     let code =
         error_code_for(json!({"jsonrpc":"2.0","id":1,"method":"session/load","params":{}})).await;
     assert_eq!(code, -32602);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_request_with_no_open_session_is_32002() {
     let code =
         error_code_for(json!({"jsonrpc":"2.0","id":1,"method":"_hotl/session/fold","params":{}}))
@@ -4404,7 +4404,7 @@ fn ext_names_carry_the_hotl_prefix() {
     assert_eq!(hotl_wire::ext::META_EXT, "hotl.dev/extensions");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn auth_methods_list_agent_method() {
     let r = initialize_with(json!({"protocolVersion": 1})).await;
     let methods = r["authMethods"].as_array().unwrap();
@@ -4413,7 +4413,7 @@ async fn auth_methods_list_agent_method() {
     assert_eq!(methods[0]["type"], "agent");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn terminal_method_only_when_client_offers_it() {
     let r = initialize_with(json!({
         "protocolVersion": 1,
@@ -4428,7 +4428,7 @@ async fn terminal_method_only_when_client_offers_it() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_with_a_string_version_keeps_the_opt_in() {
     for version in [json!("0.1"), json!(70000)] {
         let r = initialize_with(json!({
@@ -4474,7 +4474,7 @@ fn no_key_info() -> acp::ServerInfo {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_new_without_a_key_is_auth_required() {
     let r = rpc_with_info(
         no_key_info(),
@@ -4497,7 +4497,7 @@ async fn session_new_without_a_key_is_auth_required() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn authenticate_checks_the_key() {
     let ok = rpc_with_info(
         server_info(),
@@ -4513,7 +4513,7 @@ async fn authenticate_checks_the_key() {
     assert_eq!(none[0]["error"]["code"], -32000);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn authenticate_rejects_unknown_and_terminal_methods() {
     let r = rpc_with_info(
         server_info(),
@@ -4559,7 +4559,7 @@ async fn rpc_with_hook(info: acp::ServerInfo, hook: acp::Reload, calls: Vec<Valu
     out
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn reload_with_a_live_session_after_the_key_vanishes_is_auth_required() {
     let r = rpc_with_hook(
         server_info(),
@@ -4575,7 +4575,7 @@ async fn reload_with_a_live_session_after_the_key_vanishes_is_auth_required() {
     assert_eq!(r[2]["error"]["code"], -32000, "{}", r[2]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn authenticate_reloads_so_a_fresh_key_is_picked_up() {
     let r = rpc_with_hook(
         no_key_info(),
@@ -4710,7 +4710,7 @@ fn session_updates(frames: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn new_requires_absolute_cwd() {
     let (mut w, mut lines) = connect(scripted_factory(), server_info()).await;
     let missing = std::env::temp_dir().join("hotl-no-such-dir-0081");
@@ -4747,7 +4747,7 @@ async fn new_requires_absolute_cwd() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plain_client_gets_no_hotl_meta_on_open() {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (sread, swrite) = tokio::io::split(server);
@@ -4777,7 +4777,7 @@ async fn a_plain_client_gets_no_hotl_meta_on_open() {
     assert!(r["result"]["modes"].is_object(), "{r}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn load_replays_before_it_replies() {
     let (mut w, mut lines) = connect(history_factory(finished_turn(), vec![]), server_info()).await;
     send(
@@ -4812,7 +4812,7 @@ async fn load_replays_before_it_replies() {
     assert_eq!(tool["content"][0]["content"]["text"], "a.txt");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_long_replay_arrives_in_order_before_the_load_result() {
     let turns = 2_000;
     let padding = "x".repeat(200);
@@ -4862,7 +4862,7 @@ async fn a_long_replay_arrives_in_order_before_the_load_result() {
     assert!(texts == expected, "the replay arrived out of order");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_long_resume_replay_arrives_in_order_before_the_resume_result() {
     let turns = 2_000;
     let padding = "x".repeat(200);
@@ -4914,7 +4914,7 @@ async fn a_long_resume_replay_arrives_in_order_before_the_resume_result() {
     assert!(texts == expected, "the replay arrived out of order");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn load_of_a_cut_off_tool_marks_it_failed_then_continues() {
     let cut_off = vec![
         hotl_types::Item::User {
@@ -4957,7 +4957,7 @@ async fn load_of_a_cut_off_tool_marks_it_failed_then_continues() {
     assert_eq!(text["params"]["update"]["text"], "CONTINUED");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn resume_does_not_replay() {
     let (mut w, mut lines) = connect(history_factory(finished_turn(), vec![]), server_info()).await;
     send(
@@ -4972,7 +4972,7 @@ async fn resume_does_not_replay() {
     assert!(open_of(&reply).is_object(), "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn load_rejects_the_old_fork_flag() {
     let (mut w, mut lines) = connect(scripted_factory(), server_info()).await;
     send(
@@ -4992,7 +4992,7 @@ async fn load_rejects_the_old_fork_flag() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn open_updates_follow_the_reply_in_order() {
     let info = acp::ServerInfo {
         skills: vec![acp::SkillInfo {
@@ -5062,7 +5062,7 @@ fn seed_sessions(dir: &std::path::Path, cwd: &str, count: usize, first_secs: u64
     ids
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn list_pages_newest_first() {
     let dir = tempfile::tempdir().unwrap();
     let a = seed_sessions(dir.path(), "/work/a", 52, 1_700_000_000);
@@ -5121,7 +5121,7 @@ async fn list_pages_newest_first() {
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn close_is_idempotent() {
     let (mut w, mut lines) = connect(scripted_factory(), server_info()).await;
     send(
@@ -5152,7 +5152,7 @@ async fn close_is_idempotent() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn fork_returns_a_new_session_and_does_not_continue() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (mut w, mut lines) = connect(interrupted_factory(seen.clone()), server_info()).await;
@@ -5288,7 +5288,7 @@ fn logged_turn(
     path.file_stem().unwrap().to_str().unwrap().to_string()
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn load_of_a_resumed_id_sees_its_newest_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let s1 = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -5343,7 +5343,7 @@ async fn load_of_a_resumed_id_sees_its_newest_continuation() {
     assert_eq!(ids, [fork.as_str(), c1.as_str()], "one row per chain");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn opening_an_unknown_stored_id_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let info = acp::ServerInfo {
@@ -5375,7 +5375,7 @@ async fn opening_an_unknown_stored_id_is_not_found() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn list_matches_a_cwd_by_its_real_path() {
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -5456,7 +5456,7 @@ async fn connect_caps(
     (cwrite, lines)
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn session_new_connects_a_client_stdio_mcp_server() {
     let seen: SeenMcp = Default::default();
     let (mut w, mut lines) = connect_caps(
@@ -5518,7 +5518,7 @@ async fn session_new_connects_a_client_stdio_mcp_server() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn sse_server_is_rejected() {
     let seen: SeenMcp = Default::default();
     let (mut w, mut lines) = connect_caps(
@@ -5539,7 +5539,7 @@ async fn sse_server_is_rejected() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn mcp_warnings_follow_what_the_client_can_show() {
     let warning = "MCP server `fs` from the client replaces the configured one".to_string();
     let noticed = json!({"protocolVersion": 1, "clientCapabilities": {
@@ -5721,7 +5721,7 @@ fn last_user_text(provider: &ScriptedProvider) -> String {
         .expect("a user item")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompt_of_only_a_resource_link_reaches_the_model_as_a_reference() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("seen")], init_params()).await;
@@ -5739,7 +5739,7 @@ async fn prompt_of_only_a_resource_link_reaches_the_model_as_a_reference() {
     assert_eq!(last_user_text(&provider), "@/tmp/proj/src/main.rs");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn embedded_resource_is_fenced() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("seen")], init_params()).await;
@@ -5763,7 +5763,7 @@ async fn embedded_resource_is_fenced() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn audio_block_is_32602() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("seen")], init_params()).await;
@@ -5796,7 +5796,7 @@ async fn wait_for_text(lines: &mut tokio::io::Lines<BufReader<impl tokio::io::As
     .await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cancel_is_answered_only_when_sent_with_an_id_and_the_prompt_answers_cancelled() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -5857,7 +5857,7 @@ async fn cancel_is_answered_only_when_sent_with_an_id_and_the_prompt_answers_can
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_ask_nobody_answers_is_denied_when_its_turn_ends_without_a_cancel() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -5904,7 +5904,7 @@ async fn an_ask_nobody_answers_is_denied_when_its_turn_ends_without_a_cancel() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cancel_denies_an_open_permission_request() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -5954,7 +5954,7 @@ async fn cancel_denies_an_open_permission_request() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_elicitation_shaped_reply_to_a_permission_request_is_a_denial() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -5992,7 +5992,7 @@ async fn an_elicitation_shaped_reply_to_a_permission_request_is_a_denial() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plain_client_gets_a_standard_permission_request_and_one_tool_call() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6067,7 +6067,7 @@ async fn a_plain_client_gets_a_standard_permission_request_and_one_tool_call() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ask_left_unanswered_at_turn_end_is_dropped() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6122,7 +6122,7 @@ async fn ask_left_unanswered_at_turn_end_is_dropped() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn second_prompt_mid_turn_queues() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6181,7 +6181,7 @@ async fn second_prompt_mid_turn_queues() {
     assert_eq!(users(2), ["a", "b"]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_turn_ends_with_usage_update_then_the_reply() {
     let (_provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("ok")], init_params()).await;
@@ -6210,7 +6210,7 @@ async fn the_turn_ends_with_usage_update_then_the_reply() {
     assert!(turn["usage"].is_object(), "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_plain_client_gets_a_bare_stop_reason() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![ScriptedProvider::text_reply("ok")],
@@ -6230,7 +6230,7 @@ async fn a_plain_client_gets_a_bare_stop_reason() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_error_outcome_is_a_32603_carrying_the_outcome() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![vec![Err(hotl_provider::ProviderError::Auth {
@@ -6302,7 +6302,7 @@ fn last_usage_update(frames: &[Value]) -> Value {
         .expect("a usage_update")
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn usage_update_counts_the_context_in_use_not_the_turn_sum() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6325,7 +6325,7 @@ async fn usage_update_counts_the_context_in_use_not_the_turn_sum() {
     assert_eq!(last_usage_update(&before)["used"], 1200);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn usage_update_cost_is_the_session_total() {
     let (_provider, sid, mut w, mut lines) = open_with_model(
         vec![
@@ -6362,7 +6362,7 @@ async fn usage_update_cost_is_the_session_total() {
     assert_eq!(last_usage_update(&second)["cost"]["currency"], "USD");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn notifications_get_no_reply() {
     let (_provider, _sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("ok")], init_params()).await;
@@ -6393,7 +6393,7 @@ fn hanging() -> Script {
     ScriptedProvider::hang_after(ScriptedProvider::partial_text("working"))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cancel_also_answers_the_queued_prompts_and_runs_none_of_them() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6436,7 +6436,7 @@ async fn cancel_also_answers_the_queued_prompts_and_runs_none_of_them() {
     assert_eq!(provider.request_count(), 1, "no queued prompt ran");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn prompts_past_the_engine_queue_cap_fold_and_every_id_is_answered() {
     let mut scripts = vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -6474,7 +6474,7 @@ async fn prompts_past_the_engine_queue_cap_fold_and_every_id_is_answered() {
     assert!(got.values().all(|r| r == "end_turn"), "{got:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_job_notice_turn_answers_no_prompt() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -6535,7 +6535,7 @@ async fn a_job_notice_turn_answers_no_prompt() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_queued_prompt_outranks_the_goal_loop() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -6588,7 +6588,7 @@ async fn a_queued_prompt_outranks_the_goal_loop() {
     assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prompt_during_the_resume_continuation_gets_its_own_reply() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::tool_call("t1", "bash", json!({"command": "echo hi"})),
@@ -6632,7 +6632,7 @@ async fn a_prompt_during_the_resume_continuation_gets_its_own_reply() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prompt_after_a_cancel_completes_normally() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![hanging(), ScriptedProvider::text_reply("fine")],
@@ -6660,7 +6660,7 @@ async fn a_prompt_after_a_cancel_completes_normally() {
     assert_eq!(got[&4], "end_turn");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn closing_the_session_answers_its_open_prompt_cancelled() {
     let (_provider, sid, mut w, mut lines) = open_with(vec![hanging()], init_params()).await;
     send(
@@ -6678,7 +6678,7 @@ async fn closing_the_session_answers_its_open_prompt_cancelled() {
     assert_eq!(got[&3], "cancelled");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_foreign_session_id_is_32002_and_its_cancel_is_ignored() {
     let (_provider, sid, mut w, mut lines) = open_with(vec![hanging()], init_params()).await;
     send(
@@ -6718,7 +6718,7 @@ async fn a_foreign_session_id_is_32002_and_its_cancel_is_ignored() {
     assert_eq!(reply["result"]["stopReason"], "cancelled", "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_empty_prompt_is_32602() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("x")], init_params()).await;
@@ -6746,7 +6746,7 @@ async fn stop_reasons_for(
     got
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn cancel_during_a_goal_evaluation_answers_at_once() {
     let provider = Arc::new(ScriptedProvider::new(vec![
         ScriptedProvider::text_reply("worked"),
@@ -6856,7 +6856,7 @@ fn worktree_factory(worktree: std::path::PathBuf) -> acp::SessionFactory {
     })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_worktree_session_shows_the_worktree_file_in_a_write_ask() {
     let main = tempfile::tempdir().unwrap();
     let side = tempfile::tempdir().unwrap();
@@ -6893,7 +6893,7 @@ async fn a_worktree_session_shows_the_worktree_file_in_a_write_ask() {
     read_until_id(&mut lines, 3).await;
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn list_keeps_a_chain_whose_continuation_names_no_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let s1 = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -6943,7 +6943,7 @@ async fn list_keeps_a_chain_whose_continuation_names_no_cwd() {
     assert_eq!(ids, [s1.as_str()], "{listed}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn sibling_continuations_list_as_one_row_the_one_a_load_resolves_to() {
     let dir = tempfile::tempdir().unwrap();
     let s1 = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7011,7 +7011,7 @@ fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no row {id} in {rows:?}"))
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn list_rows_name_the_row_they_were_forked_from() {
     let dir = tempfile::tempdir().unwrap();
     let source = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7026,7 +7026,7 @@ async fn list_rows_name_the_row_they_were_forked_from() {
     assert!(row(&rows, &source).get("_meta").is_none(), "{rows:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fork_of_a_reopened_session_names_the_chain_s_current_row() {
     let dir = tempfile::tempdir().unwrap();
     let a = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7041,7 +7041,7 @@ async fn a_fork_of_a_reopened_session_names_the_chain_s_current_row() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_reopened_session_has_no_parent_id() {
     let dir = tempfile::tempdir().unwrap();
     let a = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7052,7 +7052,7 @@ async fn a_reopened_session_has_no_parent_id() {
     assert!(rows[0].get("_meta").is_none(), "{rows:?}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_fork_that_was_itself_reopened_keeps_its_parent_id() {
     let dir = tempfile::tempdir().unwrap();
     let source = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7067,7 +7067,7 @@ async fn a_fork_that_was_itself_reopened_keeps_its_parent_id() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn list_rows_carry_no_hotl_key_for_a_plain_client() {
     let dir = tempfile::tempdir().unwrap();
     let source = logged_turn(dir.path(), None, false, "first ask", 1_700_000_000);
@@ -7149,7 +7149,7 @@ fn the_second_page_of_session_list_reads_no_log() {
     assert_eq!(rest, [ids[2].clone(), ids[1].clone(), ids[0].clone()]);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_synthetic_ask_is_announced_then_settled_by_its_answer() {
     for (option, status) in [("allow", "completed"), ("deny", "failed")] {
         let dir = tempfile::tempdir().unwrap();
@@ -7228,7 +7228,7 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Trickle<W> {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn replacing_a_session_never_cuts_a_line_in_half() {
     let big = "x".repeat(200 * 1024);
     let provider = Arc::new(ScriptedProvider::new(vec![ScriptedProvider::text_reply(
@@ -7321,7 +7321,7 @@ async fn frames_through_rename(
     before
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_schema_prompt_returns_the_validated_value() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![ScriptedProvider::text_reply(r#"{"n": 3}"#)],
@@ -7353,7 +7353,7 @@ async fn a_schema_prompt_returns_the_validated_value() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_schema_prompt_from_a_client_without_extensions_still_gets_its_output() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![ScriptedProvider::text_reply(r#"{"n": 3}"#)],
@@ -7368,7 +7368,7 @@ async fn a_schema_prompt_from_a_client_without_extensions_still_gets_its_output(
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn an_invalid_answer_is_retried_and_the_same_request_is_answered() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -7412,7 +7412,7 @@ async fn an_invalid_answer_is_retried_and_the_same_request_is_answered() {
     assert_eq!(usage["output_tokens"], 10, "{reply}");
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn two_bad_retries_end_in_output_invalid() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -7440,7 +7440,7 @@ async fn two_bad_retries_end_in_output_invalid() {
     assert_eq!(provider.request_count(), 3);
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_schema_that_is_not_a_schema_is_refused_before_any_model_call() {
     let (provider, sid, mut w, mut lines) =
         open_with(vec![ScriptedProvider::text_reply("seen")], init_params()).await;
@@ -7468,7 +7468,7 @@ async fn a_schema_that_is_not_a_schema_is_refused_before_any_model_call() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_cancelled_schema_prompt_replies_cancelled_with_no_output() {
     let (provider, sid, mut w, mut lines) = open_with(
         vec![hanging(), ScriptedProvider::text_reply(r#"{"n": 3}"#)],
@@ -7497,7 +7497,7 @@ async fn a_cancelled_schema_prompt_replies_cancelled_with_no_output() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn a_prompt_queued_behind_a_schema_prompt_and_its_retry_each_get_one_reply() {
     let (_provider, sid, mut w, mut lines) = open_with(
         vec![
@@ -7536,7 +7536,7 @@ async fn a_prompt_queued_behind_a_schema_prompt_and_its_retry_each_get_one_reply
     assert!(reply(4)["result"]["_meta"].get("hotl.dev/output").is_none());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn initialize_advertises_output_schema() {
     let opted = initialize_with(init_params()).await;
     assert_eq!(
@@ -7550,7 +7550,7 @@ async fn initialize_advertises_output_schema() {
     );
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ephemeral_is_refused_on_load() {
     let (mut w, mut lines) = connect(scripted_factory(), server_info()).await;
     let ephemeral = json!({"hotl.dev/open": {"ephemeral": true}});
@@ -7584,7 +7584,7 @@ async fn ephemeral_is_refused_on_load() {
     }
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn ephemeral_with_worktree_is_refused() {
     let (mut w, mut lines) = connect(scripted_factory(), server_info()).await;
     send(
@@ -7656,7 +7656,7 @@ fn hooked_factory(ended: Arc<std::sync::atomic::AtomicBool>) -> acp::SessionFact
     })
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn closing_stdin_runs_the_session_end_hook() {
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (client, server) = tokio::io::duplex(64 * 1024);
@@ -7758,7 +7758,7 @@ fn error_line(id: u64, code: i64, message: &str) -> String {
     )
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_error_replies_without_a_session_are_pinned_word_for_word() {
     let no_session = "no session — call session/new first";
     let cases: Vec<(Value, String)> = vec![
@@ -7801,7 +7801,7 @@ async fn the_error_replies_without_a_session_are_pinned_word_for_word() {
     assert_eq!(got.len(), cases.len());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_error_replies_with_a_session_are_pinned_word_for_word() {
     let cases: Vec<(Value, String)> = vec![
         (call(1, "session/prompt", json!({})), error_line(1, -32602, "session/prompt requires params.prompt, a list of content blocks: missing field `prompt`")),
@@ -7842,7 +7842,7 @@ async fn the_error_replies_with_a_session_are_pinned_word_for_word() {
     assert_eq!(got.len(), cases.len());
 }
 
-#[tokio::test]
+#[hotl_test_macros::test]
 async fn the_error_replies_without_a_key_are_pinned_word_for_word() {
     let cases: Vec<(Value, String)> = vec![
         (call(1, "session/new", new_params()), error_line(1, -32000, "no API key — set ANTHROPIC_API_KEY (or HOTL_MODEL and that provider's key) in the environment hotl starts from, then run `hotl doctor`")),
