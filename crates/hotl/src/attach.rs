@@ -1067,6 +1067,45 @@ mod tests {
     }
 
     #[test]
+    fn attach_takes_json_and_one_id() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args(&a(&["--json"])),
+            Ok(AttachArgs {
+                json: true,
+                id: None
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["01ABC"])),
+            Ok(AttachArgs {
+                json: false,
+                id: Some("01ABC".into())
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["01ABC", "01DEF"])),
+            Err("unknown argument `01DEF`".to_string())
+        );
+        assert_eq!(
+            parse_args(&a(&["--jsn"])),
+            Err("unknown argument `--jsn`".to_string())
+        );
+    }
+
+    #[test]
+    fn a_session_closing_with_a_held_line_says_it_was_not_sent() {
+        let mut state = Attached::default();
+        assert_eq!(closed_message(&state), "\n(session closed)");
+        state.held = Some("why did it fail?".into());
+        let msg = closed_message(&state);
+        assert!(
+            msg.contains("held message not sent: \"why did it fail?\""),
+            "{msg}"
+        );
+    }
+
+    #[test]
     fn a_frame_that_does_not_read_gets_a_line_naming_its_kind() {
         assert_eq!(
             line_of(&json!({"type": "tool_done", "id": "t1", "ok": "no"})).as_deref(),
