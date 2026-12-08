@@ -10,7 +10,7 @@ use std::time::Instant;
 pub use hotl_types::ledger::{Phase, PhaseDeltaSummary};
 
 /// Width of the raw-counter array a sample occupies — one slot per [`Phase`].
-pub const PHASE_COUNT: usize = 10;
+pub(crate) const PHASE_COUNT: usize = 10;
 
 /// Fixed sample capacity: past this, `start_sample` keeps dropping new
 /// samples instead of growing (never reallocates, never panics).
@@ -115,7 +115,7 @@ pub struct LedgerSummary {
 
 /// Fixed-capacity, single-writer store of raw per-sample phase stamps —
 /// owned by one `Turn` for its whole lifetime.
-pub struct LoopLedger {
+pub(crate) struct LoopLedger {
     samples: [[u64; PHASE_COUNT]; CAPACITY],
     /// Samples started so far, capped at `CAPACITY`.
     len: usize,
@@ -131,7 +131,7 @@ impl Default for LoopLedger {
 }
 
 impl LoopLedger {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             samples: [[0; PHASE_COUNT]; CAPACITY],
             len: 0,
@@ -142,7 +142,7 @@ impl LoopLedger {
     /// Advance to the next sample slot. Silently drops past `CAPACITY` —
     /// never reallocates, never panics: a pathological turn with hundreds of
     /// samples must not turn the instrument itself into a cost.
-    pub fn start_sample(&mut self) {
+    pub(crate) fn start_sample(&mut self) {
         if self.len < CAPACITY {
             self.current = self.len;
             self.len += 1;
@@ -154,7 +154,7 @@ impl LoopLedger {
     /// Record `phase` into the current slot. First stamp wins — a phase
     /// stamped twice keeps its earliest value. A no-op before the first
     /// `start_sample()` call or past the capacity cap.
-    pub fn stamp(&mut self, phase: Phase) {
+    pub(crate) fn stamp(&mut self, phase: Phase) {
         if self.current >= CAPACITY {
             return;
         }
@@ -175,7 +175,7 @@ impl LoopLedger {
     /// exists so the two propose-adjacent phases don't have to lie about
     /// which commit they priced. A no-op before the first `start_sample()`
     /// call or past the capacity cap.
-    pub fn restamp(&mut self, phase: Phase) {
+    pub(crate) fn restamp(&mut self, phase: Phase) {
         if self.current >= CAPACITY {
             return;
         }
@@ -185,7 +185,7 @@ impl LoopLedger {
     /// Compute the flushable summary. `max_rss_bytes` is threaded in rather
     /// than read here so the pure aggregation stays independent of the
     /// platform syscall (see [`max_rss_bytes`] below).
-    pub fn summary(&self, max_rss_bytes: u64) -> LedgerSummary {
+    pub(crate) fn summary(&self, max_rss_bytes: u64) -> LedgerSummary {
         let used = &self.samples[..self.len];
         let mut overheads: Vec<u64> = used.iter().map(sample_overhead).collect();
         overheads.sort_unstable();
@@ -223,7 +223,7 @@ impl LoopLedger {
 /// **kilobytes** on Linux and BSD, and Windows has no `getrusage` at all —
 /// `GetProcessMemoryInfo` reports `PeakWorkingSetSize` in bytes.
 #[cfg(unix)]
-pub fn max_rss_bytes() -> u64 {
+pub(crate) fn max_rss_bytes() -> u64 {
     // SAFETY: `rusage` is a plain repr(C) struct; all-zero is a valid instance.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: a live out-param of the right type.
@@ -234,7 +234,7 @@ pub fn max_rss_bytes() -> u64 {
 }
 
 #[cfg(windows)]
-pub fn max_rss_bytes() -> u64 {
+pub(crate) fn max_rss_bytes() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };

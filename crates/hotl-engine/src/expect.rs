@@ -14,7 +14,7 @@ use serde_json::Value;
 
 /// A result that did not match what the model said it expected.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Miss {
+pub(crate) enum Miss {
     /// The prediction was well-formed and wrong.
     Expected { what: String, got: String },
     /// The prediction itself was malformed — the model's own mistake, not a
@@ -25,7 +25,7 @@ pub enum Miss {
 impl Miss {
     /// Appended to the surprising call's own result, so the model sees the
     /// miss where it looks for the answer.
-    pub fn trailer(&self) -> String {
+    pub(crate) fn trailer(&self) -> String {
         match self {
             Self::Expected { what, got } => {
                 format!("\n[expectation failed: expected {what}, got {got}]")
@@ -36,7 +36,7 @@ impl Miss {
 
     /// The result every call after the miss gets. Names the call that
     /// surprised the model and why, so the next sample needs no archaeology.
-    pub fn skip_text(&self, call_index: usize) -> String {
+    pub(crate) fn skip_text(&self, call_index: usize) -> String {
         match self {
             Self::Expected { what, got } => format!(
                 "Not executed: call {call_index} mispredicted (expected {what}, got {got})."
@@ -46,14 +46,14 @@ impl Miss {
     }
 
     /// One line for the reminder: what was expected and what happened.
-    pub fn what(&self) -> String {
+    pub(crate) fn what(&self) -> String {
         match self {
             Self::Expected { what, .. } => what.clone(),
             Self::Malformed(why) => why.clone(),
         }
     }
 
-    pub fn got(&self) -> String {
+    pub(crate) fn got(&self) -> String {
         match self {
             Self::Expected { got, .. } => got.clone(),
             Self::Malformed(_) => "nothing to compare".into(),
@@ -67,7 +67,7 @@ impl Miss {
 /// carry the field today; an `expect` on any other tool is ignored rather
 /// than rejected, because a tool that never advertised the key cannot be
 /// blamed for a model that guessed it.
-pub fn check(tool: &str, input: &Value, outcome: &ToolOutcome) -> Option<Miss> {
+pub(crate) fn check(tool: &str, input: &Value, outcome: &ToolOutcome) -> Option<Miss> {
     let expect = input.get("expect")?;
     if !matches!(tool, "bash" | "grep") {
         return None;
