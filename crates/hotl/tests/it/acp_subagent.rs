@@ -64,14 +64,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(dir.path()).unwrap();
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let script = base.join("fake-acp-agent");
-    std::fs::write(&script, AGENT).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hotl_platform::testing::script::write_runnable(&script, AGENT);
     Fixture {
         log: base.join("agent.log"),
         report: base.join("scratch").join("RESPONSE.json"),

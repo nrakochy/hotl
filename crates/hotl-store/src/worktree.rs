@@ -1401,7 +1401,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn adding_a_child_worktree_runs_no_repo_hook() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = repo_or_skip!();
         let root = tmp.path();
         let markers = tempfile::tempdir().unwrap();
@@ -1412,16 +1411,13 @@ mod tests {
             "post-index-change",
             "reference-transaction",
         ] {
-            let hook = hooks.join(name);
-            std::fs::write(
-                &hook,
-                format!(
+            hotl_platform::testing::script::write_runnable(
+                &hooks.join(name),
+                &format!(
                     "#!/bin/sh\ntouch '{}'\n",
                     markers.path().join(name).display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         std::fs::write(root.join("a.txt"), "a1\nPARENT EDIT\na3\n").unwrap();
         let wt = Worktree::create(root, "01JTESTHOOK", "01JPARENT")
@@ -1739,10 +1735,11 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_git(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake-git");
-        std::fs::write(&path, format!("#!/bin/sh\n{}{body}\n", FAKE_GIT_HELPERS)).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hotl_platform::testing::script::write_runnable(
+            &path,
+            &format!("#!/bin/sh\n{}{body}\n", FAKE_GIT_HELPERS),
+        );
         path
     }
 
@@ -1990,15 +1987,12 @@ mod session_tests {
 
     #[cfg(unix)]
     fn slow_add_git() -> (tempfile::TempDir, Git) {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let fake = bin.path().join("fake-git");
-        std::fs::write(
+        hotl_platform::testing::script::write_runnable(
             &fake,
             "#!/bin/sh\nsub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then git \"$@\" || exit $?; exec sleep 30; fi\nexec git \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let git = Git::at(
             &fake,
             Limits {
@@ -2048,18 +2042,15 @@ mod session_tests {
 
     #[cfg(unix)]
     fn failing_fill_git() -> (tempfile::TempDir, Git) {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let fake = bin.path().join("fake-git");
-        std::fs::write(
+        hotl_platform::testing::script::write_runnable(
             &fake,
-            format!(
+            &format!(
                 "#!/bin/sh\n{}if [ \"$(sub1 \"$@\")\" = \"reset\" ]; then echo 'fill refused' >&2; exit 1; fi\nexec git \"$@\"\n",
                 tests::FAKE_GIT_HELPERS
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (bin, Git::at(&fake, Limits::default()))
     }
 
@@ -2104,18 +2095,15 @@ mod session_tests {
     #[cfg(unix)]
     #[test]
     fn a_timed_out_open_keeps_a_branch_whose_check_did_not_finish() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = repo_or_skip!();
         let root = tmp.path();
         git_ok(root, &["branch", "slow-check"]).unwrap();
         let bin = tempfile::tempdir().unwrap();
         let fake = bin.path().join("fake-git");
-        std::fs::write(
+        hotl_platform::testing::script::write_runnable(
             &fake,
             "#!/bin/sh\nsub1() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }\nsub2() { while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${2:-}\"; return;; esac; done; }\nif [ \"$(sub2 \"$@\")\" = \"rev-parse --verify\" ]; then exec sleep 30; fi\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then exec sleep 30; fi\nexec git \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let git = Git::at(
             &fake,
             Limits {

@@ -4139,16 +4139,13 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     pub(crate) fn fake_git(dir: &Path, on_add: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake-git");
-        std::fs::write(
+        hotl_platform::testing::script::write_runnable(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\nsub1() {{ while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1\"; return;; esac; done; }}\nsub2() {{ while [ $# -gt 0 ]; do case \"$1\" in -C|-c) shift 2;; *) echo \"$1 ${{2:-}}\"; return;; esac; done; }}\nif [ \"$(sub2 \"$@\")\" = \"worktree add\" ]; then\n{on_add}\nfi\nexec git \"$@\"\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
