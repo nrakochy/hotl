@@ -481,6 +481,10 @@ fn open_on_log(
         .as_ref()
         .map(|f| f.dir.join("current.md").display().to_string());
     let mut session_registry = scaffold.registry_rooted(root.as_deref());
+    #[cfg(debug_assertions)]
+    if std::env::var_os("HOTL_TEST_PANIC_TOOL").is_some() {
+        session_registry.register(Box::new(PanicTool));
+    }
     let mcp_warnings = if client_mcp.is_empty() {
         Vec::new()
     } else {
@@ -580,6 +584,32 @@ fn open_on_log(
         plan_files: opened_plan_files,
         memory_files: opened_memory_files,
     })
+}
+
+#[cfg(debug_assertions)]
+struct PanicTool;
+
+#[cfg(debug_assertions)]
+impl hotl_tools::Tool for PanicTool {
+    fn name(&self) -> &'static str {
+        "boom"
+    }
+    fn description(&self) -> &str {
+        "test-only: panics"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    fn permission(&self, _input: &serde_json::Value) -> hotl_tools::Permission {
+        hotl_tools::Permission::None
+    }
+    fn run<'a>(
+        &'a self,
+        _input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, hotl_tools::ToolOutcome> {
+        Box::pin(async { panic!("tool panicked on purpose") })
+    }
 }
 
 #[cfg(test)]

@@ -22,6 +22,8 @@ use hotl_testkit::tmux::{normalize_rows, Availability, Launch, Masks, TmuxSessio
 
 static SMOKE: Mutex<()> = Mutex::new(());
 
+const SHELL_BACK: &str = "shell-back-after-hotl";
+
 /// The strip row at 80×24 — the same index `tui_e2e` draws it at.
 const STRIP: usize = 19;
 const TRANSCRIPT: Range<usize> = 0..STRIP;
@@ -39,6 +41,7 @@ struct SmokeConfig {
     mouse: bool,
     quiet_clipboard: bool,
     env: Vec<(&'static str, &'static str)>,
+    keep_shell: bool,
 }
 
 impl Default for SmokeConfig {
@@ -55,6 +58,7 @@ impl Default for SmokeConfig {
             mouse: false,
             quiet_clipboard: false,
             env: Vec::new(),
+            keep_shell: false,
         }
     }
 }
@@ -209,11 +213,19 @@ async fn launch(
         cmd: vec![
             "sh".into(),
             "-c".into(),
-            format!(
-                "exec '{}' -n smoke 2>'{}'",
-                env!("CARGO_BIN_EXE_hotl"),
-                stderr.display()
-            ),
+            if cfg.keep_shell {
+                format!(
+                    "'{}' -n smoke 2>'{}'; echo {SHELL_BACK}; exec sleep 600",
+                    env!("CARGO_BIN_EXE_hotl"),
+                    stderr.display()
+                )
+            } else {
+                format!(
+                    "exec '{}' -n smoke 2>'{}'",
+                    env!("CARGO_BIN_EXE_hotl"),
+                    stderr.display()
+                )
+            },
         ],
     };
     let tmux = TmuxSession::start(&launch).expect("tmux session");
@@ -1687,5 +1699,65 @@ async fn a_path_prompt_is_sent_not_rejected() {
         bodies[0].contains("/etc/hosts has a duplicate"),
         "{}",
         bodies[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_tool_keeps_the_console_drawn_with_three_workers() {
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            keep_shell: true,
+            env: vec![
+                ("HOTL_CONCURRENCY_WORKER_THREADS", "3"),
+                ("HOTL_TEST_PANIC_TOOL", "1"),
+                ("HOTL_LOG", "1"),
+            ],
+            ..SmokeConfig::default()
+        },
+        Script::queue(vec![
+            fake::tool_use("t1", "boom", serde_json::json!({})).into()
+        ]),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("trip the panic");
+    let rows = smoke.wait_any_row("the notice", "an internal task failed", s(20));
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("an internal task failed: tool panicked on purpose")),
+        "{}",
+        rows.join("\n")
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("  ┌")),
+        "the composer is still drawn:\n{}",
+        rows.join("\n")
+    );
+    smoke.wait_at_rest(s(10));
+    smoke.tmux.type_line("/quit");
+    let shell = smoke.wait_any_row("the shell after hotl", SHELL_BACK, s(10));
+    let at_rest = smoke.masks.at_rest.clone();
+    for row in &shell {
+        assert!(
+            !["┌", "│", "└", "an internal task failed", "trip the panic"]
+                .iter()
+                .any(|piece| row.contains(piece))
+                && !row.contains(&at_rest),
+            "a piece of the console was left on the shell's screen:\n{}",
+            shell.join("\n")
+        );
+    }
+    let logs = smoke.marker.with_file_name("logs");
+    let log: String = std::fs::read_dir(&logs)
+        .unwrap_or_else(|e| panic!("{}: {e}", logs.display()))
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+        .collect();
+    assert!(
+        log.lines().any(|line| line.contains(r#""kind":"note""#)
+            && line.contains(r#""name":"panic""#)
+            && line.contains("tool panicked on purpose")),
+        "the worker's panic is a note in the debug log, not a restored screen:\n{log}"
     );
 }
