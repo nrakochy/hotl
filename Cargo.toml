@@ -137,6 +137,7 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
