@@ -13,6 +13,7 @@ mod docs_facts;
 mod fail_closed;
 mod git_helper_only;
 mod json_stream_schema;
+mod launch_flags;
 mod runtime_workers;
 mod tui_e2e;
 mod watch_sees_tui_state;
