@@ -159,8 +159,9 @@ semver promise of their own.
   know, it shows one line, `could not read the <kind> update the engine
   sent`, instead of showing empty values or nothing. The `/context`,
   `/workflows`, `/jobs`, `/agents` and `/permissions` answers use the same
-  words when their report cannot be read. A field an older background
-  session leaves out still reads as it did.
+  words when their report cannot be read. Most fields an older background
+  session leaves out still read as they did; one that does not: a tool
+  result with no `ok` field now shows `hotl attach`'s tool error line.
 - The help overlay is titled `help`. After the keys it lists every command
   with what it does, names `!cmd`, the plan card's `tab`, `a` and `r` and
   every key an ask takes, and ends with the address of these docs.
@@ -2102,6 +2103,13 @@ semver promise of their own.
 For programs that use hotl's crates as a library. Nothing here changes what
 hotl does.
 
+- `hotl_store::replay` and `replay_chain` return `Result<_, ReplayError>`
+  instead of `Result<_, String>`, and `SessionLog::append`, `append_all`,
+  `append_acked`, `append_tiered`, `append_prepared`, `forward_prepared` and
+  `forward_group` return `Result<_, AppendError>` instead of
+  `std::io::Result<_>`. Both errors print the same text as before, and
+  `From<ReplayError> for String` and `From<AppendError> for std::io::Error`
+  keep `?` working in code that still returns the old types.
 - `hotl_platform::git::local_command` and `hotl_platform::git::status` now
   return `std::io::Result<Command>`: an error when the repo's filter list
   could not be read, in which case no git command should run.
