@@ -11,3 +11,6 @@ pub(crate) use worktree::*;
 
 mod wiring;
 pub(crate) use wiring::*;
+
+mod child_builder;
+pub(crate) use child_builder::*;
