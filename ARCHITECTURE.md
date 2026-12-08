@@ -103,9 +103,38 @@ The ACP server is `crates/hotl/src/acp/`. `handlers/mod.rs` holds the one `match
 
 _\* The native-Windows write floor is written but fail-closed; until it is certified, every exec on Windows is individually human-gated._
 
+## The crates
+
+25 crates under `crates/`, all published. The `hotl` package is the program (`hotl` and `hotl-sbx`) and also a library, `hotl::run`, so its tests link to it instead of compiling its files a second time. "Uses" lists only workspace crates; test-only uses are in brackets.
+
+| Crate | Holds | Uses |
+|---|---|---|
+| `hotl-types` | Plain shared data: the conversation model, permission words, the effort ladder, `ToolDef`, the token estimate, the ledger's `Phase`, text cuts | — |
+| `hotl-platform` | One trait per operating-system concern with one adapter per platform; the one atomic file write | — |
+| `hotl-theme` | The palette and colour levels | — |
+| `hotl-minify` | Tree-sitter minification (optional, behind `minify`) | — |
+| `hotl-wire` | The shapes on the wire: ACP v1 messages, `_hotl/` and `hotl.dev/` frames, `-p --json` frames, diff rows. Data only | types |
+| `hotl-rpc` | The one JSON-RPC peer that ACP and MCP share | types, platform |
+| `hotl-provider` | The provider trait, its events, the model catalog, the scripted test provider | types |
+| `hotl-provider-http` | The HTTP plumbing the providers share | provider, types |
+| `hotl-provider-anthropic`, `hotl-provider-openai`, `hotl-provider-openai-responses` | One provider each | provider, provider-http, types |
+| `hotl-store` | The append-only session log and worktrees | types, platform |
+| `hotl-context` | System prompt, AGENTS.md, memory, folding | types, platform |
+| `hotl-tools` | Built-in tools, rules, the sandbox floor | types, platform, minify (optional) [context] |
+| `hotl-mcp` | The MCP client and the trust store | types, platform, rpc, tools |
+| `hotl-retrieval` | The `recall` tool and its backends | types, tools, mcp [store] |
+| `hotl-workflow` | The workflow plan, selectors and runner | types |
+| `hotl-engine` | The session actor and the turn loop | types, platform, provider, store, tools, context |
+| `hotl-tui` | The console: state, update, view, as an ACP client | types, theme, rpc, wire |
+| `hotl-testkit` | Test harness: scripted provider, real engine, saved transcripts | engine, provider, provider-anthropic, provider-openai-responses, store, tools, retrieval, platform, types, watch-tmux [context] |
+| `hotl-watch-types`, `hotl-watch-tmux`, `hotl-watch-listener`, `hotl-watch-tui` (in `crates/watch-*`) | `hotl watch` | theme and each other only |
+| `hotl` | The program: CLI, ACP server, ACP client for outside agents, spawn, session wiring | every crate above but testkit [testkit] |
+
+Two edges are kept out on purpose: `hotl-tui` does not use `hotl-tools` or a provider, and `hotl-tools` and `hotl-workflow` do not use `hotl-provider`. Small types that both sides need go to `hotl-types`, and wire shapes go to `hotl-wire`.
+
 ## The other two capability stacks
 
-- **Watch — W1–W4, shipped:** observation types + `Surface` trait → surface backends (tmux) → listener (ratatui-free, the non-TUI consumer seam) → Elm TUI; wired by `hotl watch`. Invariants: observe-from-outside; zero shared crates/types with the harness.
+- **Watch — W1–W4, shipped:** observation types + `Surface` trait → surface backends (tmux) → listener (ratatui-free, the non-TUI consumer seam) → Elm TUI; wired by `hotl watch`. Invariants: observe-from-outside; zero shared crates/types with the harness, except the palette in `hotl-theme`.
 - **Orchestrate — O, reserved:** the orchestrator is a separate project that drives the harness as an ACP client, and the `hotl fleet` command stays a reserved stub; its only present footprint is the orchestrator-as-client seams; its natural view layer is W3's listener.
 
 ## What this system is not
