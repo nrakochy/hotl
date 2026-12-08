@@ -59,6 +59,7 @@ use crate::agent::scaffold::plan_files_at;
 use crate::agent::scaffold::post_edit_skip_warning;
 use crate::agent::scaffold::scaffold;
 use crate::agent::scaffold::Scaffold;
+#[cfg(not(feature = "security-enforced"))]
 use crate::agent::session::child_builder::child_rules;
 use crate::agent::session::context::fresh_context;
 use crate::agent::session::context::fresh_context_capped;
