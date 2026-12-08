@@ -1645,6 +1645,21 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
+    async fn parked_count_reaches(id: &str, want: u64) -> (Client, Vec<Value>, Value) {
+        tokio::time::timeout(hotl_platform::testing::wait::LIMIT, async {
+            loop {
+                let (client, items, ready) = side(id).await;
+                if ready["params"]["parked"] == want {
+                    return (client, items, ready);
+                }
+                drop(client);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{want} items never parked"))
+    }
+
     async fn drained(client: &mut Client) -> Vec<Value> {
         let mut got = Vec::new();
         while let Ok(Ok(Some(line))) = tokio::time::timeout(
@@ -1665,7 +1680,7 @@ mod tests {
         let _ask = inject_ask(&events).await;
         let _question = inject_question(&events).await;
         let _egress = inject_egress(&events).await;
-        settle().await;
+        drop(parked_count_reaches(&id, 3).await);
 
         let mut plain = Client::attach(&id, plain_caps()).await;
         let got = drained(&mut plain).await;
@@ -1830,7 +1845,7 @@ mod tests {
         let (id, _task) = start(handle, std::time::Duration::ZERO);
         let _ask = inject_ask(&events).await;
         let _egress = inject_egress(&events).await;
-        settle().await;
+        drop(parked_count_reaches(&id, 2).await);
         let mut plain = Client::attach(&id, plain_caps()).await;
         let got = drained(&mut plain).await;
         let shape: Vec<(String, String)> = got
@@ -2140,8 +2155,7 @@ mod tests {
         let _ask = inject_ask(&events).await;
         let _question = inject_question(&events).await;
         let _egress = inject_egress(&events).await;
-        settle().await;
-        let (mut side_client, items, ready) = side(&id).await;
+        let (mut side_client, items, ready) = parked_count_reaches(&id, 3).await;
         let methods: Vec<&str> = items
             .iter()
             .map(|m| m["method"].as_str().unwrap_or_default())
