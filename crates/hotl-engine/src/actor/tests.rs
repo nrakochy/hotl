@@ -26,19 +26,35 @@ async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
     let (outside, rx) = tokio::sync::mpsc::channel::<crate::SessionCmd>(2);
     let mut inbox = super::Inbox::new(rx);
     let sent = 200;
-    let (first, mut turn) = tokio::sync::oneshot::channel::<()>();
+    let start = std::sync::Arc::new(tokio::sync::Barrier::new(sent));
+    let line = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let overlaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut tasks = Vec::new();
-    for n in 0..sent {
+    for _ in 0..sent {
         let own_tx = inbox.own_tx.clone();
-        let (next, after) = tokio::sync::oneshot::channel::<()>();
-        let mine = std::mem::replace(&mut turn, after);
+        let (start, line, in_flight, overlaps) = (
+            start.clone(),
+            line.clone(),
+            in_flight.clone(),
+            overlaps.clone(),
+        );
         tasks.push(tokio::spawn(async move {
-            let _ = mine.await;
-            let _ = own_tx.send(notice(n.to_string()));
-            let _ = next.send(());
+            start.wait().await;
+            if in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                overlaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let place = {
+                let mut next = line.lock().unwrap();
+                let place = *next;
+                *next += 1;
+                let _ = own_tx.send(notice(place.to_string()));
+                place
+            };
+            in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            place
         }));
     }
-    let _ = first.send(());
     let mut order = Vec::new();
     while order.len() < sent {
         let cmd = tokio::time::timeout(std::time::Duration::from_secs(5), inbox.own_rx.recv())
@@ -47,13 +63,25 @@ async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
             .expect("the channel stays open");
         order.push(notice_text(cmd));
     }
-    let expected: Vec<String> = (0..sent).map(|n| n.to_string()).collect();
-    assert_eq!(order, expected);
+    let mut places = Vec::new();
     for task in tasks {
-        tokio::time::timeout(std::time::Duration::from_secs(5), task)
-            .await
-            .expect("every sender ends within 5 s")
-            .expect("no sender panics");
+        places.push(
+            tokio::time::timeout(std::time::Duration::from_secs(5), task)
+                .await
+                .expect("every sender ends within 5 s")
+                .expect("no sender panics"),
+        );
+    }
+    places.sort_unstable();
+    let expected: Vec<String> = places.iter().map(|n| n.to_string()).collect();
+    assert_eq!(order, expected);
+    if tokio::runtime::Handle::current().runtime_flavor()
+        == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        assert!(
+            overlaps.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "with worker threads at least two senders must be sending at once"
+        );
     }
     outside
         .try_send(notice("outside".into()))

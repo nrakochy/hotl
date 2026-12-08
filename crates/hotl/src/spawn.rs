@@ -3276,19 +3276,33 @@ pub(crate) mod tests {
 
     #[hotl_test_macros::test]
     async fn stagger_gate_survives_releases_between_arrivals() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let gate = Arc::new(StaggerGate::default());
         let wait = std::time::Duration::from_secs(10);
+        let arriving = Arc::new(AtomicUsize::new(0));
+        let released_during_arrival = Arc::new(AtomicUsize::new(0));
         for round in 0..1_000 {
             let mut set = tokio::task::JoinSet::new();
             for _ in 0..4 {
-                let gate = gate.clone();
+                let (gate, arriving, released_during_arrival) = (
+                    gate.clone(),
+                    arriving.clone(),
+                    released_during_arrival.clone(),
+                );
                 set.spawn(async move {
                     let at = std::time::Instant::now();
-                    match gate.arrive("k", wait).await {
+                    arriving.fetch_add(1, Ordering::SeqCst);
+                    let got = gate.arrive("k", wait).await;
+                    arriving.fetch_sub(1, Ordering::SeqCst);
+                    match got {
                         Stagger::Lead(n) => {
-                            gate.release("k", &n);
-                            tokio::task::yield_now().await;
-                            gate.release("k", &n);
+                            for _ in 0..2 {
+                                if arriving.load(Ordering::SeqCst) > 0 {
+                                    released_during_arrival.fetch_add(1, Ordering::SeqCst);
+                                }
+                                gate.release("k", &n);
+                                tokio::task::yield_now().await;
+                            }
                             None
                         }
                         Stagger::Follower => Some(at.elapsed()),
@@ -3312,6 +3326,14 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+        if tokio::runtime::Handle::current().runtime_flavor()
+            == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            assert!(
+                released_during_arrival.load(Ordering::SeqCst) > 0,
+                "with worker threads a release must land while another arrival is under way"
+            );
         }
     }
 
