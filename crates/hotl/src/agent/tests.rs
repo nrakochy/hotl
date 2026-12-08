@@ -3906,7 +3906,7 @@ async fn counted_scaffold(toml: &str) -> Scaffold {
         .expect("the scaffold builds")
 }
 
-#[hotl_test_macros::test]
+#[tokio::test(flavor = "current_thread")]
 async fn hook_settings_are_parsed_once_per_scaffold() {
     let built =
         counted_scaffold("[diagnostics]\nrs = \"true\"\n[formatters]\nfoo = \"true\"\n").await;
@@ -3922,7 +3922,7 @@ async fn hook_settings_are_parsed_once_per_scaffold() {
     assert_eq!(HOOK_SETTINGS_PARSES.with(std::cell::Cell::get), 1);
 }
 
-#[hotl_test_macros::test]
+#[tokio::test(flavor = "current_thread")]
 async fn retrieval_backends_are_built_once_per_scaffold() {
     let built = counted_scaffold(
         "[[retrieval]]\nname = \"notes\"\nkind = \"mcp\"\ncommand = \"/bin/true\"\n\
