@@ -424,15 +424,22 @@ mod tests {
         drop(running);
         let arrival = sc.agent_queued();
         tokio::pin!(arrival);
-        let first_poll = futures_util::poll!(arrival.as_mut());
+        let first_poll = match futures_util::poll!(arrival.as_mut()) {
+            std::task::Poll::Ready(arrived) => Some(arrived.map(drop)),
+            std::task::Poll::Pending => None,
+        };
         assert!(
-            !matches!(first_poll, std::task::Poll::Ready(Err(_))),
+            !matches!(first_poll, Some(Err(_))),
             "three are waiting and one runs, so a fourth waiter fits under the cap of four"
         );
         while let Some(j) = waiting.join_next().await {
             assert!(j.expect("task").is_ok());
         }
-        assert!(arrival.await.is_ok());
+        let arrived = match first_poll {
+            Some(arrived) => arrived,
+            None => arrival.await.map(drop),
+        };
+        assert!(arrived.is_ok());
     }
 
     #[hotl_test_macros::test]
