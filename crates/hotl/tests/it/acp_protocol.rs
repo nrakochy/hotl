@@ -4230,13 +4230,13 @@ async fn every_handled_method_is_advertised_as_an_extension() {
         .iter()
         .map(|p| std::fs::read_to_string(p).unwrap())
         .collect();
+    let dispatch = std::fs::read_to_string(dir.join("handlers/mod.rs")).unwrap();
     let mut handled: Vec<String> = Vec::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        if !(t.ends_with("=> {") || t.ends_with("=>")) {
+    for line in dispatch.lines() {
+        let Some((pattern, _)) = line.split_once("=>") else {
             continue;
-        }
-        let mut rest = t;
+        };
+        let mut rest = pattern.trim_start();
         while let Some(i) = rest.find("\"_hotl/session/") {
             let tail = &rest[i + 1..];
             let end = tail.find('"').unwrap();
