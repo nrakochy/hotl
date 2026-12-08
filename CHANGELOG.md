@@ -170,7 +170,9 @@ semver promise of their own.
   what is in force and where it came from. If hotl hangs, skips a reply or
   shows a garbled screen, start it with `HOTL_CONCURRENCY_WORKER_THREADS=0`
   to go back to one thread, and please report it with the debug log.
-  `HOTL_CONCURRENCY_WORKER_THREADS` is now a stable switch.
+  `HOTL_CONCURRENCY_WORKER_THREADS` is now a stable switch. When that
+  variable is not a whole number, both say it was ignored, and the doctor
+  row is a warning.
 - `notification` hooks now see a session's notifications one at a time, in
   the order they happened, so a hook that writes the session's state for a
   status bar or `hotl watch` ends on `idle`, not `done`. Before, each

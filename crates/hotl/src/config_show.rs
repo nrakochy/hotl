@@ -534,10 +534,17 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
         },
         env_or(secrets, &["HOTL_LOG"], false, cfg.debug.log.is_some()),
     );
-    let (threads, from) = crate::worker_threads_in_force(secrets, &cfg.concurrency);
+    let crate::WorkerThreadsInForce {
+        threads,
+        from,
+        ignored,
+    } = crate::worker_threads_in_force(secrets, &cfg.concurrency);
     row(
         "concurrency.worker_threads",
-        threads.to_string(),
+        match ignored {
+            Some(warning) => format!("{threads} ({warning})"),
+            None => threads.to_string(),
+        },
         match from {
             crate::WorkerThreadsFrom::Default => Source::Default,
             crate::WorkerThreadsFrom::ConfigFile => Source::File,
@@ -1038,6 +1045,13 @@ mod tests {
             (
                 "5".to_string(),
                 Source::Env("HOTL_CONCURRENCY_WORKER_THREADS")
+            )
+        );
+        assert_eq!(
+            row(None, &[("HOTL_CONCURRENCY_WORKER_THREADS", "many")]),
+            (
+                "3 (HOTL_CONCURRENCY_WORKER_THREADS=`many` is not a number — ignored)".to_string(),
+                Source::Default
             )
         );
         let text = render_text(&report_for(None, &keys(&[])));

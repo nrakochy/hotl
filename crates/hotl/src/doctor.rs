@@ -1013,7 +1013,11 @@ fn memory_check(config_dir: &Path, cwd: &Path, cfg: &crate::config::Config) -> C
 }
 
 fn runtime_check(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Check {
-    let (threads, from) = crate::worker_threads_in_force(secrets, &cfg.concurrency);
+    let crate::WorkerThreadsInForce {
+        threads,
+        from,
+        ignored,
+    } = crate::worker_threads_in_force(secrets, &cfg.concurrency);
     let shape = match threads {
         0 => "everything on one thread".to_string(),
         1 => "console on the main thread, engine on 1 worker thread".to_string(),
@@ -1024,7 +1028,11 @@ fn runtime_check(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Chec
         crate::WorkerThreadsFrom::ConfigFile => "config.toml",
         crate::WorkerThreadsFrom::Env => crate::WORKER_THREADS_ENV,
     };
-    ok(format!("runtime: {shape} (from {from})"))
+    let line = format!("runtime: {shape} (from {from})");
+    match ignored {
+        Some(warning) => warn(format!("{line}; {warning}")),
+        None => ok(line),
+    }
 }
 
 fn debug_log_check(env: Option<&str>, cfg: &crate::config::Config, data_dir: &Path) -> Check {
@@ -1794,6 +1802,16 @@ mod tests {
         assert_eq!(
             line(None, "[concurrency]\nworker_threads = 1\n"),
             "runtime: console on the main thread, engine on 1 worker thread (from config.toml)"
+        );
+        let ignored = runtime_check(
+            &Vars(Some("O")),
+            &cfg("[concurrency]\nworker_threads = 2\n"),
+        );
+        assert_eq!(ignored.status, Status::Warn);
+        assert_eq!(
+            ignored.line,
+            "runtime: console on the main thread, engine on 2 worker threads (from config.toml); \
+             HOTL_CONCURRENCY_WORKER_THREADS=`O` is not a number — ignored"
         );
     }
 
