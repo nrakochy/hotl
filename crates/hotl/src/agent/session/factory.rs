@@ -337,10 +337,23 @@ mod ephemeral_acp_tests {
         next_id: u64,
     }
 
+    struct BaseUrl(String);
+
+    impl SecretStore for BaseUrl {
+        fn get(&self, name: &str) -> Option<String> {
+            if name == "HOTL_PROVIDER_BASE_URL" {
+                return Some(self.0.clone());
+            }
+            EnvSecrets.get(name)
+        }
+    }
+
     impl Client {
-        async fn start(fake: &FakeAnthropic) -> Client {
-            std::env::set_var("HOTL_PROVIDER_BASE_URL", fake.base_url());
-            let (factory, info, _) = build_acp().await.expect("acp starts");
+        async fn start(base_url: &str) -> Client {
+            let cfg = crate::config::Config::load(&config_dir()).expect("config loads");
+            let (factory, info, _) = build_acp_with(cfg, &BaseUrl(base_url.to_string()))
+                .await
+                .expect("acp starts");
             let (client, server) = tokio::io::duplex(256 * 1024);
             let (sread, swrite) = tokio::io::split(server);
             tokio::spawn(crate::acp::serve(sread, swrite, factory, info, None, None));
@@ -431,7 +444,7 @@ mod ephemeral_acp_tests {
         }
         let work = tempfile::tempdir().unwrap();
         let fake = FakeAnthropic::start(Script::default()).await;
-        let mut client = Client::start(&fake).await;
+        let mut client = Client::start(fake.base_url()).await;
         let sid = client.open(work.path(), json!({"ephemeral": true})).await;
         let reply = client.prompt(&sid, "hello").await;
         assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
@@ -473,7 +486,7 @@ mod ephemeral_acp_tests {
                 .route("CHILD-TASK", text("child result")),
         )
         .await;
-        let mut client = Client::start(&fake).await;
+        let mut client = Client::start(fake.base_url()).await;
         let throwaway = client.open(work.path(), json!({"ephemeral": true})).await;
         client.prompt(&throwaway, "hello").await;
         client
@@ -498,7 +511,7 @@ mod ephemeral_acp_tests {
         }
         let work = tempfile::tempdir().unwrap();
         let fake = FakeAnthropic::start(Script::queue(vec![text(r#"{"n": 3}"#).into()])).await;
-        let mut client = Client::start(&fake).await;
+        let mut client = Client::start(fake.base_url()).await;
         let sid = client.open(work.path(), json!({"ephemeral": true})).await;
         let reply = client
             .call(
