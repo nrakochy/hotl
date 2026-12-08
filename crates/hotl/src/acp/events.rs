@@ -62,411 +62,430 @@ fn settle_on_answer<T: Send + 'static>(
 /// caught-up backlog, not a live stream.
 const DELTA_COALESCE_MAX: usize = 16 * 1024;
 
-/// Map engine events to `session/update` notifications, turn permission asks
-/// into `session/request_permission` requests, questions into
-/// `session/request_question` requests, and answer the pending prompt on
-/// TurnDone.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn drain_events(
-    mut events: mpsc::Receiver<EngineEvent>,
-    writer: Writer,
-    parked: ParkedMap,
-    pending_prompt: PendingPrompt,
-    session_id: String,
-    model: String,
-    prices: Arc<hotl_provider::catalog::PriceBook>,
-    config: SharedConfig,
-    link: EngineLink,
-    shared_caps: SharedCaps,
-    mut calls: crate::acp_map::ToolCalls,
-    signal: Option<RunSignal>,
-) {
-    let writer = writer.streaming();
-    let mut held: Option<EngineEvent> = None;
-    loop {
-        let event = match held.take() {
-            Some(e) => e,
-            None => match events.recv().await {
-                Some(e) => e,
-                None => break,
-            },
-        };
-        let out = writer.stamped();
-        let caps = *lock_caps(&shared_caps);
-        // Fold a burst that is already sitting in the queue into one frame —
-        // one JSON line, one flush, one client parse. Cross-kind or control
-        // events end the fold and are handled next iteration, in order.
-        // Child prose folds per parent (0062 T1).
-        let event = match event {
-            EngineEvent::TextDelta(mut t) => {
-                while t.len() < DELTA_COALESCE_MAX {
-                    match events.try_recv() {
-                        Ok(EngineEvent::TextDelta(next)) => t.push_str(&next),
-                        Ok(other) => {
-                            held = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                EngineEvent::TextDelta(t)
-            }
-            EngineEvent::ThinkingDelta(mut t) => {
-                while t.len() < DELTA_COALESCE_MAX {
-                    match events.try_recv() {
-                        Ok(EngineEvent::ThinkingDelta(next)) => t.push_str(&next),
-                        Ok(other) => {
-                            held = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                EngineEvent::ThinkingDelta(t)
-            }
-            EngineEvent::ChildText {
-                parent_id,
-                text: mut t,
-            } => {
-                while t.len() < DELTA_COALESCE_MAX {
-                    match events.try_recv() {
-                        Ok(EngineEvent::ChildText {
-                            parent_id: p,
-                            text: next,
-                        }) if p == parent_id => t.push_str(&next),
-                        Ok(other) => {
-                            held = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                EngineEvent::ChildText { parent_id, text: t }
-            }
-            other => other,
-        };
-        if let EngineEvent::ModelChanged {
+pub(super) struct Drain {
+    pub(super) writer: Writer,
+    pub(super) parked: ParkedMap,
+    pub(super) pending_prompt: PendingPrompt,
+    pub(super) session_id: String,
+    pub(super) model: String,
+    pub(super) prices: Arc<hotl_provider::catalog::PriceBook>,
+    pub(super) config: SharedConfig,
+    pub(super) link: EngineLink,
+    pub(super) shared_caps: SharedCaps,
+    pub(super) calls: crate::acp_map::ToolCalls,
+    pub(super) signal: Option<RunSignal>,
+}
+
+impl Drain {
+    /// Map engine events to `session/update` notifications, turn permission asks
+    /// into `session/request_permission` requests, questions into
+    /// `session/request_question` requests, and answer the pending prompt on
+    /// TurnDone.
+    pub(super) async fn run(self, mut events: mpsc::Receiver<EngineEvent>) {
+        let Drain {
+            writer,
+            parked,
+            pending_prompt,
+            session_id,
             model,
-            previous,
-            context_tokens,
-            context_window,
-        } = &event
-        {
-            let (config_options, ext) = {
-                let mut state = lock_config(&config);
-                state.model = model.clone();
-                state.context_window = *context_window;
-                (crate::acp_map::config_options(&state), state.ext)
+            prices,
+            config,
+            link,
+            shared_caps,
+            mut calls,
+            signal,
+        } = self;
+        let writer = writer.streaming();
+        let mut held: Option<EngineEvent> = None;
+        loop {
+            let event = match held.take() {
+                Some(e) => e,
+                None => match events.recv().await {
+                    Some(e) => e,
+                    None => break,
+                },
             };
-            let meta = ext.then(|| {
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    META_MODEL.into(),
-                    to_json(&hotl_wire::ext::ModelChange {
-                        model: model.clone(),
-                        previous: previous.clone(),
-                        context_tokens: *context_tokens,
-                        context_window: *context_window,
-                    }),
-                );
-                m
-            });
-            send_update(
-                &out,
-                &session_id,
-                SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
-                    config_options,
-                    meta,
-                }),
-            )
-            .await;
-            continue;
-        }
-        let state_moves = matches!(
-            event,
-            EngineEvent::Ask { .. }
-                | EngineEvent::Question { .. }
-                | EngineEvent::EgressAsk { .. }
-                | EngineEvent::TurnDone { .. }
-                | EngineEvent::TurnStarted { .. }
-        );
-        match event {
-            EngineEvent::Ask {
-                summary,
-                protected_why,
-                call_id,
-                tool,
-                input,
-                origin,
-                session_grant,
-                reply,
-            } => {
-                let view = crate::acp_map::AskView {
-                    call_id: &call_id,
-                    tool: &tool,
-                    input: &input,
-                    summary: &summary,
-                    protected_why: protected_why.as_deref(),
-                    session_grant: session_grant.as_deref(),
-                };
-                let announced = calls.announced(&call_id);
-                let before = read_before_off_thread(calls.root(), &tool, &input).await;
-                let asked = calls.asked(&view, before);
-                let mut request = None;
-                if !announced {
-                    let shown = asked.wire(&caps);
-                    send_update(&out, &session_id, crate::acp_map::announce(&shown)).await;
-                }
-                let shown = ShownTo::new(out.client());
-                let reply = if origin.is_synthetic() {
-                    settle_on_answer(
-                        reply,
-                        writer.clone(),
-                        shown.clone(),
-                        session_id.clone(),
-                        asked.tool_call_id(),
-                        |r: &AskReply| {
-                            matches!(
-                                r,
-                                AskReply::Allow
-                                    | AskReply::AllowWithSecretReads
-                                    | AskReply::AllowForSession
-                            )
-                        },
-                    )
-                } else {
-                    reply
-                };
-                let options = crate::acp_map::ask_options(&summary, session_grant.is_some());
-                park(&parked, |id| {
-                    let what = Request::Ask {
-                        session_id: session_id.clone(),
-                        asked: Box::new(asked),
-                        options: options.clone(),
-                    };
-                    request = what.build(id, &caps);
-                    Parked::Ask(AskSlot {
-                        reply,
-                        offered: options,
-                        ext: caps.ext,
-                        sent: Sent::to(what, shown),
-                    })
-                });
-                if let Some(request) = request {
-                    send_line(&out, request).await;
-                }
-            }
-            EngineEvent::Question {
-                question, reply, ..
-            } => {
-                let form = form_of(&question, &caps);
-                let mut request = None;
-                let id = park(&parked, |id| {
-                    let what = Request::Question {
-                        session_id: session_id.clone(),
-                        question,
-                    };
-                    request = what.build(id, &caps);
-                    Parked::Question(QuestionSlot {
-                        reply,
-                        form,
-                        sent: Sent::to(what, ShownTo::new(out.client())),
-                    })
-                });
-                match (request, id) {
-                    (Some(request), _) => send_line(&out, request).await,
-                    (None, Some(id)) => {
-                        if let Some(slot) = parked.take(id) {
-                            slot.settle();
+            let out = writer.stamped();
+            let caps = *lock_caps(&shared_caps);
+            // Fold a burst that is already sitting in the queue into one frame —
+            // one JSON line, one flush, one client parse. Cross-kind or control
+            // events end the fold and are handled next iteration, in order.
+            // Child prose folds per parent (0062 T1).
+            let event = match event {
+                EngineEvent::TextDelta(mut t) => {
+                    while t.len() < DELTA_COALESCE_MAX {
+                        match events.try_recv() {
+                            Ok(EngineEvent::TextDelta(next)) => t.push_str(&next),
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
                         }
                     }
-                    (None, None) => {}
+                    EngineEvent::TextDelta(t)
                 }
-            }
-            // Plan 0026. Both surfaces already carried a two-way allow/deny
-            // reply and already defaulted to deny, so excluding ACP would only
-            // mean the eventual egress default flip silently breaks every
-            // editor integration with no in-protocol recourse.
-            EngineEvent::EgressAsk { host, reply } => {
-                let shown = ShownTo::new(out.client());
-                let mut call = None;
-                let mut request = None;
-                park(&parked, |id| {
-                    let announce = crate::acp_map::egress_tool_call(id, &host, &caps);
-                    let reply = settle_on_answer(
-                        reply,
-                        writer.clone(),
-                        shown.clone(),
-                        session_id.clone(),
-                        announce.tool_call_id.clone(),
-                        |d: &hotl_tools::net::EgressDecision| {
-                            *d == hotl_tools::net::EgressDecision::Allow
-                        },
-                    );
-                    let what = Request::Egress {
-                        session_id: session_id.clone(),
-                        host,
-                    };
-                    request = what.build(id, &caps);
-                    call = Some(announce);
-                    Parked::Egress(EgressSlot {
-                        reply,
-                        sent: Sent::to(what, shown),
-                    })
-                });
-                if let Some(call) = call {
-                    send_update(&out, &session_id, crate::acp_map::announce(&call)).await;
+                EngineEvent::ThinkingDelta(mut t) => {
+                    while t.len() < DELTA_COALESCE_MAX {
+                        match events.try_recv() {
+                            Ok(EngineEvent::ThinkingDelta(next)) => t.push_str(&next),
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    EngineEvent::ThinkingDelta(t)
                 }
-                if let Some(request) = request {
-                    send_line(&out, request).await;
+                EngineEvent::ChildText {
+                    parent_id,
+                    text: mut t,
+                } => {
+                    while t.len() < DELTA_COALESCE_MAX {
+                        match events.try_recv() {
+                            Ok(EngineEvent::ChildText {
+                                parent_id: p,
+                                text: next,
+                            }) if p == parent_id => t.push_str(&next),
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    EngineEvent::ChildText { parent_id, text: t }
                 }
-            }
-            EngineEvent::TurnDone {
-                outcome,
-                usage,
-                mispredictions,
-            } => {
-                if let Some(signal) = &signal {
-                    signal.turn(false);
-                }
-                // A turn that ended without its asks/questions being answered
-                // left dead reply channels behind — drop them so they can't
-                // leak.
-                drop(parked.retain(|_, slot| !slot.answered()));
-                calls.end_turn();
-                let misses = (mispredictions > 0).then_some(mispredictions);
-                let (size, ext) = {
-                    let state = lock_config(&config);
-                    (state.context_window, state.ext)
+                other => other,
+            };
+            if let EngineEvent::ModelChanged {
+                model,
+                previous,
+                context_tokens,
+                context_window,
+            } = &event
+            {
+                let (config_options, ext) = {
+                    let mut state = lock_config(&config);
+                    state.model = model.clone();
+                    state.context_window = *context_window;
+                    (crate::acp_map::config_options(&state), state.ext)
                 };
-                let spent = link.meter.spent_usd();
+                let meta = ext.then(|| {
+                    let mut m = serde_json::Map::new();
+                    m.insert(
+                        META_MODEL.into(),
+                        to_json(&hotl_wire::ext::ModelChange {
+                            model: model.clone(),
+                            previous: previous.clone(),
+                            context_tokens: *context_tokens,
+                            context_window: *context_window,
+                        }),
+                    );
+                    m
+                });
                 send_update(
                     &out,
                     &session_id,
-                    SessionUpdate::UsageUpdate(UsageUpdate {
-                        used: link.meter.context_tokens(),
-                        size,
-                        cost: (spent > 0.0).then(|| Cost {
-                            amount: spent,
-                            currency: "USD".into(),
-                        }),
+                    SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                        config_options,
+                        meta,
                     }),
                 )
                 .await;
-                let replies = writer.linked();
-                let answered: Vec<(u64, Value, bool, Option<SchemaAsk>)> = {
-                    let mut book = lock_prompts(&pending_prompt);
-                    let tags = std::mem::take(&mut book.current);
-                    tags.into_iter()
-                        .filter_map(|tag| {
-                            let cancelled = book.cancelled.contains(&tag);
-                            let id = book.ids.get(&tag).cloned()?;
-                            Some((tag, id, cancelled, book.schemas.remove(&tag)))
+                continue;
+            }
+            let state_moves = matches!(
+                event,
+                EngineEvent::Ask { .. }
+                    | EngineEvent::Question { .. }
+                    | EngineEvent::EgressAsk { .. }
+                    | EngineEvent::TurnDone { .. }
+                    | EngineEvent::TurnStarted { .. }
+            );
+            match event {
+                EngineEvent::Ask {
+                    summary,
+                    protected_why,
+                    call_id,
+                    tool,
+                    input,
+                    origin,
+                    session_grant,
+                    reply,
+                } => {
+                    let view = crate::acp_map::AskView {
+                        call_id: &call_id,
+                        tool: &tool,
+                        input: &input,
+                        summary: &summary,
+                        protected_why: protected_why.as_deref(),
+                        session_grant: session_grant.as_deref(),
+                    };
+                    let announced = calls.announced(&call_id);
+                    let before = read_before_off_thread(calls.root(), &tool, &input).await;
+                    let asked = calls.asked(&view, before);
+                    let mut request = None;
+                    if !announced {
+                        let shown = asked.wire(&caps);
+                        send_update(&out, &session_id, crate::acp_map::announce(&shown)).await;
+                    }
+                    let shown = ShownTo::new(out.client());
+                    let reply = if origin.is_synthetic() {
+                        settle_on_answer(
+                            reply,
+                            writer.clone(),
+                            shown.clone(),
+                            session_id.clone(),
+                            asked.tool_call_id(),
+                            |r: &AskReply| {
+                                matches!(
+                                    r,
+                                    AskReply::Allow
+                                        | AskReply::AllowWithSecretReads
+                                        | AskReply::AllowForSession
+                                )
+                            },
+                        )
+                    } else {
+                        reply
+                    };
+                    let options = crate::acp_map::ask_options(&summary, session_grant.is_some());
+                    park(&parked, |id| {
+                        let what = Request::Ask {
+                            session_id: session_id.clone(),
+                            asked: Box::new(asked),
+                            options: options.clone(),
+                        };
+                        request = what.build(id, &caps);
+                        Parked::Ask(AskSlot {
+                            reply,
+                            offered: options,
+                            ext: caps.ext,
+                            sent: Sent::to(what, shown),
                         })
-                        .collect()
-                };
-                for (tag, id, cancelled, ask) in answered {
-                    let mut total = usage;
-                    let mut output = None;
-                    let mut invalid = None;
-                    if let Some(mut ask) = ask {
-                        ask.usage += usage;
-                        total = ask.usage;
-                        if let (false, Outcome::Done { text }) = (cancelled, &outcome) {
-                            match check_output(&ask.validator, text) {
-                                Ok(value) => output = Some(value),
-                                Err(e) if ask.retries < hotl_workflow::structured::MAX_RETRIES => {
-                                    ask.retries += 1;
-                                    let format = hotl_workflow::structured::api_schema(&ask.schema)
-                                        .map(Arc::new);
-                                    {
-                                        let mut book = lock_prompts(&pending_prompt);
-                                        book.schemas.insert(tag, ask);
-                                        book.current.push(tag);
-                                    }
-                                    let engine = link.engine.clone();
-                                    let feedback = hotl_workflow::structured::retry_feedback(&e);
-                                    let book = pending_prompt.clone();
-                                    let refusal_writer = replies.linked();
-                                    tokio::spawn(async move {
-                                        if let Some(engine) = engine.upgrade() {
-                                            let refused = engine
-                                                .prompt_structured_answering_or_refused(
-                                                    tag,
-                                                    feedback,
-                                                    hotl_types::SyntheticReason::RetryFeedback,
-                                                    format,
-                                                )
-                                                .await;
-                                            answer_refused(&refusal_writer, book, tag, refused)
-                                                .await;
-                                        }
-                                    });
-                                    continue;
-                                }
-                                Err(e) => invalid = Some(e),
+                    });
+                    if let Some(request) = request {
+                        send_line(&out, request).await;
+                    }
+                }
+                EngineEvent::Question {
+                    question, reply, ..
+                } => {
+                    let form = form_of(&question, &caps);
+                    let mut request = None;
+                    let id = park(&parked, |id| {
+                        let what = Request::Question {
+                            session_id: session_id.clone(),
+                            question,
+                        };
+                        request = what.build(id, &caps);
+                        Parked::Question(QuestionSlot {
+                            reply,
+                            form,
+                            sent: Sent::to(what, ShownTo::new(out.client())),
+                        })
+                    });
+                    match (request, id) {
+                        (Some(request), _) => send_line(&out, request).await,
+                        (None, Some(id)) => {
+                            if let Some(slot) = parked.take(id) {
+                                slot.settle();
                             }
                         }
+                        (None, None) => {}
                     }
-                    let turn = TurnMeta {
-                        outcome: hotl_wire::stream::OutcomeFrame::of(&outcome),
-                        usage: hotl_wire::stream::UsageFrame::of(&prices, &model, &total),
-                        mispredictions: misses,
+                }
+                // Plan 0026. Both surfaces already carried a two-way allow/deny
+                // reply and already defaulted to deny, so excluding ACP would only
+                // mean the eventual egress default flip silently breaks every
+                // editor integration with no in-protocol recourse.
+                EngineEvent::EgressAsk { host, reply } => {
+                    let shown = ShownTo::new(out.client());
+                    let mut call = None;
+                    let mut request = None;
+                    park(&parked, |id| {
+                        let announce = crate::acp_map::egress_tool_call(id, &host, &caps);
+                        let reply = settle_on_answer(
+                            reply,
+                            writer.clone(),
+                            shown.clone(),
+                            session_id.clone(),
+                            announce.tool_call_id.clone(),
+                            |d: &hotl_tools::net::EgressDecision| {
+                                *d == hotl_tools::net::EgressDecision::Allow
+                            },
+                        );
+                        let what = Request::Egress {
+                            session_id: session_id.clone(),
+                            host,
+                        };
+                        request = what.build(id, &caps);
+                        call = Some(announce);
+                        Parked::Egress(EgressSlot {
+                            reply,
+                            sent: Sent::to(what, shown),
+                        })
+                    });
+                    if let Some(call) = call {
+                        send_update(&out, &session_id, crate::acp_map::announce(&call)).await;
+                    }
+                    if let Some(request) = request {
+                        send_line(&out, request).await;
+                    }
+                }
+                EngineEvent::TurnDone {
+                    outcome,
+                    usage,
+                    mispredictions,
+                } => {
+                    if let Some(signal) = &signal {
+                        signal.turn(false);
+                    }
+                    // A turn that ended without its asks/questions being answered
+                    // left dead reply channels behind — drop them so they can't
+                    // leak.
+                    drop(parked.retain(|_, slot| !slot.answered()));
+                    calls.end_turn();
+                    let misses = (mispredictions > 0).then_some(mispredictions);
+                    let (size, ext) = {
+                        let state = lock_config(&config);
+                        (state.context_window, state.ext)
                     };
-                    match invalid {
-                        Some(reason) => {
-                            reply_output_invalid(&replies, id, &reason, ext, turn).await
+                    let spent = link.meter.spent_usd();
+                    send_update(
+                        &out,
+                        &session_id,
+                        SessionUpdate::UsageUpdate(UsageUpdate {
+                            used: link.meter.context_tokens(),
+                            size,
+                            cost: (spent > 0.0).then(|| Cost {
+                                amount: spent,
+                                currency: "USD".into(),
+                            }),
+                        }),
+                    )
+                    .await;
+                    let replies = writer.linked();
+                    let answered: Vec<(u64, Value, bool, Option<SchemaAsk>)> = {
+                        let mut book = lock_prompts(&pending_prompt);
+                        let tags = std::mem::take(&mut book.current);
+                        tags.into_iter()
+                            .filter_map(|tag| {
+                                let cancelled = book.cancelled.contains(&tag);
+                                let id = book.ids.get(&tag).cloned()?;
+                                Some((tag, id, cancelled, book.schemas.remove(&tag)))
+                            })
+                            .collect()
+                    };
+                    for (tag, id, cancelled, ask) in answered {
+                        let mut total = usage;
+                        let mut output = None;
+                        let mut invalid = None;
+                        if let Some(mut ask) = ask {
+                            ask.usage += usage;
+                            total = ask.usage;
+                            if let (false, Outcome::Done { text }) = (cancelled, &outcome) {
+                                match check_output(&ask.validator, text) {
+                                    Ok(value) => output = Some(value),
+                                    Err(e)
+                                        if ask.retries < hotl_workflow::structured::MAX_RETRIES =>
+                                    {
+                                        ask.retries += 1;
+                                        let format =
+                                            hotl_workflow::structured::api_schema(&ask.schema)
+                                                .map(Arc::new);
+                                        {
+                                            let mut book = lock_prompts(&pending_prompt);
+                                            book.schemas.insert(tag, ask);
+                                            book.current.push(tag);
+                                        }
+                                        let engine = link.engine.clone();
+                                        let feedback =
+                                            hotl_workflow::structured::retry_feedback(&e);
+                                        let book = pending_prompt.clone();
+                                        let refusal_writer = replies.linked();
+                                        tokio::spawn(async move {
+                                            if let Some(engine) = engine.upgrade() {
+                                                let refused = engine
+                                                    .prompt_structured_answering_or_refused(
+                                                        tag,
+                                                        feedback,
+                                                        hotl_types::SyntheticReason::RetryFeedback,
+                                                        format,
+                                                    )
+                                                    .await;
+                                                answer_refused(&refusal_writer, book, tag, refused)
+                                                    .await;
+                                            }
+                                        });
+                                        continue;
+                                    }
+                                    Err(e) => invalid = Some(e),
+                                }
+                            }
                         }
-                        None => {
-                            reply_turn_end(&replies, id, &outcome, cancelled, ext, turn, output)
-                                .await
+                        let turn = TurnMeta {
+                            outcome: hotl_wire::stream::OutcomeFrame::of(&outcome),
+                            usage: hotl_wire::stream::UsageFrame::of(&prices, &model, &total),
+                            mispredictions: misses,
+                        };
+                        match invalid {
+                            Some(reason) => {
+                                reply_output_invalid(&replies, id, &reason, ext, turn).await
+                            }
+                            None => {
+                                reply_turn_end(&replies, id, &outcome, cancelled, ext, turn, output)
+                                    .await
+                            }
                         }
+                        let mut book = lock_prompts(&pending_prompt);
+                        book.ids.remove(&tag);
+                        book.cancelled.remove(&tag);
                     }
-                    let mut book = lock_prompts(&pending_prompt);
-                    book.ids.remove(&tag);
-                    book.cancelled.remove(&tag);
                 }
+                EngineEvent::TurnStarted { tags } => {
+                    lock_prompts(&pending_prompt).current = tags;
+                    if let Some(signal) = &signal {
+                        signal.turn(true);
+                    }
+                }
+                other => match crate::acp_map::outgoing_at(
+                    &other,
+                    &caps,
+                    &mut calls,
+                    std::time::Instant::now(),
+                ) {
+                    Some(crate::acp_map::Outgoing::Update(update)) => {
+                        send_update(&out, &session_id, update).await
+                    }
+                    Some(crate::acp_map::Outgoing::Ext(update)) => {
+                        notify_ext(&out, &session_id, update).await
+                    }
+                    None => {}
+                },
             }
-            EngineEvent::TurnStarted { tags } => {
-                lock_prompts(&pending_prompt).current = tags;
-                if let Some(signal) = &signal {
-                    signal.turn(true);
-                }
+            if let (true, Some(signal)) = (state_moves, &signal) {
+                signal.changed.notify_one();
             }
-            other => match crate::acp_map::outgoing_at(
-                &other,
-                &caps,
-                &mut calls,
-                std::time::Instant::now(),
-            ) {
-                Some(crate::acp_map::Outgoing::Update(update)) => {
-                    send_update(&out, &session_id, update).await
-                }
-                Some(crate::acp_map::Outgoing::Ext(update)) => {
-                    notify_ext(&out, &session_id, update).await
-                }
-                None => {}
-            },
         }
-        if let (true, Some(signal)) = (state_moves, &signal) {
-            signal.changed.notify_one();
+        let orphans: Vec<Value> = {
+            let mut book = lock_prompts(&pending_prompt);
+            let mut ids: Vec<(u64, Value)> = std::mem::take(&mut book.ids).into_iter().collect();
+            ids.sort_by_key(|(tag, _)| *tag);
+            book.current.clear();
+            book.cancelled.clear();
+            book.schemas.clear();
+            ids.into_iter().map(|(_, id)| id).collect()
+        };
+        let replies = writer.linked();
+        for id in orphans {
+            reply_err(&replies, id, codes::INTERNAL, SESSION_GONE).await;
         }
-    }
-    let orphans: Vec<Value> = {
-        let mut book = lock_prompts(&pending_prompt);
-        let mut ids: Vec<(u64, Value)> = std::mem::take(&mut book.ids).into_iter().collect();
-        ids.sort_by_key(|(tag, _)| *tag);
-        book.current.clear();
-        book.cancelled.clear();
-        book.schemas.clear();
-        ids.into_iter().map(|(_, id)| id).collect()
-    };
-    let replies = writer.linked();
-    for id in orphans {
-        reply_err(&replies, id, codes::INTERNAL, SESSION_GONE).await;
-    }
-    for (_, slot) in parked.drain() {
-        slot.settle();
+        for (_, slot) in parked.drain() {
+            slot.settle();
+        }
     }
 }
 

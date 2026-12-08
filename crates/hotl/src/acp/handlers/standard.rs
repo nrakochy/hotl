@@ -78,14 +78,12 @@ impl Connection {
         let mut open = open_off_thread(&mut self.factory, spec)
             .await
             .map_err(internal)?;
-        let writer = &self.writer;
-        let info = &self.info;
         let client_caps = self.client_caps;
         let history = std::mem::take(&mut open.history);
         let mode = open.mode.clone();
         let todos = open.todos.clone();
         let title = open.name.clone().or_else(|| open.title.clone());
-        let mut extras = crate::acp_map::open_extras(&open, &info.model);
+        let mut extras = crate::acp_map::open_extras(&open, &self.info.model);
         let mcp_warnings = std::mem::take(&mut open.mcp_warnings);
         if !client_caps.notices {
             extras.warnings.extend(mcp_warnings.iter().cloned());
@@ -94,20 +92,9 @@ impl Connection {
             (OpenKind::Load | OpenKind::Resume, Some(client_id)) => client_id,
             _ => open.session_id.clone(),
         };
-        install_session(
-            open,
-            sid.clone(),
-            cwd,
-            true,
-            writer,
-            &mut self.session,
-            &self.parked,
-            &info.model,
-            &info.fallback_models,
-            client_caps,
-            info.context_window,
-        )
-        .await;
+        self.install_session(open, sid.clone(), cwd, true).await;
+        let writer = &self.writer;
+        let info = &self.info;
         let session = &mut self.session;
         if let Some(state) = session.as_mut() {
             state.mcp = mcp;

@@ -272,20 +272,7 @@ impl Connection {
         let mode = open.mode.clone();
         let plan = open.plan;
         let sid = client_id;
-        install_session(
-            open,
-            sid.clone(),
-            cwd,
-            false,
-            &self.writer,
-            &mut self.session,
-            &self.parked,
-            &self.info.model,
-            &self.info.fallback_models,
-            self.client_caps,
-            self.info.context_window,
-        )
-        .await;
+        self.install_session(open, sid.clone(), cwd, false).await;
         if let Some(state) = self.session.as_mut() {
             state.mcp = mcp;
         }

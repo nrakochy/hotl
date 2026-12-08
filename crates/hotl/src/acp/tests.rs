@@ -5,8 +5,6 @@ mod drain_tests {
     use hotl_types::TokenUsage;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
-    /// Run `drain_events` to completion over a pre-closed channel, capturing
-    /// every line it writes.
     async fn run_drain_events_capturing_writer(rx: mpsc::Receiver<EngineEvent>) -> Vec<String> {
         drain_with_queue(rx, PendingPrompt::default()).await
     }
@@ -49,23 +47,23 @@ mod drain_tests {
     ) -> Vec<String> {
         let (write, mut read) = tokio::io::duplex(1 << 20);
         let writer = Writer::new(write);
-        drain_events(
-            rx,
-            writer.clone(),
-            ParkedMap::default(),
-            queue,
-            "acp-test".into(),
-            "test-model".into(),
-            Arc::default(),
+        Drain {
+            writer: writer.clone(),
+            parked: ParkedMap::default(),
+            pending_prompt: queue,
+            session_id: "acp-test".into(),
+            model: "test-model".into(),
+            prices: Arc::default(),
             config,
-            EngineLink {
+            link: EngineLink {
                 meter: hotl_engine::Meter::default(),
                 engine: std::sync::Weak::new(),
             },
-            Arc::new(std::sync::Mutex::new(caps)),
-            crate::acp_map::ToolCalls::default(),
-            None,
-        )
+            shared_caps: Arc::new(std::sync::Mutex::new(caps)),
+            calls: crate::acp_map::ToolCalls::default(),
+            signal: None,
+        }
+        .run(rx)
         .await;
         drop(writer); // close the duplex so read_to_string sees EOF
         let mut buf = String::new();
@@ -88,23 +86,25 @@ mod drain_tests {
         let mut filler = vec![b'.'; 64];
         filler.push(b'\n');
         send_line(&writer, filler).await;
-        let drain = tokio::spawn(drain_events(
-            rx,
-            writer.clone(),
-            ParkedMap::default(),
-            book,
-            "acp-test".into(),
-            "test-model".into(),
-            Arc::default(),
-            test_config(),
-            EngineLink {
-                meter: hotl_engine::Meter::default(),
-                engine: std::sync::Weak::new(),
-            },
-            Arc::new(std::sync::Mutex::new(ClientCaps::default())),
-            crate::acp_map::ToolCalls::default(),
-            None,
-        ));
+        let drain = tokio::spawn(
+            Drain {
+                writer: writer.clone(),
+                parked: ParkedMap::default(),
+                pending_prompt: book,
+                session_id: "acp-test".into(),
+                model: "test-model".into(),
+                prices: Arc::default(),
+                config: test_config(),
+                link: EngineLink {
+                    meter: hotl_engine::Meter::default(),
+                    engine: std::sync::Weak::new(),
+                },
+                shared_caps: Arc::new(std::sync::Mutex::new(ClientCaps::default())),
+                calls: crate::acp_map::ToolCalls::default(),
+                signal: None,
+            }
+            .run(rx),
+        );
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
@@ -348,23 +348,23 @@ mod drain_tests {
             }
             got
         });
-        drain_events(
-            rx,
-            writer.clone(),
-            ParkedMap::default(),
-            book,
-            "acp-test".into(),
-            "test-model".into(),
-            Arc::default(),
-            test_config(),
-            EngineLink {
+        Drain {
+            writer: writer.clone(),
+            parked: ParkedMap::default(),
+            pending_prompt: book,
+            session_id: "acp-test".into(),
+            model: "test-model".into(),
+            prices: Arc::default(),
+            config: test_config(),
+            link: EngineLink {
                 meter: hotl_engine::Meter::default(),
                 engine: std::sync::Weak::new(),
             },
-            Arc::new(std::sync::Mutex::new(ClientCaps::default())),
-            crate::acp_map::ToolCalls::default(),
-            None,
-        )
+            shared_caps: Arc::new(std::sync::Mutex::new(ClientCaps::default())),
+            calls: crate::acp_map::ToolCalls::default(),
+            signal: None,
+        }
+        .run(rx)
         .await;
         drop(writer);
         let got = tokio::time::timeout(std::time::Duration::from_secs(20), reading)
@@ -488,23 +488,23 @@ mod drain_tests {
         drop(tx);
         let (write, mut read) = tokio::io::duplex(1 << 20);
         let writer = Writer::new(write);
-        drain_events(
-            rx,
-            writer.clone(),
-            parked.clone(),
-            book.clone(),
-            "acp-test".into(),
-            "test-model".into(),
-            Arc::default(),
-            test_config(),
-            EngineLink {
+        Drain {
+            writer: writer.clone(),
+            parked: parked.clone(),
+            pending_prompt: book.clone(),
+            session_id: "acp-test".into(),
+            model: "test-model".into(),
+            prices: Arc::default(),
+            config: test_config(),
+            link: EngineLink {
                 meter: hotl_engine::Meter::default(),
                 engine: std::sync::Weak::new(),
             },
-            Arc::new(std::sync::Mutex::new(ClientCaps::default())),
-            crate::acp_map::ToolCalls::default(),
-            None,
-        )
+            shared_caps: Arc::new(std::sync::Mutex::new(ClientCaps::default())),
+            calls: crate::acp_map::ToolCalls::default(),
+            signal: None,
+        }
+        .run(rx)
         .await;
         drop(writer);
         let mut buf = String::new();
@@ -932,30 +932,32 @@ mod parked_tests {
             ext: true,
             ..ClientCaps::default()
         };
-        let drain = tokio::spawn(drain_events(
-            rx,
-            writer.clone(),
-            Arc::clone(&parked),
-            PendingPrompt::default(),
-            "s".into(),
-            "m".into(),
-            Arc::default(),
-            Arc::new(std::sync::Mutex::new(crate::acp_map::ConfigState {
+        let drain = tokio::spawn(
+            Drain {
+                writer: writer.clone(),
+                parked: Arc::clone(&parked),
+                pending_prompt: PendingPrompt::default(),
+                session_id: "s".into(),
                 model: "m".into(),
-                plan: false,
-                effort: "default".into(),
-                models: Vec::new(),
-                ext: false,
-                context_window: 200_000,
-            })),
-            EngineLink {
-                meter: hotl_engine::Meter::default(),
-                engine: std::sync::Weak::new(),
-            },
-            Arc::new(std::sync::Mutex::new(caps)),
-            crate::acp_map::ToolCalls::rooted(dir.path()),
-            None,
-        ));
+                prices: Arc::default(),
+                config: Arc::new(std::sync::Mutex::new(crate::acp_map::ConfigState {
+                    model: "m".into(),
+                    plan: false,
+                    effort: "default".into(),
+                    models: Vec::new(),
+                    ext: false,
+                    context_window: 200_000,
+                })),
+                link: EngineLink {
+                    meter: hotl_engine::Meter::default(),
+                    engine: std::sync::Weak::new(),
+                },
+                shared_caps: Arc::new(std::sync::Mutex::new(caps)),
+                calls: crate::acp_map::ToolCalls::rooted(dir.path()),
+                signal: None,
+            }
+            .run(rx),
+        );
         let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(read));
         let request = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {

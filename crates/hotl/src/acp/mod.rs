@@ -661,16 +661,12 @@ impl Connection {
             ext: hosted.caps.ext,
             context_window: connection.info.context_window,
         }));
-        let mut state = start_session(
+        let mut state = connection.start_session(
             hosted.handle,
             config,
-            hosted.caps,
             crate::acp_map::ToolCalls::rooted(&hosted.cwd),
             hosted.session_id,
             store_id,
-            connection.writer.clone(),
-            connection.parked.clone(),
-            connection.info.model.clone(),
             hosted.signal,
         );
         state._lease = lease;
