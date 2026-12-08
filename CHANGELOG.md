@@ -260,6 +260,12 @@ semver promise of their own.
   answers now starts as soon as that sibling answers, not after the full wait.
   The first sibling's second "done" no longer clears the place of a newer
   first sibling either, which let the next one start without waiting.
+- With `worker_threads` above 0, two sessions that start at the same moment
+  in one hotl now always agree on `[behavior] sandbox` and on
+  `container-sandbox`, and neither is told to restart when its setting
+  already matches. Every session that agrees with the choice made at start
+  now gets the same messages the first one got: the `container-sandbox`
+  warnings, the note that it was ignored, or the refusal.
 - On Windows, `hotl attach` to a background session no longer fails at
   random with the session hanging up on it at once. When the session woke
   for something else (a change of state, a waiting ask, its timed check) at

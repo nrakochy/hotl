@@ -487,12 +487,12 @@ fn sandbox_check(
                 .into(),
         ));
     }
-    if crate::agent::scaffold::container::sandbox_off_by_config(cfg.behavior.sandbox, request) {
-        sandbox::init_disabled_by_config();
-    }
+    let disabled_by_config = sandbox::decide_disabled(
+        crate::agent::scaffold::container::sandbox_off_by_config(cfg.behavior.sandbox, request),
+    );
     checks.push(sandbox_row(
         sandbox::probe(),
-        sandbox::disabled_by_config(),
+        disabled_by_config,
         &extra_note,
     ));
     if cfg!(target_os = "linux") {

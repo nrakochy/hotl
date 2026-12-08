@@ -40,24 +40,24 @@ pub enum SandboxStatus {
 
 pub const CONTAINER_SANDBOX_VALUE: &str = "container-sandbox";
 
-static CONTAINER_SANDBOX: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+static CONTAINER_SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-pub fn init_container_sandbox() {
-    let _ = CONTAINER_SANDBOX.set(());
+pub fn decide_container(on: bool) -> bool {
+    *CONTAINER_SANDBOX.get_or_init(|| on)
 }
 
 pub fn container_sandbox() -> bool {
-    CONTAINER_SANDBOX.get().is_some()
+    CONTAINER_SANDBOX.get().copied().unwrap_or(false)
 }
 
-static DISABLED_BY_CONFIG: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+static DISABLED_BY_CONFIG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-pub fn init_disabled_by_config() {
-    let _ = DISABLED_BY_CONFIG.set(());
+pub fn decide_disabled(off: bool) -> bool {
+    *DISABLED_BY_CONFIG.get_or_init(|| off)
 }
 
 pub fn disabled_by_config() -> bool {
-    DISABLED_BY_CONFIG.get().is_some()
+    DISABLED_BY_CONFIG.get().copied().unwrap_or(false)
 }
 
 const CONTAINER_MARKER_FILES: &[&str] = &["/.dockerenv", "/run/.containerenv"];

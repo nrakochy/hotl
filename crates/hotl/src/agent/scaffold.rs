@@ -178,17 +178,10 @@ pub(crate) async fn scaffold(
         cfg.behavior.sandbox,
         sandbox_request(launch_flags().sandbox, secrets.get("HOTL_SANDBOX")).as_deref(),
     );
-    static SANDBOX_OFF_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if SANDBOX_OFF_DECIDED.set(()).is_ok() {
-        if sandbox_off {
-            hotl_tools::sandbox::init_disabled_by_config();
-        }
-    } else {
-        warnings.extend(sandbox_off_after_start(
-            hotl_tools::sandbox::disabled_by_config(),
-            sandbox_off,
-        ));
-    }
+    warnings.extend(sandbox_off_after_start(
+        hotl_tools::sandbox::decide_disabled(sandbox_off),
+        sandbox_off,
+    ));
     let system = system_prompt(&config_dir, cfg);
     let (rules, rule_warnings) = match load_rules_reporting(cfg) {
         Ok(loaded) => loaded,
@@ -203,8 +196,6 @@ pub(crate) async fn scaffold(
     hotl_tools::sandbox::init_extras(sandbox_extras);
     warnings.extend(hidden_env_line(&hotl_tools::sandbox::hidden_secret_names()));
     let (admin_rules_path, _) = admin_rules_path_from_env();
-    static CONTAINER_SANDBOX_DECIDED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    let first_decision = CONTAINER_SANDBOX_DECIDED.set(()).is_ok();
     let container_request = container_sandbox_request(
         sandbox_request(launch_flags().sandbox, secrets.get("HOTL_SANDBOX")).as_deref(),
         &ContainerSandboxFacts {
@@ -217,11 +208,11 @@ pub(crate) async fn scaffold(
             ),
         },
     );
-    if first_decision {
+    let container_wanted = container_request == ContainerSandboxRequest::On;
+    if hotl_tools::sandbox::decide_container(container_wanted) == container_wanted {
         match container_request {
             ContainerSandboxRequest::Off => {}
             ContainerSandboxRequest::On => {
-                hotl_tools::sandbox::init_container_sandbox();
                 let cgroup = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
                 warnings.extend(container_sandbox_warnings(|p| p.exists(), &cgroup));
             }

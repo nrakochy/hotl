@@ -5095,19 +5095,93 @@ fn the_variable_wins_over_the_config_key() {
     }
 }
 
+const SANDBOX_RESTART_WARNING: &str =
+    "WARNING — [behavior] sandbox is read when hotl starts — restart to apply the change.";
+
+async fn sandbox_scaffold(toml: &'static str) -> Scaffold {
+    let cfg = config_from_toml(toml);
+    let secrets = MapSecrets::from([("ANTHROPIC_API_KEY", "sk-ant-x")]);
+    let (provider, model, key_source, warnings) = select_provider(&cfg, &secrets).unwrap();
+    scaffold(provider, model, &secrets, &cfg, key_source, warnings)
+        .await
+        .expect("the scaffold builds")
+}
+
 #[test]
-fn a_reload_that_changes_the_sandbox_key_only_warns() {
+fn two_scaffolds_at_once_share_one_sandbox_decision() {
+    let name = "two_scaffolds_at_once_share_one_sandbox_decision";
+    if own_process_output(module_path!(), name).is_some() {
+        for _ in 1..50 {
+            own_process_output(module_path!(), name);
+        }
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (first, second) = runtime.block_on(async {
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        let one = tokio::spawn({
+            let start = start.clone();
+            async move {
+                start.wait().await;
+                sandbox_scaffold("[behavior]\nsandbox = false\n").await
+            }
+        });
+        let two = tokio::spawn(async move {
+            start.wait().await;
+            sandbox_scaffold("[behavior]\nsandbox = false\n").await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            (one.await.unwrap(), two.await.unwrap())
+        })
+        .await
+        .expect("both scaffolds finish")
+    });
+    assert!(hotl_tools::sandbox::disabled_by_config());
+    assert_eq!(
+        hotl_tools::sandbox::probe(),
+        hotl_tools::sandbox::SandboxStatus::Disabled
+    );
+    for built in [&first, &second] {
+        assert!(!built.sandbox_enforced);
+        assert!(
+            !built.warnings.iter().any(|w| w == SANDBOX_RESTART_WARNING),
+            "{:?}",
+            built.warnings
+        );
+    }
+}
+
+#[hotl_test_macros::test]
+async fn a_later_scaffold_that_disagrees_is_warned() {
+    if !runs_in_its_own_process(module_path!(), "a_later_scaffold_that_disagrees_is_warned") {
+        return;
+    }
     assert!(sandbox_off_after_start(true, true).is_none());
     assert!(sandbox_off_after_start(false, false).is_none());
     for (active, wanted) in [(true, false), (false, true)] {
         assert_eq!(
             sandbox_off_after_start(active, wanted).as_deref(),
-            Some(
-                "WARNING — [behavior] sandbox is read when hotl starts — restart to apply \
-                 the change."
-            )
+            Some(SANDBOX_RESTART_WARNING)
         );
     }
+    let first = sandbox_scaffold("[behavior]\nsandbox = false\n").await;
+    assert!(!first.warnings.iter().any(|w| w == SANDBOX_RESTART_WARNING));
+    let agreeing = sandbox_scaffold("[behavior]\nsandbox = false\n").await;
+    assert!(!agreeing
+        .warnings
+        .iter()
+        .any(|w| w == SANDBOX_RESTART_WARNING));
+    let later = sandbox_scaffold("").await;
+    assert!(
+        later.warnings.iter().any(|w| w == SANDBOX_RESTART_WARNING),
+        "{:?}",
+        later.warnings
+    );
+    assert!(hotl_tools::sandbox::disabled_by_config());
 }
 
 #[test]
