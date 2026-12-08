@@ -35,13 +35,13 @@ const CRATES: &[&str] = &[
     "crates/hotl-mcp/src",
     "crates/hotl-retrieval/src",
     "crates/hotl/src/agent",
+    "crates/hotl/src/acp",
 ];
 
 const FILES: &[&str] = &[
     "crates/hotl/src/tui.rs",
     "crates/hotl/src/spawn.rs",
     "crates/hotl/src/workflow.rs",
-    "crates/hotl/src/acp/mod.rs",
 ];
 
 const PATTERNS: &[&str] = &["std::fs::", "Command::new", "atomic_write("];

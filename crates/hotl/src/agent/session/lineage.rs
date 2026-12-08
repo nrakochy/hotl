@@ -1209,11 +1209,29 @@ mod fork_tests {
 
     #[test]
     fn no_start_up_append_discards_its_result() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let agent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent");
+        let mut files = Vec::new();
+        rust_files(&agent, &mut files);
+        for must in ["session/lineage.rs", "serve.rs", "session/worktree.rs"] {
+            assert!(files.contains(&agent.join(must)), "{must} is not read");
+        }
         let needle = concat!("let _ = log", ".append(");
-        for src in [include_str!("lineage.rs"), include_str!("../mod.rs")] {
+        for file in files {
+            let src = std::fs::read_to_string(&file).unwrap();
             assert!(
                 !src.contains(needle),
-                "a start-up write to the session log must stop the open when it fails"
+                "{}: a start-up write to the session log must stop the open when it fails",
+                file.display()
             );
         }
     }
