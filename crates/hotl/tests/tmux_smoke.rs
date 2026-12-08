@@ -1761,3 +1761,132 @@ async fn a_panicking_tool_keeps_the_console_drawn_with_three_workers() {
         "the worker's panic is a note in the debug log, not a restored screen:\n{log}"
     );
 }
+
+const WORKER_SETTINGS: [&str; 2] = ["3", "0"];
+
+#[allow(clippy::disallowed_methods)]
+fn wait_gone(smoke: &Smoke, within: Duration) -> Duration {
+    let started = std::time::Instant::now();
+    while TmuxSession::server_alive(smoke.tmux.socket()) {
+        assert!(
+            started.elapsed() < within,
+            "hotl did not exit within {within:?}:\n{}",
+            smoke.tmux.capture().join("\n")
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    started.elapsed()
+}
+
+fn process_alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[allow(clippy::disallowed_methods)]
+async fn quit_with_a_sleeper_running(
+    workers: &'static str,
+    call: serde_json::Value,
+    reply: Option<&str>,
+) {
+    let mut script = vec![fake::tool_use("b1", "bash", call).into()];
+    if let Some(text) = reply {
+        script.push(fake::text(text).into());
+    }
+    let Some((smoke, _serial)) = launch(
+        SmokeConfig {
+            env: vec![("HOTL_CONCURRENCY_WORKER_THREADS", workers)],
+            ..SmokeConfig::default()
+        },
+        Script::queue(script),
+    )
+    .await
+    else {
+        return;
+    };
+    smoke.tmux.type_line("start the sleeper");
+    smoke.wait_any_row("the ask, armed", "y allow once", s(20));
+    smoke.tmux.send_keys(&["y"]);
+    let pid_file = smoke.file("child.pid");
+    let deadline = std::time::Instant::now() + s(20);
+    let pid = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok())
+        {
+            break pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workers {workers}: the bash call never wrote its child's id:\n{}",
+            smoke.tmux.capture().join("\n")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let Some(text) = reply {
+        smoke.wait_any_row("the reply", text, s(20));
+    }
+    assert!(
+        process_alive(pid),
+        "workers {workers}: sleep {pid} is running"
+    );
+    smoke.tmux.type_line("/quit");
+    let took = wait_gone(&smoke, s(10));
+    assert!(took < s(1), "workers {workers}: quitting took {took:?}");
+    let ended = std::time::Instant::now();
+    while process_alive(pid) {
+        if ended.elapsed() > s(2) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("workers {workers}: sleep {pid} was still running 2 s after hotl ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_mid_turn_leaves_no_child_running() {
+    for workers in WORKER_SETTINGS {
+        quit_with_a_sleeper_running(
+            workers,
+            serde_json::json!({"command": "sleep 30 & echo $! > child.pid; wait"}),
+            None,
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_with_a_background_job_leaves_no_child_running() {
+    for workers in WORKER_SETTINGS {
+        quit_with_a_sleeper_running(
+            workers,
+            serde_json::json!({"command": "sleep 30 & echo $! > child.pid; wait", "background": true}),
+            Some("the job is running"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_takes_under_a_second() {
+    for workers in WORKER_SETTINGS {
+        for round in 0..20 {
+            let Some((smoke, _serial)) = launch(
+                SmokeConfig {
+                    env: vec![("HOTL_CONCURRENCY_WORKER_THREADS", workers)],
+                    ..SmokeConfig::default()
+                },
+                Script::default(),
+            )
+            .await
+            else {
+                return;
+            };
+            smoke.tmux.type_line("/quit");
+            let took = wait_gone(&smoke, s(10));
+            assert!(
+                took < s(1),
+                "workers {workers}, round {round}: quitting took {took:?}"
+            );
+        }
+    }
+}
