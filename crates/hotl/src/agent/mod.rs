@@ -7465,7 +7465,7 @@ mod fork_tests {
 
     #[test]
     fn no_start_up_append_discards_its_result() {
-        let src = include_str!("agent.rs");
+        let src = include_str!("mod.rs");
         let needle = concat!("let _ = log", ".append(");
         assert!(
             !src.contains(needle),
@@ -7737,7 +7737,7 @@ mod tests {
     /// task doesn't add.
     #[test]
     fn run_session_arms_the_provider_before_scaffolding() {
-        let src = include_str!("agent.rs");
+        let src = include_str!("mod.rs");
         let body = src
             .split("async fn run_session(")
             .nth(1)
@@ -7754,7 +7754,7 @@ mod tests {
 
     #[test]
     fn acp_factory_arms_the_provider_on_every_session_open() {
-        let src = include_str!("agent.rs");
+        let src = include_str!("mod.rs");
         let body = src
             .split("pub(crate) async fn build_acp(")
             .nth(1)
@@ -7780,7 +7780,7 @@ mod tests {
     /// caller, and only the startup paths use it.
     #[test]
     fn the_reloadable_build_path_has_no_direct_output() {
-        let src = include_str!("agent.rs");
+        let src = include_str!("mod.rs");
         for (name, start_pat, end_pat) in [
             (
                 "scaffold",
@@ -7812,7 +7812,7 @@ mod tests {
     /// caller, outside the terminal guard, prints them.
     #[test]
     fn build_registry_has_no_direct_output() {
-        let src = include_str!("agent.rs");
+        let src = include_str!("mod.rs");
         let start = src.find("fn build_registry").expect("build_registry");
         let end = src[start..]
             .find("\nfn ")
@@ -12839,7 +12839,7 @@ mod tests {
         let mut files = Vec::new();
         rust_sources(&crates, &mut files);
         assert!(
-            files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
+            files.iter().any(|f| f.ends_with("hotl/src/lib.rs")),
             "the scan must see this crate's sources"
         );
         let mut found = Vec::new();
@@ -12868,7 +12868,7 @@ mod tests {
         let mut files = Vec::new();
         rust_sources(&crates, &mut files);
         assert!(
-            files.iter().any(|f| f.ends_with("hotl/src/agent.rs")),
+            files.iter().any(|f| f.ends_with("hotl/src/lib.rs")),
             "the scan must see this crate's sources"
         );
         let mut found = Vec::new();

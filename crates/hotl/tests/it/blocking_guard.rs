@@ -19,7 +19,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/hotl-tools/src/sandbox.rs", 23),
     ("crates/hotl-tools/src/skills.rs", 5),
     ("crates/hotl-tools/src/user_shell.rs", 1),
-    ("crates/hotl/src/agent.rs", 11),
+    ("crates/hotl/src/agent/mod.rs", 11),
     ("crates/hotl/src/tui.rs", 7),
     ("crates/hotl/src/workflow.rs", 4),
 ];
@@ -36,7 +36,7 @@ const FILES: &[&str] = &[
     "crates/hotl/src/spawn.rs",
     "crates/hotl/src/workflow.rs",
     "crates/hotl/src/acp/mod.rs",
-    "crates/hotl/src/agent.rs",
+    "crates/hotl/src/agent/mod.rs",
 ];
 
 const PATTERNS: &[&str] = &["std::fs::", "Command::new", "atomic_write("];
