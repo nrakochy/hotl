@@ -35,6 +35,12 @@ async fn a_headless_turn_runs_with_three_workers() {
         .current_dir(root.join("work"))
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    for key in ["SystemRoot", "SYSTEMDRIVE"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
         .await
         .expect("hotl -p finishes within two minutes")

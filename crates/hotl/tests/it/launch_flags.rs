@@ -36,6 +36,12 @@ async fn plan_flag_reaches_the_rules_without_the_environment() {
         .current_dir(root.join("work"))
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    for key in ["SystemRoot", "SYSTEMDRIVE"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     assert!(
         !cmd.as_std().get_envs().any(|(k, _)| k == "HOTL_PLAN"),
         "the child must learn of --plan from its arguments alone"
