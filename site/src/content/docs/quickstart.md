@@ -103,6 +103,7 @@ hotl 0.36.0 — doctor
   ok    secrets audit: no current secret values found in stored logs
   ok    key helper: not configured (static env keys)
   ok    gateway: no custom base_url (direct provider)
+  ok    runtime: console on the main thread, engine on 3 worker threads (from the default)
   ok    features: no experimental or deprecated switches set (50 registered; `hotl features` lists them)
   ok    colour: 16 colours (neither COLORTERM nor TERM says the terminal shows more than 16 colours)
 ```

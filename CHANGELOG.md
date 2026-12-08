@@ -9,10 +9,9 @@ semver promise of their own.
 ### Added
 
 - `[concurrency] worker_threads` (or `HOTL_CONCURRENCY_WORKER_THREADS`) now
-  does something, as an experiment. A number runs the console on the main
-  thread and the engine on that many worker threads; `0` or unset runs
-  everything on one thread, as before. Setting it no longer prints a warning
-  that it has no effect.
+  does something. A number runs the console on the main thread and the
+  engine on that many worker threads; `0` runs everything on one thread, as
+  before. Setting it no longer prints a warning that it has no effect.
 - With the debug log on and `worker_threads` above 0, a held-up main thread
   is written as a `stall` named `main`, and a worker busy for more than 50
   milliseconds without a rest as a `stall` named `worker.<n>`. The console
@@ -164,6 +163,14 @@ semver promise of their own.
 
 ### Changed
 
+- hotl now runs the console on the main thread and the engine on 3 worker
+  threads unless `[concurrency] worker_threads` says otherwise, so slow work
+  in the engine no longer freezes the screen. `hotl doctor` has a `runtime`
+  row and `hotl config show` a `concurrency.worker_threads` row, each saying
+  what is in force and where it came from. If hotl hangs, skips a reply or
+  shows a garbled screen, start it with `HOTL_CONCURRENCY_WORKER_THREADS=0`
+  to go back to one thread, and please report it with the debug log.
+  `HOTL_CONCURRENCY_WORKER_THREADS` is now a stable switch.
 - When the console or `hotl attach` gets an update it cannot read, such as
   one with a field of the wrong type or of a kind this version does not
   know, it shows one line, `could not read the <kind> update the engine

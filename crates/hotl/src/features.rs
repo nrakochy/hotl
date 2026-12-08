@@ -367,10 +367,10 @@ pub const FEATURES: &[Feature] = &[
     ),
     env(
         "worker threads",
-        Experimental,
+        Stable,
         "HOTL_CONCURRENCY_WORKER_THREADS",
         "0.5.0",
-        "engine worker threads; 0 or unset runs on one thread",
+        "engine worker threads (default 3); 0 runs everything on one thread",
     ),
     env(
         "shell trace",

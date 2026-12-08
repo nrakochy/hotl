@@ -131,6 +131,7 @@ pub(crate) fn doctor_main(args: DoctorArgs) -> i32 {
         key_helper,
         gateway,
     ]);
+    checks.push(runtime_check(&EnvSecrets, cfg));
     checks.extend(features_check(&config_dir));
     checks.extend(color_checks(&crate::term::color_env()));
     checks.push(debug_log_check(
@@ -1011,6 +1012,21 @@ fn memory_check(config_dir: &Path, cwd: &Path, cfg: &crate::config::Config) -> C
     ))
 }
 
+fn runtime_check(secrets: &dyn SecretStore, cfg: &crate::config::Config) -> Check {
+    let (threads, from) = crate::worker_threads_in_force(secrets, &cfg.concurrency);
+    let shape = match threads {
+        0 => "everything on one thread".to_string(),
+        1 => "console on the main thread, engine on 1 worker thread".to_string(),
+        n => format!("console on the main thread, engine on {n} worker threads"),
+    };
+    let from = match from {
+        crate::WorkerThreadsFrom::Default => "the default",
+        crate::WorkerThreadsFrom::ConfigFile => "config.toml",
+        crate::WorkerThreadsFrom::Env => crate::WORKER_THREADS_ENV,
+    };
+    ok(format!("runtime: {shape} (from {from})"))
+}
+
 fn debug_log_check(env: Option<&str>, cfg: &crate::config::Config, data_dir: &Path) -> Check {
     ok(crate::debug_log::describe(
         &cfg.debug.log_setting(env, data_dir),
@@ -1163,6 +1179,7 @@ mod tests {
             ok("secrets audit: none".into()),
             ok("key helper: not configured".into()),
             ok("gateway: no custom base_url".into()),
+            ok("runtime: everything on one thread (from config.toml)".into()),
             ok("features: no experimental or deprecated switches set".into()),
             ok("colour: 256 colours (TERM names a 256-colour terminal)".into()),
         ];
@@ -1193,6 +1210,7 @@ mod tests {
                 "secrets audit",
                 "key helper",
                 "gateway",
+                "runtime",
                 "features",
                 "colour",
             ]
@@ -1729,6 +1747,54 @@ mod tests {
             &crate::config::Config::load(dir.path()).unwrap_or_default(),
         ));
         assert!(out.contains("hotl mcp untrust ghost"), "{out}");
+    }
+
+    #[test]
+    fn doctor_reports_the_runtime_and_where_it_came_from() {
+        struct Vars(Option<&'static str>);
+        impl SecretStore for Vars {
+            fn get(&self, name: &str) -> Option<String> {
+                (name == "HOTL_CONCURRENCY_WORKER_THREADS")
+                    .then_some(self.0)
+                    .flatten()
+                    .map(str::to_string)
+            }
+        }
+        let cfg = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("config.toml"), text).unwrap();
+            crate::config::Config::load(dir.path()).unwrap()
+        };
+        let line = |env: Option<&'static str>, text: &str| {
+            let row = runtime_check(&Vars(env), &cfg(text));
+            assert_eq!(row.status, Status::Ok);
+            row.line
+        };
+        assert_eq!(
+            line(None, ""),
+            "runtime: console on the main thread, engine on 3 worker threads (from the default)"
+        );
+        assert_eq!(
+            line(None, "[concurrency]\nworker_threads = 2\n"),
+            "runtime: console on the main thread, engine on 2 worker threads (from config.toml)"
+        );
+        assert_eq!(
+            line(Some("4"), "[concurrency]\nworker_threads = 2\n"),
+            "runtime: console on the main thread, engine on 4 worker threads \
+             (from HOTL_CONCURRENCY_WORKER_THREADS)"
+        );
+        assert_eq!(
+            line(None, "[concurrency]\nworker_threads = 0\n"),
+            "runtime: everything on one thread (from config.toml)"
+        );
+        assert_eq!(
+            line(Some("0"), ""),
+            "runtime: everything on one thread (from HOTL_CONCURRENCY_WORKER_THREADS)"
+        );
+        assert_eq!(
+            line(None, "[concurrency]\nworker_threads = 1\n"),
+            "runtime: console on the main thread, engine on 1 worker thread (from config.toml)"
+        );
     }
 
     #[test]

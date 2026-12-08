@@ -534,6 +534,16 @@ pub(crate) fn settings(cfg: &Config, facts: &Facts) -> (Vec<Setting>, Vec<String
         },
         env_or(secrets, &["HOTL_LOG"], false, cfg.debug.log.is_some()),
     );
+    let (threads, from) = crate::worker_threads_in_force(secrets, &cfg.concurrency);
+    row(
+        "concurrency.worker_threads",
+        threads.to_string(),
+        match from {
+            crate::WorkerThreadsFrom::Default => Source::Default,
+            crate::WorkerThreadsFrom::ConfigFile => Source::File,
+            crate::WorkerThreadsFrom::Env => Source::Env(crate::WORKER_THREADS_ENV),
+        },
+    );
 
     let allow = entries(cfg.allow_toml(), "allow");
     let deny = entries(cfg.deny_toml(), "deny");
@@ -767,6 +777,7 @@ mod tests {
         "retention.max_age_days",
         "retention.max_sessions",
         "debug.log",
+        "concurrency.worker_threads",
         "allow rules",
         "deny rules",
         "MCP servers",
@@ -928,6 +939,12 @@ mod tests {
             )),
         ),
         (
+            "concurrency.worker_threads",
+            "[concurrency]\nworker_threads = 2\n",
+            "2",
+            Some(("HOTL_CONCURRENCY_WORKER_THREADS", "0", "0")),
+        ),
+        (
             "allow rules",
             "[[allow]]\ntool = \"bash\"\nprefix = \"cargo \"\n",
             "1",
@@ -999,6 +1016,36 @@ mod tests {
         );
         assert_eq!(find(&defaults, "retention.max_age_days").value, "none");
         assert_eq!(find(&defaults, "debug.log").value, "off");
+    }
+
+    #[test]
+    fn config_show_lists_worker_threads() {
+        let row = |toml: Option<&str>, env: &[(&str, &str)]| {
+            let r = report_for(toml, &keys(env));
+            let s = find(&r, "concurrency.worker_threads");
+            (s.value.clone(), s.source.clone())
+        };
+        assert_eq!(row(None, &[]), ("3".to_string(), Source::Default));
+        assert_eq!(
+            row(Some("[concurrency]\nworker_threads = 0\n"), &[]),
+            ("0".to_string(), Source::File)
+        );
+        assert_eq!(
+            row(
+                Some("[concurrency]\nworker_threads = 0\n"),
+                &[("HOTL_CONCURRENCY_WORKER_THREADS", "5")]
+            ),
+            (
+                "5".to_string(),
+                Source::Env("HOTL_CONCURRENCY_WORKER_THREADS")
+            )
+        );
+        let text = render_text(&report_for(None, &keys(&[])));
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("concurrency.worker_threads") && l.contains("= 3")),
+            "{text}"
+        );
     }
 
     #[test]

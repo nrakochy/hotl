@@ -13,6 +13,7 @@ pub const ROW_LABELS: &[&str] = &[
     "secrets audit",
     "key helper",
     "gateway",
+    "runtime",
     "features",
     "colour",
 ];

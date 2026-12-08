@@ -799,11 +799,35 @@ fn runtime_shape_from(
     secrets: &dyn hotl_platform::SecretStore,
     cfg: &crate::config::Config,
 ) -> RuntimeShape {
-    let (worker_threads, _blocking_threads) =
-        agent::engine_config::layer_c_resolved(secrets, &cfg.concurrency, &mut Vec::new());
-    match worker_threads {
-        None | Some(0) => RuntimeShape::OneThread,
-        Some(n) => RuntimeShape::Workers(n),
+    match worker_threads_in_force(secrets, &cfg.concurrency).0 {
+        0 => RuntimeShape::OneThread,
+        n => RuntimeShape::Workers(n),
+    }
+}
+
+pub(crate) const DEFAULT_WORKER_THREADS: usize = 3;
+
+pub(crate) const WORKER_THREADS_ENV: &str = "HOTL_CONCURRENCY_WORKER_THREADS";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkerThreadsFrom {
+    Default,
+    ConfigFile,
+    Env,
+}
+
+pub(crate) fn worker_threads_in_force(
+    secrets: &dyn hotl_platform::SecretStore,
+    cfg: &crate::config::ConcurrencyCfg,
+) -> (usize, WorkerThreadsFrom) {
+    if let Some(n) =
+        agent::engine_config::env_number::<usize>(secrets, WORKER_THREADS_ENV, &mut Vec::new())
+    {
+        return (n, WorkerThreadsFrom::Env);
+    }
+    match cfg.worker_threads {
+        Some(n) => (n, WorkerThreadsFrom::ConfigFile),
+        None => (DEFAULT_WORKER_THREADS, WorkerThreadsFrom::Default),
     }
 }
 
@@ -844,7 +868,10 @@ fn resolve_blocking_threads(cfg: &crate::config::Config) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::is_headless;
-    use super::{build_runtime, runtime_shape_from, RuntimeShape};
+    use super::{
+        build_runtime, runtime_shape_from, worker_threads_in_force, RuntimeShape,
+        WorkerThreadsFrom, DEFAULT_WORKER_THREADS,
+    };
 
     struct Vars(Vec<(&'static str, &'static str)>);
 
@@ -864,12 +891,31 @@ mod tests {
     }
 
     #[test]
-    fn runtime_shape_is_one_thread_when_unset_or_zero() {
+    fn unset_worker_threads_uses_the_default() {
         let none = Vars(Vec::new());
+        assert_eq!(DEFAULT_WORKER_THREADS, 3);
         assert_eq!(
             runtime_shape_from(&none, &config("")),
-            RuntimeShape::OneThread
+            RuntimeShape::Workers(DEFAULT_WORKER_THREADS)
         );
+        assert_eq!(
+            worker_threads_in_force(&none, &config("").concurrency),
+            (DEFAULT_WORKER_THREADS, WorkerThreadsFrom::Default)
+        );
+        let not_a_number = Vars(vec![("HOTL_CONCURRENCY_WORKER_THREADS", "many")]);
+        assert_eq!(
+            runtime_shape_from(&not_a_number, &config("")),
+            RuntimeShape::Workers(DEFAULT_WORKER_THREADS)
+        );
+        assert_eq!(
+            runtime_shape_from(&none, &config("[concurrency]\nworker_threads = 2\n")),
+            RuntimeShape::Workers(2)
+        );
+    }
+
+    #[test]
+    fn zero_worker_threads_is_one_thread() {
+        let none = Vars(Vec::new());
         assert_eq!(
             runtime_shape_from(&none, &config("[concurrency]\nworker_threads = 0\n")),
             RuntimeShape::OneThread
@@ -880,8 +926,11 @@ mod tests {
             RuntimeShape::OneThread
         );
         assert_eq!(
-            runtime_shape_from(&none, &config("[concurrency]\nworker_threads = 2\n")),
-            RuntimeShape::Workers(2)
+            worker_threads_in_force(
+                &zero,
+                &config("[concurrency]\nworker_threads = 2\n").concurrency
+            ),
+            (0, WorkerThreadsFrom::Env)
         );
     }
 
