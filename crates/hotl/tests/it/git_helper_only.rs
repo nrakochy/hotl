@@ -128,6 +128,38 @@ fn the_scan_drops_test_items_and_keeps_the_rest() {
     assert!(!kept.contains("fn b()"));
 }
 
+fn test_only_modules(file: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(file).unwrap();
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let folder = file.parent().expect("a file has a folder");
+    let dir = if matches!(stem, "lib" | "main" | "mod") {
+        folder.to_path_buf()
+    } else {
+        folder.join(stem)
+    };
+    text.split("#[cfg(test)]")
+        .skip(1)
+        .filter_map(|rest| {
+            let name = rest.trim_start().strip_prefix("mod ")?.split(';').next()?;
+            let name = name.trim();
+            name.chars()
+                .all(|c| c.is_alphanumeric() || c == '_')
+                .then(|| dir.join(format!("{name}.rs")))
+        })
+        .collect()
+}
+
+#[test]
+fn a_test_only_module_file_is_not_scanned() {
+    let dir = std::env::temp_dir().join(format!("git-helper-only-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mod.rs");
+    std::fs::write(&file, "#[cfg(test)]\nmod tests;\nmod real;\n").unwrap();
+    let found = test_only_modules(&file);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, vec![dir.join("tests.rs")]);
+}
+
 #[test]
 fn no_crate_starts_git_except_through_the_helper() {
     let root = crates_root();
@@ -145,9 +177,10 @@ fn no_crate_starts_git_except_through_the_helper() {
     );
     let helper_text = std::fs::read_to_string(&helper).unwrap();
     assert!(without_test_items(&helper_text).contains(PATTERN));
+    let test_only: Vec<PathBuf> = files.iter().flat_map(|f| test_only_modules(f)).collect();
     let offenders: Vec<String> = files
         .iter()
-        .filter(|f| **f != helper)
+        .filter(|f| **f != helper && !test_only.contains(f))
         .filter(|f| without_test_items(&std::fs::read_to_string(f).unwrap()).contains(PATTERN))
         .map(|f| f.display().to_string())
         .collect();
