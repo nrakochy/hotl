@@ -249,6 +249,12 @@ semver promise of their own.
   new session waited only about a tenth of a second for the check to end,
   too short on a busy machine; it now waits up to a second.
 
+- With `worker_threads` above 0, the notes a session sends itself (a
+  finished background job, "keep going", "the turn ended" after Esc, and the
+  answers of side calls such as `/btw`, the title and the goal check) are
+  handled in the order they were sent, and before the next prompt or command
+  from outside. Before, each went through its own short task, and on worker
+  threads those tasks could arrive in any order.
 - On Windows, `hotl attach` to a background session no longer fails at
   random with the session hanging up on it at once. When the session woke
   for something else (a change of state, a waiting ask, its timed check) at

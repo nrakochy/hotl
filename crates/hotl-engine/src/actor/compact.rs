@@ -149,6 +149,7 @@ impl Actor {
         let Self {
             ref shared,
             ref cmd_tx,
+            ref inbox,
             ref events,
             ..
         } = *self;
@@ -168,7 +169,7 @@ impl Actor {
                 if cancel.is_cancelled() {
                     return Some(Outcome::Cancelled);
                 }
-                respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
+                respawn_turn(shared, cmd_tx, &inbox.own_tx, events, cancel, *cont, None);
                 None // still running: same logical turn continues
             }
             Err(FoldError::Stopped(spent)) => {
@@ -197,6 +198,7 @@ impl Actor {
             ref mut head,
             ref mut pipeline,
             ref cmd_tx,
+            ref inbox,
             ref events,
             ref current_turn,
             ..
@@ -230,7 +232,7 @@ impl Actor {
         if cancel.is_cancelled() {
             return Some(Outcome::Cancelled);
         }
-        respawn_turn(shared, cmd_tx, events, cancel, *cont, None);
+        respawn_turn(shared, cmd_tx, &inbox.own_tx, events, cancel, *cont, None);
         None // still running: same logical turn continues
     }
 
@@ -341,7 +343,7 @@ impl Actor {
             let billed = Arc::clone(&billed);
             let events = events.clone();
             let focus = focus.map(str::to_owned);
-            let tx = inbox.tx.clone();
+            let tx = inbox.own_tx.clone();
             let span = plan.prefix_end..plan.kept_from;
             tokio::spawn(async move {
                 // Timeout or two failed attempts: the floor digest keeps the session moving
@@ -357,9 +359,7 @@ impl Actor {
                     COMPACT_SUMMARIZE_TIMEOUT,
                 )
                 .await;
-                if let Some(tx) = tx.upgrade() {
-                    let _ = tx.send(SessionCmd::FoldReady { id, summary }).await;
-                }
+                let _ = tx.send(SessionCmd::FoldReady { id, summary });
             })
         };
         let ready = inbox

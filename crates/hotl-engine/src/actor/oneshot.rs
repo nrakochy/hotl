@@ -60,7 +60,7 @@ pub(super) fn title_material(items: &[Arc<Item>]) -> Option<String> {
 /// loop stays responsive, and the answer comes back as `AsideResult`.
 pub(super) fn spawn_aside(
     shared: &Arc<SharedDeps>,
-    cmd_tx: &mpsc::WeakSender<SessionCmd>,
+    own_tx: &mpsc::UnboundedSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
     head: &Head,
     question: String,
@@ -98,7 +98,7 @@ pub(super) fn spawn_aside(
         output_format: None,
     };
     let shared = Arc::clone(shared);
-    let cmd_tx = cmd_tx.clone();
+    let own_tx = own_tx.clone();
     let events = events.clone();
     tokio::spawn(async move {
         let result = match tokio::time::timeout(
@@ -113,9 +113,7 @@ pub(super) fn spawn_aside(
                 ASIDE_BOUND.as_secs()
             )),
         };
-        if let Some(tx) = cmd_tx.upgrade() {
-            let _ = tx.send(SessionCmd::AsideResult { question, result }).await;
-        }
+        let _ = own_tx.send(SessionCmd::AsideResult { question, result });
     });
 }
 
@@ -157,7 +155,7 @@ pub(super) async fn aside_sample(
 /// so the loop stays responsive; the answer comes back as `SetTitle`.
 pub(super) fn spawn_title(
     shared: &Arc<SharedDeps>,
-    cmd_tx: &mpsc::WeakSender<SessionCmd>,
+    own_tx: &mpsc::UnboundedSender<SessionCmd>,
     head: &Head,
 ) {
     let Some(material) = title_material(&head.snapshot().durable) else {
@@ -182,16 +180,14 @@ pub(super) fn spawn_title(
         output_format: None,
     };
     let shared = Arc::clone(shared);
-    let cmd_tx = cmd_tx.clone();
+    let own_tx = own_tx.clone();
     tokio::spawn(async move {
         let (text, usage) = title_sample(&shared, request, None).await;
         let title = text
             .as_deref()
             .and_then(|t| t.lines().next())
             .and_then(hotl_types::normalize_session_name);
-        if let Some(tx) = cmd_tx.upgrade() {
-            let _ = tx.send(SessionCmd::SetTitle { title, usage }).await;
-        }
+        let _ = own_tx.send(SessionCmd::SetTitle { title, usage });
     });
 }
 

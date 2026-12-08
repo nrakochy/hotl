@@ -59,6 +59,7 @@ mod moim;
 mod nudges;
 mod openai_breakpoints;
 mod optimistic_dispatch;
+mod own_order;
 mod parallel_fanout;
 mod plan_artifact;
 mod plan_mode;

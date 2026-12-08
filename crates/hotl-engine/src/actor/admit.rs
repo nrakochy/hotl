@@ -370,6 +370,7 @@ impl Actor {
             ref mut head,
             ref mut pipeline,
             ref cmd_tx,
+            ref mut inbox,
             ref events,
             ref current_turn,
             ..
@@ -436,6 +437,7 @@ impl Actor {
                         spawn_turn(
                             shared,
                             cmd_tx,
+                            &inbox.own_tx,
                             events,
                             token,
                             Some(crate::Admission { ticket, predicted }),
@@ -486,23 +488,24 @@ impl Actor {
             else {}
         );
         if token.is_cancelled() {
-            let Some(tx) = cmd_tx.upgrade() else {
-                return false;
-            };
-            tokio::spawn(async move {
-                let _ = tx
-                    .send(SessionCmd::TurnFinished {
-                        end: TurnEnd::Outcome(Outcome::Cancelled),
-                        usage: TokenUsage::default(),
-                        mispredictions: 0,
-                        tools_ran: 0,
-                        unrecoverable: false,
-                    })
-                    .await;
+            inbox.own.push_back(SessionCmd::TurnFinished {
+                end: TurnEnd::Outcome(Outcome::Cancelled),
+                usage: TokenUsage::default(),
+                mispredictions: 0,
+                tools_ran: 0,
+                unrecoverable: false,
             });
             return true;
         }
-        spawn_turn(shared, cmd_tx, events, token, None, output_format);
+        spawn_turn(
+            shared,
+            cmd_tx,
+            &inbox.own_tx,
+            events,
+            token,
+            None,
+            output_format,
+        );
         true
     }
 }
@@ -545,6 +548,7 @@ pub(super) fn install(current_turn: &Arc<Mutex<crate::TurnSlot>>, idle: bool) ->
 pub(super) fn spawn_turn(
     shared: &Arc<SharedDeps>,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
+    own_tx: &mpsc::UnboundedSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
     token: CancellationToken,
     admission: Option<crate::Admission>,
@@ -557,6 +561,7 @@ pub(super) fn spawn_turn(
     respawn_turn(
         shared,
         cmd_tx,
+        own_tx,
         events,
         token,
         crate::TurnContinuation {
@@ -579,6 +584,7 @@ pub(super) fn spawn_turn(
 pub(super) fn respawn_turn(
     shared: &Arc<SharedDeps>,
     cmd_tx: &mpsc::WeakSender<SessionCmd>,
+    own_tx: &mpsc::UnboundedSender<SessionCmd>,
     events: &mpsc::Sender<EngineEvent>,
     token: CancellationToken,
     cont: crate::TurnContinuation,
@@ -589,7 +595,7 @@ pub(super) fn respawn_turn(
     let Some(cmd_tx) = cmd_tx.upgrade() else {
         return;
     };
-    let supervisor_tx = cmd_tx.clone();
+    let supervisor_tx = own_tx.clone();
     let handle = tokio::spawn(turn::run(
         shared.clone(),
         cmd_tx,
@@ -605,20 +611,18 @@ pub(super) fn respawn_turn(
     // never keeps the command channel (or the actor) alive on its own.
     tokio::spawn(async move {
         if handle.await.is_err() {
-            let _ = supervisor_tx
-                .send(SessionCmd::TurnFinished {
-                    end: TurnEnd::Outcome(Outcome::Error {
-                        message: "the turn ended unexpectedly (internal error). \
+            let _ = supervisor_tx.send(SessionCmd::TurnFinished {
+                end: TurnEnd::Outcome(Outcome::Error {
+                    message: "the turn ended unexpectedly (internal error). \
                                   The session is intact — retry, or rephrase the request."
-                            .into(),
-                    }),
-                    usage: TokenUsage::default(),
-                    mispredictions: 0,
-                    tools_ran: 0,
-                    // A panic is a hotl bug, not a dead credential.
-                    unrecoverable: false,
-                })
-                .await;
+                        .into(),
+                }),
+                usage: TokenUsage::default(),
+                mispredictions: 0,
+                tools_ran: 0,
+                // A panic is a hotl bug, not a dead credential.
+                unrecoverable: false,
+            });
         }
     });
 }

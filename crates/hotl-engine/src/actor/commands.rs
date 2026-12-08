@@ -103,7 +103,7 @@ impl Actor {
             SessionCmd::Aside { question } => {
                 spawn_aside(
                     &self.shared,
-                    &self.cmd_tx,
+                    &self.inbox.own_tx,
                     &self.events,
                     &self.head,
                     question,
@@ -204,11 +204,7 @@ impl Actor {
         // nobody to answer it: ask for the continuation now (0064
         // D3), the same way `TurnFinished` does.
         if !self.running && std::mem::take(&mut self.released_notice) {
-            if let Some(tx) = self.cmd_tx.upgrade() {
-                tokio::spawn(async move {
-                    let _ = tx.send(SessionCmd::Continue).await;
-                });
-            }
+            self.inbox.own.push_back(SessionCmd::Continue);
         }
         settled.resolve();
     }
@@ -241,7 +237,15 @@ impl Actor {
                 .events
                 .send(EngineEvent::TurnStarted { tags: Vec::new() })
                 .await;
-            spawn_turn(&self.shared, &self.cmd_tx, &self.events, token, None, None);
+            spawn_turn(
+                &self.shared,
+                &self.cmd_tx,
+                &self.inbox.own_tx,
+                &self.events,
+                token,
+                None,
+                None,
+            );
             self.running = true;
         }
     }
@@ -764,11 +768,7 @@ impl Actor {
         // prompt that just started, makes it a no-op (the last item
         // is then not a user item); a closing session drops it.
         if notified || std::mem::take(&mut self.released_notice) {
-            if let Some(tx) = self.cmd_tx.upgrade() {
-                tokio::spawn(async move {
-                    let _ = tx.send(SessionCmd::Continue).await;
-                });
-            }
+            self.inbox.own.push_back(SessionCmd::Continue);
         }
     }
 

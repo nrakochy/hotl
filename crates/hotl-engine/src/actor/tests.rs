@@ -5,39 +5,70 @@ use super::{
     ProjectionHead, Resolution, SharedDeps, FOLD_MARK, HELD_BYTES_MAX, HELD_IMAGE_B64_MAX,
 };
 
-#[tokio::test(flavor = "current_thread")]
-async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::SessionCmd>(2);
-    let weak = tx.downgrade();
-    let sent = 200;
-    for n in 0..sent {
-        let weak = weak.clone();
-        tokio::spawn(async move {
-            if let Some(tx) = weak.upgrade() {
-                let _ = tx
-                    .send(crate::SessionCmd::Notify {
-                        text: n.to_string(),
-                        synthetic: hotl_types::SyntheticReason::BackgroundJob,
-                        key: None,
-                        charge: None,
-                    })
-                    .await;
-            }
-        });
+fn notice(text: String) -> crate::SessionCmd {
+    crate::SessionCmd::Notify {
+        text,
+        synthetic: hotl_types::SyntheticReason::BackgroundJob,
+        key: None,
+        charge: None,
     }
+}
+
+fn notice_text(cmd: crate::SessionCmd) -> String {
+    match cmd {
+        crate::SessionCmd::Notify { text, .. } => text,
+        _ => panic!("only notices were sent"),
+    }
+}
+
+#[hotl_test_macros::test]
+async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
+    let (outside, rx) = tokio::sync::mpsc::channel::<crate::SessionCmd>(2);
+    let mut inbox = super::Inbox::new(rx);
+    let sent = 200;
+    let (first, mut turn) = tokio::sync::oneshot::channel::<()>();
+    let mut tasks = Vec::new();
+    for n in 0..sent {
+        let own_tx = inbox.own_tx.clone();
+        let (next, after) = tokio::sync::oneshot::channel::<()>();
+        let mine = std::mem::replace(&mut turn, after);
+        tasks.push(tokio::spawn(async move {
+            let _ = mine.await;
+            let _ = own_tx.send(notice(n.to_string()));
+            let _ = next.send(());
+        }));
+    }
+    let _ = first.send(());
     let mut order = Vec::new();
     while order.len() < sent {
-        let cmd = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        let cmd = tokio::time::timeout(std::time::Duration::from_secs(5), inbox.own_rx.recv())
             .await
             .expect("every command arrives within 5 s")
             .expect("the channel stays open");
-        match cmd {
-            crate::SessionCmd::Notify { text, .. } => order.push(text),
-            _ => panic!("only notices were sent"),
-        }
+        order.push(notice_text(cmd));
     }
     let expected: Vec<String> = (0..sent).map(|n| n.to_string()).collect();
     assert_eq!(order, expected);
+    for task in tasks {
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("every sender ends within 5 s")
+            .expect("no sender panics");
+    }
+    outside
+        .try_send(notice("outside".into()))
+        .expect("the mailbox has room");
+    let _ = inbox.own_tx.send(notice("sent".into()));
+    inbox.own.push_back(notice("pushed".into()));
+    let mut taken = Vec::new();
+    while let Some(cmd) = inbox.next_note() {
+        taken.push(notice_text(cmd));
+    }
+    assert_eq!(taken, vec!["pushed".to_string(), "sent".to_string()]);
+    assert_eq!(
+        notice_text(inbox.rx.try_recv().expect("the outside command waits")),
+        "outside"
+    );
 }
 
 /// 0033 Task 10: each gate clause refuses the fast admission path on its
@@ -683,7 +714,7 @@ fn test_actor(
         shared,
         log,
         head,
-        super::Inbox::new(cmd_rx, cmd_tx.downgrade()),
+        super::Inbox::new(cmd_rx),
         cmd_tx.downgrade(),
         events,
         Arc::new(std::sync::Mutex::new(crate::TurnSlot {

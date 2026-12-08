@@ -1203,12 +1203,9 @@ pub(crate) async fn run(
         .initial_goal
         .take()
         .map(|c| GoalState::new(c, goal_started_ms));
-    // The job registry (0064): `<session>.jobs` beside the log. Its notify
-    // closure reaches this very actor — a weak sender, like every sink the
-    // actor's own state holds — and a completion rides `send` on a spawned
-    // task, never `try_send`: a full channel must not drop it.
+    let inbox = Inbox::new(cmd_rx);
     let jobs = {
-        let cmd_tx = cmd_tx.clone();
+        let own_tx = inbox.own_tx.clone();
         let events = events.clone();
         hotl_tools::jobs::JobContext::new(
             deps.log.path().with_extension("jobs"),
@@ -1249,18 +1246,11 @@ pub(crate) async fn run(
                     });
                     let text =
                         crate::job_notification(&id, &command, &rc, secs, &tail, stopped_by, &log);
-                    let cmd_tx = cmd_tx.clone();
-                    tokio::spawn(async move {
-                        if let Some(tx) = cmd_tx.upgrade() {
-                            let _ = tx
-                                .send(SessionCmd::Notify {
-                                    text,
-                                    synthetic: SyntheticReason::BackgroundJob,
-                                    key: None,
-                                    charge: None,
-                                })
-                                .await;
-                        }
+                    let _ = own_tx.send(SessionCmd::Notify {
+                        text,
+                        synthetic: SyntheticReason::BackgroundJob,
+                        key: None,
+                        charge: None,
                     });
                 }
             }),
@@ -1280,11 +1270,14 @@ pub(crate) async fn run(
         .clone()
         .map(crate::plan_state::PlanWriter::spawn);
     let shared = Arc::new(shared);
-    let inbox = Inbox::new(cmd_rx, cmd_tx.clone());
     let mut actor = Actor::new(shared, log, head, inbox, cmd_tx, events, current_turn);
     actor.goal = goal;
 
     loop {
+        if let Some(note) = actor.inbox.next_note() {
+            actor.dispatch(note).await;
+            continue;
+        }
         let held = match actor.inbox.held.pop_front() {
             Some(Held::Model(switch)) => {
                 actor.pending_model = Some(switch);
@@ -1312,6 +1305,7 @@ pub(crate) async fn run(
             None => tokio::select! {
                 biased;
                 acked = next_ack(&mut front) => Woke::Ack(acked),
+                note = actor.inbox.own_rx.recv() => Woke::Cmd(note),
                 cmd = actor.inbox.rx.recv() => Woke::Cmd(cmd),
             },
         };
@@ -1436,16 +1430,21 @@ enum Held {
 
 struct Inbox {
     rx: mpsc::Receiver<SessionCmd>,
-    tx: mpsc::WeakSender<SessionCmd>,
+    own: VecDeque<SessionCmd>,
+    own_tx: mpsc::UnboundedSender<SessionCmd>,
+    own_rx: mpsc::UnboundedReceiver<SessionCmd>,
     held: VecDeque<Held>,
     minted: u64,
 }
 
 impl Inbox {
-    fn new(rx: mpsc::Receiver<SessionCmd>, tx: mpsc::WeakSender<SessionCmd>) -> Self {
+    fn new(rx: mpsc::Receiver<SessionCmd>) -> Self {
+        let (own_tx, own_rx) = mpsc::unbounded_channel();
         Self {
             rx,
-            tx,
+            own: VecDeque::new(),
+            own_tx,
+            own_rx,
             held: VecDeque::new(),
             minted: 0,
         }
@@ -1454,6 +1453,26 @@ impl Inbox {
     fn mint(&mut self) -> u64 {
         self.minted += 1;
         self.minted
+    }
+
+    fn next_note(&mut self) -> Option<SessionCmd> {
+        self.own.pop_front().or_else(|| self.own_rx.try_recv().ok())
+    }
+
+    fn keep_note(
+        &mut self,
+        shared: &SharedDeps,
+        head: &Head,
+        cmd: SessionCmd,
+        mine: &impl Fn(&SessionCmd) -> bool,
+    ) -> Option<SessionCmd> {
+        if mine(&cmd) {
+            return Some(cmd);
+        }
+        if let Some(cmd) = answer_read(shared, head, cmd) {
+            self.own.push_back(cmd);
+        }
+        None
     }
 
     async fn wait_for(
@@ -1468,8 +1487,24 @@ impl Inbox {
             let cmd = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Waited::Stopped,
+                note = self.own_rx.recv() => {
+                    if let Some(cmd) = note.and_then(|n| self.keep_note(shared, head, n, &mine)) {
+                        break Waited::Mine(cmd);
+                    }
+                    continue;
+                }
                 cmd = self.rx.recv() => cmd,
-                _ = &mut task => break Waited::Lost,
+                _ = &mut task => {
+                    let mut found = None;
+                    while let Ok(note) = self.own_rx.try_recv() {
+                        let first = found.is_none();
+                        let wanted = |cmd: &SessionCmd| first && mine(cmd);
+                        if let Some(cmd) = self.keep_note(shared, head, note, &wanted) {
+                            found = Some(cmd);
+                        }
+                    }
+                    break found.map_or(Waited::Lost, Waited::Mine);
+                }
             };
             let Some(cmd) = cmd else {
                 break Waited::Stopped;

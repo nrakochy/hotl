@@ -232,7 +232,7 @@ impl Actor {
                             let shared = Arc::clone(&self.shared);
                             let events = self.events.clone();
                             let evidence = evidence.clone();
-                            let tx = self.inbox.tx.clone();
+                            let tx = self.inbox.own_tx.clone();
                             tokio::spawn(async move {
                                 let verdict = tokio::time::timeout(
                                     GOAL_EVAL_TIMEOUT,
@@ -247,9 +247,7 @@ impl Actor {
                                 )
                                 .await
                                 .unwrap_or_default();
-                                if let Some(tx) = tx.upgrade() {
-                                    let _ = tx.send(SessionCmd::GoalVerdict { id, verdict }).await;
-                                }
+                                let _ = tx.send(SessionCmd::GoalVerdict { id, verdict });
                             })
                         };
                         let ready = self
@@ -427,7 +425,7 @@ impl Actor {
                 && !matches!(outcome, Outcome::Error { .. } | Outcome::Cancelled)
             {
                 self.title.armed = false;
-                spawn_title(&self.shared, &self.cmd_tx, &self.head);
+                spawn_title(&self.shared, &self.inbox.own_tx, &self.head);
             }
             let mut total = usage;
             total += std::mem::take(&mut self.carry_usage);
