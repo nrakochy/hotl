@@ -463,37 +463,35 @@ impl StaggerGate {
         if wait.is_zero() {
             return Stagger::Follower;
         }
-        let existing = {
+        let leader;
+        let mut woken;
+        {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            match inner.get(key) {
-                Some(n) => Some(n.clone()),
+            leader = match inner.get(key) {
+                Some(n) => n.clone(),
                 None => {
-                    inner.insert(key.to_string(), Arc::new(tokio::sync::Notify::new()));
-                    None
+                    let lead = Arc::new(tokio::sync::Notify::new());
+                    inner.insert(key.to_string(), lead.clone());
+                    return Stagger::Lead(lead);
                 }
-            }
-        };
-        match existing {
-            None => {
-                Stagger::Lead(self.inner.lock().unwrap_or_else(|e| e.into_inner())[key].clone())
-            }
-            Some(notify) => {
-                // `notified()` before the timeout so a signal that arrives
-                // while this future is being built is not missed.
-                let _ = tokio::time::timeout(wait, notify.notified()).await;
-                Stagger::Follower
-            }
+            };
+            woken = Box::pin(leader.notified());
+            woken.as_mut().enable();
         }
+        let _ = tokio::time::timeout(wait, woken).await;
+        Stagger::Follower
     }
 
     /// The leader's child spoke (or died): release the peers and retire the
     /// key, so the next batch leads afresh rather than inheriting a spent
     /// notify.
     pub(crate) fn release(&self, key: &str, lead: &Arc<tokio::sync::Notify>) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.get(key).is_some_and(|n| Arc::ptr_eq(n, lead)) {
+                inner.remove(key);
+            }
+        }
         lead.notify_waiters();
     }
 }
@@ -3273,6 +3271,98 @@ pub(crate) mod tests {
             at.elapsed() < std::time::Duration::from_secs(2),
             "and stopped waiting: {:?}",
             at.elapsed()
+        );
+    }
+
+    #[hotl_test_macros::test]
+    async fn stagger_gate_survives_releases_between_arrivals() {
+        let gate = Arc::new(StaggerGate::default());
+        let wait = std::time::Duration::from_secs(10);
+        for round in 0..1_000 {
+            let mut set = tokio::task::JoinSet::new();
+            for _ in 0..4 {
+                let gate = gate.clone();
+                set.spawn(async move {
+                    let at = std::time::Instant::now();
+                    match gate.arrive("k", wait).await {
+                        Stagger::Lead(n) => {
+                            gate.release("k", &n);
+                            tokio::task::yield_now().await;
+                            gate.release("k", &n);
+                            None
+                        }
+                        Stagger::Follower => Some(at.elapsed()),
+                    }
+                });
+            }
+            let joined = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut all = Vec::new();
+                while let Some(one) = set.join_next().await {
+                    all.push(one);
+                }
+                all
+            })
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: the arrivals did not finish"));
+            for one in joined {
+                if let Some(took) = one.expect("an arrival panicked") {
+                    assert!(
+                        took < std::time::Duration::from_secs(1),
+                        "round {round}: a follower waited {took:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_follower_is_released_when_its_leader_speaks() {
+        let wait = std::time::Duration::from_secs(10);
+        for round in 0..200 {
+            let gate = Arc::new(StaggerGate::default());
+            let Stagger::Lead(n) = gate.arrive("k", wait).await else {
+                panic!("round {round}: the first arrival leads")
+            };
+            let leader = {
+                let gate = gate.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    gate.release("k", &n);
+                })
+            };
+            let at = std::time::Instant::now();
+            let got =
+                tokio::time::timeout(std::time::Duration::from_secs(5), gate.arrive("k", wait))
+                    .await
+                    .unwrap_or_else(|_| panic!("round {round}: the follower was never released"));
+            assert!(matches!(got, Stagger::Follower));
+            assert!(
+                at.elapsed() < std::time::Duration::from_secs(1),
+                "round {round}: the follower waited {:?}",
+                at.elapsed()
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(5), leader)
+                .await
+                .expect("the leader finished")
+                .expect("the leader did not panic");
+        }
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_late_release_does_not_remove_a_newer_leader() {
+        let gate = StaggerGate::default();
+        let wait = std::time::Duration::from_millis(50);
+        let Stagger::Lead(first) = gate.arrive("k", wait).await else {
+            panic!("the first arrival leads")
+        };
+        gate.release("k", &first);
+        let Stagger::Lead(_second) = gate.arrive("k", wait).await else {
+            panic!("after a release the next arrival leads")
+        };
+        gate.release("k", &first);
+        assert!(
+            matches!(gate.arrive("k", wait).await, Stagger::Follower),
+            "the first leader's late release left the second leader's entry in place"
         );
     }
 

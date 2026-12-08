@@ -255,6 +255,11 @@ semver promise of their own.
   handled in the order they were sent, and before the next prompt or command
   from outside. Before, each went through its own short task, and on worker
   threads those tasks could arrive in any order.
+- With `worker_threads` above 0, starting identical sub-agents side by side
+  no longer can crash hotl, and a sub-agent held back until its first sibling
+  answers now starts as soon as that sibling answers, not after the full wait.
+  The first sibling's second "done" no longer clears the place of a newer
+  first sibling either, which let the next one start without waiting.
 - On Windows, `hotl attach` to a background session no longer fails at
   random with the session hanging up on it at once. When the session woke
   for something else (a change of state, a waiting ask, its timed check) at
