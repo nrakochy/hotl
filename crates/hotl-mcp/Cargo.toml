@@ -33,6 +33,7 @@ hotl-platform = { workspace = true }
 hotl-rpc = { workspace = true }
 
 [dev-dependencies]
+hotl-test-macros = { workspace = true }
 tempfile = { workspace = true }
 hotl-platform = { workspace = true, features = ["testing"] }
 

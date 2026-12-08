@@ -1006,6 +1006,7 @@ dependencies = [
  "hotl-retrieval",
  "hotl-rpc",
  "hotl-store",
+ "hotl-test-macros",
  "hotl-testkit",
  "hotl-theme",
  "hotl-tools",
@@ -1058,6 +1059,7 @@ dependencies = [
  "hotl-platform",
  "hotl-provider",
  "hotl-store",
+ "hotl-test-macros",
  "hotl-tools",
  "hotl-types",
  "libc",
@@ -1078,6 +1080,7 @@ dependencies = [
  "futures-util",
  "hotl-platform",
  "hotl-rpc",
+ "hotl-test-macros",
  "hotl-tools",
  "hotl-types",
  "reqwest",
@@ -1240,6 +1243,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotl-test-attr"
+version = "0.36.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "hotl-test-macros"
+version = "0.36.0"
+dependencies = [
+ "hotl-test-attr",
+ "tokio",
+]
+
+[[package]]
 name = "hotl-testkit"
 version = "0.36.0"
 dependencies = [
@@ -1252,6 +1272,7 @@ dependencies = [
  "hotl-provider-openai-responses",
  "hotl-retrieval",
  "hotl-store",
+ "hotl-test-macros",
  "hotl-tools",
  "hotl-types",
  "hotl-watch-tmux",
@@ -1281,6 +1302,7 @@ dependencies = [
  "hotl-context",
  "hotl-minify",
  "hotl-platform",
+ "hotl-test-macros",
  "hotl-types",
  "ignore",
  "landlock",

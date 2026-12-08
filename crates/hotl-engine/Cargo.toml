@@ -36,6 +36,7 @@ tokio-util = { workspace = true }
 # dependency yet outside hotl-tools/hotl, so pinned locally here too.
 
 [dev-dependencies]
+hotl-test-macros = { workspace = true }
 hotl-store = { workspace = true, features = ["test-seams"] }
 hotl-provider = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

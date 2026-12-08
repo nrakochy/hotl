@@ -105,7 +105,7 @@ _\* The native-Windows write floor is written but fail-closed; until it is certi
 
 ## The crates
 
-25 crates under `crates/`, all published. The `hotl` package is the program (`hotl` and `hotl-sbx`) and also a library, `hotl::run`, so its tests link to it instead of compiling its files a second time. "Uses" lists only workspace crates; test-only uses are in brackets.
+27 crates under `crates/`, all published. The `hotl` package is the program (`hotl` and `hotl-sbx`) and also a library, `hotl::run`, so its tests link to it instead of compiling its files a second time. "Uses" lists only workspace crates; test-only uses are in brackets.
 
 | Crate | Holds | Uses |
 |---|---|---|
@@ -120,15 +120,16 @@ _\* The native-Windows write floor is written but fail-closed; until it is certi
 | `hotl-provider-anthropic`, `hotl-provider-openai`, `hotl-provider-openai-responses` | One provider each | provider, provider-http, types |
 | `hotl-store` | The append-only session log and worktrees | types, platform |
 | `hotl-context` | System prompt, AGENTS.md, memory, folding | types, platform |
-| `hotl-tools` | Built-in tools, rules, the sandbox floor | types, platform, minify (optional) [context] |
-| `hotl-mcp` | The MCP client and the trust store | types, platform, rpc, tools |
+| `hotl-tools` | Built-in tools, rules, the sandbox floor | types, platform, minify (optional) [context, test-macros] |
+| `hotl-mcp` | The MCP client and the trust store | types, platform, rpc, tools [test-macros] |
 | `hotl-retrieval` | The `recall` tool and its backends | types, tools, mcp [store] |
 | `hotl-workflow` | The workflow plan, selectors and runner | types |
-| `hotl-engine` | The session actor and the turn loop | types, platform, provider, store, tools, context |
+| `hotl-engine` | The session actor and the turn loop | types, platform, provider, store, tools, context [test-macros] |
 | `hotl-tui` | The console: state, update, view, as an ACP client | types, theme, rpc, wire |
-| `hotl-testkit` | Test harness: scripted provider, real engine, saved transcripts | engine, provider, provider-anthropic, provider-openai-responses, store, tools, retrieval, platform, types, watch-tmux [context] |
+| `hotl-test-macros`, `hotl-test-attr` | Test only: `#[hotl_test_macros::test]` runs an async test on one thread, or on the number of worker threads `HOTL_TEST_WORKERS` names | — |
+| `hotl-testkit` | Test harness: scripted provider, real engine, saved transcripts | engine, provider, provider-anthropic, provider-openai-responses, store, tools, retrieval, platform, types, watch-tmux, test-macros [context] |
 | `hotl-watch-types`, `hotl-watch-tmux`, `hotl-watch-listener`, `hotl-watch-tui` (in `crates/watch-*`) | `hotl watch` | theme and each other only |
-| `hotl` | The program: CLI, ACP server, ACP client for outside agents, spawn, session wiring | every crate above but testkit [testkit] |
+| `hotl` | The program: CLI, ACP server, ACP client for outside agents, spawn, session wiring | every crate above but testkit and the two test-macros crates [testkit, test-macros] |
 
 Two edges are kept out on purpose: `hotl-tui` does not use `hotl-tools` or a provider, and `hotl-tools` and `hotl-workflow` do not use `hotl-provider`. Small types that both sides need go to `hotl-types`, and wire shapes go to `hotl-wire`.
 

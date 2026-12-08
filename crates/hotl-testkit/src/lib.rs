@@ -632,6 +632,10 @@ fn is_subsequence(needles: &[&str], haystack: &[String]) -> bool {
     needles.iter().all(|n| it.any(|h| h == n))
 }
 
+pub fn test_runtime() -> tokio::runtime::Runtime {
+    hotl_test_macros::test_runtime()
+}
+
 pub fn stays_live<F: std::future::Future>(future: F) -> std::time::Duration {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, Instant};

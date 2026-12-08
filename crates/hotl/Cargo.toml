@@ -105,6 +105,7 @@ tempfile = { workspace = true }
 dunce = { workspace = true }
 
 [dev-dependencies]
+hotl-test-macros = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 hotl-provider = { workspace = true, features = ["testing"] }
 hotl-platform = { workspace = true, features = ["testing"] }

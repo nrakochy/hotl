@@ -70,6 +70,7 @@ mod queued_notice;
 mod recall;
 mod rename;
 mod resume_turn;
+mod runtime_shape;
 mod session_grants;
 mod set_mode;
 mod set_model;

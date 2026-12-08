@@ -1,0 +1,18 @@
+[package]
+name = "hotl-test-macros"
+description = "Internal component of hotl - no semver promise; pin exact or don't depend. Test-only: #[hotl_test_macros::test] runs an async test on one thread or on the number of worker threads HOTL_TEST_WORKERS names."
+readme = "../INTERNAL.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+hotl-test-attr = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
