@@ -124,77 +124,36 @@ pub(crate) async fn tui_main(
     }
     let mut palette = settings.palette;
     let mut cache = TranscriptCache::default();
-    let mut ticker = tokio::time::interval(Duration::from_millis(1_000 / hotl_tui::anim::TICK_HZ));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut open = std::pin::pin!(open_session(tui_args, cfg));
     let mut pastes = Pastes::new(PasteDir::new(std::env::temp_dir()));
-    let opened = loop {
-        if let Err(e) = guard
-            .terminal
-            .draw(|f| paint(f, &state, &palette, &mut cache, depth))
-        {
-            drop(guard);
-            eprintln!("hotl: {e}");
-            return 1;
-        }
-        read_viewports(&mut state, &cache);
-        let cmds = tokio::select! {
-            o = &mut open => break o,
-            ev = keys.recv() => match ev {
-                Some(ev) => {
-                    let mut cmds = Vec::new();
-                    key_burst(ev, &mut keys, |ev| {
-                        if let Some(msg) =
-                            key_msg(&mut pastes, ev, settings.copy_on_select)
-                        {
-                            cmds.extend(hotl_tui::app::pre_open_input(&mut state, msg));
-                        }
-                        true
-                    });
-                    palette_ask.after_input(&state);
-                    cmds
-                }
-                None => return 1,
-            },
-            pasted = pastes.next() => paste_result(&mut state, pasted)
-                .map(|msg| hotl_tui::app::pre_open_input(&mut state, msg))
-                .unwrap_or_default(),
-            _ = ticker.tick() => Vec::new(),
-        };
-        for cmd in cmds {
-            match cmd {
-                Cmd::PreviewTheme(name) => {
-                    palette = crate::theme_switch::apply(
-                        &mut state,
-                        &settings.theme,
-                        config_path.as_deref(),
-                        &name,
-                        false,
-                    );
-                }
-                Cmd::SetTheme(name) => {
-                    palette = crate::theme_switch::apply(
-                        &mut state,
-                        &settings.theme,
-                        config_path.as_deref(),
-                        &name,
-                        true,
-                    );
-                }
-                Cmd::Quit => {
-                    drop(guard);
-                    return 0;
-                }
-                _ => {}
-            }
-        }
-    };
+    let opened = pre_open_loop(
+        |state, palette, cache| {
+            guard
+                .terminal
+                .draw(|f| paint(f, state, palette, cache, depth))
+                .map(drop)
+        },
+        PreOpen {
+            state: &mut state,
+            palette: &mut palette,
+            cache: &mut cache,
+            keys: &mut keys,
+            pastes: &mut pastes,
+            palette_ask: &mut palette_ask,
+            theme: &settings.theme,
+            config_path: config_path.as_deref(),
+            copy_on_select: settings.copy_on_select,
+        },
+        open_session(tui_args, cfg),
+    )
+    .await;
     let (mut client, mut reader, model, opened, server) = match opened {
         Ok(o) => o,
-        Err(e) => {
+        Err(leave) => {
             drop(guard);
-            eprintln!("hotl: {e}");
-            return 1;
+            if let Some(e) = leave.message {
+                eprintln!("hotl: {e}");
+            }
+            return leave.code;
         }
     };
     seed_state(&mut state, model, opened, first_run_hint);
@@ -227,6 +186,132 @@ pub(crate) async fn tui_main(
         Err(e) => {
             eprintln!("hotl: {e}");
             1
+        }
+    }
+}
+
+struct PreOpen<'a> {
+    state: &'a mut State,
+    palette: &'a mut Palette,
+    cache: &'a mut TranscriptCache,
+    keys: &'a mut mpsc::Receiver<Event>,
+    pastes: &'a mut Pastes,
+    palette_ask: &'a mut crate::theme_switch::PaletteAsk,
+    theme: &'a hotl_theme::ThemeConfig,
+    config_path: Option<&'a std::path::Path>,
+    copy_on_select: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Leave {
+    code: i32,
+    message: Option<String>,
+}
+
+enum EngineBuild<T> {
+    Here(std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send>>),
+    Worker(tokio::task::JoinHandle<Result<T, String>>),
+}
+
+impl<T: Send + 'static> EngineBuild<T> {
+    fn start(build: impl std::future::Future<Output = Result<T, String>> + Send + 'static) -> Self {
+        match tokio::runtime::Handle::current().runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::CurrentThread => Self::Here(Box::pin(build)),
+            _ => Self::Worker(tokio::spawn(build)),
+        }
+    }
+}
+
+impl<T> std::future::Future for EngineBuild<T> {
+    type Output = Result<T, String>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match self.get_mut() {
+            Self::Here(build) => build.as_mut().poll(cx),
+            Self::Worker(task) => std::pin::Pin::new(task).poll(cx).map(|joined| {
+                joined.unwrap_or_else(|e| Err(format!("the engine stopped while starting: {e}")))
+            }),
+        }
+    }
+}
+
+impl<T> Drop for EngineBuild<T> {
+    fn drop(&mut self) {
+        if let Self::Worker(task) = self {
+            task.abort();
+        }
+    }
+}
+
+async fn pre_open_loop<T: Send + 'static>(
+    mut draw: impl FnMut(&State, &Palette, &mut TranscriptCache) -> io::Result<()>,
+    console: PreOpen<'_>,
+    build: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, Leave> {
+    let PreOpen {
+        state,
+        palette,
+        cache,
+        keys,
+        pastes,
+        palette_ask,
+        theme,
+        config_path,
+        copy_on_select,
+    } = console;
+    let mut ticker = tokio::time::interval(Duration::from_millis(1_000 / hotl_tui::anim::TICK_HZ));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut open = EngineBuild::start(build);
+    loop {
+        if let Err(e) = draw(state, palette, cache) {
+            return Err(Leave {
+                code: 1,
+                message: Some(e.to_string()),
+            });
+        }
+        read_viewports(state, cache);
+        let cmds = tokio::select! {
+            o = &mut open => {
+                return o.map_err(|e| Leave { code: 1, message: Some(e) });
+            }
+            ev = keys.recv() => match ev {
+                Some(ev) => {
+                    let mut cmds = Vec::new();
+                    key_burst(ev, keys, |ev| {
+                        if let Some(msg) = key_msg(pastes, ev, copy_on_select) {
+                            cmds.extend(hotl_tui::app::pre_open_input(state, msg));
+                        }
+                        true
+                    });
+                    palette_ask.after_input(state);
+                    cmds
+                }
+                None => return Err(Leave { code: 1, message: None }),
+            },
+            pasted = pastes.next() => paste_result(state, pasted)
+                .map(|msg| hotl_tui::app::pre_open_input(state, msg))
+                .unwrap_or_default(),
+            _ = ticker.tick() => Vec::new(),
+        };
+        for cmd in cmds {
+            match cmd {
+                Cmd::PreviewTheme(name) => {
+                    *palette = crate::theme_switch::apply(state, theme, config_path, &name, false);
+                }
+                Cmd::SetTheme(name) => {
+                    *palette = crate::theme_switch::apply(state, theme, config_path, &name, true);
+                }
+                Cmd::Quit => {
+                    return Err(Leave {
+                        code: 0,
+                        message: None,
+                    })
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -2755,6 +2840,104 @@ mod tests {
         assert!(super::startup_cmds(&mut state)
             .iter()
             .all(|c| !matches!(c, hotl_tui::app::Cmd::SendPrompt(_))));
+    }
+
+    fn run_pre_open<T: Send + 'static>(
+        shape: crate::RuntimeShape,
+        build: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    ) -> (Result<T, super::Leave>, Vec<std::time::Instant>) {
+        let rt = crate::build_runtime(shape, None).unwrap();
+        rt.block_on(async move {
+            let d = tempfile::tempdir().unwrap();
+            let mut state = hotl_tui::app::State::new(false, "m".into());
+            let mut palette = hotl_theme::Palette::default();
+            let mut cache = super::TranscriptCache::default();
+            let (_key_tx, mut keys) = tokio::sync::mpsc::channel(8);
+            let mut pastes = super::Pastes::new(super::PasteDir::new(d.path().to_path_buf()));
+            let mut palette_ask = crate::theme_switch::PaletteAsk::new(false, d.path());
+            let theme = hotl_theme::ThemeConfig::default();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            let mut frames = Vec::new();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                super::pre_open_loop(
+                    |state, palette, cache| {
+                        terminal
+                            .draw(|f| {
+                                super::paint(
+                                    f,
+                                    state,
+                                    palette,
+                                    cache,
+                                    hotl_theme::ColorDepth::TrueColor,
+                                )
+                            })
+                            .unwrap();
+                        frames.push(std::time::Instant::now());
+                        Ok(())
+                    },
+                    super::PreOpen {
+                        state: &mut state,
+                        palette: &mut palette,
+                        cache: &mut cache,
+                        keys: &mut keys,
+                        pastes: &mut pastes,
+                        palette_ask: &mut palette_ask,
+                        theme: &theme,
+                        config_path: None,
+                        copy_on_select: false,
+                    },
+                    build,
+                ),
+            )
+            .await
+            .expect("the engine build finished within 10 s");
+            (result, frames)
+        })
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn the_console_keeps_drawing_while_the_engine_builds() {
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let during = held.clone();
+        let (result, frames) = run_pre_open(crate::RuntimeShape::Workers(2), async move {
+            let start = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            *during.lock().unwrap() = Some((start, std::time::Instant::now()));
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        let (start, end) = held.lock().unwrap().expect("the build ran");
+        let drawn = frames
+            .iter()
+            .filter(|at| **at >= start && **at <= end)
+            .count();
+        assert!(
+            drawn >= 5,
+            "{drawn} frames drawn while the engine was being built"
+        );
+    }
+
+    #[test]
+    fn a_failed_build_is_shown_and_hotl_exits_1() {
+        for shape in [
+            crate::RuntimeShape::OneThread,
+            crate::RuntimeShape::Workers(3),
+        ] {
+            let (result, frames) =
+                run_pre_open::<()>(shape, async { Err("no API key for anthropic".to_string()) });
+            assert_eq!(
+                result,
+                Err(super::Leave {
+                    code: 1,
+                    message: Some("no API key for anthropic".into()),
+                }),
+                "{shape:?}"
+            );
+            assert!(!frames.is_empty(), "{shape:?}");
+        }
     }
 
     struct NoSecrets;

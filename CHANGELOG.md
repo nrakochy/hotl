@@ -255,6 +255,10 @@ semver promise of their own.
   handled in the order they were sent, and before the next prompt or command
   from outside. Before, each went through its own short task, and on worker
   threads those tasks could arrive in any order.
+- With `worker_threads` above 0, the engine is set up on a worker thread
+  when the console starts, so a slow step while it starts no longer stops
+  the first screen from drawing or the composer from taking keys. A start
+  that fails still leaves the screen and prints why, and hotl exits with 1.
 - With `worker_threads` above 0, starting identical sub-agents side by side
   no longer can crash hotl, and a sub-agent held back until its first sibling
   answers now starts as soon as that sibling answers, not after the full wait.
