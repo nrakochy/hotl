@@ -117,64 +117,7 @@ impl WorkflowTool {
     /// `plan` xor `name` → a validated plan whose upper-bound agent count
     /// fits the cap, plus `args`. Every error is phrased for the model.
     fn resolve(&self, input: &Value) -> Result<(Plan, Value), String> {
-        let args = input.get("args").cloned().unwrap_or_else(|| json!({}));
-        let plan = match (input.get("plan"), input.get("name").and_then(Value::as_str)) {
-            (Some(_), Some(_)) => return Err("Pass exactly one of `plan` or `name`.".into()),
-            (None, None) => {
-                return Err(
-                    "`plan` (an inline plan) or `name` (a saved recipe) is required.".into(),
-                )
-            }
-            (Some(raw), None) => {
-                let plan = Plan::from_json(raw.clone())
-                    .map_err(|e| format!("`plan` does not parse: {e}"))?;
-                let errors = plan.errors();
-                if !errors.is_empty() {
-                    return Err(format!(
-                        "The plan is invalid:\n{}",
-                        errors
-                            .iter()
-                            .map(|e| format!("- {e}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ));
-                }
-                plan
-            }
-            (None, Some(name)) => match hotl_workflow::discover::load(&self.config_dir, name) {
-                Some(Ok(plan)) => plan,
-                Some(Err(e)) => return Err(format!("Saved workflow `{name}` cannot load: {e}")),
-                None => {
-                    let names: Vec<String> = hotl_workflow::discover::list(&self.config_dir)
-                        .into_iter()
-                        .map(|(n, _)| n)
-                        .collect();
-                    return Err(format!(
-                        "Unknown workflow `{name}`. Saved workflows: {}.",
-                        if names.is_empty() {
-                            "none".to_string()
-                        } else {
-                            names.join(", ")
-                        }
-                    ));
-                }
-            },
-        };
-        let cap = plan
-            .max_agents
-            .map_or(self.limits.max_agents, |m| m.min(self.limits.max_agents));
-        // Against this run's own `args`: an `each` over an argument list is
-        // countable now, and a human approving a fan-out deserves the real
-        // number rather than `≈1+`.
-        let estimate = plan.estimate_with(&args);
-        if estimate.agents > cap {
-            return Err(format!(
-                "The plan could start {} agents, past the cap of {cap} (`max_agents`). \
-                 Lower `max_rounds`, `votes`, or the agent count.",
-                estimate.agents
-            ));
-        }
-        Ok((plan, args))
+        resolve_in(&self.config_dir, self.limits, input)
     }
 
     /// Agents that will hold the shared-tree lock: neither read-only nor
@@ -207,64 +150,24 @@ impl WorkflowTool {
         // The task-local is scoped around exactly this future (turn.rs), so
         // this is the workflow call's own card id — the band row.
         let parent_id = hotl_tools::current_call_id();
-        let (plan, args) = match self.resolve(&input) {
-            Ok(p) => p,
-            Err(e) => return ToolOutcome::err(e),
+        let opened = {
+            let (config_dir, data_dir, limits) =
+                (self.config_dir.clone(), self.data_dir.clone(), self.limits);
+            crate::spawn::off_thread(move || open_run(&config_dir, &data_dir, limits, &input)).await
         };
-        let digest = hotl_workflow::recipe_sha256(&plan);
-        // A resume keeps the earlier run's directory: same journal, appended
-        // to, so a second resume sees everything the first one settled.
-        let (run_id, journal) = match input.get("resume").and_then(Value::as_str) {
-            Some(prior) => {
-                let dir = self.data_dir.join("workflows").join(prior);
-                match recorded_digest(&dir) {
-                    None => {
-                        return ToolOutcome::err(format!(
-                            "No run `{prior}` to resume — `{}` has no plan.json. Start a fresh \
-                             run instead.",
-                            dir.display()
-                        ))
-                    }
-                    Some(was) if was != digest => {
-                        return ToolOutcome::err(format!(
-                            "The recipe changed since run `{prior}`: it recorded {was}, this \
-                             plan is {digest}. An old run's answers do not belong to a \
-                             rewritten plan — start a fresh run, or resume the plan as it was."
-                        ))
-                    }
-                    Some(_) => (
-                        prior.to_string(),
-                        Arc::new(hotl_workflow::Journal::load(&dir)),
-                    ),
-                }
-            }
-            None => (
-                hotl_types::new_ulid(),
-                Arc::new(hotl_workflow::Journal::disabled()),
-            ),
+        let Opened {
+            plan,
+            args,
+            run_id,
+            journal,
+            dir,
+            mut notes,
+        } = match opened {
+            Ok(o) => o,
+            Err(e) => return ToolOutcome::err(e),
         };
         let summary = Arc::new(Mutex::new(RunSummary::new(&run_id, &plan)));
         lock(runs()).push(summary.clone());
-        let dir = self.data_dir.join("workflows").join(&run_id);
-        let mut notes: Vec<String> = Vec::new();
-        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| {
-            std::fs::write(
-                dir.join("plan.json"),
-                serde_json::to_string_pretty(&json!({
-                    "recipe_sha256": digest,
-                    "plan": &plan,
-                }))
-                .unwrap_or_default(),
-            )
-        }) {
-            notes.push(format!("(could not write {}: {e})", dir.display()));
-        }
-        // Recording starts now for a fresh run too: this run's journal is the
-        // next resume's input.
-        let journal = match journal.is_empty() {
-            true => Arc::new(hotl_workflow::Journal::load(&dir)),
-            false => journal,
-        };
         let obs = Forwarder::new(self.events.clone().zip(parent_id));
         let runner = ChildRunner {
             prefix_stagger: self.prefix_stagger,
@@ -297,10 +200,14 @@ impl WorkflowTool {
             "error": outcome.result.as_ref().err().map(ToString::to_string),
             "phases": outcome.phases.iter().cloned().collect::<serde_json::Map<String, Value>>(),
         });
-        if let Err(e) = std::fs::write(
-            &result_path,
-            serde_json::to_string_pretty(&on_disk).unwrap_or_default(),
-        ) {
+        let written = {
+            let (path, text) = (
+                result_path.clone(),
+                serde_json::to_string_pretty(&on_disk).unwrap_or_default(),
+            );
+            crate::spawn::off_thread(move || std::fs::write(path, text)).await
+        };
+        if let Err(e) = written {
             hotl_types::debug_log::ignored_error(
                 "workflow.result",
                 format_args!("{}: {e}", result_path.display()),
@@ -372,6 +279,181 @@ impl WorkflowTool {
             )),
         }
     }
+}
+
+struct Opened {
+    plan: Plan,
+    args: Value,
+    run_id: String,
+    journal: Arc<hotl_workflow::Journal>,
+    dir: PathBuf,
+    notes: Vec<String>,
+}
+
+fn open_run(
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    limits: Limits,
+    input: &Value,
+) -> Result<Opened, String> {
+    let (plan, args) = resolve_in(config_dir, limits, input)?;
+    let digest = hotl_workflow::recipe_sha256(&plan);
+    // A resume keeps the earlier run's directory: same journal, appended
+    // to, so a second resume sees everything the first one settled.
+    let (run_id, journal) = match input.get("resume").and_then(Value::as_str) {
+        Some(prior) => {
+            let dir = data_dir.join("workflows").join(prior);
+            match recorded_digest(&dir) {
+                None => {
+                    return Err(format!(
+                        "No run `{prior}` to resume — `{}` has no plan.json. Start a fresh \
+                         run instead.",
+                        dir.display()
+                    ))
+                }
+                Some(was) if was != digest => {
+                    return Err(format!(
+                        "The recipe changed since run `{prior}`: it recorded {was}, this \
+                         plan is {digest}. An old run's answers do not belong to a \
+                         rewritten plan — start a fresh run, or resume the plan as it was."
+                    ))
+                }
+                Some(_) => (
+                    prior.to_string(),
+                    Arc::new(hotl_workflow::Journal::load(&dir)),
+                ),
+            }
+        }
+        None => (
+            hotl_types::new_ulid(),
+            Arc::new(hotl_workflow::Journal::disabled()),
+        ),
+    };
+    let dir = data_dir.join("workflows").join(&run_id);
+    let mut notes: Vec<String> = Vec::new();
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::write(
+            dir.join("plan.json"),
+            serde_json::to_string_pretty(&json!({
+                "recipe_sha256": digest,
+                "plan": &plan,
+            }))
+            .unwrap_or_default(),
+        )
+    }) {
+        notes.push(format!("(could not write {}: {e})", dir.display()));
+    }
+    // Recording starts now for a fresh run too: this run's journal is the
+    // next resume's input.
+    let journal = match journal.is_empty() {
+        true => Arc::new(hotl_workflow::Journal::load(&dir)),
+        false => journal,
+    };
+    Ok(Opened {
+        plan,
+        args,
+        run_id,
+        journal,
+        dir,
+        notes,
+    })
+}
+
+fn def_for(
+    config_dir: &std::path::Path,
+    include_claude: bool,
+    req: &AgentRequest,
+) -> Result<AgentDef, String> {
+    let agent = req.agent.as_deref().unwrap_or("general-purpose");
+    let Some(mut def) = crate::spawn::resolve_agent(config_dir, include_claude, agent) else {
+        let names = crate::spawn::agent_names(config_dir, include_claude);
+        return Err(format!(
+            "unknown agent `{agent}` (available: {})",
+            names.join(", ")
+        ));
+    };
+    // Overrides have the same meaning as the def's own frontmatter.
+    // `is_read_only` is scope-derived, so none of these can widen a
+    // read-only def, and `wants_isolation` still never isolates one.
+    if let Some(m) = &req.model {
+        def.model = Some(m.clone());
+    }
+    if let Some(e) = req.effort {
+        def.effort = Some(e);
+    }
+    if let Some(i) = req.isolation {
+        def.isolation = match i {
+            hotl_workflow::Isolation::Worktree => hotl_tools::agents::Isolation::Worktree,
+            hotl_workflow::Isolation::None => hotl_tools::agents::Isolation::None,
+        };
+    }
+    if let Some(n) = req.max_turns {
+        def.max_turns = Some(n);
+    }
+    Ok(def)
+}
+
+fn resolve_in(
+    config_dir: &std::path::Path,
+    limits: Limits,
+    input: &Value,
+) -> Result<(Plan, Value), String> {
+    let args = input.get("args").cloned().unwrap_or_else(|| json!({}));
+    let plan = match (input.get("plan"), input.get("name").and_then(Value::as_str)) {
+        (Some(_), Some(_)) => return Err("Pass exactly one of `plan` or `name`.".into()),
+        (None, None) => {
+            return Err("`plan` (an inline plan) or `name` (a saved recipe) is required.".into())
+        }
+        (Some(raw), None) => {
+            let plan =
+                Plan::from_json(raw.clone()).map_err(|e| format!("`plan` does not parse: {e}"))?;
+            let errors = plan.errors();
+            if !errors.is_empty() {
+                return Err(format!(
+                    "The plan is invalid:\n{}",
+                    errors
+                        .iter()
+                        .map(|e| format!("- {e}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+            }
+            plan
+        }
+        (None, Some(name)) => match hotl_workflow::discover::load(config_dir, name) {
+            Some(Ok(plan)) => plan,
+            Some(Err(e)) => return Err(format!("Saved workflow `{name}` cannot load: {e}")),
+            None => {
+                let names: Vec<String> = hotl_workflow::discover::list(config_dir)
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect();
+                return Err(format!(
+                    "Unknown workflow `{name}`. Saved workflows: {}.",
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                ));
+            }
+        },
+    };
+    let cap = plan
+        .max_agents
+        .map_or(limits.max_agents, |m| m.min(limits.max_agents));
+    // Against this run's own `args`: an `each` over an argument list is
+    // countable now, and a human approving a fan-out deserves the real
+    // number rather than `≈1+`.
+    let estimate = plan.estimate_with(&args);
+    if estimate.agents > cap {
+        return Err(format!(
+            "The plan could start {} agents, past the cap of {cap} (`max_agents`). \
+             Lower `max_rounds`, `votes`, or the agent count.",
+            estimate.agents
+        ));
+    }
+    Ok((plan, args))
 }
 
 /// The phase an agent id belongs to, for the note lines.
@@ -628,40 +710,13 @@ impl ChildRunner {
         hotl_workflow::HumanAnswer { action, fields }
     }
 
-    fn def_for(&self, req: &AgentRequest) -> Result<AgentDef, String> {
-        let agent = req.agent.as_deref().unwrap_or("general-purpose");
-        let Some(mut def) =
-            crate::spawn::resolve_agent(&self.config_dir, self.include_claude, agent)
-        else {
-            let names = crate::spawn::agent_names(&self.config_dir, self.include_claude);
-            return Err(format!(
-                "unknown agent `{agent}` (available: {})",
-                names.join(", ")
-            ));
-        };
-        // Overrides have the same meaning as the def's own frontmatter.
-        // `is_read_only` is scope-derived, so none of these can widen a
-        // read-only def, and `wants_isolation` still never isolates one.
-        if let Some(m) = &req.model {
-            def.model = Some(m.clone());
-        }
-        if let Some(e) = req.effort {
-            def.effort = Some(e);
-        }
-        if let Some(i) = req.isolation {
-            def.isolation = match i {
-                hotl_workflow::Isolation::Worktree => hotl_tools::agents::Isolation::Worktree,
-                hotl_workflow::Isolation::None => hotl_tools::agents::Isolation::None,
-            };
-        }
-        if let Some(n) = req.max_turns {
-            def.max_turns = Some(n);
-        }
-        Ok(def)
-    }
-
     async fn run_one(&self, req: AgentRequest, cancel: CancellationToken) -> AgentReply {
-        let def = match self.def_for(&req) {
+        let found = {
+            let (config_dir, include_claude, asked) =
+                (self.config_dir.clone(), self.include_claude, req.clone());
+            crate::spawn::off_thread(move || def_for(&config_dir, include_claude, &asked)).await
+        };
+        let def = match found {
             Ok(d) => d,
             Err(e) => return fail(e),
         };
@@ -1814,6 +1869,58 @@ mod tests {
         assert!(gap < std::time::Duration::from_millis(100), "{gap:?}");
         assert!(root.join("b.txt").is_file());
         assert_eq!(worktree_count(&root), 1, "a worktree leaked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_resumed_workflow_reads_its_earlier_run_off_the_runtime_thread() {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::ffi::OsStrExt as _;
+        let f = fixture(Arc::new(ScriptedBuilder::new(|_, brief| {
+            vec![ScriptedProvider::text_reply(&format!("did: {brief}"))]
+        })));
+        let plan = json!({"name": "slow-disk", "phases": [{"title": "A", "agents": [
+            {"label": "a", "prompt": "p", "agent": "explore"}
+        ]}]});
+        let digest = hotl_workflow::recipe_sha256(&Plan::from_json(plan.clone()).unwrap());
+        let dir = f.data_dir.path().join("workflows").join("01PRIOR");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("plan.json");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let recorded = json!({"recipe_sha256": digest, "plan": plan}).to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let mut w = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+            w.write_all(recorded.as_bytes()).unwrap();
+            drop(w);
+            let mut rewritten = String::new();
+            std::fs::File::open(&fifo)
+                .unwrap()
+                .read_to_string(&mut rewritten)
+                .unwrap();
+            let _ = done_tx.send(rewritten);
+        });
+        let out = Mutex::new(None);
+        let gap = hotl_testkit::stays_live(async {
+            let ran = f
+                .tool
+                .run(
+                    json!({"plan": plan, "resume": "01PRIOR"}),
+                    CancellationToken::new(),
+                )
+                .await;
+            *out.lock().unwrap() = Some(ran);
+        });
+        let out = out.into_inner().unwrap().unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let rewritten = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the run wrote its plan again");
+        assert!(rewritten.contains(&digest), "{rewritten}");
+        assert!(gap < std::time::Duration::from_millis(100), "{gap:?}");
     }
 
     #[hotl_test_macros::test]

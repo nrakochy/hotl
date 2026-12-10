@@ -324,6 +324,12 @@ semver promise of their own.
   on a quiet Mac, and 100 ms or more while the disk is busy, for example
   during a build. Both now run on a helper thread.
 
+- Starting and ending a `workflow` no longer holds the engine's thread while
+  it reads and writes its files. Loading a saved recipe, reading the earlier
+  run of a `resume`, writing `plan.json` and `result.json`, opening the
+  journal, and reading each agent's definition now run on a helper thread.
+  On a busy disk these held the thread for a tenth of a second or more.
+
 - `oai/` and `openai/` now mean the same provider everywhere. With the model
   set as `oai/<model>`, `/model openai/<other>` keeps the running provider
   instead of building a new one, and a fallback model written `openai/<name>`
