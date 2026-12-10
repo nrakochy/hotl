@@ -316,8 +316,15 @@ pub(crate) async fn prepare_isolation(
     if !builder.isolates(def) {
         return Prepared::Ready(Isolation::Shared);
     }
+    let seeding = tokio::select! {
+        guard = parent_tree_lock().lock_owned() => guard,
+        _ = cancel.cancelled() => return Prepared::Cancelled,
+    };
     let (builder, def) = (builder.clone(), def.clone());
-    let mut task = tokio::task::spawn_blocking(move || builder.isolation_for(&def));
+    let mut task = tokio::task::spawn_blocking(move || {
+        let _seeding = seeding;
+        builder.isolation_for(&def)
+    });
     tokio::select! {
         joined = &mut task => match joined {
             Ok(Ok(isolation)) => Prepared::Ready(isolation),
@@ -538,20 +545,22 @@ pub(crate) fn stagger_key(def: &AgentDef, fork: bool) -> String {
 /// (`explore`, `plan`, or a user def whose filtered toolset is entirely
 /// read-only) have nothing to corrupt. Isolated children (0024) each edit
 /// their own git worktree, which makes the collision physically impossible —
-/// they run at full `agents` width and take [`parent_tree_lock`] only for the
-/// merge-back. What is left is the case this lock is actually for: a mutating
+/// they run at full `agents` width and take [`parent_tree_lock`] only to seed
+/// their worktree and for the merge-back. What is left is the case this lock is actually for: a mutating
 /// child that could not get, or did not ask for, a worktree.
 pub(crate) fn mutating_child_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-/// Serializes only the *apply* step, so two isolated children never write the
-/// parent's tree at once. Held across one `git apply`, not across a child's
-/// lifetime — that difference is the whole point of worktree isolation.
-pub(crate) fn parent_tree_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+/// Serializes only the *seed* and *apply* steps, so two isolated children never
+/// write the parent's tree at once and a new worktree never copies a
+/// half-applied one. Held across one seed or one `git apply`, not across a
+/// child's lifetime — that difference is the whole point of worktree isolation.
+pub(crate) fn parent_tree_lock() -> Arc<tokio::sync::Mutex<()>> {
+    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 pub(crate) struct SpawnTool {
@@ -1989,7 +1998,7 @@ pub(crate) async fn merge_back(
     wt: hotl_store::worktree::Worktree,
 ) -> (MergeBack, Option<hotl_store::worktree::Worktree>) {
     let (applied, wt) = {
-        let _apply = parent_tree_lock().lock().await;
+        let _apply = parent_tree_lock().lock_owned().await;
         off_thread(move || (wt.apply_to_workspace(), wt)).await
     };
     match applied {
@@ -5643,5 +5652,80 @@ mod acp_tests {
             out.content
         );
         assert!(out.content.contains("not logged in"), "{}", out.content);
+    }
+}
+
+#[cfg(test)]
+mod parent_tree_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SeedProbe {
+        held_while_seeding: Arc<AtomicBool>,
+    }
+
+    impl ChildBuilder for SeedProbe {
+        fn isolates(&self, _def: &AgentDef) -> bool {
+            true
+        }
+        fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
+            self.held_while_seeding
+                .store(parent_tree_lock().try_lock().is_err(), Ordering::SeqCst);
+            Ok(Isolation::Shared)
+        }
+        fn build(
+            &self,
+            _def: &AgentDef,
+            _brief: &str,
+            _report: Option<&Path>,
+            _isolation: Isolation,
+        ) -> Result<Child, String> {
+            Err("not built here".into())
+        }
+        fn build_fork(
+            &self,
+            _def: &AgentDef,
+            _brief: &str,
+            _report: Option<&Path>,
+            _seed: ForkSeed,
+            _isolation: Isolation,
+        ) -> Result<Child, String> {
+            Err("not built here".into())
+        }
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_new_worktree_is_seeded_while_no_merge_back_can_write_the_parent_tree() {
+        let held = Arc::new(AtomicBool::new(false));
+        let builder: Arc<dyn ChildBuilder> = Arc::new(SeedProbe {
+            held_while_seeding: held.clone(),
+        });
+        let def = hotl_tools::agents::builtin("general-purpose").unwrap();
+        let prepared = prepare_isolation(&builder, &def, &CancellationToken::new()).await;
+        assert!(matches!(prepared, Prepared::Ready(Isolation::Shared)));
+        assert!(
+            held.load(Ordering::SeqCst),
+            "seeding ran without the parent-tree lock"
+        );
+        assert!(parent_tree_lock().try_lock().is_ok());
+    }
+
+    #[hotl_test_macros::test]
+    async fn seeding_waits_for_a_merge_back_that_holds_the_parent_tree() {
+        let held = Arc::new(AtomicBool::new(false));
+        let builder: Arc<dyn ChildBuilder> = Arc::new(SeedProbe {
+            held_while_seeding: held.clone(),
+        });
+        let def = hotl_tools::agents::builtin("general-purpose").unwrap();
+        let applying = parent_tree_lock().lock_owned().await;
+        let cancel = CancellationToken::new();
+        let mut seeding = Box::pin(prepare_isolation(&builder, &def, &cancel));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut seeding).await;
+        assert!(early.is_err(), "seeding did not wait for the apply");
+        drop(applying);
+        let prepared = tokio::time::timeout(std::time::Duration::from_secs(10), seeding)
+            .await
+            .expect("seeding finished once the apply let go");
+        assert!(matches!(prepared, Prepared::Ready(_)));
     }
 }

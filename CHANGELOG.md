@@ -267,6 +267,12 @@ semver promise of their own.
   was told the sub-agent would notify it, and no notification came. The
   `wait` now takes a result that arrives as it gives up and returns it.
 
+- A sub-agent given its own worktree, or a workflow step, could start from a
+  copy of your files taken while another sub-agent's changes were still
+  being written back, so it began with a mix of old and new files and its
+  own changes could then fail to apply. A new worktree is now copied only
+  while no sub-agent is writing its changes back.
+
 - A background session (`hotl bg`) could fail to start with `cannot bind
   session ...: No such file or directory`, more often on a busy machine. The
   start-up tidy-up, which runs beside the session's own start, could take
