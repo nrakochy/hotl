@@ -262,6 +262,11 @@ semver promise of their own.
 
 ### Fixed
 
+- A background sub-agent's result could be lost when a `wait` on it ran out
+  of time, or was cancelled, at the moment the sub-agent finished. The model
+  was told the sub-agent would notify it, and no notification came. The
+  `wait` now takes a result that arrives as it gives up and returns it.
+
 - A background session (`hotl bg`) could fail to start with `cannot bind
   session ...: No such file or directory`, more often on a busy machine. The
   start-up tidy-up, which runs beside the session's own start, could take

@@ -46,11 +46,23 @@ fn result_outcome(result: hotl_tools::children::ChildResult) -> ToolOutcome {
 /// `wait {child?, timeout_ms?}`: the typed result of a background child.
 pub(crate) struct WaitTool {
     notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>,
+    #[cfg(test)]
+    giving_up: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl WaitTool {
     pub(crate) fn new(notify: Option<tokio::sync::mpsc::WeakSender<SessionCmd>>) -> Self {
-        Self { notify }
+        Self {
+            notify,
+            #[cfg(test)]
+            giving_up: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn giving_up(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.giving_up = Some(Box::new(hook));
+        self
     }
 
     async fn unnotify(&self, key: &str) {
@@ -74,7 +86,7 @@ impl WaitTool {
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_WAIT_MS),
         );
-        let rx =
+        let mut rx =
             match children.claim(id) {
                 // Finished already: the inbox may be about to carry it (D5).
                 Claim::Ready(id, result) => {
@@ -107,30 +119,43 @@ impl WaitTool {
                     ))
                 }
             };
-        tokio::select! {
+        let gave_up = tokio::select! {
             biased;
             // The turn ended: the wait ends, the child does not (D6).
             _ = cancel.cancelled() => ToolOutcome::err(
                 "the wait was cancelled; the sub-agent keeps running and will notify you.",
             ),
-            got = tokio::time::timeout(timeout, rx) => match got {
-                Ok(Ok(h)) => {
-                    // Handed over at publish, after a `Notify` was sent (D5).
-                    if h.notified {
-                        self.unnotify(&h.id).await;
-                    }
-                    result_outcome(h.result)
+            got = tokio::time::timeout(timeout, &mut rx) => match got {
+                Ok(Ok(h)) => return self.handed(h).await,
+                Ok(Err(_)) => {
+                    return ToolOutcome::err(
+                        "the sub-agent ended without a result (its session closed).",
+                    )
                 }
-                Ok(Err(_)) => ToolOutcome::err(
-                    "the sub-agent ended without a result (its session closed).",
-                ),
                 Err(_) => ToolOutcome::err(format!(
                     "still running after {}s; it will notify you when it finishes, or `wait` \
                      again.",
                     timeout.as_secs()
                 )),
             },
+        };
+        #[cfg(test)]
+        if let Some(hook) = &self.giving_up {
+            hook();
         }
+        rx.close();
+        match rx.try_recv() {
+            Ok(h) => self.handed(h).await,
+            Err(_) => gave_up,
+        }
+    }
+
+    async fn handed(&self, h: hotl_tools::children::Handoff) -> ToolOutcome {
+        // Handed over at publish, after a `Notify` was sent (D5).
+        if h.notified {
+            self.unnotify(&h.id).await;
+        }
+        result_outcome(h.result)
     }
 }
 
@@ -608,6 +633,62 @@ mod tests {
         )
         .await;
         assert!(out.content.contains("still running"), "{}", out.content);
+        f.reg.stop_all();
+    }
+
+    fn finished_by_hand(text: &str) -> hotl_tools::children::ChildResult {
+        hotl_tools::children::ChildResult {
+            text: text.into(),
+            ok: true,
+            facts: hotl_tools::DelegationFacts::default(),
+            secs: 1,
+        }
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_child_that_finishes_as_the_wait_times_out_still_reaches_the_wait() {
+        let f = hanging(vec![ScriptedProvider::tool_call(
+            "g1",
+            "glob",
+            json!({"pattern": "*.rs"}),
+        )]);
+        let id = f.start(true).await;
+        let reg = f.reg.clone();
+        let child = id.clone();
+        let tool = f.wait().giving_up(move || {
+            let _ = reg.finish(&child, finished_by_hand("late but here"), 0);
+        });
+        let out = in_session(
+            &f.reg,
+            tool.run(
+                json!({"child": id, "timeout_ms": 50}),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("late but here"), "{}", out.content);
+        f.reg.stop_all();
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_child_that_finishes_as_the_wait_is_cancelled_still_reaches_the_wait() {
+        let f = hanging(vec![ScriptedProvider::tool_call(
+            "g1",
+            "glob",
+            json!({"pattern": "*.rs"}),
+        )]);
+        let id = f.start(true).await;
+        let reg = f.reg.clone();
+        let child = id.clone();
+        let tool = f.wait().giving_up(move || {
+            let _ = reg.finish(&child, finished_by_hand("late but here"), 0);
+        });
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let out = in_session(&f.reg, tool.run(json!({"child": id}), cancel)).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("late but here"), "{}", out.content);
         f.reg.stop_all();
     }
 
