@@ -8,7 +8,7 @@
 //! result. Hook-visible payloads are byte-capped (pin #1) so a hook can't be
 //! used to amplify a huge tool result into the process.
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -98,7 +98,7 @@ type QueuedNotification = (Arc<dyn Hooks>, NotificationKind, String);
 
 struct Notifier {
     queue: tokio::sync::mpsc::UnboundedSender<QueuedNotification>,
-    unfinished: Arc<AtomicUsize>,
+    unfinished: Arc<tokio::sync::watch::Sender<usize>>,
     task: JoinHandle<()>,
 }
 
@@ -114,7 +114,7 @@ impl NotificationDrain {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let notification = match guard.as_ref() {
             Some(notifier) => {
-                notifier.unfinished.fetch_add(1, Ordering::SeqCst);
+                notifier.unfinished.send_modify(|n| *n += 1);
                 match notifier.queue.send(notification) {
                     Ok(()) => return,
                     Err(tokio::sync::mpsc::error::SendError(back)) => back,
@@ -122,7 +122,7 @@ impl NotificationDrain {
             }
             None => notification,
         };
-        let unfinished = Arc::new(AtomicUsize::new(1));
+        let unfinished = Arc::new(tokio::sync::watch::Sender::<usize>::new(1));
         let (queue, mut inbox) = tokio::sync::mpsc::unbounded_channel::<QueuedNotification>();
         let finished = Arc::clone(&unfinished);
         let task = tokio::spawn(async move {
@@ -136,7 +136,7 @@ impl NotificationDrain {
                 {
                     gave_up_waiting("notification", NOTIFICATION_TIMEOUT);
                 }
-                finished.fetch_sub(1, Ordering::SeqCst);
+                finished.send_modify(|n| *n = n.saturating_sub(1));
             }
         });
         let _ = queue.send(notification);
@@ -148,23 +148,46 @@ impl NotificationDrain {
     }
 
     pub async fn drain(&self, grace: Duration) {
+        let watched = {
+            let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_ref()
+                .map(|n| (n.unfinished.subscribe(), n.queue.clone()))
+        };
+        let Some((mut left, queue)) = watched else {
+            return;
+        };
+        let started = tokio::time::Instant::now();
+        let mut limits = 1;
+        let deadline = loop {
+            let queued = *left.borrow_and_update();
+            limits = limits.max(
+                u32::try_from(queued)
+                    .unwrap_or(u32::MAX)
+                    .min(DRAIN_LIMITS_AT_MOST),
+            );
+            let deadline = started + grace * limits;
+            if queued == 0 {
+                break deadline;
+            }
+            tokio::select! {
+                changed = left.changed() => if changed.is_err() {
+                    break deadline;
+                },
+                () = queue.closed() => break deadline,
+                () = tokio::time::sleep_until(deadline) => break deadline,
+            }
+        };
+        drop(queue);
         let notifier = {
             let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             guard.take()
         };
-        let Some(Notifier {
-            queue,
-            unfinished,
-            task,
-        }) = notifier
-        else {
+        let Some(Notifier { queue, task, .. }) = notifier else {
             return;
         };
         drop(queue);
-        let limits = u32::try_from(unfinished.load(Ordering::SeqCst))
-            .unwrap_or(u32::MAX)
-            .clamp(1, DRAIN_LIMITS_AT_MOST);
-        let _ = tokio::time::timeout(grace * limits, task).await;
+        let _ = tokio::time::timeout_at(deadline, task).await;
     }
 }
 
@@ -1006,6 +1029,7 @@ pub fn join_additional_context(parts: impl Iterator<Item = String>) -> Option<St
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
     use tokio_util::sync::CancellationToken;
 
     type Seen = Arc<Mutex<Vec<(NotificationKind, String)>>>;
@@ -1144,6 +1168,95 @@ mod tests {
             .map(|(_, d)| d.clone())
             .collect();
         assert_eq!(details, vec!["first".to_string(), "second".to_string()]);
+    }
+
+    struct GatedNotifier {
+        gates: Mutex<Vec<(NotificationKind, Arc<tokio::sync::Notify>)>>,
+        active: AtomicUsize,
+        most_at_once: AtomicUsize,
+        seen: Seen,
+    }
+
+    impl Hooks for GatedNotifier {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a Value,
+        ) -> BoxFuture<'a, PreToolDecision> {
+            Box::pin(std::future::ready(PreToolDecision::Continue))
+        }
+
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+            _truncated: bool,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+
+        fn on_notification<'a>(
+            &'a self,
+            _actor: &'a str,
+            kind: NotificationKind,
+            detail: &'a str,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most_at_once.fetch_max(now, Ordering::SeqCst);
+                let gate = self
+                    .gates
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, g)| Arc::clone(g));
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                self.seen.lock().unwrap().push((kind, detail.to_string()));
+                self.active.fetch_sub(1, Ordering::SeqCst);
+            })
+        }
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_notification_raised_during_a_drain_runs_after_the_ones_before_it_and_is_waited_for()
+    {
+        let done = Arc::new(tokio::sync::Notify::new());
+        let idle = Arc::new(tokio::sync::Notify::new());
+        let gated = Arc::new(GatedNotifier {
+            gates: Mutex::new(vec![
+                (NotificationKind::Done, Arc::clone(&done)),
+                (NotificationKind::Idle, Arc::clone(&idle)),
+            ]),
+            active: AtomicUsize::new(0),
+            most_at_once: AtomicUsize::new(0),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let hooks: Arc<dyn Hooks> = gated.clone();
+        let drain = NotificationDrain::new();
+        notify(&hooks, &drain, NotificationKind::Done, "done");
+        hotl_platform::testing::wait::until("done to reach its hook", || {
+            gated.active.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let mut draining = Box::pin(drain.drain(Duration::from_secs(10)));
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        notify(&hooks, &drain, NotificationKind::Idle, "awaiting a prompt");
+        done.notify_one();
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut draining).await;
+        assert!(early.is_err(), "the drain ended before idle ran");
+        idle.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), draining)
+            .await
+            .expect("the drain ended once idle ran");
+        let kinds: Vec<NotificationKind> =
+            gated.seen.lock().unwrap().iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, vec![NotificationKind::Done, NotificationKind::Idle]);
+        assert_eq!(gated.most_at_once.load(Ordering::SeqCst), 1);
     }
 
     #[test]

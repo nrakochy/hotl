@@ -2131,7 +2131,9 @@ impl SessionHandle {
     /// tasks, then dropping this handle's strong
     /// command-channel sender and waiting — again bounded by `grace` — for
     /// the actor to fully shut down, which now runs its `SessionEnd` hook
-    /// synchronously rather than as a detached task racing this same exit.
+    /// synchronously rather than as a detached task racing this same exit,
+    /// and last draining once more for a notification the actor raised
+    /// after the first drain (an `idle` queued after `TurnDone`).
     ///
     /// Call this (not a bare `drop(handle)`) right before a one-shot CLI
     /// function returns.
@@ -2141,6 +2143,7 @@ impl SessionHandle {
             cmd,
             actor,
             mut events,
+            notifications,
             ..
         } = self;
         drop(cmd);
@@ -2155,6 +2158,7 @@ impl SessionHandle {
             }
         })
         .await;
+        notifications.drain(grace).await;
     }
 }
 

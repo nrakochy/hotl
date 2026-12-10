@@ -233,3 +233,70 @@ async fn ask_user_question_fires_a_blocked_notification() {
         "the detail should be the question's header"
     );
 }
+
+struct SlowRecorder {
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl hotl_engine::hooks::Hooks for SlowRecorder {
+    fn pre_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _input: &'a serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, hotl_engine::hooks::PreToolDecision> {
+        Box::pin(std::future::ready(
+            hotl_engine::hooks::PreToolDecision::Continue,
+        ))
+    }
+    fn post_tool<'a>(
+        &'a self,
+        _actor: &'a str,
+        _name: &'a str,
+        _result: &'a str,
+        _truncated: bool,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn on_notification<'a>(
+        &'a self,
+        _actor: &'a str,
+        _kind: NotificationKind,
+        detail: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.seen.lock().unwrap().push(detail.to_string());
+        })
+    }
+}
+
+#[hotl_test_macros::test]
+async fn finish_waits_for_a_notification_queued_while_the_engine_shuts_down() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = EngineConfig::default();
+    let log = SessionLog::create(dir.path(), &config.model, None, Masker::empty(), 0).expect("log");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder: Arc<dyn hotl_engine::hooks::Hooks> =
+        Arc::new(SlowRecorder { seen: seen.clone() });
+    let drain = hotl_engine::hooks::NotificationDrain::new();
+    let late = drain.clone();
+    let hooks = InProcessHooks::new().on_session_end(move || {
+        hotl_engine::hooks::notify(&recorder, &late, NotificationKind::Idle, "late");
+    });
+    let mut deps = session_deps(Arc::new(ScriptedProvider::new(vec![])), log);
+    deps.system = "sys".into();
+    deps.hooks = Some(Arc::new(hooks));
+    deps.config = config;
+    let (cmd_tx, cmd_rx) = hotl_engine::session_channel();
+    let (event_tx, event_rx) = hotl_engine::event_channel();
+    let handle =
+        hotl_engine::spawn_session_with_channels(deps, cmd_tx, cmd_rx, event_tx, event_rx, drain);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        handle.finish(Duration::from_secs(10)),
+    )
+    .await
+    .expect("finish returned");
+    assert_eq!(*seen.lock().unwrap(), vec!["late".to_string()]);
+}

@@ -273,6 +273,12 @@ semver promise of their own.
   own changes could then fail to apply. A new worktree is now copied only
   while no sub-agent is writing its changes back.
 
+- When `hotl -p` ended, the `idle` notification hook could run beside a
+  slow `done` hook instead of after it, or be cut off when hotl exited. A
+  notification raised while hotl is waiting for the others now joins the
+  same line, and hotl waits once more for any raised as the session shut
+  down.
+
 - A background session (`hotl bg`) could fail to start with `cannot bind
   session ...: No such file or directory`, more often on a busy machine. The
   start-up tidy-up, which runs beside the session's own start, could take
