@@ -30,19 +30,32 @@ async fn commands_an_actor_sends_itself_arrive_in_the_order_sent() {
     let line = std::sync::Arc::new(std::sync::Mutex::new(0usize));
     let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let overlaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let arrivals = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let workers = tokio::runtime::Handle::current().runtime_flavor()
+        == tokio::runtime::RuntimeFlavor::MultiThread;
     let mut tasks = Vec::new();
     for _ in 0..sent {
         let own_tx = inbox.own_tx.clone();
-        let (start, line, in_flight, overlaps) = (
+        let (start, line, in_flight, overlaps, arrivals) = (
             start.clone(),
             line.clone(),
             in_flight.clone(),
             overlaps.clone(),
+            arrivals.clone(),
         );
         tasks.push(tokio::spawn(async move {
             start.wait().await;
+            let first = arrivals.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
             if in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
                 overlaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if workers && first {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while overlaps.load(std::sync::atomic::Ordering::SeqCst) == 0
+                    && std::time::Instant::now() < until
+                {
+                    std::hint::spin_loop();
+                }
             }
             let place = {
                 let mut next = line.lock().unwrap();
