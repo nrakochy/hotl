@@ -4,9 +4,14 @@ use std::time::Duration;
 use hotl_engine::{
     spawn_session, AskReply, EngineConfig, EngineEvent, Outcome, SessionCmd, SessionHandle,
 };
-use hotl_provider::{SamplingRequest, ScriptedProvider};
+#[cfg(unix)]
+use hotl_provider::SamplingRequest;
+use hotl_provider::ScriptedProvider;
 use hotl_store::{Masker, SessionLog};
-use hotl_testkit::{next_event, session_deps, Harness};
+#[cfg(unix)]
+use hotl_testkit::Harness;
+use hotl_testkit::{next_event, session_deps};
+#[cfg(unix)]
 use hotl_types::{Item, SyntheticReason};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
@@ -14,6 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 const ROUNDS: usize = 200;
 const LIMIT: Duration = Duration::from_secs(5);
 
+#[cfg(unix)]
 fn last_user_is_the_job_notice(req: &SamplingRequest) -> bool {
     req.items.iter().rev().find_map(|item| match &**item {
         Item::User { synthetic, .. } => Some(*synthetic == Some(SyntheticReason::BackgroundJob)),
