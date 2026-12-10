@@ -93,9 +93,9 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		  `spawn`ed sub-agents each with their own context and log, cost a task
 		  apiece — bounded by permits, capped at one level of depth, returning
 		  only their result
-		- every entry point builds a `current_thread` runtime — nothing pays for
-		  thread-pool spinup on the cold-start path that `hotl -p` and the zsh
-		  plugin live on
+		- the screen keeps the main thread to itself and the engine runs on 3
+		  worker threads by default, so slow engine work cannot freeze what you
+		  see; `worker_threads = 0` puts everything back on one thread
 		- work that genuinely blocks leaves the async path: `glob`'s tree walk
 		  runs via `spawn_blocking`, a pool that's yours to size
 		- one actor per session is the sole committer, so there's no lock order
