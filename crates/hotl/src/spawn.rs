@@ -1975,6 +1975,15 @@ async fn settle_interrupted_turn(
     .await;
 }
 
+async fn on_parent_tree<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let applying = parent_tree_lock().lock_owned().await;
+    off_thread(move || {
+        let _applying = applying;
+        work()
+    })
+    .await
+}
+
 /// How a finished isolated child's work reached (or did not reach) the
 /// parent's tree.
 pub(crate) enum MergeBack {
@@ -1997,10 +2006,7 @@ pub(crate) enum MergeBack {
 pub(crate) async fn merge_back(
     wt: hotl_store::worktree::Worktree,
 ) -> (MergeBack, Option<hotl_store::worktree::Worktree>) {
-    let (applied, wt) = {
-        let _apply = parent_tree_lock().lock_owned().await;
-        off_thread(move || (wt.apply_to_workspace(), wt)).await
-    };
+    let (applied, wt) = on_parent_tree(move || (wt.apply_to_workspace(), wt)).await;
     match applied {
         Ok(n) => (MergeBack::Applied(n), Some(wt)),
         Err(msg) => {
@@ -5727,5 +5733,33 @@ mod parent_tree_tests {
             .await
             .expect("seeding finished once the apply let go");
         assert!(matches!(prepared, Prepared::Ready(_)));
+    }
+
+    #[hotl_test_macros::test]
+    async fn the_parent_tree_stays_locked_until_the_apply_thread_ends_even_if_its_caller_goes_away()
+    {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let apply = on_parent_tree(move || {
+            let _ = started_tx.send(());
+            let _ = finish_rx.recv_timeout(std::time::Duration::from_secs(10));
+        });
+        let mut apply = Box::pin(apply);
+        tokio::select! {
+            _ = &mut apply => panic!("the apply ended before it was released"),
+            started = tokio::time::timeout(std::time::Duration::from_secs(10), started_rx) => {
+                started.expect("the apply thread started").unwrap();
+            }
+        }
+        drop(apply);
+        assert!(
+            parent_tree_lock().try_lock().is_err(),
+            "the lock was freed while git apply was still running"
+        );
+        finish_tx.send(()).unwrap();
+        hotl_platform::testing::wait::until("the apply thread to free the lock", || {
+            parent_tree_lock().try_lock().is_ok()
+        })
+        .await;
     }
 }
