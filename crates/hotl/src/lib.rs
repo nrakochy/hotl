@@ -1414,7 +1414,14 @@ mod tests {
             )
             .unwrap();
         let older_id = older.session_id.clone();
+        let older_path = older.path().to_path_buf();
         drop(older);
+        std::fs::File::options()
+            .write(true)
+            .open(&older_path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
         let newest_id = open("second").session_id.clone();
 
         assert_eq!(super::bg_resume("nightly", dir.path()).unwrap(), older_id);
