@@ -67,8 +67,6 @@ async fn blocked_then_done_then_idle() {
         }
     }
 
-    // Fire-and-forget: the notifications land on their own detached tasks,
-    // so poll the channel rather than assume they're already there.
     let mut seen = Vec::new();
     for _ in 0..3 {
         let (kind, detail) = tokio::time::timeout(Duration::from_secs(5), rx.recv())

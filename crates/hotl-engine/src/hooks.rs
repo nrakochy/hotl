@@ -134,11 +134,6 @@ impl NotificationDrain {
         *guard = Some(Notifier { queue, task });
     }
 
-    /// Await every still-pending handle, bounded by `grace` — never longer.
-    /// A handle that hasn't finished when `grace` elapses is abandoned
-    /// (best-effort, exactly like the per-hook timeout itself): this never
-    /// blocks the caller past `grace`, so a hung notifier can't wedge the
-    /// process's exit either.
     pub async fn drain(&self, grace: Duration) {
         let notifier = {
             let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -152,9 +147,7 @@ impl NotificationDrain {
     }
 }
 
-/// `Notification` (tier-1 gap #7, the `hotl watch`/desktop seam): spawn
-/// `on_notification` **detached**, under its own timeout, and return
-/// immediately — the caller MUST NOT `.await` this. A 2s (or hung) notifier
+/// A 2s (or hung) notifier
 /// must never stall the turn or the actor loop that calls it (Concurrency &
 /// parallelism §"Background (fire-and-forget) hooks").
 pub fn notify(
