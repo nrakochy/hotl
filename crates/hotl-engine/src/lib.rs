@@ -2128,12 +2128,10 @@ impl SessionHandle {
 
     /// The one-shot CLI's exit-time helper (Finding 1, both halves):
     /// consumes the handle, first draining in-flight `Notification` hook
-    /// tasks (bounded by `grace`), then dropping this handle's strong
+    /// tasks, then dropping this handle's strong
     /// command-channel sender and waiting — again bounded by `grace` — for
     /// the actor to fully shut down, which now runs its `SessionEnd` hook
     /// synchronously rather than as a detached task racing this same exit.
-    /// Total worst case is `2 * grace`, never unbounded: a hung hook can
-    /// delay the process's exit, but never wedge it.
     ///
     /// Call this (not a bare `drop(handle)`) right before a one-shot CLI
     /// function returns.

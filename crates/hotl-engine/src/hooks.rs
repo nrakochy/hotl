@@ -8,7 +8,7 @@
 //! result. Hook-visible payloads are byte-capped (pin #1) so a hook can't be
 //! used to amplify a huge tool result into the process.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -92,10 +92,13 @@ pub async fn call_user_prompt(
 /// can't leak a task forever.
 pub const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(10);
 
+const DRAIN_LIMITS_AT_MOST: u32 = 3;
+
 type QueuedNotification = (Arc<dyn Hooks>, NotificationKind, String);
 
 struct Notifier {
     queue: tokio::sync::mpsc::UnboundedSender<QueuedNotification>,
+    unfinished: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -110,13 +113,18 @@ impl NotificationDrain {
     fn send(&self, notification: QueuedNotification) {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let notification = match guard.as_ref() {
-            Some(notifier) => match notifier.queue.send(notification) {
-                Ok(()) => return,
-                Err(tokio::sync::mpsc::error::SendError(back)) => back,
-            },
+            Some(notifier) => {
+                notifier.unfinished.fetch_add(1, Ordering::SeqCst);
+                match notifier.queue.send(notification) {
+                    Ok(()) => return,
+                    Err(tokio::sync::mpsc::error::SendError(back)) => back,
+                }
+            }
             None => notification,
         };
+        let unfinished = Arc::new(AtomicUsize::new(1));
         let (queue, mut inbox) = tokio::sync::mpsc::unbounded_channel::<QueuedNotification>();
+        let finished = Arc::clone(&unfinished);
         let task = tokio::spawn(async move {
             while let Some((hooks, kind, detail)) = inbox.recv().await {
                 if tokio::time::timeout(
@@ -128,10 +136,15 @@ impl NotificationDrain {
                 {
                     gave_up_waiting("notification", NOTIFICATION_TIMEOUT);
                 }
+                finished.fetch_sub(1, Ordering::SeqCst);
             }
         });
         let _ = queue.send(notification);
-        *guard = Some(Notifier { queue, task });
+        *guard = Some(Notifier {
+            queue,
+            unfinished,
+            task,
+        });
     }
 
     pub async fn drain(&self, grace: Duration) {
@@ -139,11 +152,19 @@ impl NotificationDrain {
             let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             guard.take()
         };
-        let Some(Notifier { queue, task }) = notifier else {
+        let Some(Notifier {
+            queue,
+            unfinished,
+            task,
+        }) = notifier
+        else {
             return;
         };
         drop(queue);
-        let _ = tokio::time::timeout(grace, task).await;
+        let limits = u32::try_from(unfinished.load(Ordering::SeqCst))
+            .unwrap_or(u32::MAX)
+            .clamp(1, DRAIN_LIMITS_AT_MOST);
+        let _ = tokio::time::timeout(grace * limits, task).await;
     }
 }
 
@@ -1034,6 +1055,78 @@ mod tests {
                 seen.lock().unwrap().iter().map(|(k, _)| *k).collect();
             assert_eq!(kinds, vec![NotificationKind::Done, NotificationKind::Idle]);
         }
+    }
+
+    struct SlowNotifier {
+        each: Duration,
+        seen: Seen,
+    }
+
+    impl Hooks for SlowNotifier {
+        fn pre_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _input: &'a Value,
+        ) -> BoxFuture<'a, PreToolDecision> {
+            Box::pin(std::future::ready(PreToolDecision::Continue))
+        }
+
+        fn post_tool<'a>(
+            &'a self,
+            _actor: &'a str,
+            _name: &'a str,
+            _result: &'a str,
+            _truncated: bool,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+
+        fn on_notification<'a>(
+            &'a self,
+            _actor: &'a str,
+            kind: NotificationKind,
+            detail: &'a str,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                tokio::time::sleep(self.each).await;
+                self.seen.lock().unwrap().push((kind, detail.to_string()));
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_gives_each_queued_notification_its_own_limit() {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let hooks: Arc<dyn Hooks> = Arc::new(SlowNotifier {
+            each: Duration::from_secs(6),
+            seen: Arc::clone(&seen),
+        });
+        let drain = NotificationDrain::new();
+        notify(&hooks, &drain, NotificationKind::Done, "done");
+        notify(&hooks, &drain, NotificationKind::Idle, "awaiting a prompt");
+        drain.drain(NOTIFICATION_TIMEOUT).await;
+        let kinds: Vec<NotificationKind> = seen.lock().unwrap().iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, vec![NotificationKind::Done, NotificationKind::Idle]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_of_many_hung_notifications_stops_at_its_cap() {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let hooks: Arc<dyn Hooks> = Arc::new(SlowNotifier {
+            each: Duration::from_secs(3600),
+            seen: Arc::clone(&seen),
+        });
+        let drain = NotificationDrain::new();
+        for i in 0..20 {
+            notify(&hooks, &drain, NotificationKind::Done, i.to_string());
+        }
+        let started = tokio::time::Instant::now();
+        drain.drain(NOTIFICATION_TIMEOUT).await;
+        assert_eq!(
+            started.elapsed(),
+            NOTIFICATION_TIMEOUT * DRAIN_LIMITS_AT_MOST
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
