@@ -279,6 +279,11 @@ semver promise of their own.
   same line, and hotl waits once more for any raised as the session shut
   down.
 
+- When hotl exited while a local MCP server or an external agent it had
+  started was being shut down, and that program had already exited, a
+  program it had started in turn could be left running. hotl now stops the
+  whole group of programs before it lets go of the one it started.
+
 - A background session (`hotl bg`) could fail to start with `cannot bind
   session ...: No such file or directory`, more often on a busy machine. The
   start-up tidy-up, which runs beside the session's own start, could take

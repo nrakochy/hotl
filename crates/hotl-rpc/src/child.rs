@@ -106,7 +106,7 @@ impl ChildStdio {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(child) = child {
-            wind_down(child, TreeGuard::armed(self.reaper.clone()), grace).await;
+            wind_down(TreeGuard::armed(self.reaper.clone(), child), grace).await;
         }
     }
 }
@@ -124,8 +124,7 @@ impl Drop for ChildStdio {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(wind_down(
-                    child,
-                    TreeGuard::armed(self.reaper.clone()),
+                    TreeGuard::armed(self.reaper.clone(), child),
                     self.grace,
                 ));
             }
@@ -136,13 +135,15 @@ impl Drop for ChildStdio {
 
 struct TreeGuard {
     reaper: Option<Arc<ActiveReaper>>,
+    child: Child,
     armed: bool,
 }
 
 impl TreeGuard {
-    fn armed(reaper: Option<Arc<ActiveReaper>>) -> Self {
+    fn armed(reaper: Option<Arc<ActiveReaper>>, child: Child) -> Self {
         TreeGuard {
             reaper,
+            child,
             armed: true,
         }
     }
@@ -151,21 +152,21 @@ impl TreeGuard {
 impl Drop for TreeGuard {
     fn drop(&mut self) {
         if self.armed {
-            kill(self.reaper.as_deref(), None);
+            kill(self.reaper.as_deref(), Some(&mut self.child));
         }
     }
 }
 
-async fn wind_down(mut child: Child, mut guard: TreeGuard, grace: Duration) {
+async fn wind_down(mut guard: TreeGuard, grace: Duration) {
     let reaper = guard.reaper.clone();
-    if !exits_within(&mut child, grace).await {
+    if !exits_within(&mut guard.child, grace).await {
         if let Some(r) = reaper.as_deref() {
             let _ = r.terminate_tree();
         }
-        let _ = exits_within(&mut child, grace).await;
+        let _ = exits_within(&mut guard.child, grace).await;
     }
-    kill(reaper.as_deref(), Some(&mut child));
-    let _ = tokio::time::timeout(REAP_LIMIT, child.wait()).await;
+    kill(reaper.as_deref(), Some(&mut guard.child));
+    let _ = tokio::time::timeout(REAP_LIMIT, guard.child.wait()).await;
     guard.armed = false;
 }
 
@@ -471,6 +472,50 @@ mod tests {
             assert!(
                 Instant::now() < deadline,
                 "the child or its grandchild outlived the runtime"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wind_down_dropped_before_it_ran_kills_the_tree_after_the_child_already_exited() {
+        use tokio::io::AsyncBufReadExt;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (child, grandchild) = rt.block_on(async {
+            let (child, pipes) =
+                ChildStdio::spawn(shell("sleep 600 & echo $!"), Duration::from_secs(60)).unwrap();
+            let mut lines = tokio::io::BufReader::new(pipes.stdout).lines();
+            let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+                .await
+                .expect("the child names its grandchild")
+                .unwrap()
+                .unwrap();
+            let grandchild: u32 = line.trim().parse().unwrap();
+            (child, grandchild)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !child
+            .child
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(hotl_platform::process::has_exited)
+        {
+            assert!(Instant::now() < deadline, "the child never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(running(grandchild));
+        rt.block_on(async move { drop(child) });
+        drop(rt);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running(grandchild) {
+            assert!(
+                Instant::now() < deadline,
+                "the grandchild outlived a wind-down that never ran"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
