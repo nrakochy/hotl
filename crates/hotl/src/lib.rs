@@ -752,6 +752,7 @@ fn block_on<F: std::future::Future<Output = i32>>(entry: impl FnOnce(Loaded) -> 
         }
     };
     timing::mark("runtime");
+    hotl_types::debug_log::note("runtime", || runtime_note(&runtime));
     let logging = hotl_types::debug_log::enabled();
     let workers = matches!(shape, RuntimeShape::Workers(_));
     let worker_watch = (logging && workers)
@@ -806,6 +807,16 @@ fn runtime_shape_from(
 }
 
 pub(crate) const DEFAULT_WORKER_THREADS: usize = 3;
+
+fn runtime_note(runtime: &tokio::runtime::Runtime) -> String {
+    match runtime.handle().runtime_flavor() {
+        tokio::runtime::RuntimeFlavor::CurrentThread => "one thread".to_string(),
+        _ => format!(
+            "main thread and {} worker threads",
+            runtime.metrics().num_workers()
+        ),
+    }
+}
 
 pub(crate) const WORKER_THREADS_ENV: &str = "HOTL_CONCURRENCY_WORKER_THREADS";
 

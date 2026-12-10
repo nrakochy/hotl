@@ -17,6 +17,10 @@ semver promise of their own.
   milliseconds without a rest as a `stall` named `worker.<n>`. The console
   also writes a `tui.frames` note every 10 seconds with how many frames it
   drew, the slowest, and how many took over 16 and over 50 milliseconds.
+- With the debug log on, hotl writes a `runtime` note when it starts:
+  `main thread and 3 worker threads`, or `one thread` with
+  `worker_threads = 0`. The console, `hotl -p`, `hotl acp` and background
+  sessions all write it, so the log shows how each one ran.
 - New keys for a new line in the composer: `Ctrl-J`, and `\` at the end of
   a line followed by `Enter` (the `\` is removed). `Alt-B` and `Alt-F` move
   by word (so `Option-←` and `Option-→` work in Mac terminals), `Alt-D` and

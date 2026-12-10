@@ -2021,3 +2021,64 @@ async fn quitting_while_the_engine_is_still_being_built_leaves_no_git_running() 
         all_gone(&pids, workers);
     }
 }
+
+type RuntimeCase = (
+    &'static str,
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+    &'static str,
+);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_console_runs_on_three_workers_unless_told_one_thread() {
+    let cases: [RuntimeCase; 3] = [
+        (
+            "nothing set",
+            "",
+            vec![],
+            "main thread and 3 worker threads",
+        ),
+        (
+            "worker_threads = 0",
+            "\n[concurrency]\nworker_threads = 0\n",
+            vec![],
+            "one thread",
+        ),
+        (
+            "HOTL_CONCURRENCY_WORKER_THREADS=0",
+            "",
+            vec![("HOTL_CONCURRENCY_WORKER_THREADS", "0")],
+            "one thread",
+        ),
+    ];
+    for (case, extra_toml, mut env, want) in cases {
+        env.push(("HOTL_LOG", "1"));
+        let Some((smoke, _serial)) = launch(
+            SmokeConfig {
+                extra_toml,
+                env,
+                ..SmokeConfig::default()
+            },
+            Script::default(),
+        )
+        .await
+        else {
+            return;
+        };
+        let logs = smoke.marker.with_file_name("logs");
+        let notes: Vec<serde_json::Value> = std::fs::read_dir(&logs)
+            .unwrap_or_else(|e| panic!("{case}: {}: {e}", logs.display()))
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+            .flat_map(|text| {
+                text.lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| v["kind"] == "note" && v["name"] == "runtime")
+            .collect();
+        assert_eq!(notes.len(), 1, "{case}: {notes:?}");
+        assert_eq!(notes[0]["detail"], want, "{case}");
+        smoke.tmux.type_line("/quit");
+        wait_gone(&smoke, s(10));
+    }
+}
