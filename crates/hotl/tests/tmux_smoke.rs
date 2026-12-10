@@ -1965,6 +1965,7 @@ async fn quitting_while_a_sub_agent_waits_for_its_worktree_leaves_no_git_running
         let path: &'static str = Box::leak(path.into_boxed_str());
         let Some((smoke, _serial)) = launch(
             SmokeConfig {
+                mode: "ask",
                 extra_toml: "\n[agents]\nisolation = \"worktree\"\n",
                 env: vec![("HOTL_CONCURRENCY_WORKER_THREADS", workers), ("PATH", path)],
                 ..SmokeConfig::default()
@@ -1981,6 +1982,8 @@ async fn quitting_while_a_sub_agent_waits_for_its_worktree_leaves_no_git_running
             return;
         };
         smoke.tmux.type_line("start a sub-agent");
+        smoke.wait_any_row("the spawn ask", "y allow once", s(20));
+        smoke.tmux.send_keys(&["y"]);
         let pid = first_held_git(&smoke, &pids, workers);
         assert!(
             process_alive(pid),
