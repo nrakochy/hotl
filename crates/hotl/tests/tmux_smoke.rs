@@ -1890,3 +1890,134 @@ async fn quitting_takes_under_a_second() {
         }
     }
 }
+
+#[allow(clippy::disallowed_methods)]
+fn slow_git(dir: &std::path::Path, when: &str) -> (String, PathBuf) {
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("sh");
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    assert!(!real.is_empty(), "git is on PATH");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pids = dir.join("git.pids");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  {when}) echo $$ >> '{}'; exec sleep 30;;\nesac\nexec '{real}' \"$@\"\n",
+        pids.display()
+    );
+    let git = bin.join("git");
+    std::fs::write(&git, script).unwrap();
+    let mut perms = std::fs::metadata(&git).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&git, perms).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    (path, pids)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn first_held_git(smoke: &Smoke, pids: &std::path::Path, workers: &str) -> i32 {
+    let deadline = std::time::Instant::now() + s(20);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(pids)
+            .ok()
+            .and_then(|t| t.lines().next().and_then(|l| l.trim().parse::<i32>().ok()))
+        {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workers {workers}: the slow git was never called:\n{}",
+            smoke.tmux.capture().join("\n")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+fn all_gone(pids: &std::path::Path, workers: &str) {
+    let held: Vec<i32> = std::fs::read_to_string(pids)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect();
+    let ended = std::time::Instant::now();
+    while let Some(pid) = held.iter().copied().find(|p| process_alive(*p)) {
+        if ended.elapsed() > s(2) {
+            for p in &held {
+                unsafe { libc::kill(*p, libc::SIGKILL) };
+            }
+            panic!("workers {workers}: git {pid} was still running 2 s after hotl ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_while_a_sub_agent_waits_for_its_worktree_leaves_no_git_running() {
+    for workers in WORKER_SETTINGS {
+        let bin_dir = tempfile::tempdir().unwrap();
+        let (path, pids) = slow_git(bin_dir.path(), "*\" worktree add \"*");
+        let path: &'static str = Box::leak(path.into_boxed_str());
+        let Some((smoke, _serial)) = launch(
+            SmokeConfig {
+                extra_toml: "\n[agents]\nisolation = \"worktree\"\n",
+                env: vec![("HOTL_CONCURRENCY_WORKER_THREADS", workers), ("PATH", path)],
+                ..SmokeConfig::default()
+            },
+            Script::queue(vec![fake::tool_use(
+                "s1",
+                "spawn",
+                serde_json::json!({"agent_type": "general-purpose", "task": "edit a file"}),
+            )
+            .into()]),
+        )
+        .await
+        else {
+            return;
+        };
+        smoke.tmux.type_line("start a sub-agent");
+        let pid = first_held_git(&smoke, &pids, workers);
+        assert!(
+            process_alive(pid),
+            "workers {workers}: git {pid} is running"
+        );
+        smoke.tmux.type_line("/quit");
+        let took = wait_gone(&smoke, s(10));
+        assert!(took < s(1), "workers {workers}: quitting took {took:?}");
+        all_gone(&pids, workers);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_while_the_engine_is_still_being_built_leaves_no_git_running() {
+    for workers in WORKER_SETTINGS {
+        let bin_dir = tempfile::tempdir().unwrap();
+        let (path, pids) = slow_git(bin_dir.path(), "*");
+        let path: &'static str = Box::leak(path.into_boxed_str());
+        let Some((smoke, _serial)) = launch(
+            SmokeConfig {
+                env: vec![("HOTL_CONCURRENCY_WORKER_THREADS", workers), ("PATH", path)],
+                ..first_run()
+            },
+            Script::default(),
+        )
+        .await
+        else {
+            return;
+        };
+        let pid = first_held_git(&smoke, &pids, workers);
+        assert!(
+            process_alive(pid),
+            "workers {workers}: git {pid} is running"
+        );
+        smoke.tmux.send_keys(&["C-c"]);
+        let took = wait_gone(&smoke, s(10));
+        assert!(took < s(1), "workers {workers}: quitting took {took:?}");
+        all_gone(&pids, workers);
+    }
+}
