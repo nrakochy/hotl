@@ -261,6 +261,11 @@ jobs:
         env:
           HOTL_GIT_TESTS: required
         run: cargo nextest run ${{ env.HARNESS_EXCLUDE }} --locked --no-fail-fast
+      - name: Test (three workers)
+        env:
+          HOTL_TEST_WORKERS: "3"
+          HOTL_CONCURRENCY_WORKER_THREADS: "3"
+        run: cargo test -p hotl-testkit -p hotl-engine -p hotl -p hotl-tools -p hotl-mcp --locked --no-fail-fast
       # Git for Windows puts `sh.exe` on the runner, so the leg above exercises
       # the bash tool for real. This one removes it from PATH and asserts the
       # tool drops out of the registry cleanly rather than falling back to a
