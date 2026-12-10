@@ -55,10 +55,8 @@ pub(crate) fn watch_main() -> io::Result<()> {
         )
     }));
     drop(guard);
-    if let Some(panicked) =
-        crate::term::take_panic().filter(|p| p.action == crate::term::PanicAction::RecordOnly)
-    {
-        eprintln!("hotl watch: an internal task failed: {}", panicked.text);
+    if let Some(text) = crate::term::unshown_panic() {
+        eprintln!("hotl watch: an internal task failed: {text}");
     }
     match result {
         Ok(r) => r,

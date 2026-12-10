@@ -423,6 +423,12 @@ pub(crate) fn take_panic() -> Option<Panicked> {
         .take()
 }
 
+pub(crate) fn unshown_panic() -> Option<String> {
+    take_panic()
+        .filter(|p| p.action == PanicAction::RecordOnly)
+        .map(|p| p.text)
+}
+
 pub(crate) async fn panicked() {
     PANIC_WAKE.notified().await
 }
@@ -574,6 +580,31 @@ mod tests {
             Some(PanicAction::RestoreAndPrint)
         );
         disarm();
+    }
+
+    #[test]
+    fn a_worker_panic_nobody_showed_is_handed_over_once_for_printing() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        restore_on_panic();
+        let _ = take_panic();
+        arm();
+        let line = line!() + 1;
+        let worker = std::thread::spawn(|| panic!("the key reader died")).join();
+        assert!(worker.is_err());
+        disarm();
+        assert_eq!(
+            unshown_panic(),
+            Some(format!("the key reader died (at {}:{line})", file!()))
+        );
+        assert_eq!(unshown_panic(), None, "handed over once");
+
+        arm();
+        let main = std::panic::catch_unwind(|| panic!("printed by the default hook"));
+        assert!(main.is_err());
+        disarm();
+        assert_eq!(unshown_panic(), None, "already printed");
     }
 
     /// The signal-path restore must undo everything a guard turns on, not just

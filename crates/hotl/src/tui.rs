@@ -150,6 +150,7 @@ pub(crate) async fn tui_main(
         Ok(o) => o,
         Err(leave) => {
             drop(guard);
+            print_unshown_panic();
             if let Some(e) = leave.message {
                 eprintln!("hotl: {e}");
             }
@@ -178,6 +179,7 @@ pub(crate) async fn tui_main(
     )
     .await;
     drop(guard);
+    print_unshown_panic();
     drop(client);
     drop(reader);
     let _ = tokio::time::timeout(hotl_engine::hooks::NOTIFICATION_TIMEOUT, server).await;
@@ -867,6 +869,20 @@ fn recover_from_panic(
     true
 }
 
+fn stopped(what: &str, shown_panic: Option<&str>) -> io::Error {
+    let text = match shown_panic {
+        Some(p) => format!("{what} after an internal task failed: {p}"),
+        None => what.to_string(),
+    };
+    io::Error::new(io::ErrorKind::UnexpectedEof, text)
+}
+
+fn print_unshown_panic() {
+    if let Some(text) = crate::term::unshown_panic() {
+        eprintln!("hotl: an internal task failed: {text}");
+    }
+}
+
 fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     state.now_ms = clock_ms();
     hotl_tui::app::update(state, msg)
@@ -959,8 +975,16 @@ async fn run_loop(
     );
     let mut program_status = hotl_tui::program_status::Dedup::default();
     let mut frame_notes = crate::debug_log::FrameNotes::new(std::time::Instant::now());
+    let mut shown_panic: Option<String> = None;
     'frame: loop {
-        if recover_from_panic(crate::term::take_panic(), guard, &mut state) {
+        let taken = crate::term::take_panic();
+        if let Some(p) = taken
+            .as_ref()
+            .filter(|p| p.action == crate::term::PanicAction::RecordOnly)
+        {
+            shown_panic = Some(p.text.clone());
+        }
+        if recover_from_panic(taken, guard, &mut state) {
             needs_draw = true;
         }
         palette_ask.after_input(&state);
@@ -1080,9 +1104,9 @@ async fn run_loop(
                     )
                     .await?;
                     if closed {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
+                        return Err(stopped(
                             "the session server closed the connection",
+                            shown_panic.as_deref(),
                         ));
                     }
                     queue.extend(cmds);
@@ -1214,10 +1238,7 @@ async fn run_loop(
                 // restored and the shell got a bare exit code with no word
                 // about why. `tui_main` drops the guard before printing, so
                 // the line lands on a live terminal.
-                None => return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "the input thread stopped",
-                )),
+                None => return Err(stopped("the input thread stopped", shown_panic.as_deref())),
             },
             sm = read_server_msg(reader) => match sm {
                 Some(m) => {
@@ -1228,9 +1249,9 @@ async fn run_loop(
                     }
                     msg
                 }
-                None => return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
+                None => return Err(stopped(
                     "the session server closed the connection",
+                    shown_panic.as_deref(),
                 )),
             },
             _ = ticker.tick(), if ticker_armed(&state) => Some(Msg::Tick),
@@ -3589,6 +3610,18 @@ mod tests {
             Some(hotl_tui::app::TranscriptItem::Error { text })
                 if **text == *super::internal_failure("the reader lost its pipe")
         ));
+    }
+
+    #[test]
+    fn a_stop_after_a_shown_worker_panic_names_the_panic() {
+        assert_eq!(
+            super::stopped("the input thread stopped", None).to_string(),
+            "the input thread stopped"
+        );
+        assert_eq!(
+            super::stopped("the input thread stopped", Some("boom (at src/x.rs:7)")).to_string(),
+            "the input thread stopped after an internal task failed: boom (at src/x.rs:7)"
+        );
     }
 
     #[test]

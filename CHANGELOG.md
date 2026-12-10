@@ -287,8 +287,10 @@ semver promise of their own.
   the screen and shows `an internal task failed: …` with the file and line
   where it happened, and with the debug log on the same text is a `note`
   named `panic`. A fault on the console's own thread puts the terminal back
-  and prints the message, as before. `hotl watch` prints such a fault after
-  it exits.
+  and prints the message, as before. When the console stops before it could
+  show the fault, or stops because of it (the thread that reads keys failed),
+  it prints the fault after it gives the screen back, and `hotl watch` does
+  the same.
 - With `worker_threads` above 0, two sessions that start at the same moment
   in one hotl now always agree on `[behavior] sandbox` and on
   `container-sandbox`, and neither is told to restart when its setting
