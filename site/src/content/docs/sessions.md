@@ -368,8 +368,9 @@ background, once per process, beside the session and never in its way:
   policy set, old sessions are removed at most once a day. A prune that could
   not delete something is tried again at the next start.
 - **Stopped background sessions.** The socket, token and status files of a
-  `hotl bg` session that is no longer running are removed, and its `<id>.log`
-  once the log has not changed for 7 days.
+  `hotl bg` session that is no longer running are removed once they have not
+  changed for a minute (so a session that is still starting keeps them), and
+  its `<id>.log` once the log has not changed for 7 days.
 
 These jobs keep their notes in `~/.local/share/hotl/housekeeping.json`,
 readable only by you: when the check and the prune last ran, a hash of the

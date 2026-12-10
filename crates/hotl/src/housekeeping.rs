@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 const DAY_MS: u64 = 86_400_000;
 const FULL_SCAN_EVERY_MS: u64 = 7 * DAY_MS;
 const STOPPED_LOG_KEPT_MS: u64 = 7 * DAY_MS;
+const STARTING_RUN_KEPT_MS: u64 = 60_000;
 const STATE_FILE: &str = "housekeeping.json";
 
 #[derive(Debug, Clone)]
@@ -151,13 +152,15 @@ fn sweep_dead_runs(run: &Path, now: u64, is_live: &dyn Fn(&str) -> bool) -> usiz
         let Some((id, is_log)) = run_id(name) else {
             continue;
         };
-        if is_log {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if now.saturating_sub(modified_ms(&meta)) < STOPPED_LOG_KEPT_MS {
-                continue;
-            }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let kept = match is_log {
+            true => STOPPED_LOG_KEPT_MS,
+            false => STARTING_RUN_KEPT_MS,
+        };
+        if now.saturating_sub(modified_ms(&meta)) < kept {
+            continue;
         }
         if !is_live(id) && std::fs::remove_file(&path).is_ok() {
             removed += 1;
@@ -620,10 +623,27 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_session_s_fresh_files_are_not_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("run");
+        for name in ["bg-new.sock", "bg-new.token", "bg-new.status.json"] {
+            write_at(&run_dir.join(name), "x", T0 - 1_000);
+        }
+        assert_eq!(sweep_dead_runs(&run_dir, T0, &nobody_live), 0);
+        for kept in ["bg-new.sock", "bg-new.token", "bg-new.status.json"] {
+            assert!(run_dir.join(kept).exists(), "{kept}");
+        }
+        assert_eq!(
+            sweep_dead_runs(&run_dir, T0 + STARTING_RUN_KEPT_MS, &nobody_live),
+            3
+        );
+    }
+
+    #[test]
     fn the_dead_run_sweep_runs_with_no_retention_policy() {
         let dir = tempfile::tempdir().unwrap();
         let d = dirs(dir.path());
-        write_at(&d.run.join("bg-gone.token"), "x", T0);
+        write_at(&d.run.join("bg-gone.token"), "x", T0 - HOUR_MS);
         run(
             &d,
             &inputs(Masker::empty(), &[], no_policy()),

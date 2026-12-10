@@ -262,6 +262,13 @@ semver promise of their own.
 
 ### Fixed
 
+- A background session (`hotl bg`) could fail to start with `cannot bind
+  session ...: No such file or directory`, more often on a busy machine. The
+  start-up tidy-up, which runs beside the session's own start, could take
+  the socket the session had made a moment before for one a stopped session
+  left behind, and remove it. Socket, token and status files are now left
+  alone until they have not changed for a minute.
+
 - A session that started while `hotl gc` (or hotl's own retention
   clean-up) was checking whether its log was in use could start without its
   in-use mark. A later `hotl gc` could then count the running session as
