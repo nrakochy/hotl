@@ -96,7 +96,6 @@ use crate::exit_codes::exit_code;
 use crate::exit_codes::EXIT_BRAKE;
 use crate::exit_codes::EXIT_CAP;
 use crate::testsupport::own_process_output;
-#[cfg(unix)]
 use crate::testsupport::runs_in_its_own_process;
 use crate::testsupport::test_child_builder;
 use hotl_context::load_system_prompt;
