@@ -275,6 +275,9 @@ pub(crate) trait ChildBuilder: Send + Sync {
     fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
         Ok(Isolation::Shared)
     }
+    fn parent_tree(&self) -> ParentTree {
+        parent_tree_lock()
+    }
 }
 
 pub(crate) enum Isolation {
@@ -317,7 +320,7 @@ pub(crate) async fn prepare_isolation(
         return Prepared::Ready(Isolation::Shared);
     }
     let seeding = tokio::select! {
-        guard = parent_tree_lock().lock_owned() => guard,
+        guard = builder.parent_tree().read_owned() => guard,
         _ = cancel.cancelled() => return Prepared::Cancelled,
     };
     let (builder, def) = (builder.clone(), def.clone());
@@ -553,15 +556,18 @@ pub(crate) fn mutating_child_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-/// Serializes only the *seed* and *apply* steps, so two isolated children never
-/// write the parent's tree at once and a new worktree never copies a
+/// Guards only the *seed* and *apply* steps: a seed reads the parent's tree and
+/// an apply writes it, so seeds run together, two isolated children never
+/// write the parent's tree at once, and a new worktree never copies a
 /// half-applied one. Held across one seed or one `git apply`, not across a
 /// child's lifetime — that difference is the whole point of worktree isolation.
-pub(crate) fn parent_tree_lock() -> Arc<tokio::sync::Mutex<()>> {
-    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+/// [`ChildBuilder::parent_tree`] hands this process-wide one out by default.
+pub(crate) fn parent_tree_lock() -> ParentTree {
+    static LOCK: std::sync::OnceLock<ParentTree> = std::sync::OnceLock::new();
+    LOCK.get_or_init(ParentTree::default).clone()
 }
+
+pub(crate) type ParentTree = Arc<tokio::sync::RwLock<()>>;
 
 pub(crate) struct SpawnTool {
     builder: Arc<dyn ChildBuilder>,
@@ -989,6 +995,7 @@ impl SpawnTool {
             resume_rx,
             shared_tree_guard,
             external,
+            parent_tree: self.builder.parent_tree(),
         };
 
         if background {
@@ -1015,6 +1022,7 @@ impl SpawnTool {
                 attrs: "",
                 enveloped_errors: false,
                 external: run.external,
+                parent_tree: run.parent_tree.clone(),
             },
         )
         .await;
@@ -1099,6 +1107,7 @@ struct ChildRun {
     shared_tree_guard: Option<tokio::sync::MutexGuard<'static, ()>>,
     /// An external (ACP) agent: no token count on its card (D6).
     external: bool,
+    parent_tree: ParentTree,
 }
 
 impl ChildRun {
@@ -1258,6 +1267,7 @@ async fn child_task(mut run: ChildRun, start: Start) {
                 attrs: &attrs,
                 enveloped_errors: true,
                 external: run.external,
+                parent_tree: run.parent_tree.clone(),
             },
         )
         .await;
@@ -1305,6 +1315,7 @@ async fn child_task(mut run: ChildRun, start: Start) {
                 attrs: &attrs,
                 enveloped_errors: req.reply.is_none(),
                 external: run.external,
+                parent_tree: run.parent_tree.clone(),
             },
         )
         .await;
@@ -1454,6 +1465,7 @@ struct FinishOpts<'a> {
     enveloped_errors: bool,
     /// An external agent: the result says its spend is uncounted (D6).
     external: bool,
+    parent_tree: ParentTree,
 }
 
 /// The rendered result, for every reader at once (D3).
@@ -1520,29 +1532,31 @@ async fn finish_child(
         false => envelope_tagged("subagent-result", opts.attrs, text),
     };
     let (result, worktree) = match (outcome, worktree) {
-        (Outcome::Done { text }, Some(wt)) => match merge_back(wt).await {
-            // The merge-back line goes *outside* `<subagent-result>`:
-            // `envelope` defangs `</` precisely so a sub-agent cannot
-            // forge a closing tag, and this sentence is hotl's word
-            // about what it did, not the sub-agent's.
-            (MergeBack::Applied(n), wt) => (
-                Ok(format!(
-                    "{}\nApplied the sub-agent's changes to the working tree \
+        (Outcome::Done { text }, Some(wt)) => {
+            match merge_back(opts.parent_tree.clone(), wt).await {
+                // The merge-back line goes *outside* `<subagent-result>`:
+                // `envelope` defangs `</` precisely so a sub-agent cannot
+                // forge a closing tag, and this sentence is hotl's word
+                // about what it did, not the sub-agent's.
+                (MergeBack::Applied(n), wt) => (
+                    Ok(format!(
+                        "{}\nApplied the sub-agent's changes to the working tree \
                      ({n} file(s)).",
-                    env(&text)
-                )),
-                wt,
-            ),
-            (MergeBack::Kept { msg, path, diff }, wt) => (
-                Ok(format!(
-                    "{}\nNot applied — {msg}. Resolve manually; the sub-agent's \
+                        env(&text)
+                    )),
+                    wt,
+                ),
+                (MergeBack::Kept { msg, path, diff }, wt) => (
+                    Ok(format!(
+                        "{}\nNot applied — {msg}. Resolve manually; the sub-agent's \
                      worktree is at {}.\n\nIts diff:\n{diff}",
-                    env(&text),
-                    path.display()
-                )),
-                wt,
-            ),
-        },
+                        env(&text),
+                        path.display()
+                    )),
+                    wt,
+                ),
+            }
+        }
         (Outcome::Done { text }, None) => (Ok(env(&text)), None),
         // Cancelled/refused/failed: the diff is discarded and the worktree
         // goes with it. A cancelled child must not leave one behind.
@@ -1975,8 +1989,11 @@ async fn settle_interrupted_turn(
     .await;
 }
 
-async fn on_parent_tree<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let applying = parent_tree_lock().lock_owned().await;
+async fn on_parent_tree<T: Send + 'static>(
+    tree: ParentTree,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let applying = tree.write_owned().await;
     off_thread(move || {
         let _applying = applying;
         work()
@@ -2004,9 +2021,10 @@ pub(crate) enum MergeBack {
 /// only on `Applied`: the caller removes it once it has said its piece; a
 /// `Kept` worktree is deliberately leaked.
 pub(crate) async fn merge_back(
+    tree: ParentTree,
     wt: hotl_store::worktree::Worktree,
 ) -> (MergeBack, Option<hotl_store::worktree::Worktree>) {
-    let (applied, wt) = on_parent_tree(move || (wt.apply_to_workspace(), wt)).await;
+    let (applied, wt) = on_parent_tree(tree, move || (wt.apply_to_workspace(), wt)).await;
     match applied {
         Ok(n) => (MergeBack::Applied(n), Some(wt)),
         Err(msg) => {
@@ -3168,6 +3186,7 @@ pub(crate) mod tests {
                     rendezvous: None,
                     git: hotl_store::worktree::Git::system(),
                     built: Default::default(),
+                    tree: Default::default(),
                 }),
                 tempfile::tempdir().unwrap().keep(),
                 tempfile::tempdir().unwrap().keep(),
@@ -3986,9 +4005,13 @@ pub(crate) mod tests {
         pub(crate) rendezvous: Option<usize>,
         pub(crate) git: hotl_store::worktree::Git,
         pub(crate) built: Arc<std::sync::atomic::AtomicUsize>,
+        pub(crate) tree: ParentTree,
     }
 
     impl ChildBuilder for ProbeChild {
+        fn parent_tree(&self) -> ParentTree {
+            self.tree.clone()
+        }
         fn isolates(&self, _def: &AgentDef) -> bool {
             self.isolate_in.is_some()
         }
@@ -4248,6 +4271,7 @@ pub(crate) mod tests {
                 rendezvous: Some(2),
                 git: hotl_store::worktree::Git::system(),
                 built: Default::default(),
+                tree: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -4302,6 +4326,7 @@ pub(crate) mod tests {
             rendezvous: None,
             git: hotl_store::worktree::Git::at(fake, limits),
             built: Default::default(),
+            tree: Default::default(),
         })
     }
 
@@ -4448,6 +4473,7 @@ pub(crate) mod tests {
                 rendezvous: None,
                 git: hotl_store::worktree::Git::system(),
                 built: Default::default(),
+                tree: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -4486,6 +4512,7 @@ pub(crate) mod tests {
                 rendezvous: None,
                 git: hotl_store::worktree::Git::system(),
                 built: Default::default(),
+                tree: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -4531,6 +4558,7 @@ pub(crate) mod tests {
             rendezvous: None,
             git: hotl_store::worktree::Git::system(),
             built: Default::default(),
+            tree: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 1,
@@ -4584,6 +4612,7 @@ pub(crate) mod tests {
             rendezvous: None,
             git: hotl_store::worktree::Git::system(),
             built: Default::default(),
+            tree: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 4, // plenty of budget — the mutex, not the semaphore, must gate this
@@ -4635,6 +4664,7 @@ pub(crate) mod tests {
             rendezvous: Some(2),
             git: hotl_store::worktree::Git::system(),
             built: Default::default(),
+            tree: Default::default(),
         });
         let concurrency = SessionConcurrency::new(hotl_tools::concurrency::ConcurrencyLimits {
             agents: 4,
@@ -4993,6 +5023,7 @@ mod background_tests {
                 rendezvous: None,
                 git: hotl_store::worktree::Git::system(),
                 built: Default::default(),
+                tree: Default::default(),
             }),
             tempfile::tempdir().unwrap().keep(),
             tempfile::tempdir().unwrap().keep(),
@@ -5667,6 +5698,7 @@ mod parent_tree_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct SeedProbe {
+        tree: ParentTree,
         held_while_seeding: Arc<AtomicBool>,
     }
 
@@ -5676,8 +5708,11 @@ mod parent_tree_tests {
         }
         fn isolation_for(&self, _def: &AgentDef) -> Result<Isolation, String> {
             self.held_while_seeding
-                .store(parent_tree_lock().try_lock().is_err(), Ordering::SeqCst);
+                .store(self.tree.try_write().is_err(), Ordering::SeqCst);
             Ok(Isolation::Shared)
+        }
+        fn parent_tree(&self) -> ParentTree {
+            self.tree.clone()
         }
         fn build(
             &self,
@@ -5700,12 +5735,19 @@ mod parent_tree_tests {
         }
     }
 
-    #[hotl_test_macros::test]
-    async fn a_new_worktree_is_seeded_while_no_merge_back_can_write_the_parent_tree() {
+    fn seed_probe() -> (ParentTree, Arc<AtomicBool>, Arc<dyn ChildBuilder>) {
+        let tree = ParentTree::default();
         let held = Arc::new(AtomicBool::new(false));
         let builder: Arc<dyn ChildBuilder> = Arc::new(SeedProbe {
+            tree: tree.clone(),
             held_while_seeding: held.clone(),
         });
+        (tree, held, builder)
+    }
+
+    #[hotl_test_macros::test]
+    async fn a_new_worktree_is_seeded_while_no_merge_back_can_write_the_parent_tree() {
+        let (tree, held, builder) = seed_probe();
         let def = hotl_tools::agents::builtin("general-purpose").unwrap();
         let prepared = prepare_isolation(&builder, &def, &CancellationToken::new()).await;
         assert!(matches!(prepared, Prepared::Ready(Isolation::Shared)));
@@ -5713,17 +5755,14 @@ mod parent_tree_tests {
             held.load(Ordering::SeqCst),
             "seeding ran without the parent-tree lock"
         );
-        assert!(parent_tree_lock().try_lock().is_ok());
+        assert!(tree.try_write().is_ok());
     }
 
     #[hotl_test_macros::test]
     async fn seeding_waits_for_a_merge_back_that_holds_the_parent_tree() {
-        let held = Arc::new(AtomicBool::new(false));
-        let builder: Arc<dyn ChildBuilder> = Arc::new(SeedProbe {
-            held_while_seeding: held.clone(),
-        });
+        let (tree, _held, builder) = seed_probe();
         let def = hotl_tools::agents::builtin("general-purpose").unwrap();
-        let applying = parent_tree_lock().lock_owned().await;
+        let applying = tree.clone().write_owned().await;
         let cancel = CancellationToken::new();
         let mut seeding = Box::pin(prepare_isolation(&builder, &def, &cancel));
         let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut seeding).await;
@@ -5736,11 +5775,27 @@ mod parent_tree_tests {
     }
 
     #[hotl_test_macros::test]
+    async fn two_new_worktrees_can_be_seeded_at_once() {
+        let (tree, _held, builder) = seed_probe();
+        let def = hotl_tools::agents::builtin("general-purpose").unwrap();
+        let other_seed = tree.clone().read_owned().await;
+        let prepared = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            prepare_isolation(&builder, &def, &CancellationToken::new()),
+        )
+        .await
+        .expect("a seed did not wait for another seed");
+        assert!(matches!(prepared, Prepared::Ready(_)));
+        drop(other_seed);
+    }
+
+    #[hotl_test_macros::test]
     async fn the_parent_tree_stays_locked_until_the_apply_thread_ends_even_if_its_caller_goes_away()
     {
+        let tree = ParentTree::default();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
         let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
-        let apply = on_parent_tree(move || {
+        let apply = on_parent_tree(tree.clone(), move || {
             let _ = started_tx.send(());
             let _ = finish_rx.recv_timeout(std::time::Duration::from_secs(10));
         });
@@ -5753,12 +5808,12 @@ mod parent_tree_tests {
         }
         drop(apply);
         assert!(
-            parent_tree_lock().try_lock().is_err(),
+            tree.try_read().is_err(),
             "the lock was freed while git apply was still running"
         );
         finish_tx.send(()).unwrap();
         hotl_platform::testing::wait::until("the apply thread to free the lock", || {
-            parent_tree_lock().try_lock().is_ok()
+            tree.try_read().is_ok()
         })
         .await;
     }

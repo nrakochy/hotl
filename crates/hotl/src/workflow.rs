@@ -847,7 +847,7 @@ impl ChildRunner {
         if let Some(wt) = worktree {
             match &value {
                 Ok(_) => {
-                    let (merged, spent) = merge_back(wt).await;
+                    let (merged, spent) = merge_back(self.builder.parent_tree(), wt).await;
                     match merged {
                         MergeBack::Applied(n) => {
                             notes.push(format!("applied {n} file(s) to the working tree"))
