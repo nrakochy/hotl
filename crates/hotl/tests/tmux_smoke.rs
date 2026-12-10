@@ -2038,13 +2038,13 @@ async fn the_console_runs_on_three_workers_unless_told_one_thread() {
         (
             "nothing set",
             "",
-            vec![],
+            vec![("HOTL_CONCURRENCY_WORKER_THREADS", "")],
             "main thread and 3 worker threads",
         ),
         (
             "worker_threads = 0",
             "\n[concurrency]\nworker_threads = 0\n",
-            vec![],
+            vec![("HOTL_CONCURRENCY_WORKER_THREADS", "")],
             "one thread",
         ),
         (
