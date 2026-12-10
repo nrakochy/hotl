@@ -13,8 +13,10 @@ semver promise of their own.
   engine on that many worker threads; `0` runs everything on one thread, as
   before. Setting it no longer prints a warning that it has no effect.
 - With the debug log on and `worker_threads` above 0, a held-up main thread
-  is written as a `stall` named `main`, and a worker busy for more than 50
-  milliseconds without a rest as a `stall` named `worker.<n>`. The console
+  is written as a `stall` named `main`, and a worker seen busy for more than
+  50 milliseconds without a rest as a `stall` named `worker.<n>`. Only the
+  time the watcher saw the worker still busy counts, so a busy machine that
+  slows the watcher does not make a short task look like a stall. The console
   also writes a `tui.frames` note every 10 seconds with how many frames it
   drew, the slowest, and how many took over 16 and over 50 milliseconds.
 - With the debug log on, hotl writes a `runtime` note when it starts:

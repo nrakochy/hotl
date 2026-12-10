@@ -169,7 +169,7 @@ const WORKER_TICK: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Default)]
 struct BusyClock {
-    seen: Vec<Option<(u64, Instant)>>,
+    seen: Vec<Option<(u64, Instant, Instant)>>,
 }
 
 impl BusyClock {
@@ -178,12 +178,14 @@ impl BusyClock {
             self.seen.resize(worker + 1, None);
         }
         let slot = &mut self.seen[worker];
-        match *slot {
-            Some((last, _)) if last == count => None,
-            previous => {
-                *slot = Some((count, now));
-                let (last, since) = previous?;
-                let busy = now.saturating_duration_since(since);
+        match slot {
+            Some((last, _, latest)) if *last == count => {
+                *latest = now;
+                None
+            }
+            _ => {
+                let (last, first, latest) = slot.replace((count, now, now))?;
+                let busy = latest.saturating_duration_since(first);
                 (last % 2 == 0 && busy > STALL_LATE).then_some(busy)
             }
         }
@@ -395,6 +397,30 @@ mod tests {
         });
         drop(watch);
         assert!(seen, "{:?}", worker_stalls(prefix, 2));
+    }
+
+    #[test]
+    fn a_late_look_by_the_watcher_is_not_counted_as_a_busy_worker() {
+        let start = Instant::now();
+        let mut clock = BusyClock::default();
+        assert_eq!(clock.observe(0, 2, start), None);
+        assert_eq!(clock.observe(0, 3, start + Duration::from_millis(86)), None);
+    }
+
+    #[test]
+    fn a_worker_seen_busy_across_looks_is_a_stall_for_the_time_it_was_seen() {
+        let start = Instant::now();
+        let mut clock = BusyClock::default();
+        assert_eq!(clock.observe(0, 2, start), None);
+        assert_eq!(clock.observe(0, 2, start + Duration::from_millis(40)), None);
+        assert_eq!(
+            clock.observe(0, 2, start + Duration::from_millis(100)),
+            None
+        );
+        assert_eq!(
+            clock.observe(0, 3, start + Duration::from_millis(110)),
+            Some(Duration::from_millis(100))
+        );
     }
 
     #[test]
