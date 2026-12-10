@@ -617,6 +617,24 @@ const ASK_DEADLINE: Duration = Duration::from_secs(120);
 #[cfg(test)]
 static TEST_ASK_DEADLINE: LazyLock<RwLock<Option<Duration>>> = LazyLock::new(|| RwLock::new(None));
 
+#[cfg(test)]
+type BetweenChecks = HashMap<String, Box<dyn Fn(&str, &str) + Send>>;
+
+#[cfg(test)]
+static BETWEEN_CHECKS: LazyLock<Mutex<BetweenChecks>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn between_checks(session: &str, host: &str) {
+    if let Some(hook) = BETWEEN_CHECKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(host)
+    {
+        hook(session, host);
+    }
+}
+
 fn ask_target(claimed: Option<&str>) -> Option<(String, Option<(EgressAskSink, u64)>)> {
     let sinks = ASK_SINKS.lock().unwrap_or_else(PoisonError::into_inner);
     let live = |h: &AskHandler| (h.sink.clone(), h.generation);
@@ -755,12 +773,21 @@ async fn resolve_host_for(claimed: Option<&str>, host: &str) -> EgressDecision {
     // 2. Join an in-flight ask, or become the driver. One lock, `entry`-style
     //    — never "check then insert", or two connections both drive and the
     //    human sees the stampede this whole mechanism exists to prevent.
+    #[cfg(test)]
+    between_checks(&session, &host);
     let key = (session.clone(), host.clone());
     let (mut rx, drive) = {
         let mut inflight = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
         match inflight.get(&key) {
             Some(rx) => (rx.clone(), None),
             None => {
+                if let Some(allow) = session_decision(&session, &host) {
+                    return if allow {
+                        EgressDecision::Allow
+                    } else {
+                        EgressDecision::Deny
+                    };
+                }
                 let (tx, rx) = watch::channel(None);
                 inflight.insert(key.clone(), rx.clone());
                 (rx, Some(tx))
@@ -1666,6 +1693,38 @@ mod tests {
     }
 
     static STAMPEDE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[hotl_test_macros::test]
+    async fn a_host_answered_just_before_a_connection_looks_for_an_ask_is_not_asked_again() {
+        let (sink, calls) = counting_sink("answered-meanwhile.example", EgressDecision::Allow);
+        let _guard = SinkGuard::install(sink, Duration::from_secs(5));
+        BETWEEN_CHECKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                "answered-meanwhile.example".into(),
+                Box::new(|session, host| {
+                    let generation = ASK_SINKS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(session)
+                        .map(|h| h.generation)
+                        .unwrap();
+                    record_decision(session, generation, host, true);
+                }),
+            );
+        let decision = resolve_host("answered-meanwhile.example").await;
+        BETWEEN_CHECKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove("answered-meanwhile.example");
+        assert_eq!(decision, EgressDecision::Allow);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a host answered a moment ago must not be asked about again"
+        );
+    }
 
     /// A panicking sink must deny — and must not leave the in-flight entry
     /// behind, or every later connection to that host joins a channel nobody

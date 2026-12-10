@@ -284,6 +284,10 @@ semver promise of their own.
   program it had started in turn could be left running. hotl now stops the
   whole group of programs before it lets go of the one it started.
 
+- A network prompt could appear a second time for a host you had answered
+  a moment before, when a new connection to that host started just as you
+  answered. The answer is now checked again before a new prompt is shown.
+
 - A background session (`hotl bg`) could fail to start with `cannot bind
   session ...: No such file or directory`, more often on a busy machine. The
   start-up tidy-up, which runs beside the session's own start, could take
