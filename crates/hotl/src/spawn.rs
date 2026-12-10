@@ -2389,6 +2389,7 @@ pub(crate) mod tests {
         Arc<dyn hotl_provider::Provider>,
         std::time::Duration,
         Arc<std::sync::atomic::AtomicUsize>,
+        bool,
     );
 
     impl hotl_provider::Provider for Slow {
@@ -2400,9 +2401,12 @@ pub(crate) mod tests {
             Result<hotl_provider::StreamEvent, hotl_provider::ProviderError>,
         > {
             use futures_util::FutureExt;
-            self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let before = self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let inner = self.0.clone();
-            let delay = self.1;
+            let delay = match self.3 && before == 0 {
+                true => hotl_platform::testing::wait::LIMIT,
+                false => self.1,
+            };
             Box::pin(
                 async move {
                     tokio::time::sleep(delay).await;
@@ -2440,6 +2444,7 @@ pub(crate) mod tests {
         hangs: bool,
         /// Delay before every sample.
         delay: std::time::Duration,
+        holds_first_sample: bool,
         samples_started: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -2452,6 +2457,7 @@ pub(crate) mod tests {
                 max_turns: 8,
                 hangs: false,
                 delay: std::time::Duration::ZERO,
+                holds_first_sample: false,
                 samples_started: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
         }
@@ -2467,6 +2473,10 @@ pub(crate) mod tests {
         /// Every sample takes at least `ms`.
         pub(crate) fn slow(mut self, ms: u64) -> Self {
             self.delay = std::time::Duration::from_millis(ms);
+            self
+        }
+        pub(crate) fn holding_first_sample(mut self) -> Self {
+            self.holds_first_sample = true;
             self
         }
         pub(crate) fn with_max_turns(mut self, n: i64) -> Self {
@@ -2521,14 +2531,16 @@ pub(crate) mod tests {
                 )),
                 false => provider,
             };
-            let provider: Arc<dyn hotl_provider::Provider> = match self.delay.is_zero() {
-                true => provider,
-                false => Arc::new(Slow(
-                    provider,
-                    self.delay,
-                    Arc::clone(&self.samples_started),
-                )),
-            };
+            let provider: Arc<dyn hotl_provider::Provider> =
+                match self.delay.is_zero() && !self.holds_first_sample {
+                    true => provider,
+                    false => Arc::new(Slow(
+                        provider,
+                        self.delay,
+                        Arc::clone(&self.samples_started),
+                        self.holds_first_sample,
+                    )),
+                };
             let mut registry = Registry::builtin();
             if let Some(d) = report {
                 registry.register(Box::new(hotl_tools::ReportResultTool::new(

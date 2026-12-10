@@ -434,38 +434,24 @@ mod tests {
     }
 
     fn fixture(scripts: Vec<Script>) -> Fixture {
-        let (tx, rx) = tokio::sync::mpsc::channel::<SessionCmd>(16);
-        let builder = Arc::new(TypedChild::new(scripts));
-        let spawn = typed_tool(builder.clone(), tempfile::tempdir().unwrap().keep())
-            .with_notify(tx.downgrade())
-            .with_prefix_stagger(Duration::ZERO);
-        Fixture {
-            reg: Arc::new(Children::default()),
-            tx,
-            rx,
-            spawn,
-            builder,
-        }
+        built(TypedChild::new(scripts))
     }
 
     fn slow(scripts: Vec<Script>, ms: u64) -> Fixture {
-        let (tx, rx) = tokio::sync::mpsc::channel::<SessionCmd>(16);
-        let builder = Arc::new(TypedChild::new(scripts).slow(ms));
-        let spawn = typed_tool(builder.clone(), tempfile::tempdir().unwrap().keep())
-            .with_notify(tx.downgrade())
-            .with_prefix_stagger(Duration::ZERO);
-        Fixture {
-            reg: Arc::new(Children::default()),
-            tx,
-            rx,
-            spawn,
-            builder,
-        }
+        built(TypedChild::new(scripts).slow(ms))
     }
 
     fn hanging(scripts: Vec<Script>) -> Fixture {
+        built(TypedChild::new(scripts).hanging())
+    }
+
+    fn holding_first_sample(scripts: Vec<Script>) -> Fixture {
+        built(TypedChild::new(scripts).holding_first_sample())
+    }
+
+    fn built(child: TypedChild) -> Fixture {
         let (tx, rx) = tokio::sync::mpsc::channel::<SessionCmd>(16);
-        let builder = Arc::new(TypedChild::new(scripts).hanging());
+        let builder = Arc::new(child);
         let spawn = typed_tool(builder.clone(), tempfile::tempdir().unwrap().keep())
             .with_notify(tx.downgrade())
             .with_prefix_stagger(Duration::ZERO);
@@ -932,17 +918,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_resumed_child_reports_its_own_turn_not_the_cancelled_one() {
-        let f = slow(
-            vec![
-                reports("completed", "second answer"),
-                ScriptedProvider::text_reply("stopping"),
-            ],
-            400,
-        );
+        let f = holding_first_sample(vec![
+            reports("completed", "second answer"),
+            ScriptedProvider::text_reply("stopping"),
+        ]);
         let cancel = CancellationToken::new();
         let stopper = cancel.clone();
+        let builder = f.builder.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            hotl_platform::testing::wait::until("the child to start its first sample", || {
+                builder.samples_started() >= 1
+            })
+            .await;
             stopper.cancel();
         });
         let first = tokio::time::timeout(
