@@ -1828,15 +1828,22 @@ mod tests {
         let mut second = Client::attach(&id, hotl_caps()).await;
         let ask = second.request_of("session/request_permission").await;
         second.allow(&ask["id"]).await;
-        let got = drained(&mut second).await;
+        let mut got = Vec::new();
+        loop {
+            let msg = second.next().await.expect("the server hung up");
+            let done = msg["params"]["update"]["sessionUpdate"] == "usage_update";
+            got.push(msg);
+            if done {
+                break;
+            }
+        }
+        state_becomes(&id, crate::run_status::RunState::Idle).await;
+        got.extend(drained(&mut second).await);
         assert!(
             got.iter()
                 .all(|m| m.get("method").is_some() || m["id"] != json!(prompt)),
             "{got:?}"
         );
-        assert!(got
-            .iter()
-            .any(|m| m["params"]["update"]["sessionUpdate"] == "usage_update"));
     }
 
     #[hotl_test_macros::test]
