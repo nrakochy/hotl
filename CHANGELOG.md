@@ -6,6 +6,8 @@ semver promise of their own.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-14
+
 ### Added
 
 - `[concurrency] worker_threads` (or `HOTL_CONCURRENCY_WORKER_THREADS`) now

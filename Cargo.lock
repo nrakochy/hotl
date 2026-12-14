@@ -987,7 +987,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hotl"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "arboard",
  "crossterm",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-context"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "dunce",
  "hotl-platform",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-engine"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "dunce",
  "futures-util",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-mcp"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "dunce",
  "futures-util",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-minify"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "tree-sitter",
  "tree-sitter-go",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-platform"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "dirs",
  "dunce",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-provider"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "async-stream",
  "bytes",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-provider-anthropic"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-provider-http"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "async-stream",
  "bytes",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-provider-openai"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-provider-openai-responses"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-retrieval"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "futures-util",
  "hotl-mcp",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-rpc"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-platform",
  "hotl-types",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-store"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "bytes",
  "dunce",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-test-attr"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-test-macros"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-test-attr",
  "tokio",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-testkit"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "futures-util",
  "hotl-context",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-theme"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "ratatui",
  "serde",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-tools"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "dunce",
  "futures-util",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-tui"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "crossterm",
  "hotl-rpc",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-types"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "libc",
  "schemars",
@@ -1349,21 +1349,21 @@ dependencies = [
 
 [[package]]
 name = "hotl-watch-listener"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-watch-types",
 ]
 
 [[package]]
 name = "hotl-watch-tmux"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-watch-types",
 ]
 
 [[package]]
 name = "hotl-watch-tui"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "crossterm",
  "hotl-theme",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-watch-types"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-theme",
  "serde",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-wire"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "hotl-types",
  "schemars",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "hotl-workflow"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "futures-util",
  "hotl-types",
