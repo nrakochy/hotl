@@ -261,14 +261,29 @@ fn log_is_open(log_path: &Path) -> bool {
     }
 }
 
+const OPEN_LOOKS: u32 = 10;
+const OPEN_LOOK_GAP: std::time::Duration = std::time::Duration::from_millis(20);
+
 fn held_by_another(file: &std::fs::File) -> bool {
-    match hotl_platform::try_lock_exclusive(file) {
-        Ok(true) => {
+    held_by_another_with(file, || {})
+}
+
+#[allow(clippy::disallowed_methods)]
+fn held_by_another_with(file: &std::fs::File, after_first_look: impl FnOnce()) -> bool {
+    let mut after_first_look = Some(after_first_look);
+    for look in 0..OPEN_LOOKS {
+        if let Ok(true) = hotl_platform::try_lock_exclusive(file) {
             let _ = hotl_platform::unlock(file);
-            false
+            return false;
         }
-        _ => true,
+        if let Some(hook) = after_first_look.take() {
+            hook();
+        }
+        if look + 1 < OPEN_LOOKS {
+            std::thread::sleep(OPEN_LOOK_GAP);
+        }
     }
+    true
 }
 
 pub fn store_size(data_dir: &Path) -> (usize, u64) {
@@ -742,6 +757,47 @@ mod tests {
         ));
         assert!(held_by_another(&looker));
         drop(looker);
+    }
+
+    #[test]
+    fn a_lock_let_go_a_moment_after_the_first_look_is_not_an_open_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let owner = std::fs::File::open(&path).unwrap();
+        assert!(matches!(
+            hotl_platform::try_lock_exclusive(&owner),
+            Ok(true)
+        ));
+        let (looked, look) = std::sync::mpsc::channel();
+        let path_for_look = path.clone();
+        let looking = std::thread::spawn(move || {
+            let looker = std::fs::File::open(&path_for_look).unwrap();
+            held_by_another_with(&looker, || {
+                let _ = looked.send(());
+            })
+        });
+        look.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the first look");
+        drop(owner);
+        assert!(!looking.join().unwrap());
+    }
+
+    #[test]
+    fn a_lock_kept_through_every_look_is_an_open_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let owner = std::fs::File::open(&path).unwrap();
+        assert!(matches!(
+            hotl_platform::try_lock_exclusive(&owner),
+            Ok(true)
+        ));
+        let looker = std::fs::File::open(&path).unwrap();
+        let started = std::time::Instant::now();
+        assert!(held_by_another(&looker));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(owner);
     }
 
     #[test]

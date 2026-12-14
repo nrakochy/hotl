@@ -264,6 +264,7 @@ semver promise of their own.
 
 ### Fixed
 
+- `hotl gc` looks at a session's lock for up to a fifth of a second before it keeps the session as open in another hotl process, so a log closed a moment before, or briefly held by a program hotl was just starting, is no longer kept by mistake.
 - A background sub-agent's result could be lost when a `wait` on it ran out
   of time, or was cancelled, at the moment the sub-agent finished. The model
   was told the sub-agent would notify it, and no notification came. The
