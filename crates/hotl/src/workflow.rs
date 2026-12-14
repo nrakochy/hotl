@@ -1146,6 +1146,8 @@ mod tests {
         running: AtomicUsize,
         max_seen: AtomicUsize,
         hold_ms: u64,
+        entered: tokio::sync::Notify,
+        held_to_the_end: AtomicUsize,
     }
     struct ProbeTool(Arc<Probe>);
     impl Tool for ProbeTool {
@@ -1165,7 +1167,9 @@ mod tests {
             Box::pin(async move {
                 let now = self.0.running.fetch_add(1, Ordering::SeqCst) + 1;
                 self.0.max_seen.fetch_max(now, Ordering::SeqCst);
+                self.0.entered.notify_one();
                 tokio::time::sleep(std::time::Duration::from_millis(self.0.hold_ms)).await;
+                self.0.held_to_the_end.fetch_add(1, Ordering::SeqCst);
                 self.0.running.fetch_sub(1, Ordering::SeqCst);
                 ToolOutcome::ok("probed")
             })
@@ -1686,21 +1690,22 @@ mod tests {
             ..Default::default()
         });
         let mut builder = ScriptedBuilder::new(|_, _| vec![ScriptedProvider::text_reply("done")]);
-        builder.probe = Some(probe);
+        builder.probe = Some(probe.clone());
         let f = fixture(Arc::new(builder));
         let plan = json!({"name": "slow", "phases": [{"title": "A", "agents": [
             {"label": "a", "prompt": "p", "agent": "explore"}, {"label": "b", "prompt": "p", "agent": "explore"}
         ]}]});
         let cancel = CancellationToken::new();
         let c = cancel.clone();
+        let inside = probe.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            inside.entered.notified().await;
             c.cancel();
         });
-        let started = std::time::Instant::now();
         let out = f.tool.run(json!({"plan": plan}), cancel).await;
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+        assert_eq!(
+            probe.held_to_the_end.load(Ordering::SeqCst),
+            0,
             "children were not interrupted"
         );
         assert!(out.is_error, "{}", out.content);

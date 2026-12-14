@@ -1332,6 +1332,7 @@ async fn typing_through_an_ask_does_not_approve_it() {
             let rows = smoke.tmux.capture();
             if rows.iter().any(|r| r.contains("run this shell command?"))
                 && rows.iter().any(|r| r.contains("hold on"))
+                && rows[STRIP].contains("waiting on you")
             {
                 break Ok(rows);
             }
