@@ -6,6 +6,8 @@ semver promise of their own.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-15
+
 ### Fixed
 
 - v0.37.0 was tagged but never published: its release notes were too long
