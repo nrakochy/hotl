@@ -6,6 +6,12 @@ semver promise of their own.
 
 ## [Unreleased]
 
+### Fixed
+
+- v0.37.0 was tagged but never published: its release notes were too long
+  for the release step to start. This release publishes everything listed
+  under 0.37.0 below. Long release notes no longer stop a release.
+
 ## [0.37.0] - 2026-12-14
 
 ### Added
