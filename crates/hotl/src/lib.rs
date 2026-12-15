@@ -1426,8 +1426,15 @@ mod tests {
 
         assert_eq!(super::bg_resume("nightly", dir.path()).unwrap(), older_id);
         assert_eq!(super::bg_resume("@last", dir.path()).unwrap(), newest_id);
+        let unique = older_id
+            .chars()
+            .zip(newest_id.chars())
+            .position(|(a, b)| a != b)
+            .expect("two sessions have two ids")
+            + 1;
+        assert!(unique < older_id.len());
         assert_eq!(
-            super::bg_resume(&older_id[..20], dir.path()).unwrap(),
+            super::bg_resume(&older_id[..unique], dir.path()).unwrap(),
             older_id
         );
         assert!(super::bg_resume("nope", dir.path())
