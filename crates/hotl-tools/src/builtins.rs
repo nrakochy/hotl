@@ -7059,10 +7059,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn run_cancelled_after<T: Tool>(
+    fn run_cancelled_once_started<T: Tool>(
         tool: &T,
         input: Value,
-        after: std::time::Duration,
+        started: &std::path::Path,
     ) -> (ToolOutcome, std::time::Duration) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -7071,18 +7071,28 @@ mod tests {
             .block_on(async {
                 let cancel = CancellationToken::new();
                 let trigger = cancel.clone();
+                let started = started.to_path_buf();
+                let cancelled_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let stamp = std::sync::Arc::clone(&cancelled_at);
                 tokio::spawn(async move {
-                    tokio::time::sleep(after).await;
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while !started.exists() && std::time::Instant::now() < deadline {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    *stamp.lock().unwrap() = Some(std::time::Instant::now());
                     trigger.cancel();
                 });
-                let started = std::time::Instant::now();
                 let out = tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_secs(40),
                     tool.run(input, cancel),
                 )
                 .await
                 .expect("the tool returned");
-                (out, started.elapsed())
+                let cancelled = cancelled_at
+                    .lock()
+                    .unwrap()
+                    .expect("the hook started before the tool returned");
+                (out, cancelled.elapsed())
             })
     }
 
@@ -7112,17 +7122,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "one\n").unwrap();
-        let tool = hooked_edit(&dir, "", "[diagnostics]\ntxt = \"sleep 20\"\n");
-        let (out, took) = run_cancelled_after(
+        let started = dir.path().join("started");
+        let check = format!("touch {} && sleep 20", started.to_str().unwrap());
+        let tool = hooked_edit(&dir, "", &format!("[diagnostics]\ntxt = \"{check}\"\n"));
+        let (out, took) = run_cancelled_once_started(
             &tool,
             json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
-            std::time::Duration::from_millis(200),
+            &started,
         );
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         assert!(!out.is_error, "{}", out.content);
         assert!(
-            out.content
-                .ends_with("\n(check `sleep 20` was cancelled; the edit itself was applied)"),
+            out.content.ends_with(&format!(
+                "\n(check `{check}` was cancelled; the edit itself was applied)"
+            )),
             "{}",
             out.content
         );
@@ -7136,25 +7149,27 @@ mod tests {
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "one\n").unwrap();
         let marker = dir.path().join("checked");
+        let started = dir.path().join("started");
+        let formatter = format!("touch {} && sleep 20", started.to_str().unwrap());
         let tool = hooked_edit(
             &dir,
-            "[formatters]\ntxt = \"sleep 20\"\n",
+            &format!("[formatters]\ntxt = \"{formatter}\"\n"),
             &format!(
                 "[diagnostics]\ntxt = \"touch {}\"\n",
                 marker.to_str().unwrap()
             ),
         );
-        let (out, took) = run_cancelled_after(
+        let (out, took) = run_cancelled_once_started(
             &tool,
             json!({"path": "a.txt", "old_string": "one", "new_string": "two"}),
-            std::time::Duration::from_millis(200),
+            &started,
         );
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         assert!(!out.is_error, "{}", out.content);
         assert!(
-            out.content.ends_with(
-                "\n(formatter `sleep 20` was cancelled; the file was written but not formatted or checked)"
-            ),
+            out.content.ends_with(&format!(
+                "\n(formatter `{formatter}` was cancelled; the file was written but not formatted or checked)"
+            )),
             "{}",
             out.content
         );
