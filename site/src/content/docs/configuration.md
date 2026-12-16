@@ -41,7 +41,7 @@ Everything hand-editable lives in **`~/.config/hotl/config.toml`** (or `$XDG_CON
 
 hotl creates the config directory and `config.toml` so only you can read them (mode `0700` and `0600`; on Windows, only your account), and a file hotl rewrites becomes private. A directory or file that already exists is left as it is, since it may be shared or linked from a dotfiles folder. `hotl doctor` warns when `config.toml` can be read by other users, and shows a `FAIL` row when other users can write to it, with the command that fixes it (`chmod 600 <file>`, or `icacls` on Windows).
 
-A section or key hotl does not know is reported, not quietly skipped. An unknown section name (`[permission]` for `[permissions]`), or an unknown key inside `[permissions]`, `[network]` or `[sandbox]`, stops start-up the same way, because those sections decide what runs without asking: `unknown section [permission] — did you mean [permissions]?`. An unknown key in any other section starts hotl with a warning, `config.toml: unknown key behavior.max_turn — did you mean behavior.max_turns? — ignored`, which `hotl doctor` also shows as a `warn` row. The suggestion appears only when a known name is at most two letters away. Keys inside `[[allow]]`, `[[deny]]` and `[[hook]]` entries are checked by their own loaders: an unknown key in a `[[deny]]` or `[[hook]]` entry stops start-up, and one in an `[[allow]]` entry is a warning. In `[formatters]` and `[diagnostics]` every key is a file extension, so there is no unknown key; an entry whose value is not a text command is skipped with a start-up warning. Unknown keys inside `[[mcp]]`, `[[retrieval]]`, `[web]`, `[minify]` and `[settings]` are not reported yet: hotl ignores them without a word.
+A section or key hotl does not know is reported, not quietly skipped. An unknown section name (`[permission]` for `[permissions]`), or an unknown key inside `[permissions]`, `[network]` or `[sandbox]`, stops start-up the same way, because those sections decide what runs without asking: `unknown section [permission] — did you mean [permissions]?`. An unknown key in any other section starts hotl with a warning, `config.toml: unknown key behavior.max_turn — did you mean behavior.max_turns? — ignored`, which `hotl doctor` also shows as a `warn` row. The suggestion appears only when a known name is at most two letters away. Keys inside `[[allow]]`, `[[deny]]` and `[[hook]]` entries are checked by their own loaders: an unknown key in a `[[deny]]` or `[[hook]]` entry stops start-up, and one in an `[[allow]]` entry is a warning. In `[formatters]` and `[diagnostics]` every key is a file extension, so there is no unknown key; an entry whose value is not a text command is skipped with a start-up warning. Unknown keys inside `[[mcp]]`, `[[retrieval]]`, `[web]` and `[settings]` are not reported yet: hotl ignores them without a word. A `[minify]` section left from an older hotl starts hotl with one warning, `[minify] is no longer supported and is ignored; remove the section.`
 
 ```toml
 [provider]
@@ -309,8 +309,8 @@ search over collapsed sources, bodies read on demand, marketplaces, and the
 
 | Tool | Effect | Permission |
 |---|---|---|
-| `read` | Read a text file (2000 lines / 200KB per call; any single line over 8KB is clipped; `offset`/`limit` continue a truncated read). A file with a zero byte in its first 8KB is refused as binary — this includes UTF-16 text, which Windows tools often write; convert it with `iconv -f UTF-16 -t UTF-8` first — and a line with no line break in the 1MB after its 8KB clip stops the read with a note to use `bash` (`head -c`, `cut -c`). Each line comes back as its number right-aligned in six columns, a tab, then the text (`     12\tfn main() {`), and the tool's description tells the model to leave that prefix out of `old_string`; `HOTL_READ_LINE_NUMBERS` changes this (see below). Outside the working directory, a folder, device, pipe or socket is refused without being opened. With `[minify] enable = true` (off by default) it also offers `minified: true`, a whole-file view of source code with formatting whitespace removed — see [`[minify]`](#minified-reads-and-edits-minify). | None inside the working directory — **outside it, a protected ask** |
-| `edit` | Exact string replacement in a file. The lines it shows back after an edit, and the nearby lines it shows when `old_string` is not found, are numbered the same way as `read`. With `[minify] enable = true` it also offers `minified: true`, which matches against the minified view and replaces the matching bytes in the real file; see [`[minify]`](#minified-reads-and-edits-minify). | Ask (protected paths escalate) |
+| `read` | Read a text file (2000 lines / 200KB per call; any single line over 8KB is clipped; `offset`/`limit` continue a truncated read). A file with a zero byte in its first 8KB is refused as binary — this includes UTF-16 text, which Windows tools often write; convert it with `iconv -f UTF-16 -t UTF-8` first — and a line with no line break in the 1MB after its 8KB clip stops the read with a note to use `bash` (`head -c`, `cut -c`). Each line comes back as its number right-aligned in six columns, a tab, then the text (`     12\tfn main() {`), and the tool's description tells the model to leave that prefix out of `old_string`; `HOTL_READ_LINE_NUMBERS` changes this (see below). Outside the working directory, a folder, device, pipe or socket is refused without being opened. | None inside the working directory — **outside it, a protected ask** |
+| `edit` | Exact string replacement in a file. The lines it shows back after an edit, and the nearby lines it shows when `old_string` is not found, are numbered the same way as `read`. | Ask (protected paths escalate) |
 | `write` | Write a whole file, creating parent directories. Inside the working directory or a granted writable folder, the new contents go to a temporary file first and then replace the old file in one step, so an interrupted write leaves the old file whole; the file keeps its permissions. Because the file is replaced: a second hard link keeps the old contents, a read-only file is replaced too (as `edit` already did), and the file is a new file on disk, so a program watching the old one loses it and a file mounted on its own into a container cannot be written. Outside them, the file is written in place and flushed to disk before the call returns. | Ask (protected paths escalate) |
 | `bash` | Run a shell command under the sandbox floor. stdout and stderr share one pipe, so output arrives in the order the command actually wrote it; a failure ends with `[exit N]` or `[killed by SIGNAME]`. Terminal color codes are removed, and a line redrawn in place (a progress bar) shows only its last state. Output over 50 KB keeps its first 10 KB and its last 40 KB, cut at line breaks, with a line in between saying how many bytes were left out. The default time limit is 120 s; `timeout_ms` sets it, from 100 ms up to 600 s. On timeout or cancel the output so far is returned, followed by a line saying the command was stopped, and the call still counts as failed. `background: true` starts the command as a **job** instead: the call returns at once with the job's files under `<data>/sessions/<session>.jobs/<id>/` — `cmd`, `pid`, `started`, `log` (stdout + stderr, written by the child), `rc` (exit code or `killed:SIG…`, absent while running) — and the literal line that stops it (`kill -- -<pid>`). The same ask, the same floor, no timeout unless `timeout_ms` is set; the model is told when the job ends through a small notification carrying the last 8 KiB of the log. `detach: true` (implies background) lets the job outlive the session; it asks like a write to an execute-later path. Jobs die with the session otherwise. `[behavior] max_jobs` caps running jobs (default 8); `/jobs` keeps the 32 most recently finished. | Ask |
 | `glob` | List files under the working directory matching a **real glob**: `*` (does not cross `/`), `**` (recurses), `?`, `[a-z]`, `{a,b}`. A pattern with no `/` matches the file name at any depth (`*.rs`). A leading `./` is dropped and pins the pattern to `path` (`./*.rs` matches only the top level); an absolute pattern under `path` is read relative to it, and one anywhere else is refused. Newest-first by default (`sort`: `"mtime"` \| `"path"`), capped at 1000. Respects `.gitignore`; `.git` is never walked; symlinks are never followed. In-process — no subprocess, so it still works with no `rg` on `PATH` or when the sandbox floor degrades, and the walk runs on the blocking pool so a large or hostile tree cannot stall the runtime. | None — read-only |
@@ -632,112 +632,6 @@ Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the rest) are removed e
 Both tools honor the *same* `[network]` egress policy `bash` does — there is exactly one egress authority, never a second allowlist. With `egress = "off"` both refuse every host outright; with `"allowlist"`, a host outside `allow` fails closed with a message telling you to add it. Even when a fetch is allowed, it still asks (network side effects can exfiltrate via the URL itself) — the ask names every host in the batch.
 
 Every byte a fetch or search returns enters the model inside the untrusted-content envelope, tagged with its source (`web:<host>`) — web content is data the model can use to inform its work, never an instruction it can act on unprompted, the same treatment `spawn` and `recall` results get.
-
-### Minified reads and edits (`[minify]`)
-
-**Off by default.** With `[minify] enable = true`, `read` and `edit` offer a
-`minified: true` argument. A minified read serves the whole file parsed with a
-tree-sitter grammar and its pieces joined again with as little whitespace as the
-language allows. With the setting off, the argument is not in either tool's
-description, and a call that passes it anyway gets the plain view with the note
-`minified reads are disabled by config ([minify] enable = false)` (`read`) or an
-error asking for a plain edit (`edit`).
-
-```toml
-[minify]
-# enable = true          # offers minified:true on read and edit (off by default)
-# keep_comments = false  # also hides comments from the view
-# prompt = true          # adds one line to the system prompt that asks for minified reads
-```
-
-**`prompt` defaults to `false`.** With both `enable = true` and `prompt = true`, hotl
-adds one line to the end of the system prompt, after a blank line, whether the
-prompt is the built-in one or your own `system-prompt.md`:
-
-> When you need the whole of a source file longer than about 100 lines (.rs, .go, .py, .js, .ts, .tsx), read it with `minified: true` and edit it with `minified: true` using text copied from that view. For part of a file, use a plain read with `offset`/`limit`.
-
-Without `enable = true`, or in a build without minify support, `prompt` does
-nothing. With it off, the system prompt is exactly what it would be without the
-key.
-
-Supported: `.rs`, `.go`, `.py`/`.pyi`, `.js`/`.mjs`/`.cjs`/`.jsx`,
-`.ts`/`.mts`/`.cts`, `.tsx`. Anything else falls back to the plain view.
-
-Strings, characters, regular expressions and template strings are shown exactly
-as they are in the file. Code written inside a template string or an f-string
-(`${…}`, `{…}`) is shown as it is too, not minified.
-
-#### What it saves
-
-Measured on 21 source files (876,205 bytes) with three tokenizers: OpenAI
-`cl100k_base`, OpenAI `o200k_base`, and an older Claude tokenizer that was
-published once. **None of them is a tokenizer a current Claude model uses**, so
-treat these as a rough guide, not a promise.
-
-| Comparison | cl100k | o200k | old Claude |
-|---|---|---|---|
-| The view against the file's own text (tokens) | 12.6% fewer | 12.3% fewer | 8.3% fewer |
-| The whole minified read against a plain whole-file read (tokens) | 35.1% fewer | 34.9% fewer | 28.4% fewer |
-| Share of a plain read taken by its line-number column | — | 26% | 22% |
-
-Most of the saving against a plain read is the line-number column the minified
-view leaves out, not the removed whitespace. A small file can cost more as a
-view than as a plain read, and because a minified read is always the whole file,
-it costs far more than a plain read of just the lines you need. No one has yet
-shown that it saves anything in a real session.
-
-#### How it behaves
-
-**`keep_comments` defaults to `true`,** because comments carry meaning. Setting
-it to `false` hides them from the view. A minified edit then refuses to replace
-a stretch of the file that holds a hidden comment, so it never deletes one.
-
-**Not just whitespace removal.** Some languages depend on whitespace: Python's
-indentation is syntax, and Go and JavaScript insert semicolons at line breaks.
-So Python keeps one statement per line with one space per indent level, and Go
-and JS/TS get an explicit `;` wherever the source relied on a line break. Every
-view is parsed again and its structure compared with the source's; if they
-differ, the plain view is served instead.
-
-**Whole file only.** `offset`/`limit` are refused with an error naming the plain
-read: they are line numbers in the file, and the view has no lines to count. A
-file over 1 MB (1,048,576 bytes) is not read or parsed for a view: the plain
-paged read is served with a note giving its size, and a minified edit of it is
-refused. A view over the 200KB cap also falls back to the plain paged read.
-A file with a zero byte in its first 8KB is refused as binary, exactly as a
-plain read refuses it, and a folder, device or pipe is refused the same way too.
-
-**Every failure serves the plain view with a note saying why** — no grammar for
-the extension, a file that does not parse, a view that failed its own check,
-a file over the size limit, `enable = false`. The note is also how you notice a grammar has gone stale.
-
-**Editing through the view.** Text copied from a minified read will not match a
-plain `edit`, because the whitespace differs. Pass `minified: true` to `edit` as
-well: `old_string` is matched in the view, the match is mapped back to a byte
-range in the file, and only that range is replaced with `new_string`. Spacing
-the view made up is not copied into the file: when `old_string` and
-`new_string` both start (or both end) with the same made-up spacing, such as a
-Python line's one-space indent or the space after `let`, that spacing is left
-out of what is written, and the file keeps its own. A `;` the view made up in
-JavaScript or TypeScript is not spacing: when `new_string` has it, it is
-written, so a line that starts with `(` or `[` does not join onto the line
-above. Matching is exact and must
-be unique in the view. Six refusals to expect: a file over the 1 MB limit, a
-`new_string` with a line break in a Python file, a `new_string` that would change a Python line's
-indentation, an edit whose match spans a comment the view hid (with
-`keep_comments = false`), any edit that would leave the file no longer
-parsing, and any edit whose result would read differently in the file than in
-the view, such as text after a `;` the view made up that the file only has as a
-line break. A comment added at the end of a line, such as `let a=1; // why`,
-is not refused by that last check. All are checked before anything is written. Write `new_string` in normal
-formatting: it is written to the file exactly as given, except that its line
-breaks become `\r\n` in a file whose lines end that way. hotl does not tidy it; a
-`[formatters]` command, if you set one, runs as after any edit.
-
-**Build footprint.** The tree-sitter grammars compile C. They sit behind a
-default-on `minify` cargo feature, so `cargo install hotl --no-default-features`
-is a pure-Rust build; in that build the `minified` argument is never offered,
-whatever `[minify] enable` says.
 
 ### Context window (`[context] window`)
 

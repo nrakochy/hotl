@@ -6,6 +6,19 @@ semver promise of their own.
 
 ## [Unreleased]
 
+### Removed
+
+- `read` and `edit` no longer take `minified: true`, and the `[minify]`
+  section is gone. In a 12-run benchmark on DeepSWE the model made no
+  minified read when it was offered (0 of 78 whole-file reads) and 2 of 61
+  when its prompt asked for them, and it made no minified edits, so the
+  feature saved nothing in practice. A model that still sends
+  `minified: true` gets a plain read or edit. A config file that still has
+  a `[minify]` section starts hotl with one warning: `[minify] is no longer
+  supported and is ignored; remove the section.` The tree-sitter grammars
+  went with it, so every build of hotl is pure Rust and the `minify` cargo
+  feature no longer exists.
+
 ## [0.38.0] - 2026-12-15
 
 ### Fixed

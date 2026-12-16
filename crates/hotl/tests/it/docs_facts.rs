@@ -11,13 +11,7 @@ const REGENERATE: &str = "UPDATE_DOCS=1 cargo nextest run -p hotl --test it docs
 const OTHER_TOOLS_FLAGS: &[(&str, &[&str])] = &[
     (
         "cargo",
-        &[
-            "--features",
-            "--locked",
-            "--no-default-features",
-            "--release",
-            "--workspace",
-        ],
+        &["--features", "--locked", "--release", "--workspace"],
     ),
     ("gemini", &["--acp"]),
     ("scripts/release.sh", &["--tag-only"]),

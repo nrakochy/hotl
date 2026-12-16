@@ -105,14 +105,13 @@ _\* The native-Windows write floor is written but fail-closed; until it is certi
 
 ## The crates
 
-27 crates under `crates/`, all published. The `hotl` package is the program (`hotl` and `hotl-sbx`) and also a library, `hotl::run`, so its tests link to it instead of compiling its files a second time. "Uses" lists only workspace crates; test-only uses are in brackets.
+26 crates under `crates/`, all published. The `hotl` package is the program (`hotl` and `hotl-sbx`) and also a library, `hotl::run`, so its tests link to it instead of compiling its files a second time. "Uses" lists only workspace crates; test-only uses are in brackets.
 
 | Crate | Holds | Uses |
 |---|---|---|
 | `hotl-types` | Plain shared data: the conversation model, permission words, the effort ladder, `ToolDef`, the token estimate, the ledger's `Phase`, text cuts | — |
 | `hotl-platform` | One trait per operating-system concern with one adapter per platform; the one atomic file write | — |
 | `hotl-theme` | The palette and colour levels | — |
-| `hotl-minify` | Tree-sitter minification (optional, behind `minify`) | — |
 | `hotl-wire` | The shapes on the wire: ACP v1 messages, `_hotl/` and `hotl.dev/` frames, `-p --json` frames, diff rows. Data only | types |
 | `hotl-rpc` | The one JSON-RPC peer that ACP and MCP share | types, platform |
 | `hotl-provider` | The provider trait, its events, the model catalog, the scripted test provider | types |
@@ -120,7 +119,7 @@ _\* The native-Windows write floor is written but fail-closed; until it is certi
 | `hotl-provider-anthropic`, `hotl-provider-openai`, `hotl-provider-openai-responses` | One provider each | provider, provider-http, types |
 | `hotl-store` | The append-only session log and worktrees | types, platform |
 | `hotl-context` | System prompt, AGENTS.md, memory, folding | types, platform |
-| `hotl-tools` | Built-in tools, rules, the sandbox floor | types, platform, minify (optional) [context, test-macros] |
+| `hotl-tools` | Built-in tools, rules, the sandbox floor | types, platform [context, test-macros] |
 | `hotl-mcp` | The MCP client and the trust store | types, platform, rpc, tools [test-macros] |
 | `hotl-retrieval` | The `recall` tool and its backends | types, tools, mcp [store] |
 | `hotl-workflow` | The workflow plan, selectors and runner | types |
