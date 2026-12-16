@@ -10,13 +10,6 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
-[features]
-default = ["minify"]
-# Forwarded to hotl-tools (Decision D1). Every internal dependent must forward
-# it, or feature unification re-enables the tree-sitter stack that
-# `--no-default-features` was meant to drop.
-minify = ["hotl-engine/minify", "hotl-retrieval/minify", "hotl-tools/minify"]
-
 [dependencies]
 hotl-types = { workspace = true }
 hotl-platform = { workspace = true }
@@ -48,8 +41,6 @@ hotl-test-macros = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 libc = { workspace = true }
 hotl-platform = { workspace = true, features = ["testing"] }
-# The minified-read savings assertion is stated on the engine's own estimator,
-# not a private one.
 hotl-context = { workspace = true }
 
 [lints]

@@ -10,8 +10,6 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
-# No `hotl-tools` on purpose: this crate stays outside the `minify` feature
-# chain and needs no `[features]` of its own.
 [dependencies]
 hotl-types = { workspace = true }
 serde = { workspace = true }

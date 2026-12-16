@@ -47,13 +47,9 @@ path = "src/bin/hotl-sbx.rs"
 x86_64-pc-windows-msvc = ["hotl", "hotl-sbx"]
 
 [features]
-default = ["minify"]
 # Forwarded compile-time permission enforcement: per-action asks cannot be
 # disabled by any config in a binary built with this.
 security-enforced = ["hotl-tools/security-enforced"]
-# Forwarded tree-sitter minified read/edit (Decision D1). Default on;
-# `cargo install hotl --no-default-features` is a pure-Rust build.
-minify = ["hotl-mcp/minify", "hotl-retrieval/minify", "hotl-engine/minify", "hotl-tools/minify"]
 
 [dependencies]
 schemars = { workspace = true }

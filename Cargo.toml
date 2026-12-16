@@ -14,7 +14,6 @@ members = [
     "crates/hotl-provider-anthropic",
     "crates/hotl-provider-openai",
     "crates/hotl-provider-openai-responses",
-    "crates/hotl-minify",
     "crates/hotl-tools",
     "crates/hotl-mcp",
     "crates/hotl-rpc",
@@ -54,7 +53,6 @@ hotl-provider-http = { path = "crates/hotl-provider-http", version = "0.38.0" }
 hotl-provider-anthropic = { path = "crates/hotl-provider-anthropic", version = "0.38.0" }
 hotl-provider-openai = { path = "crates/hotl-provider-openai", version = "0.38.0" }
 hotl-provider-openai-responses = { path = "crates/hotl-provider-openai-responses", version = "0.38.0" }
-hotl-minify = { path = "crates/hotl-minify", version = "0.38.0" }
 hotl-tools = { path = "crates/hotl-tools", version = "0.38.0", default-features = false }
 hotl-mcp = { path = "crates/hotl-mcp", version = "0.38.0", default-features = false }
 hotl-rpc = { path = "crates/hotl-rpc", version = "0.38.0" }
@@ -102,21 +100,9 @@ landlock = "0.4"
 sha2 = "0.10"
 # `hotl update` unpacks the release archive. Pure-Rust backends on purpose:
 # `cargo install hotl` must not start needing a C toolchain (same reasoning as
-# reqwest/rustls above). Relaxed 2026-07-29 for tree-sitter only (Decision D1):
-# the grammars below compile C, so they sit behind hotl-tools' default-on
-# `minify` feature — `cargo install hotl --no-default-features` is still a
-# pure-Rust build.
+# reqwest/rustls above).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
-# The parsing stack behind `read --minified` / `edit --minified`. Exact pins:
-# a grammar's generated parser is ABI-versioned against the core, and the
-# minifier's correctness depends on node kinds that a grammar bump can rename.
-tree-sitter = "=0.26.11"
-tree-sitter-rust = "=0.24.2"
-tree-sitter-go = "=0.25.0"
-tree-sitter-python = "=0.25.0"
-tree-sitter-javascript = "=0.25.0"
-tree-sitter-typescript = "=0.23.2"
 # Ripgrep's own traversal + glob crates. `ignore` defaults to
 # follow_links(false) — the cheapest containment layer — and is gitignore-aware;
 # `globset` is a real glob matcher (`*` vs `**`, classes, alternates).
@@ -127,7 +113,7 @@ globset = "0.4"
 # the boundary stops matching rather than erroring — see `clippy.toml`.
 dunce = "1"
 # Platform seam deps (hotl-platform). All pure-Rust or import-lib, so
-# `cargo install hotl` still needs no C toolchain (see the `minify` note above).
+# `cargo install hotl` still needs no C toolchain.
 getrandom = "0.3"
 dirs = "6"
 windows-sys = "0.61"

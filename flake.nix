@@ -296,16 +296,6 @@
                     src = self;
                     workspace_member = "crates/hotl";
                   };
-                  # crate2nix unifies build-dependency features into normal ones;
-                  # cargo keeps them apart. tree-sitter's build-dep asks for
-                  # preserve_order (its build script never uses serde_json), which
-                  # would change every JSON key order the shipped binary writes.
-                  serde_json = attrs: {
-                    features = pkgs.lib.subtractLists [
-                      "preserve_order"
-                      "indexmap"
-                    ] attrs.features;
-                  };
                 };
               };
           # buildRustCrate's debug builds use debuginfo=2 and one codegen unit:

@@ -11,20 +11,13 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-default = ["minify"]
 # Compile-time permission enforcement: with this on, mode=auto cannot exist
 # at runtime (Rules::with_mode coerces it to Ask — see rules.rs).
 security-enforced = []
-# The tree-sitter parsing stack behind `read --minified` / `edit --minified`.
-# A build-footprint flag, not a security contract: the grammars compile C, and
-# `--no-default-features` restores the pure-Rust build (Decision D1). With it
-# off, `minified: true` is a prompt-shaped error and the schema omits the arg.
-minify = ["dep:hotl-minify"]
 
 [dependencies]
 dunce = { workspace = true }
 hotl-platform = { workspace = true }
-hotl-minify = { workspace = true, optional = true }
 hotl-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -10,13 +10,6 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
-[features]
-default = ["minify"]
-# Forwarded to hotl-tools (Decision D1). Every internal dependent must forward
-# it, or feature unification re-enables the tree-sitter stack that
-# `--no-default-features` was meant to drop.
-minify = ["hotl-tools/minify"]
-
 [dependencies]
 dunce = { workspace = true }
 hotl-tools = { workspace = true, default-features = false }

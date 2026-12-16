@@ -171,23 +171,6 @@ jobs:
         env:
           HOTL_TMUX_SMOKE: required
         run: cargo test -p hotl-tools -p hotl --features hotl/security-enforced --locked
-      # Decision D1's escape hatch, gated because it is easy to break silently:
-      # every internal crate between `hotl` and `hotl-tools` has to opt out of
-      # default features *and* forward `minify`, or feature unification pulls
-      # the C-compiling tree-sitter stack back in and this build stops being
-      # pure Rust. A `cargo check` would not notice; the grep does. The grep
-      # also runs against the Windows target graph, so the Windows leg need
-      # not rebuild for it.
-      - name: Build without the minify feature (no C toolchain)
-        run: |
-          cargo test -p hotl --no-default-features --locked
-          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            tree="$(cargo tree -p hotl --no-default-features -e normal --target "$target" --locked)"
-            if printf '%s\n' "$tree" | grep -q tree-sitter; then
-              echo "::error::tree-sitter is in the no-minify graph for $target"
-              exit 1
-            fi
-          done
       - name: Test (three workers)
         env:
           HOTL_TEST_WORKERS: "3"
@@ -204,8 +187,8 @@ jobs:
   # arm honest — a split generates `unused_imports`/`dead_code` on the other
   # arm constantly, and nothing else in CI compiles that arm.
   #
-  # The feature variants (security-enforced, no-minify) run on Linux only:
-  # neither has Windows-specific behavior, and they cost this leg ~4 minutes.
+  # The security-enforced feature variant runs on Linux only: it has no
+  # Windows-specific behavior, and it would add minutes to this leg.
   harness-windows:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
