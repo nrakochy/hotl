@@ -102,7 +102,7 @@ pub(crate) fn test_child_builder() -> (
             config_dir: tempfile::tempdir().unwrap().keep(),
             data_dir: tempfile::tempdir().unwrap().keep(),
             hook_settings: crate::agent::session::wiring::HookSettings::default(),
-            minify: hotl_tools::MinifyConfig::default(),
+            line_numbers: hotl_tools::LineNumbers::default(),
         }),
         network_session: None,
     };

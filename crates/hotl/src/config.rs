@@ -64,10 +64,9 @@ const DIAGNOSTICS: &str = "diagnostics";
 const FORMATTERS: &str = "formatters";
 const RETRIEVAL: &str = "retrieval";
 const WEB: &str = "web";
-const MINIFY: &str = "minify";
 const SETTINGS: &str = "settings";
 
-pub(crate) const RAW_SECTIONS: [&str; 10] = [
+pub(crate) const RAW_SECTIONS: [&str; 9] = [
     ALLOW,
     DENY,
     MCP,
@@ -76,11 +75,12 @@ pub(crate) const RAW_SECTIONS: [&str; 10] = [
     FORMATTERS,
     RETRIEVAL,
     WEB,
-    MINIFY,
     SETTINGS,
 ];
 
 const STRICT_SECTIONS: [&str; 3] = ["permissions", "network", "sandbox"];
+
+const RETIRED_SECTIONS: [&str; 1] = ["minify"];
 
 fn fields_of<'de, T: Deserialize<'de>>() -> &'static [&'static str] {
     struct Grab(&'static [&'static str]);
@@ -166,6 +166,12 @@ enum Unknown {
 }
 
 fn judge_unknown(path: &str) -> Option<Unknown> {
+    let top = path.split('.').next().unwrap_or(path);
+    if RETIRED_SECTIONS.contains(&top) {
+        return Some(Unknown::Warn(format!(
+            "[{top}] is no longer supported and is ignored; remove the section."
+        )));
+    }
     let Some((section, key)) = path.split_once('.') else {
         if RAW_SECTIONS.contains(&path) {
             return None;
@@ -1658,7 +1664,10 @@ impl Config {
         for path in &unknown {
             match judge_unknown(path) {
                 Some(Unknown::Refuse(text)) => refusals.push(text),
-                Some(Unknown::Warn(text)) => cfg.warnings.push(text),
+                Some(Unknown::Warn(text)) if !cfg.warnings.contains(&text) => {
+                    cfg.warnings.push(text)
+                }
+                Some(Unknown::Warn(_)) => {}
                 None => {}
             }
         }
@@ -1755,14 +1764,6 @@ impl Config {
     /// inner table directly rather than re-wrapping it under `web`), or
     /// `None` when absent — `web_fetch` registers regardless (it needs no
     /// backend); `web_search` simply never gets built.
-    /// The `[minify]` section's *contents* (for `hotl_tools::MinifyConfig`),
-    /// or `None` when absent — both keys default on, so absence and an empty
-    /// section mean the same thing.
-    pub(crate) fn minify_toml(&self) -> Option<String> {
-        let minify = self.raw.as_ref()?.get(MINIFY)?;
-        toml::to_string(minify).ok()
-    }
-
     pub(crate) fn web_toml(&self) -> Option<String> {
         let web = self.raw.as_ref()?.get(WEB)?;
         toml::to_string(web).ok()
@@ -2310,17 +2311,6 @@ path_prefix = "/Volumes/secrets"
         assert_eq!(absent.concurrency.agents, None);
         assert_eq!(absent.concurrency.requests, None);
         assert_eq!(absent.concurrency.subprocs, None);
-    }
-
-    #[test]
-    fn minify_section_passes_through_and_is_absent_by_default() {
-        let cfg = cfg_with("[minify]\nenable = false\nkeep_comments = false\n");
-        let t = cfg.minify_toml().unwrap();
-        assert!(t.contains("enable = false"), "was: {t}");
-        assert!(t.contains("keep_comments = false"), "was: {t}");
-        // Absent section: None — both keys default on, so absence and an empty
-        // section mean the same thing.
-        assert!(cfg_with("").minify_toml().is_none());
     }
 
     #[test]
@@ -4175,6 +4165,18 @@ path_prefix = "/Volumes/secrets"
         assert_eq!(
             cfg.warnings(),
             ["config.toml: unknown key behavior.max_turn \u{2014} did you mean behavior.max_turns? \u{2014} ignored"]
+        );
+    }
+
+    #[test]
+    fn a_leftover_minify_section_warns_and_does_not_stop_startup() {
+        let cfg = load_text(
+            "[minify]\nenable = true\nkeep_comments = false\nprompt = true\n[minify.extra]\na = 1\n",
+        )
+        .expect("a leftover [minify] section does not stop start-up");
+        assert_eq!(
+            cfg.warnings(),
+            ["[minify] is no longer supported and is ignored; remove the section."]
         );
     }
 

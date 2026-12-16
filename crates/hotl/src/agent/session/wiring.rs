@@ -1,6 +1,5 @@
 use crate::agent::paths::data_dir;
 use crate::agent::scaffold::post_edit_confined;
-use hotl_context::load_system_prompt;
 use hotl_engine::SessionDeps;
 use hotl_engine::SessionHandle;
 use hotl_tools::rules::Rules;
@@ -423,45 +422,6 @@ fn plan_provider(cell: HeadCell) -> crate::spawn::PlanFn {
     })
 }
 
-/// Builtins + the `mcp` meta-tool (M3a). `spawn` is *not* registered here —
-/// it's per-session (see `spawn_session_with_todos`/`SpawnRegistration`), so
-/// a `fork` can bind to that session's own actor. `web_fetch` is always
-/// registered; `web_search` only when `[web] search` is configured (the
-/// `recall` gate).
-/// The tool registry, the skill catalog for `/`-dispatch, and the warnings
-/// discovery produced.
-///
-/// INVARIANT: no output from this function — it can run with the alternate
-/// screen active, where a stray `eprintln!` corrupts the TUI (T3-23).
-/// Warnings are returned to the one caller that owns stdout, matching the
-/// pattern `load_rules_with` already establishes in this file. Enforced by
-/// `build_registry_has_no_direct_output`.
-/// The `[minify]` section, with a warning rather than a silent default when it
-/// is present but malformed — a typo'd key that quietly disabled a feature is
-/// exactly the thing the returned-warnings channel exists for.
-pub(crate) fn minify_config(
-    cfg: &crate::config::Config,
-) -> (hotl_tools::MinifyConfig, Option<String>) {
-    match cfg.minify_toml() {
-        None => (hotl_tools::MinifyConfig::default(), None),
-        Some(t) => match toml::from_str::<hotl_tools::MinifyConfig>(&t) {
-            Ok(parsed) => (parsed, None),
-            Err(e) => (
-                hotl_tools::MinifyConfig::default(),
-                Some(format!("[minify] section ignored ({e}); using defaults")),
-            ),
-        },
-    }
-}
-
-pub(crate) fn system_prompt(config_dir: &std::path::Path, cfg: &crate::config::Config) -> String {
-    let system = load_system_prompt(config_dir);
-    match hotl_tools::minify_prompt_line(&minify_config(cfg).0) {
-        Some(line) => format!("{}\n\n{line}", system.trim_end()),
-        None => system,
-    }
-}
-
 pub(crate) fn line_numbers_format(raw: Option<&str>) -> Result<hotl_tools::LineNumbers, String> {
     match raw {
         None => Ok(hotl_tools::LineNumbers::default()),
@@ -505,6 +465,19 @@ pub(crate) struct BuiltRegistry {
     pub(crate) mcp_servers: Vec<hotl_mcp::config::ServerConfig>,
 }
 
+/// Builtins + the `mcp` meta-tool (M3a). `spawn` is *not* registered here —
+/// it's per-session (see `spawn_session_with_todos`/`SpawnRegistration`), so
+/// a `fork` can bind to that session's own actor. `web_fetch` is always
+/// registered; `web_search` only when `[web] search` is configured (the
+/// `recall` gate).
+/// The tool registry, the skill catalog for `/`-dispatch, and the warnings
+/// discovery produced.
+///
+/// INVARIANT: no output from this function — it can run with the alternate
+/// screen active, where a stray `eprintln!` corrupts the TUI (T3-23).
+/// Warnings are returned to the one caller that owns stdout, matching the
+/// pattern `load_rules_with` already establishes in this file. Enforced by
+/// `build_registry_has_no_direct_output`.
 pub(crate) fn build_registry(
     cfg: &crate::config::Config,
     config_dir: &std::path::Path,
@@ -519,13 +492,10 @@ pub(crate) fn build_registry(
     let hook_settings = HookSettings::parse(cfg.hooks_toml().as_deref());
     discovery_warnings.extend(hook_settings.formatters.warnings().iter().cloned());
     discovery_warnings.extend(hook_settings.diagnostics.warnings().iter().cloned());
-    let (mut minify, minify_warning) = minify_config(cfg);
-    minify.line_numbers = line_numbers;
-    discovery_warnings.extend(minify_warning);
     let mut registry = Registry::builtin_with(
         hook_settings.formatters.clone(),
         hook_settings.diagnostics.clone(),
-        minify,
+        line_numbers,
         rules,
     );
     // Agent Plugins (0032): loaded once, feeding both the MCP roster and

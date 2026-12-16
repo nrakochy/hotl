@@ -532,7 +532,7 @@ const READ_DESCRIPTION_NUMBERED: &str = concat!(
 );
 
 pub struct ReadTool {
-    pub minify: crate::MinifyConfig,
+    pub line_numbers: LineNumbers,
     /// The directory every relative path in this tool's calls descends from.
     /// The process workspace for the parent session; a git worktree for an
     /// isolated child (`Registry::builtin_with_root`).
@@ -542,7 +542,7 @@ pub struct ReadTool {
 impl Default for ReadTool {
     fn default() -> Self {
         Self {
-            minify: crate::MinifyConfig::default(),
+            line_numbers: LineNumbers::default(),
             root: default_root(),
         }
     }
@@ -559,13 +559,13 @@ impl Tool for ReadTool {
         true
     }
     fn description(&self) -> &str {
-        match self.minify.line_numbers {
+        match self.line_numbers {
             LineNumbers::Off => read_description!(),
             LineNumbers::Padded | LineNumbers::Compact => READ_DESCRIPTION_NUMBERED,
         }
     }
     fn schema(&self) -> Value {
-        let mut schema = json!({
+        json!({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File path, relative to the working directory. An absolute path outside the working directory is permitted but prompts for approval."},
@@ -573,15 +573,7 @@ impl Tool for ReadTool {
                 "limit": {"type": "integer", "description": "Maximum lines to return (default 2000)"}
             },
             "required": ["path"]
-        });
-        // Never advertise an arg the build cannot honor (Decision D1).
-        if crate::minified::available() && self.minify.enable {
-            schema["properties"]["minified"] = json!({
-                "type": "boolean",
-                "description": "Serve source code with formatting whitespace removed (one long line for most languages, no line numbers). Whole-file only: `offset`/`limit` do not apply, so use it only when you need the whole file. Supported: .rs, .go, .py, .js/.mjs/.cjs/.jsx, .ts/.mts/.cts, .tsx; anything else falls back to the plain view with a note. Text copied from this view matches `edit` with minified:true, not a plain edit."
-            });
-        }
-        schema
+        })
     }
     /// INVARIANT: a read that stays inside the workspace — absolute or
     /// relative; an in-root absolute path re-anchors (0036) — runs
@@ -627,11 +619,7 @@ impl Tool for ReadTool {
     fn run<'a>(&'a self, input: Value, cancel: CancellationToken) -> BoxFuture<'a, ToolOutcome> {
         Box::pin(async move {
             let root = &*self.root;
-            done(if wants_minified(&input) {
-                crate::minified::read_minified_in(root, &input, &self.minify, &cancel).await
-            } else {
-                read_in(root, &input, self.minify.line_numbers, &cancel).await
-            })
+            done(read_in(root, &input, self.line_numbers, &cancel).await)
         })
     }
 }
@@ -723,15 +711,6 @@ fn elide_path(path: &str, budget: usize) -> String {
     out
 }
 
-/// The `minified` arg. Absent or false means the plain path runs completely
-/// unchanged — the whole point of extending `read` rather than adding a tool.
-fn wants_minified(input: &Value) -> bool {
-    input
-        .get("minified")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// `root`-parameterized so tests drive it against a tempdir without touching
 /// the process-global cwd (the same reason `glob_walk`/`grep_search` were
 /// split out).
@@ -799,8 +778,7 @@ pub(crate) async fn disk_job<T: Send + 'static>(
     }
 }
 
-/// The read door, shared by the plain and minified modes so the two can never
-/// disagree about containment.
+/// The read door: every read opens through here so containment has one check.
 pub(crate) fn open_for_read(
     root: &std::path::Path,
     path: &str,
@@ -1392,7 +1370,7 @@ fn before_of(file: std::fs::File) -> crate::Before {
 pub struct EditTool {
     pub fmt: Arc<crate::formatters::Formatters>,
     pub diag: Arc<crate::diagnostics::Diagnostics>,
-    pub minify: crate::MinifyConfig,
+    pub line_numbers: LineNumbers,
     /// See `ReadTool::root`.
     pub root: Arc<Path>,
 }
@@ -1402,7 +1380,7 @@ impl Default for EditTool {
         Self {
             fmt: Arc::default(),
             diag: Arc::default(),
-            minify: crate::MinifyConfig::default(),
+            line_numbers: LineNumbers::default(),
             root: default_root(),
         }
     }
@@ -1416,7 +1394,7 @@ impl Tool for EditTool {
         "Exact string replacement in a file. `old_string` must match exactly once, including whitespace; include surrounding lines to make it unique."
     }
     fn schema(&self) -> Value {
-        let mut schema = json!({
+        json!({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File path, relative to the working directory (absolute allowed, may require approval)"},
@@ -1424,15 +1402,7 @@ impl Tool for EditTool {
                 "new_string": {"type": "string", "description": "The replacement text"}
             },
             "required": ["path", "old_string", "new_string"]
-        });
-        // Never advertise an arg the build cannot honor (Decision D1).
-        if crate::minified::available() && self.minify.enable {
-            schema["properties"]["minified"] = json!({
-                "type": "boolean",
-                "description": "Match `old_string` against the minified token-stream view (as returned by read with minified:true) and splice the change into the real file; the rest of the file is not touched. Matching is exact and must be unique in that view. Quote from a minified read, not a plain one. Write `new_string` in normal formatting; it is written to the file exactly as given."
-            });
-        }
-        schema
+        })
     }
     fn edits_files(&self) -> bool {
         true
@@ -1444,21 +1414,16 @@ impl Tool for EditTool {
         Box::pin(async move {
             let root = &*self.root;
             let extras = granted_extras();
-            let result = if wants_minified(&input) {
-                crate::minified::edit_minified_with(root, extras, &input, &self.minify, &cancel)
-                    .await
-            } else {
-                edit_with_hook(
-                    root,
-                    extras,
-                    &input,
-                    self.minify.line_numbers,
-                    &cancel,
-                    DISK_WAIT,
-                    || {},
-                )
-                .await
-            };
+            let result = edit_with_hook(
+                root,
+                extras,
+                &input,
+                self.line_numbers,
+                &cancel,
+                DISK_WAIT,
+                || {},
+            )
+            .await;
             with_post_mutation(root, &self.fmt, &self.diag, &input, result, &cancel).await
         })
     }
@@ -3316,31 +3281,24 @@ mod tests {
             .block_on(tool.run(input, CancellationToken::new()))
     }
 
-    #[cfg(feature = "minify")]
     #[test]
-    fn the_minified_schema_text_quotes_no_percentage() {
-        let on = crate::MinifyConfig {
-            enable: true,
-            keep_comments: true,
-            ..crate::MinifyConfig::default()
+    fn read_ignores_a_minified_argument() {
+        let (_o, root, _home) = fsguard::tests::fixture();
+        std::fs::write(
+            root.join("big.rs"),
+            "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n",
+        )
+        .unwrap();
+        let tool = ReadTool {
+            root: Arc::from(root.as_path()),
+            ..ReadTool::default()
         };
-        let read = ReadTool {
-            minify: on.clone(),
-            ..Default::default()
-        }
-        .schema();
-        let edit = EditTool {
-            minify: on,
-            ..Default::default()
-        }
-        .schema();
-        for schema in [read, edit] {
-            let text = schema["properties"]["minified"]["description"]
-                .as_str()
-                .expect("minified is offered when turned on")
-                .to_string();
-            assert!(!text.contains('%'), "{text}");
-        }
+        let plain = run(&tool, json!({"path": "big.rs"}));
+        let asked = run(&tool, json!({"path": "big.rs", "minified": true}));
+        assert!(!plain.is_error, "{}", plain.content);
+        assert!(!asked.is_error, "{}", asked.content);
+        assert_eq!(asked.content, plain.content);
+        assert!(!tool.schema().to_string().contains("minified"));
     }
 
     /// Run a bash call with a progress sink in scope, returning the frames
@@ -7521,13 +7479,6 @@ mod tests {
         );
     }
 
-    fn with_format(format: LineNumbers) -> crate::MinifyConfig {
-        crate::MinifyConfig {
-            line_numbers: format,
-            ..crate::MinifyConfig::default()
-        }
-    }
-
     #[hotl_test_macros::test]
     async fn read_numbers_lines_in_each_format() {
         let (_o, root, _home) = fsguard::tests::fixture();
@@ -7615,7 +7566,7 @@ mod tests {
             (LineNumbers::Off, false),
         ] {
             let tool = ReadTool {
-                minify: with_format(format),
+                line_numbers: format,
                 ..ReadTool::default()
             };
             assert_eq!(

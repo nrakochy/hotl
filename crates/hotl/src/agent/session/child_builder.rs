@@ -197,7 +197,7 @@ impl HotlChildBuilder {
         let full = Registry::builtin_with_root(
             self.deps.hook_settings.formatters.clone(),
             self.deps.hook_settings.diagnostics.clone(),
-            self.deps.minify.clone(),
+            self.deps.line_numbers,
             root.into(),
             self.deps.rules.clone(),
         );

@@ -54,7 +54,6 @@ mod interrupt;
 mod ledger_report;
 mod manual_fold;
 mod memory;
-mod minified_read;
 mod moim;
 mod nudges;
 mod openai_breakpoints;

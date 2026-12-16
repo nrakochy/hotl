@@ -1131,7 +1131,7 @@ pub mod gate {
         hotl_tools::Registry::builtin_with_root(
             Default::default(),
             Default::default(),
-            hotl_tools::MinifyConfig::default(),
+            hotl_tools::LineNumbers::default(),
             std::sync::Arc::from(root),
             Default::default(),
         )

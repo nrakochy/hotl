@@ -81,12 +81,10 @@ use crate::agent::session::lineage::create_session_log_in;
 use crate::agent::session::lineage::LogHome;
 use crate::agent::session::wiring::build_registry;
 use crate::agent::session::wiring::line_numbers_format;
-use crate::agent::session::wiring::minify_config;
 use crate::agent::session::wiring::recall_tool;
 use crate::agent::session::wiring::snapshot_provider;
 use crate::agent::session::wiring::spawn_interactive_session;
 use crate::agent::session::wiring::spawn_session_with_todos;
-use crate::agent::session::wiring::system_prompt;
 use crate::agent::session::wiring::BuiltRegistry;
 use crate::agent::session::wiring::HeadCell;
 use crate::agent::session::wiring::HookSettings;
@@ -98,7 +96,6 @@ use crate::exit_codes::EXIT_CAP;
 use crate::testsupport::own_process_output;
 use crate::testsupport::runs_in_its_own_process;
 use crate::testsupport::test_child_builder;
-use hotl_context::load_system_prompt;
 use hotl_engine::EngineConfig;
 use hotl_engine::EngineEvent;
 use hotl_engine::Outcome;
@@ -2393,41 +2390,6 @@ fn config_from_toml(toml: &str) -> crate::config::Config {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.toml"), toml).unwrap();
     crate::config::Config::load(dir.path()).unwrap()
-}
-
-#[test]
-fn the_system_prompt_gains_the_minify_line_only_when_asked() {
-    let dir = tempfile::tempdir().unwrap();
-    let plain = load_system_prompt(dir.path());
-    let built = |toml: &str| system_prompt(dir.path(), &config_from_toml(toml));
-    assert_eq!(built(""), plain);
-    assert_eq!(built("[minify]\nprompt = false\n"), plain);
-    assert_eq!(built("[minify]\nenable = true\nprompt = false\n"), plain);
-    assert!(!built("[minify]\nprompt = true\n").contains("minified"));
-    assert!(!built("").contains("minified"));
-    let on = built("[minify]\nenable = true\nprompt = true\n");
-    match hotl_tools::minify_prompt_line(
-        &minify_config(&config_from_toml(
-            "[minify]\nenable = true\nprompt = true\n",
-        ))
-        .0,
-    ) {
-        Some(line) => {
-            assert!(on.ends_with(&format!("\n\n{line}")), "{on}");
-            assert!(on.starts_with(plain.trim_end()));
-        }
-        None => assert_eq!(on, plain),
-    }
-    std::fs::write(dir.path().join("system-prompt.md"), "Owner prompt.\n").unwrap();
-    let owner = built("[minify]\nenable = true\nprompt = true\n");
-    if cfg!(feature = "minify") {
-        assert!(
-            owner.starts_with("Owner prompt.\n\nWhen you need the whole"),
-            "{owner}"
-        );
-    } else {
-        assert_eq!(owner, "Owner prompt.\n");
-    }
 }
 
 fn engine_config_ok(

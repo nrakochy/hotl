@@ -20,7 +20,6 @@ pub mod formatters;
 pub(crate) mod fsguard;
 pub mod jobs;
 pub(crate) mod matcher;
-pub(crate) mod minified;
 pub mod net;
 pub mod path;
 pub mod plugins;
@@ -47,7 +46,6 @@ pub use ask::AskUserTool;
 pub use builtins::{
     before_write, BashTool, EditTool, GlobTool, GrepTool, LineNumbers, ReadTool, WriteTool,
 };
-pub use minified::{minify_prompt_line, MinifyConfig};
 pub use remember::RememberTool;
 pub use report_tool::ReportResultTool;
 pub use todo::{PresentPlanTool, TodoWriteTool};
@@ -283,7 +281,7 @@ impl Registry {
                 Self::builtin_with(
                     formatters::Formatters::default(),
                     diagnostics::Diagnostics::default(),
-                    MinifyConfig::default(),
+                    LineNumbers::default(),
                     Arc::default(),
                 )
             })
@@ -291,18 +289,18 @@ impl Registry {
     }
 
     /// Builtins with post-mutation diagnostics (M3a) shared by edit/write, and
-    /// the `[minify]` section read/edit consult. Both are caller-supplied per
+    /// the line-number format read/edit print. Both are caller-supplied per
     /// call, so unlike `builtin` above this always builds fresh.
     pub fn builtin_with(
         fmt: formatters::Formatters,
         diag: diagnostics::Diagnostics,
-        minify: MinifyConfig,
+        line_numbers: LineNumbers,
         rules: Arc<rules::Rules>,
     ) -> Self {
         Self::builtin_with_root(
             fmt,
             diag,
-            minify,
+            line_numbers,
             Arc::from(fsguard::workspace_root()),
             rules,
         )
@@ -319,7 +317,7 @@ impl Registry {
     pub fn builtin_with_root(
         fmt: formatters::Formatters,
         diag: diagnostics::Diagnostics,
-        minify: MinifyConfig,
+        line_numbers: LineNumbers,
         root: Arc<std::path::Path>,
         rules: Arc<rules::Rules>,
     ) -> Self {
@@ -328,13 +326,13 @@ impl Registry {
         Self {
             tools: vec![
                 Arc::new(ReadTool {
-                    minify: minify.clone(),
+                    line_numbers,
                     root: root.clone(),
                 }),
                 Arc::new(EditTool {
                     fmt: fmt.clone(),
                     diag: diag.clone(),
-                    minify,
+                    line_numbers,
                     root: root.clone(),
                 }),
                 Arc::new(WriteTool {
@@ -364,11 +362,11 @@ impl Registry {
         &self,
         fmt: formatters::Formatters,
         diag: diagnostics::Diagnostics,
-        minify: MinifyConfig,
+        line_numbers: LineNumbers,
         root: Arc<std::path::Path>,
         rules: Arc<rules::Rules>,
     ) -> Registry {
-        let mut out = Self::builtin_with_root(fmt, diag, minify, root, rules);
+        let mut out = Self::builtin_with_root(fmt, diag, line_numbers, root, rules);
         out.tools.extend(
             self.tools
                 .iter()
@@ -709,18 +707,6 @@ pub fn progress_sink() -> Option<ProgressSink> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_default_registry_offers_no_minified_argument() {
-        for def in Registry::builtin().defs() {
-            assert!(
-                !def.input_schema.to_string().contains("\"minified\""),
-                "{} offers minified: {}",
-                def.name,
-                def.input_schema
-            );
-        }
-    }
-
     /// Plan 0022 factored the credential paths out of `execute_later_reason`
     /// so the kernel *read*-carve and the *write* classification share one
     /// list. This is the anti-drift assertion: every entry still classifies,
@@ -780,7 +766,7 @@ mod tests {
         let rooted = Registry::builtin_with_root(
             formatters::Formatters::default(),
             diagnostics::Diagnostics::default(),
-            MinifyConfig::default(),
+            LineNumbers::default(),
             Arc::from(root.as_path()),
             Arc::default(),
         );
@@ -857,13 +843,13 @@ mod tests {
         let a = Registry::builtin_with(
             formatters::Formatters::default(),
             diagnostics::Diagnostics::default(),
-            MinifyConfig::default(),
+            LineNumbers::default(),
             Arc::default(),
         );
         let b = Registry::builtin_with(
             formatters::Formatters::default(),
             diagnostics::Diagnostics::default(),
-            MinifyConfig::default(),
+            LineNumbers::default(),
             Arc::default(),
         );
         assert!(!std::ptr::eq(
@@ -1169,7 +1155,7 @@ mod reroot_tests {
         let mut registry = Registry::builtin_with_root(
             Default::default(),
             Default::default(),
-            MinifyConfig::default(),
+            LineNumbers::default(),
             Arc::from(main.path()),
             Arc::default(),
         );
@@ -1177,7 +1163,7 @@ mod reroot_tests {
         let rerooted = registry.rerooted(
             Default::default(),
             Default::default(),
-            MinifyConfig::default(),
+            LineNumbers::default(),
             Arc::from(root.as_path()),
             Arc::default(),
         );

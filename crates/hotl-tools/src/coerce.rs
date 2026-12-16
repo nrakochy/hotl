@@ -199,8 +199,7 @@ mod tests {
             "properties": {
                 "path": {"type": "string"},
                 "offset": {"type": "integer"},
-                "limit": {"type": "integer"},
-                "minified": {"type": "boolean"}
+                "limit": {"type": "integer"}
             },
             "required": ["path"]
         })

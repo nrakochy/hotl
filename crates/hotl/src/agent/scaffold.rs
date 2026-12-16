@@ -28,9 +28,7 @@ use crate::agent::session::lineage::Inherited;
 use crate::agent::session::lineage::ResumedModel;
 use crate::agent::session::wiring::build_registry;
 use crate::agent::session::wiring::line_numbers_format;
-use crate::agent::session::wiring::minify_config;
 use crate::agent::session::wiring::skill_catalog_budget_bytes;
-use crate::agent::session::wiring::system_prompt;
 use crate::agent::session::wiring::BuiltRegistry;
 use crate::agent::session::wiring::HookSettings;
 use crate::agent::session::wiring::RecallRegistration;
@@ -120,7 +118,7 @@ pub(crate) struct ProcessDeps {
     pub(crate) config_dir: PathBuf,
     pub(crate) data_dir: PathBuf,
     pub(crate) hook_settings: HookSettings,
-    pub(crate) minify: hotl_tools::MinifyConfig,
+    pub(crate) line_numbers: hotl_tools::LineNumbers,
 }
 
 pub(crate) struct KeyHelperRun {
@@ -182,7 +180,7 @@ pub(crate) async fn scaffold(
         hotl_tools::sandbox::decide_disabled(sandbox_off),
         sandbox_off,
     ));
-    let system = system_prompt(&config_dir, cfg);
+    let system = hotl_context::load_system_prompt(&config_dir);
     let (rules, rule_warnings) = match load_rules_reporting(cfg) {
         Ok(loaded) => loaded,
         Err(e) => return Err(helper.error_first(e).await),
@@ -369,10 +367,7 @@ pub(crate) async fn scaffold(
         config_dir,
         data_dir: data_dir(),
         hook_settings,
-        minify: hotl_tools::MinifyConfig {
-            line_numbers,
-            ..minify_config(cfg).0
-        },
+        line_numbers,
     });
     let spawn_builder = child_builder(
         deps.clone(),
@@ -598,7 +593,7 @@ impl Scaffold {
         self.registry.rerooted(
             self.deps.hook_settings.formatters.clone(),
             self.deps.hook_settings.diagnostics.clone(),
-            self.deps.minify.clone(),
+            self.deps.line_numbers,
             root.into(),
             self.deps.rules.clone(),
         )
